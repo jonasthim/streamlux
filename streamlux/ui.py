@@ -799,6 +799,7 @@ class MainWindow(Gtk.ApplicationWindow):
         test.set_hexpand(True)
         if binding.kind == "key_gestures":
             menu = Gtk.MenuButton(label="Run gesture", hexpand=True)
+            menu.add_css_class("quiet")
             popover = Gtk.Popover()
             options = box(True, 4)
             popover.set_child(options)

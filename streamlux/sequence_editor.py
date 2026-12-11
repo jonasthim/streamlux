@@ -13,14 +13,15 @@ class SequenceEditor(Gtk.Dialog):
         title = "Edit key gestures" if gestures else "Edit action sequence"
         super().__init__(transient_for=owner, title=title, modal=True,
                          default_width=630, default_height=460)
+        self.add_css_class("streamlux")
         self.owner = owner
         self.steps = deepcopy(steps)
         self.update = update
         self.gestures = gestures
         self.kinds = (("empty", *(kind for kind in SEQUENCE_KINDS if kind != "delay"))
                       if gestures else SEQUENCE_KINDS)
-        self.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        self.add_button("Use gestures" if gestures else "Use steps", Gtk.ResponseType.OK)
+        self.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        self.add_button("Use gestures" if gestures else "Use steps", Gtk.ResponseType.OK).add_css_class("accent")
         self.connect("response", self.response_action)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         content.add_css_class("dialog-body")
@@ -52,7 +53,9 @@ class SequenceEditor(Gtk.Dialog):
             row.add_css_class("settings-card")
             header = Gtk.Box(spacing=5)
             row.append(header)
-            header.append(Gtk.Label(label=KEY_GESTURES[index] if self.gestures else str(index + 1)))
+            caption = Gtk.Label(label=KEY_GESTURES[index] if self.gestures else str(index + 1), xalign=0)
+            caption.add_css_class("field-label")
+            header.append(caption)
             kinds = list(self.kinds)
             if binding.kind not in kinds:
                 kinds.append(binding.kind)

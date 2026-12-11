@@ -64,7 +64,7 @@
   box-shadow: 0 5px 0 #050506, 0 8px 12px alpha(#000000, .35);
   margin: 11px 6px 21px;
 }
-button.quiet, button.profile, button.pill {
+button.quiet, menubutton.quiet > button, button.profile, button.pill {
   background: #19191c;
   color: #ececef;
   border: 1px solid #2c2c31;
@@ -89,7 +89,9 @@ button.accent {
   font-weight: 750;
   padding: 8px 12px;
 }
-button.quiet:hover, button.profile:hover, button.pill:hover { background: #222226; }
+button.quiet:hover, menubutton.quiet > button:hover, button.profile:hover, button.pill:hover {
+  background: #222226;
+}
 button.accent:hover { background: #dcfa83; }
 button:disabled { opacity: .48; }
 button.key {
