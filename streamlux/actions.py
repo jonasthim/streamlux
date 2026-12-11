@@ -8,6 +8,8 @@ ACTIONS = {
     "url": ("Open website", "web-browser-symbolic", "iris", "Website URL"),
     "app": ("Launch application", "application-x-executable-symbolic", "mint", "Application"),
     "command": ("Run program", "utilities-terminal-symbolic", "mint", "Program and arguments"),
+    "obs_scene": ("OBS switch scene", "view-grid-symbolic", "iris", "OBS scene name"),
+    "obs_record": ("OBS toggle recording", "media-record-symbolic", "amber", ""),
     "file": ("Open file", "folder-open-symbolic", "amber", "File or folder path"),
     "play": ("Play / pause", "media-playback-start-symbolic", "iris", ""),
     "next_track": ("Next track", "media-skip-forward-symbolic", "iris", ""),

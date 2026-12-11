@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from gi.repository import Gio, GLib
 
 from .actions import ACTIONS
+from .obs import OBS_ACTIONS, ObsRequest
 
 STEP_LIMIT_MS = 30_000
 SEQUENCE_KINDS = ("app", "command", "url", "file", "delay", "play", "prev_track", "next_track",
-                  "media_stop", "mute", "volume", "brightness", "page", "next", "previous", "back")
+                  "media_stop", "mute", "volume", "brightness", "page", "next", "previous", "back", *OBS_ACTIONS)
 
 
 def delay_ms(value):
@@ -27,6 +28,7 @@ class Run:
     position: int = 0
     source: int | None = None
     process: Gio.Subprocess | None = None
+    obs_request: ObsRequest | None = None
 
 
 class Sequences:
@@ -65,9 +67,14 @@ class Sequences:
             if binding.kind == "delay":
                 run.source = GLib.timeout_add(delay_ms(binding.value), self.advance, key, run)
             elif binding.kind in SEQUENCE_KINDS:
-                wait = binding.settings.get("wait", binding.kind not in {"app", "url", "file"})
-                run.process = self.dispatch(binding, run.direction, wait=wait)
-                if run.process:
+                wait = (binding.kind in OBS_ACTIONS
+                        or binding.settings.get("wait", binding.kind not in {"app", "url", "file"}))
+                result = self.dispatch(binding, run.direction, wait=wait)
+                if isinstance(result, ObsRequest):
+                    run.obs_request = result
+                    result.callback = lambda _, error: self.obs_done(key, run, error)
+                elif result:
+                    run.process = result
                     run.process.wait_async(None, self.process_done, (key, run))
                     run.source = GLib.timeout_add(STEP_LIMIT_MS, self.timed_out, key, run)
                 else:
@@ -77,6 +84,15 @@ class Sequences:
         except (OSError, ValueError, GLib.Error) as error:
             self.finish(key, run, f"{run.name} stopped at step {run.position}. {error}", True)
         return False
+
+    def obs_done(self, key, run, error):
+        if self.active.get(key) is not run:
+            return
+        run.obs_request = None
+        if error:
+            self.finish(key, run, f"{run.name} stopped at step {run.position}. {error}", True)
+        else:
+            self.advance(key, run)
 
     def process_done(self, process, result, state):
         process.wait_finish(result)
@@ -103,6 +119,8 @@ class Sequences:
             GLib.source_remove(run.source)
         if run.process:
             run.process.force_exit()
+        if run.obs_request:
+            run.obs_request.cancel()
         self.changed()
         self.report(message, error)
 

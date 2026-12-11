@@ -19,6 +19,7 @@ from .gestures import KeyGestures
 from .hardware import AUTO, IDLE, PREVIEWS, Hardware
 from .importer import MAX_IMAGE, read_profiles, store_image
 from .model import KEY_GESTURES, Binding, Page, Profile, Store, Workspace, uid
+from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
 from .sequence import Sequences
 from .sequence_editor import SequenceEditor
@@ -115,6 +116,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self.drag_token = uid()
         self.activity = []
         self.monitor_input = False
+        self.obs = ObsClient()
+        self.obs_path = self.store.path.with_suffix(".obs.json")
+        self.obs_config_error = ""
+        try:
+            self.obs_settings = ObsSettings.load(self.obs_path)
+        except (OSError, ValueError, TypeError):
+            self.obs_settings = ObsSettings()
+            self.obs_config_error = "OBS connection settings could not be opened"
         self.css = Gtk.CssProvider()
         self.css.load_from_path(str(Path(__file__).with_name("style.css")))
         Gtk.StyleContext.add_provider_for_display(self.get_display(), self.css,
@@ -355,6 +364,103 @@ class MainWindow(Gtk.ApplicationWindow):
         content.append(plugin_card)
         plugin_card.append(label("SDK plugins", "section-title"))
         plugin_card.append(button("Install SDK plugin", lambda _: self.install_plugin(), "quiet"))
+        content.append(self.obs_settings_card())
+
+    def obs_settings_card(self):
+        card = box(True, 12, "settings-card")
+        card.append(label("OBS Studio", "section-title"))
+        instructions = label("Enable the WebSocket server in OBS under Tools.", "subtle")
+        instructions.set_wrap(True)
+        card.append(instructions)
+        card.append(label("Local port", "field-label"))
+        port = Gtk.SpinButton.new_with_range(1, 65535, 1)
+        port.set_value(self.obs_settings.port)
+        port.set_halign(Gtk.Align.START)
+        port.update_property([Gtk.AccessibleProperty.LABEL], ["Local OBS port"])
+        card.append(port)
+        card.append(label("WebSocket password", "field-label"))
+        password = Gtk.PasswordEntry(show_peek_icon=True)
+        password.set_text(self.obs_settings.password)
+        password.update_property([Gtk.AccessibleProperty.LABEL], ["OBS WebSocket password"])
+        card.append(password)
+        controls = box(spacing=8)
+        card.append(controls)
+        status = label(self.obs_config_error, "subtle")
+        status.set_wrap(True)
+        card.append(status)
+
+        def result(data, error):
+            version = data.get("obsVersion") if data else None
+            status.set_text(error or (f"Connected to OBS {version}" if version else "Connected to OBS"))
+
+        def connect(_):
+            try:
+                self.obs.request(ObsSettings(port.get_value_as_int(), password.get_text()), "GetVersion",
+                                 callback=result)
+                status.set_text("Connecting to OBS…")
+            except ValueError as error:
+                status.set_text(str(error))
+
+        def save_settings(_):
+            try:
+                settings = ObsSettings(port.get_value_as_int(), password.get_text())
+                settings.save(self.obs_path)
+            except (OSError, ValueError) as error:
+                status.set_text(f"Could not save OBS settings. {error}")
+                return
+            self.obs_settings = settings
+            self.obs_config_error = ""
+            status.set_text("OBS settings saved")
+
+        controls.append(button("Test connection", connect, "quiet"))
+        controls.append(button("Save OBS settings", save_settings, "quiet"))
+        return card
+
+    def request_obs(self, name, arguments=None, callback=None):
+        if self.obs_config_error:
+            raise ValueError(f"{self.obs_config_error}. Save the connection details in Settings.")
+        return self.obs.request(self.obs_settings, name, arguments, callback)
+
+    def choose_obs_scene(self, entry):
+        def selected(data, error):
+            owner = entry.get_root()
+            if owner is None:
+                return
+            if error:
+                self.flash(error, True)
+                return
+            scenes = data.get("scenes", [])
+            if not isinstance(scenes, list):
+                self.flash("OBS returned an invalid scene list", True)
+                return
+            names = [item["sceneName"] for item in reversed(scenes) if isinstance(item, dict)
+                     and isinstance(item.get("sceneName"), str)]
+            if not names:
+                self.flash("OBS has no scenes in the current collection", True)
+                return
+            dialog = Gtk.Dialog(title="Choose OBS scene", modal=True, transient_for=owner, default_width=390)
+            dialog.add_css_class("streamlux")
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+            dialog.add_button("Use scene", Gtk.ResponseType.OK).add_css_class("accent")
+            content = box(True, css="dialog-body")
+            picker = Gtk.DropDown.new_from_strings(names)
+            if entry.get_text() in names:
+                picker.set_selected(names.index(entry.get_text()))
+            content.append(picker)
+            dialog.get_content_area().append(content)
+
+            def use_scene(_, response):
+                if response == Gtk.ResponseType.OK:
+                    entry.set_text(names[picker.get_selected()])
+                dialog.destroy()
+
+            dialog.connect("response", use_scene)
+            dialog.present()
+
+        try:
+            self.request_obs("GetSceneList", callback=selected)
+        except ValueError as error:
+            self.flash(str(error), True)
 
     def toggle_background(self, switch):
         self.workspace.keep_running = switch.get_active()
@@ -743,6 +849,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value_caption)
         value = Gtk.Entry(text=binding.value, activates_default=False)
         self.editor.append(value)
+        choose_scene = button("Choose OBS scene", lambda _: self.choose_obs_scene(value), "quiet")
+        self.editor.append(choose_scene)
         application = ApplicationField(self, binding.value if binding.kind == "app" else "",
                                        suggested_name=binding.settings.get("app_name", ""))
         self.editor.append(application)
@@ -839,6 +947,7 @@ class MainWindow(Gtk.ApplicationWindow):
             value_caption.set_text(value_label)
             value_caption.set_visible(bool(value_label))
             value.set_visible(bool(value_label) and kind not in {"app", "page"})
+            choose_scene.set_visible(kind == "obs_scene")
             application.set_visible(kind == "app")
             target.set_visible(kind == "page")
             title_caption.set_visible(kind != "empty")
@@ -871,6 +980,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             if kind == "key_gestures" and all(slot.kind == "empty" for slot in draft_gestures[0]):
                 self.flash("Assign at least one gesture before saving", True)
+                return
+            if kind == "obs_scene" and not argument.strip():
+                self.flash("Enter or choose an OBS scene", True)
                 return
             if kind == "app":
                 argument = application.application_id
@@ -1325,6 +1437,9 @@ class MainWindow(Gtk.ApplicationWindow):
             value = self.workspace.brightness + signed_step(binding.value) * direction
             self.brightness.set_value(max(0, min(100, value)))
             return None
+        if binding.kind in OBS_ACTIONS:
+            request = self.run_obs(binding)
+            return request if wait else None
         if binding.kind == "app":
             app = desktop_application(binding.value)
             if app is None:
@@ -1346,6 +1461,27 @@ class MainWindow(Gtk.ApplicationWindow):
         name = binding.title or ACTIONS[binding.kind][0]
         process.wait_async(None, self.action_finished, name)
         return None
+
+    def run_obs(self, binding):
+        scene = binding.value
+        if binding.kind == "obs_scene" and not scene.strip():
+            raise ValueError("Enter or choose an OBS scene")
+        operation = "SetCurrentProgramScene" if binding.kind == "obs_scene" else "ToggleRecord"
+        arguments = {"sceneName": scene} if binding.kind == "obs_scene" else {}
+
+        def done(data, error):
+            if error:
+                self.flash(error, True)
+            elif binding.kind == "obs_scene":
+                self.flash(f"OBS switched to {scene}")
+            elif data.get("outputActive") is True:
+                self.flash("OBS recording started")
+            elif data.get("outputActive") is False:
+                self.flash("OBS recording stopped")
+            else:
+                self.flash("OBS acknowledged the recording toggle")
+
+        return self.request_obs(operation, arguments, done)
 
     def action_finished(self, process, result, name):
         process.wait_finish(result)
@@ -1448,6 +1584,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_visible(False)
             return True
         self.sequences.stop()
+        self.obs.close()
         self.key_gestures.cancel()
         self.plugins.close()
         for source in (self.tick_source, self.sync_source, self.note_source, self.plugin_redraw):

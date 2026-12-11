@@ -34,3 +34,5 @@ The function bytes have SHA-256 `214b80f20d12d09b6cedea6655cd9470afa30cd2cc67bb7
 ## Linux implementation
 
 Streamlux uses GTK 4 for its interface, libsoup for loopback WebSockets, and the Python Stream Deck library for USB I/O. The Windows application supplies the compatibility evidence. Streamlux ships its own implementation, interface, and sample profile.
+
+The native OBS integration switches program scenes and starts or stops recording through obs-websocket 5. It supports the server's password challenge and waits for recording state events. The packaged implementation was checked against OBS Studio 30.0.2 with obs-websocket 5.3.4 on Linux. Imported third-party OBS actions and other controls retain their existing compatibility behavior. [OBS WebSocket protocol](https://github.com/obsproject/obs-websocket/blob/5.3.4/docs/generated/protocol.md)
