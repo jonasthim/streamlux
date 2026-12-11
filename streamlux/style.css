@@ -135,12 +135,22 @@ button.dial:hover, button.dial.selected { border-color: #889a3c; background: #24
 }
 .status.error { color: #ff9b8e; }
 .dialog-body { padding: 16px; }
-.streamlux entry, .streamlux dropdown > button {
+.streamlux entry, .streamlux searchentry, .streamlux dropdown > button {
   background: #19191c;
   color: #f4f4f5;
   border: 1px solid #2c2c31;
   box-shadow: none;
   border-radius: 7px;
+}
+.streamlux list.application-results {
+  background: #111113;
+  color: #f4f4f5;
+  border: 1px solid #2c2c31;
+  border-radius: 8px;
+}
+.streamlux list.application-results row:hover, .streamlux list.application-results row:selected {
+  background: #222711;
+  color: #e9ffd1;
 }
 .streamlux scale highlight { background: #d2f65a; }
 .streamlux separator { background: #242427; }

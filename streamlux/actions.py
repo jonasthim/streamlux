@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 ACTIONS = {
     "empty": ("Unassigned", "list-add-symbolic", "neutral", ""),
     "url": ("Open website", "web-browser-symbolic", "iris", "Website URL"),
+    "app": ("Launch application", "application-x-executable-symbolic", "mint", "Application"),
     "command": ("Run program", "utilities-terminal-symbolic", "mint", "Program and arguments"),
     "file": ("Open file", "folder-open-symbolic", "amber", "File or folder path"),
     "play": ("Play / pause", "media-playback-start-symbolic", "iris", ""),

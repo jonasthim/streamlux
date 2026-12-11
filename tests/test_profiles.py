@@ -48,11 +48,16 @@ class ProfilesTest(unittest.TestCase):
             with zipfile.ZipFile(path, "w") as archive:
                 archive.writestr("profile.sdProfile/manifest.json", json.dumps({
                     "Actions": {"0,0": {"UUID": "com.elgato.streamdeck.system.open",
-                                         "Settings": {"path": "winver.exe"}}}}))
+                                         "Settings": {"path": "winver.exe"}},
+                                "1,0": {"UUID": "com.elgato.streamdeck.system.openapp",
+                                         "Settings": {"app_name": "Recorder", "exec": "record.exe"}}}}))
             profile, = read_profiles(path)
         binding = profile.page.keys["0,0"]
         self.assertEqual(binding.kind, "unavailable")
         self.assertEqual(binding.settings["path"], "winver.exe")
+        app = profile.page.keys["1,0"]
+        self.assertEqual((app.kind, app.title, app.value), ("app", "Recorder", ""))
+        self.assertEqual(app.settings["exec"], "record.exe")
 
     def test_import_resolves_page_positions_and_maps_media_dial_gestures(self):
         first = "00000000-0000-0000-0000-000000000003"

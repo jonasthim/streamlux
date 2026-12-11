@@ -8,7 +8,7 @@ from gi.repository import Gio, GLib
 from .actions import ACTIONS
 
 STEP_LIMIT_MS = 30_000
-SEQUENCE_KINDS = ("command", "url", "file", "delay", "play", "prev_track", "next_track",
+SEQUENCE_KINDS = ("app", "command", "url", "file", "delay", "play", "prev_track", "next_track",
                   "media_stop", "mute", "volume", "brightness", "page", "next", "previous", "back")
 
 
@@ -65,7 +65,7 @@ class Sequences:
             if binding.kind == "delay":
                 run.source = GLib.timeout_add(delay_ms(binding.value), self.advance, key, run)
             elif binding.kind in SEQUENCE_KINDS:
-                wait = binding.settings.get("wait", binding.kind not in {"url", "file"})
+                wait = binding.settings.get("wait", binding.kind not in {"app", "url", "file"})
                 run.process = self.dispatch(binding, run.direction, wait=wait)
                 if run.process:
                     run.process.wait_async(None, self.process_done, (key, run))

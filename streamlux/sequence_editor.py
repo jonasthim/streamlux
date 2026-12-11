@@ -4,6 +4,7 @@ from dataclasses import replace
 from gi.repository import Gtk
 
 from .actions import ACTIONS, signed_step
+from .applications import ApplicationField
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .sequence import SEQUENCE_KINDS, delay_ms
 
@@ -74,6 +75,9 @@ class SequenceEditor(Gtk.Dialog):
                     control.connect("clicked", lambda _, i=index, amount=offset: self.reorder(i, amount))
             value = Gtk.Entry(text=binding.value, hexpand=True)
             row.append(value)
+            application = ApplicationField(self, binding.value if binding.kind == "app" else "",
+                                           suggested_name=binding.settings.get("app_name", ""))
+            row.append(application)
             destinations = self.owner.profile.pages
             page_ids = [page.id for page in destinations]
             target = Gtk.DropDown.new_from_strings([page.name for page in destinations])
@@ -84,25 +88,31 @@ class SequenceEditor(Gtk.Dialog):
                                    active=binding.settings.get("wait", True))
             row.append(wait)
 
-            def visibility(*_, combo=pick, entry=value, destination=target, checkbox=wait, available=kinds):
+            def visibility(*_, combo=pick, entry=value, app=application, destination=target,
+                           checkbox=wait, available=kinds):
                 kind = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text(caption)
-                entry.set_visible(bool(caption) and kind != "page")
+                entry.set_visible(bool(caption) and kind not in {"app", "page"})
+                app.set_visible(kind == "app")
                 destination.set_visible(kind == "page")
                 checkbox.set_visible(kind == "command" and not self.gestures)
 
             pick.connect("notify::selected", visibility)
             visibility()
-            self.fields.append((binding, kinds, pick, value, target, page_ids, wait))
+            self.fields.append((binding, kinds, pick, value, application, target, page_ids, wait))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for binding, kinds, pick, value, target, page_ids, wait in self.fields:
+        for binding, kinds, pick, value, application, target, page_ids, wait in self.fields:
             kind = kinds[pick.get_selected()]
             argument = value.get_text()
-            if kind == "page":
+            if kind == "app":
+                argument = application.application_id
+                if validate and not argument:
+                    raise ValueError("Choose an installed application")
+            elif kind == "page":
                 index = target.get_selected()
                 if validate and index >= len(page_ids):
                     raise ValueError("Choose a destination page for each page step")
@@ -120,7 +130,8 @@ class SequenceEditor(Gtk.Dialog):
                 settings = dict(base.settings)
                 if kind == "command" and not self.gestures:
                     settings["wait"] = wait.get_active()
-                steps.append(replace(base, value=argument, settings=settings))
+                title = (base.title or application.application_name) if kind == "app" else base.title
+                steps.append(replace(base, title=title, value=argument, settings=settings))
         return steps
 
     def add_step(self, _):

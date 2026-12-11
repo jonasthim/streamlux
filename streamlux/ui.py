@@ -13,6 +13,7 @@ from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
 from .actions import ACTIONS, command, signed_step
+from .applications import ApplicationField, desktop_application
 from .backup import export_backup, restore_backup
 from .gestures import KeyGestures
 from .hardware import AUTO, IDLE, PREVIEWS, Hardware
@@ -742,6 +743,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value_caption)
         value = Gtk.Entry(text=binding.value, activates_default=False)
         self.editor.append(value)
+        application = ApplicationField(self, binding.value if binding.kind == "app" else "",
+                                       suggested_name=binding.settings.get("app_name", ""))
+        self.editor.append(application)
         settings_caption = label("Plugin settings (JSON)", "field-label")
         self.editor.append(settings_caption)
         initial_settings = json.dumps(binding.settings)
@@ -809,7 +813,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.test_action(group, address, action)
 
                 option = button(gesture_label, run_gesture, "quiet")
-                option.set_sensitive(action.kind not in {"empty", "unavailable"})
+                option.set_sensitive(action.kind not in {"empty", "unavailable"}
+                                     and (action.kind != "app" or bool(action.value)))
                 options.append(option)
             menu.set_popover(popover)
             toolbar.append(menu)
@@ -833,7 +838,8 @@ class MainWindow(Gtk.ApplicationWindow):
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
             value_caption.set_visible(bool(value_label))
-            value.set_visible(bool(value_label) and kind != "page")
+            value.set_visible(bool(value_label) and kind not in {"app", "page"})
+            application.set_visible(kind == "app")
             target.set_visible(kind == "page")
             title_caption.set_visible(kind != "empty")
             title.set_visible(kind != "empty")
@@ -846,7 +852,8 @@ class MainWindow(Gtk.ApplicationWindow):
             inspector_button.set_visible(kind == "plugin" and action == binding.value
                                          and self.plugins.has_inspector(group, address))
             test.set_sensitive(binding.kind not in {"empty", "unavailable"}
-                               and (binding.kind != "plugin" or binding.value in self.plugins.actions))
+                               and (binding.kind != "plugin" or binding.value in self.plugins.actions)
+                               and (binding.kind != "app" or bool(binding.value)))
             if kind in {"plugin", "unavailable"}:
                 value_caption.set_text(action)
                 value_caption.set_wrap(True)
@@ -858,13 +865,20 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.clear_binding()
                 return
             argument = value.get_text()
+            display_title = title.get_text().strip()
             if kind == "sequence" and not draft_steps[0]:
                 self.flash("Add at least one step before saving", True)
                 return
             if kind == "key_gestures" and all(slot.kind == "empty" for slot in draft_gestures[0]):
                 self.flash("Assign at least one gesture before saving", True)
                 return
-            if kind == "page":
+            if kind == "app":
+                argument = application.application_id
+                if not argument:
+                    self.flash("Choose an installed application", True)
+                    return
+                display_title = display_title or application.application_name
+            elif kind == "page":
                 if target.get_selected() >= len(destinations):
                     self.flash("Choose a destination page", True)
                     return
@@ -893,7 +907,7 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
             before = self.workspace.snapshot()
             steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0]}.get(kind, [])
-            source[address] = Binding(kind, title.get_text().strip(), argument, draft_image[0],
+            source[address] = Binding(kind, display_title, argument, draft_image[0],
                                       settings, show_title.get_active(), steps)
             self.commit_edit("edit binding", before, f"{name} saved")
 
@@ -1310,6 +1324,15 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "brightness":
             value = self.workspace.brightness + signed_step(binding.value) * direction
             self.brightness.set_value(max(0, min(100, value)))
+            return None
+        if binding.kind == "app":
+            app = desktop_application(binding.value)
+            if app is None:
+                raise ValueError(f"{binding.title or binding.value or 'Application'} is unavailable. "
+                                 "Edit the binding to choose an installed application.")
+            if not app.launch([], self.get_display().get_app_launch_context()):
+                raise ValueError(f"Could not launch {app.get_display_name()}")
+            self.flash(f"Launch requested for {app.get_display_name()}")
             return None
         if binding.kind in {"unavailable", "plugin", "key_gestures"}:
             raise ValueError(f"Action unavailable on Linux · {binding.value}")

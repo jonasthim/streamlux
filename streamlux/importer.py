@@ -96,6 +96,9 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     target = settings.get("ProfileUUID")
     if action == SYSTEM + "website" and settings.get("openInBrowser", True):
         binding.kind, binding.value = "url", str(settings.get("path", ""))
+    elif action == SYSTEM + "openapp":
+        binding.kind, binding.value = "app", ""
+        binding.title = str(state.get("Title") or settings.get("app_name") or title)
     elif action == SYSTEM + "open":
         binding.kind = "unavailable"
     elif action == PROFILE + "openchild" and target:

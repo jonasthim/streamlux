@@ -2,11 +2,35 @@
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+
+APP_ID = "dev.streamlux.QaApplication.desktop"
+
+
+def register_application(directory):
+    share = directory / "data"
+    os.environ["XDG_DATA_HOME"] = str(share)
+    applications = share / "applications"
+    applications.mkdir(parents=True)
+    launcher = directory / "launch fixture"
+    marker = directory / "app-runs.txt"
+    launcher.write_text("#!/usr/bin/python3\n"
+                        "from pathlib import Path\n"
+                        "import sys\n"
+                        f"with Path({str(marker)!r}).open('a') as receipt:\n"
+                        "    print(len(sys.argv) - 1, file=receipt)\n")
+    launcher.chmod(0o755)
+    entry = applications / APP_ID
+    entry.write_text("[Desktop Entry]\nType=Application\nName=Acceptance Browser\n"
+                     f'Exec="{launcher}" %U\nTerminal=false\nKeywords=graphfruit;\n')
+    (applications / "dev.streamlux.HiddenQaApplication.desktop").write_text(
+        entry.read_text().replace("Acceptance Browser", "Hidden Browser") + "NoDisplay=true\n")
+    return entry, marker
 
 
 def import_profile(window, path):
@@ -42,13 +66,16 @@ def main():
     sys.path.insert(0, str(args.payload.resolve()))
     from gi.repository import GLib
 
+    from streamlux.applications import ApplicationChooser, ApplicationField
     from streamlux.backup import export_backup
     from streamlux.gestures import HOLD_MS
     from streamlux.model import Binding, Store
     from streamlux.ui import Application, Gtk
 
     with tempfile.TemporaryDirectory(prefix="streamlux-desktop-") as directory:
-        path = Path(directory) / "workspace.json"
+        directory = Path(directory)
+        path = directory / "workspace.json"
+        desktop_entry, marker = register_application(directory)
         app = Application(SimpleNamespace(config=path, preview=True, background=False))
         errors = []
         complete = set()
@@ -60,6 +87,28 @@ def main():
                     yield child
                 yield from descendants(child, kind)
                 child = child.get_next_sibling()
+
+        def assign_application(win):
+            win.pick("keys", "3,1")
+            choices = next(descendants(win.editor, Gtk.DropDown))
+            models = choices.get_model()
+            kinds = [models.get_string(index) for index in range(models.get_n_items())]
+            choices.set_selected(kinds.index("Launch application"))
+            field = next(descendants(win.editor, ApplicationField))
+            assert field.get_visible()
+            field.emit("clicked")
+            chooser = next(window for window in Gtk.Window.list_toplevels()
+                           if isinstance(window, ApplicationChooser))
+            chooser.search.set_text("graphfruit browser")
+            assert [row.application.get_id() for row in chooser.rows if chooser.matches(row)] == [APP_ID]
+            chooser.search.emit("activate")
+            assert field.get_label() == "Acceptance Browser"
+            next(descendants(win.editor, Gtk.Entry)).set_text("")
+            next(item for item in descendants(win.editor, Gtk.Button)
+                 if item.get_label() == "Save binding").emit("clicked")
+            saved = Store(path).load().profile.page.keys["3,1"]
+            assert (saved.kind, saved.value, saved.title) == ("app", APP_ID, "Acceptance Browser")
+            win.on_hardware("keys", 7, "press", True)
 
         def run():
             win = app.window
@@ -98,6 +147,7 @@ def main():
                 assert any("Key 5" in message for message, _ in win.activity)
                 complete.add("key navigation, dial action and monitor")
 
+                assign_application(win)
                 backup = Path(directory) / "backup.streamlux"
                 export_backup(backup, win.workspace, win.store.images)
                 win.clear_binding()
@@ -162,6 +212,7 @@ def main():
                 entry = win.profile.pages[0]
                 win.trigger(Binding("sequence", "QA delay", steps=[
                     Binding("delay", value="10"), Binding("page", value=entry.id),
+                    Binding("app", value=APP_ID),
                     Binding("brightness", value="-5")]), 1)
                 assert win.stop_sequences.get_visible()
                 GLib.timeout_add(300, finish)
@@ -178,6 +229,12 @@ def main():
                 assert ("QA delay completed", False) in win.activity
                 assert not win.stop_sequences.get_visible()
                 complete.add("ordered non-blocking sequence")
+                assert marker.read_text().splitlines() == ["0", "0"]
+                desktop_entry.unlink()
+                win.trigger(Binding("app", "Acceptance Browser", APP_ID), 1)
+                assert any(error and "Acceptance Browser is unavailable" in message
+                           for message, error in win.activity)
+                complete.add("search, save and launch desktop applications")
             except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
                 errors.append(error)
             app.close_application()
@@ -207,7 +264,7 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 7:
+        if len(complete) != 8:
             raise RuntimeError(f"Only {len(complete)} desktop workflows completed")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 

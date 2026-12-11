@@ -21,6 +21,8 @@ Direct page jumps use the one-based `PageIndex` in the original page order. A mi
 
 The bundled Key Logic container stores its press, double press, and hold slots as child actions in `Actions`. Streamlux keeps empty slots and resolves direct navigation inside the container. Gesture slots run native actions. SDK plugins and nested containers are retained for reassignment. Streamlux uses a 250 ms double press window and a 550 ms hold threshold.
 
+The Elgato Open Application action can name an application and carry executable paths, arguments, and hold behavior from another operating system. Streamlux imports the name and settings and prompts for an installed Linux application. The selected desktop entry determines the launch behavior. Imported executable paths, arguments, and hold-to-close behavior require reassignment.
+
 ## SDK
 
 The Windows binary contains the SDK launch arguments `-port`, `-pluginUUID`, `-registerEvent`, and `-info` next to references to `registerPlugin`. The Linux host implements the public JSON/WebSocket protocol over a loopback socket. It uses the SDK's runtime registration and action-context conventions. [Elgato plugin WebSocket reference](https://docs.elgato.com/streamdeck/sdk/references/websocket/plugin/)
