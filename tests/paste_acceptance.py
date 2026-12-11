@@ -1,0 +1,186 @@
+"""Paste text into a separate GTK window within a private desktop."""
+
+import argparse
+import ctypes
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+ORIGINAL = "Clipboard sentinel · åäö"
+HTML = b"<strong>Existing rich text</strong>"
+CONTENT = "Line one · åäö\nLine two · 漢"
+
+
+def x11_focus(window):
+    import gi
+
+    gi.require_version("GdkX11", "4.0")
+    from gi.repository import GdkX11
+
+    x11 = ctypes.CDLL("libX11.so.6")
+    pointer = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = pointer
+    x11.XSetInputFocus.argtypes = [pointer, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    x11.XCloseDisplay.argtypes = [pointer]
+    display = x11.XOpenDisplay(None)
+    if not display:
+        raise RuntimeError("The X11 fixture could not open the display")
+    try:
+        x11.XSetInputFocus(display, GdkX11.X11Surface.get_xid(window.get_surface()), 1, 0)
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def own_selection(ready, Gtk, Gdk, GLib):
+    Gtk.init()
+    clipboard = Gdk.Display.get_default().get_clipboard()
+    providers = [Gdk.ContentProvider.new_for_bytes(mime, GLib.Bytes.new(data)) for mime, data in
+                 (("text/plain;charset=utf-8", ORIGINAL.encode()), ("text/html", HTML))]
+    assert clipboard.set_content(Gdk.ContentProvider.new_union(providers))
+    ready.write_text("ready")
+    GLib.MainLoop().run()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--payload", type=Path, required=True)
+    parser.add_argument("--desktop", choices=["x11", "wayland"], required=True)
+    parser.add_argument("--clipboard-owner", type=Path)
+    args = parser.parse_args()
+    sys.path.insert(0, str(args.payload.resolve()))
+
+    from streamlux.model import Binding
+    from streamlux.text_editor import TextField
+    from streamlux.ui import Application, Gdk, GLib, Gtk
+
+    if args.clipboard_owner is not None:
+        own_selection(args.clipboard_owner, Gtk, Gdk, GLib)
+        return
+
+    context = GLib.MainContext.default()
+    win = None
+
+    def wait_until(predicate):
+        deadline = time.monotonic() + 14
+        while time.monotonic() < deadline:
+            while context.pending():
+                context.iteration(False)
+            if predicate():
+                return
+            time.sleep(.015)
+        raise RuntimeError(f"Paste workflow timed out. {win.activity[-5:] if win else ''}"
+                           f" {win.shortcut_access.get_text() if win and args.desktop == 'wayland' else ''}")
+
+    with tempfile.TemporaryDirectory(prefix="streamlux-paste-") as directory:
+        workspace = Path(directory) / "workspace.json"
+        ready = Path(directory) / "owner-ready"
+        args_owner = ([sys.executable, "-I", __file__, "--payload", str(args.payload), "--desktop", args.desktop,
+                       "--clipboard-owner", str(ready)] if args.desktop == "x11"
+                      else ["wl-copy", "--foreground", "--type", "text/plain;charset=utf-8", ORIGINAL])
+        with subprocess.Popen(args_owner) as owner:
+            try:
+                if args.desktop == "x11":
+                    wait_until(ready.exists)
+                else:
+                    wait_until(lambda: subprocess.run(["wl-paste", "-n"], check=False, capture_output=True, timeout=1,
+                                                      text=True).stdout == ORIGINAL)
+                app = Application(SimpleNamespace(config=workspace, preview=True, background=False))
+                app.register(None)
+                app.activate()
+                win = app.window
+                wait_until(win.get_mapped)
+                assert args.desktop in type(win.get_display()).__name__.casefold()
+                win.pick("keys", "0,0")
+                child = win.editor.get_first_child()
+                while not isinstance(child, Gtk.DropDown):
+                    child = child.get_next_sibling()
+                strings = child.get_model()
+                labels = [strings.get_string(index) for index in range(strings.get_n_items())]
+                child.set_selected(labels.index("Paste text"))
+                child = win.editor.get_first_child()
+                text_field = save = None
+                while child:
+                    if isinstance(child, TextField):
+                        text_field = child
+                    if isinstance(child, Gtk.Button) and child.get_label() == "Save binding":
+                        save = child
+                    child = child.get_next_sibling()
+                assert text_field and text_field.get_visible() and save
+                text_field.text.get_buffer().set_text(CONTENT)
+                text_field.enter.set_active(True)
+                save.emit("clicked")
+                assert win.page.keys["0,0"].value == CONTENT
+
+                if args.desktop == "wayland":
+                    win.show_view("settings")
+                    win.allow_shortcuts(None, clipboard=True)
+                    wait_until(lambda: win.keyboard.portal.enabled)
+                    assert win.keyboard.portal.clipboard is not None, win.shortcut_access.get_text()
+                    # The Clipboard portal reports selection changes after permission has been granted.
+                    subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8", ORIGINAL], check=True)
+                    wait_until(lambda: win.keyboard.portal.clipboard.formats is not None)
+
+                target = Gtk.Window(application=app, title="Paste acceptance recipient")
+                view = Gtk.TextView()
+                target.set_child(view)
+                target.present()
+                view.grab_focus()
+                wait_until(target.get_mapped)
+                if args.desktop == "x11":
+                    x11_focus(target)
+                wait_until(target.is_active)
+                sequence = Binding("sequence", "Paste acceptance", steps=[win.page.keys["0,0"],
+                                                                          Binding("brightness", value="-5")])
+                win.trigger(sequence, 1)
+                wait_until(lambda: not win.sequences.active)
+                assert ("Paste acceptance completed", False) in win.activity, win.activity
+                buffer = view.get_buffer()
+                assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == CONTENT + "\n"
+                assert win.workspace.brightness == 65
+
+                clipboard = win.get_display().get_clipboard()
+                restored = []
+                clipboard.read_text_async(None, lambda selection, result: restored.append(
+                    selection.read_text_finish(result)))
+                wait_until(lambda: bool(restored))
+                assert restored == [ORIGINAL], restored
+                if args.desktop == "x11":
+                    html = []
+
+                    def read_html(selection, result):
+                        stream, _ = selection.read_finish(result)
+                        stream.read_bytes_async(4096, GLib.PRIORITY_DEFAULT, None, lambda stream, result:
+                                                html.append(stream.read_bytes_finish(result).get_data()))
+
+                    clipboard.read_async(["text/html"], GLib.PRIORITY_DEFAULT, None, read_html)
+                    wait_until(lambda: bool(html))
+                    assert html == [HTML], html
+
+                # Copying during a paste must keep the new selection.
+                win.trigger(win.page.keys["0,0"], 1)
+                wait_until(lambda: buffer.get_char_count() >= len(CONTENT) * 2)
+                new = "Copied after the paste began"
+                if args.desktop == "x11":
+                    clipboard.set_content(Gdk.ContentProvider.new_for_value(new))
+                else:
+                    subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8", new], check=True)
+                wait_until(lambda: win.text_paste.active is None)
+                current = []
+                clipboard.read_text_async(None, lambda selection, result: current.append(
+                    selection.read_text_finish(result)))
+                wait_until(lambda: bool(current))
+                assert current == [new], current
+                print(f"{args.desktop}: saved, pasted multiline Unicode, sent Enter, restored clipboard, advanced sequence")
+                target.destroy()
+                app.close_application()
+            finally:
+                if owner.poll() is None:
+                    owner.terminate()
+
+
+if __name__ == "__main__":
+    main()

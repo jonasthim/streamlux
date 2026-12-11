@@ -111,6 +111,29 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(main.dials["1:press"].kind, "mute")
         self.assertEqual(command(main.dials["1:ccw"], -1)[-1], "5%-")
 
+    def test_imports_legacy_and_current_paste_actions(self):
+        samples = {
+            "0,0": {"pastedText": "Legacy\nexample", "isSendingEnter": True},
+            "1,0": {"text": "Current", "typing_mode": False, "send_enter": False},
+            "2,0": {"text": "Typed", "typing_mode": True},
+            "3,0": {"pastedText": ""},
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Text.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                manifest = {"Actions": {key: {"UUID": SYSTEM + "text", "Settings": settings}
+                                        for key, settings in samples.items()}}
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps(manifest))
+            profile, = read_profiles(path)
+        bindings = profile.page.keys
+        self.assertEqual((bindings["0,0"].kind, bindings["0,0"].value), ("paste_text", "Legacy\nexample"))
+        self.assertTrue(bindings["0,0"].settings["send_enter"])
+        self.assertEqual((bindings["1,0"].kind, bindings["1,0"].value), ("paste_text", "Current"))
+        self.assertFalse(bindings["1,0"].settings["send_enter"])
+        for key in ("2,0", "3,0"):
+            self.assertEqual(bindings[key].kind, "unavailable")
+            self.assertEqual(bindings[key].settings, samples[key])
+
     def test_imports_hotkeys_and_keeps_encoder_turn_slots_separate(self):
         def hotkey(**settings):
             return {"UUID": SYSTEM + "hotkey", "Settings": settings}

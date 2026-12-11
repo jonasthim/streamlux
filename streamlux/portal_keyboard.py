@@ -7,6 +7,8 @@ from uuid import uuid4
 
 from gi.repository import Gio, GLib
 
+from .text_clipboard import PortalClipboard
+
 DESTINATION = "org.freedesktop.portal.Desktop"
 DESKTOP = "/org/freedesktop/portal/desktop"
 REMOTE = "org.freedesktop.portal.RemoteDesktop"
@@ -39,12 +41,18 @@ class PortalKeyboard:
         self.request_path = None
         self.enabled = False
         self.deliveries = deque()
+        self.allow_clipboard = False
+        self.clipboard = None
 
-    def enable(self):
-        if self.enabled or self.request_watch is not None:
+    def enable(self, *, clipboard=False):
+        if (self.request_watch is not None or (self.session is not None and not self.enabled)
+                or (self.enabled and (not clipboard or self.clipboard is not None))):
             return
+        if self.enabled:
+            self.disable()
         if self.bus is None:
             self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.allow_clipboard = clipboard
         self.status("Waiting for the desktop to allow keyboard control")
         self._request("CreateSession", "()", (),
                       {"session_handle_token": GLib.Variant("s", "streamlux_" + uuid4().hex)}, self._created)
@@ -102,6 +110,21 @@ class PortalKeyboard:
                       self._selected)
 
     def _selected(self, _result):
+        if not self.allow_clipboard:
+            self._start()
+            return
+        requested = self.clipboard = PortalClipboard(self.bus, self.session)
+
+        def clipboard_ready(available):
+            if self.clipboard is not requested:
+                return
+            if not available:
+                self._close_clipboard()
+            self._start()
+
+        requested.request(clipboard_ready)
+
+    def _start(self):
         self._request("Start", "(os)", (self.session, ""), {}, self._started)
 
     def _started(self, result):
@@ -109,7 +132,19 @@ class PortalKeyboard:
             self.disable("The session did not grant keyboard control")
             return
         self.enabled = True
-        self.status("Keyboard control allowed for this session")
+        if not result.get("clipboard_enabled", False):
+            self._close_clipboard()
+        if self.clipboard is not None:
+            self.status("Keyboard and clipboard control allowed for this session")
+        elif self.allow_clipboard:
+            self.status("Keyboard control allowed. Clipboard control is unavailable")
+        else:
+            self.status("Keyboard control allowed for this session")
+
+    def _close_clipboard(self):
+        if self.clipboard is not None:
+            self.clipboard.close()
+            self.clipboard = None
 
     def _closed(self, *_):
         self.session = None
@@ -128,6 +163,7 @@ class PortalKeyboard:
 
     def disable(self, message="Desktop keyboard control is off"):
         self.enabled = False
+        self._close_clipboard()
         self._close(self.request_path, REQUEST)
         self._forget_request()
         if self.session_watch is not None:

@@ -8,6 +8,7 @@ from .applications import ApplicationField
 from .keyboard import parse as parse_shortcut
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .sequence import SEQUENCE_KINDS, delay_ms
+from .text_editor import TextField
 
 
 class SequenceEditor(Gtk.Dialog):
@@ -76,6 +77,8 @@ class SequenceEditor(Gtk.Dialog):
                     control.connect("clicked", lambda _, i=index, amount=offset: self.reorder(i, amount))
             value = Gtk.Entry(text=binding.value, hexpand=True)
             row.append(value)
+            text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
+            row.append(text)
             scene = Gtk.Button(label="Choose OBS scene")
             scene.add_css_class("quiet")
             scene.connect("clicked", lambda _, entry=value: self.owner.choose_obs_scene(entry))
@@ -98,11 +101,12 @@ class SequenceEditor(Gtk.Dialog):
             row.append(wait)
 
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
-                           app=application, destination=target, checkbox=wait, available=kinds):
+                           app=application, destination=target, checkbox=wait, available=kinds, text_field=text):
                 kind = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
-                entry.set_visible(bool(caption) and kind not in {"app", "page"})
+                entry.set_visible(bool(caption) and kind not in {"app", "page", "paste_text"})
+                text_field.set_visible(kind == "paste_text")
                 scene_picker.set_visible(kind == "obs_scene")
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind == "app")
@@ -111,15 +115,18 @@ class SequenceEditor(Gtk.Dialog):
 
             pick.connect("notify::selected", visibility)
             visibility()
-            self.fields.append((binding, kinds, pick, value, application, target, page_ids, wait))
+            self.fields.append((binding, kinds, pick, value, application, target, page_ids, wait, text))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for binding, kinds, pick, value, application, target, page_ids, wait in self.fields:
+        for binding, kinds, pick, value, application, target, page_ids, wait, text in self.fields:
             kind = kinds[pick.get_selected()]
             argument = value.get_text()
-            if kind == "app":
+            text_settings = {}
+            if kind == "paste_text":
+                argument, text_settings = text.read(validate=validate)
+            elif kind == "app":
                 argument = application.application_id
                 if validate and not argument:
                     raise ValueError("Choose an installed application")
@@ -142,7 +149,7 @@ class SequenceEditor(Gtk.Dialog):
                 steps.append(deepcopy(binding))
             else:
                 base = binding if kind == binding.kind else Binding(kind)
-                settings = dict(base.settings)
+                settings = {**base.settings, **text_settings}
                 if kind == "command" and not self.gestures:
                     settings["wait"] = wait.get_active()
                 title = (base.title or application.application_name) if kind == "app" else base.title

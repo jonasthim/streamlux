@@ -1,0 +1,150 @@
+"""Paste text into the focused application and restore the prior selection."""
+
+from gi.repository import Gio, GLib
+
+from .keyboard import parse
+from .text_clipboard import X11Clipboard
+
+PASTE_LIMIT = 256 * 1024
+PASTE_DELAY_MS = 400
+SNAPSHOT_TIMEOUT_MS = 2500
+DEFAULT_PASTE = "Ctrl+V"
+
+
+def validate_text(content, shortcut=DEFAULT_PASTE):
+    if not content or "\0" in content:
+        raise ValueError("Enter text to paste")
+    if len(content.encode()) > PASTE_LIMIT:
+        raise ValueError("Text to paste is limited to 256 KiB")
+    parse(shortcut if isinstance(shortcut, str) else "")
+
+
+class PasteDelivery:
+    def __init__(self, backend, keyboard, content, shortcut, send_enter, finished):
+        self.backend = backend
+        self.keyboard = keyboard
+        self.content = content
+        self.shortcut = shortcut
+        self.send_enter = send_enter
+        self.finished = finished
+        self.callback = None
+        self.selection = None
+        self.cancellable = Gio.Cancellable()
+        self.cancelled = False
+        self.timeout = GLib.timeout_add(SNAPSHOT_TIMEOUT_MS, self.timed_out)
+        GLib.idle_add(self.start)
+
+    def start(self):
+        if not self.cancelled:
+            self.backend.snapshot(self.cancellable, self.saved)
+        return False
+
+    def timed_out(self):
+        self.timeout = None
+        self.cancellable.cancel()
+        self.complete("Timed out while preserving the previous clipboard")
+        return False
+
+    def saved(self, snapshot, error):
+        if self.cancelled or self.timeout is None:
+            return
+        GLib.source_remove(self.timeout)
+        self.timeout = None
+        if error:
+            self.complete(error)
+            return
+        self.selection = snapshot
+        self.backend.replace(self.content, snapshot, self.prepared)
+
+    def prepared(self, error):
+        if error or self.cancelled:
+            self.restore(error)
+            return
+        self.send(self.shortcut, self.pasted)
+
+    def send(self, shortcut, done):
+        try:
+            delivery = self.keyboard.send(shortcut, 1)
+        except (OSError, ValueError, GLib.Error) as error:
+            done(str(error))
+            return
+        if delivery is None:
+            done(None)
+        else:
+            delivery.callback = done
+
+    def pasted(self, error):
+        if error:
+            self.restore(error)
+        else:
+            GLib.timeout_add(PASTE_DELAY_MS, self.restore, None)
+
+    def restore(self, error):
+        def restored(problem):
+            message = problem or error
+            if not message and not self.cancelled and self.send_enter:
+                self.send("Return", self.complete)
+            else:
+                self.complete(message)
+
+        self.backend.restore(self.selection, restored)
+        return False
+
+    def cancel(self):
+        self.callback = None
+        self.cancelled = True
+        if self.timeout is not None:
+            GLib.source_remove(self.timeout)
+            self.timeout = None
+            self.cancellable.cancel()
+            self.complete(None)
+
+    def complete(self, error):
+        self.finished(self)
+        if self.callback is not None:
+            self.callback(error)
+
+
+class TextPaste:
+    def __init__(self, keyboard):
+        self.keyboard = keyboard
+        self.x11 = None
+        self.active = None
+        self.after = None
+
+    def start(self, content, shortcut=DEFAULT_PASTE, send_enter=False):
+        validate_text(content, shortcut)
+        if self.active is not None:
+            raise ValueError("A text paste is already in progress")
+        portal = self.keyboard.portal
+        if portal is not None:
+            if portal.clipboard is None or not portal.enabled:
+                raise ValueError("Allow keyboard and clipboard control in Streamlux Settings before pasting text")
+            if portal.deliveries:
+                raise ValueError("Wait for the current keyboard shortcut to finish")
+            backend = portal.clipboard
+        else:
+            if self.x11 is None:
+                self.x11 = X11Clipboard(self.keyboard.display)
+            backend = self.x11
+        self.active = PasteDelivery(backend, self.keyboard, content, shortcut, send_enter, self.finished)
+        return self.active
+
+    def finished(self, delivery):
+        if self.active is delivery:
+            self.active = None
+            if self.after is not None:
+                callback, self.after = self.after, None
+
+                def after_paste():
+                    callback()
+                    return False
+
+                GLib.idle_add(after_paste)
+
+    def finish_before(self, callback):
+        if self.active is None:
+            return False
+        self.after = callback
+        self.active.cancel()
+        return True

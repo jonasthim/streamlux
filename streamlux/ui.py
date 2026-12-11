@@ -34,6 +34,8 @@ from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
 from .sequence import Sequences
 from .sequence_editor import SequenceEditor
+from .text_editor import TextField
+from .text_paste import DEFAULT_PASTE, TextPaste
 
 
 def box(vertical=False, spacing=0, css=None):
@@ -87,6 +89,8 @@ class Application(Gtk.Application):
         self.set_accels_for_action("app.quit", ["<Control>q"])
 
     def close_application(self):
+        if self.window and self.window.text_paste.finish_before(self.close_application):
+            return
         self.exiting = True
         if self.window:
             self.window.close()
@@ -135,6 +139,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.linked_pages = {}
         self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
+        self.text_paste = TextPaste(self.keyboard)
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
         self.obs_config_error = ""
@@ -493,6 +498,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if application_changed or context != self.deck_context:
             self.key_gestures.cancel()
             self.sequences.stop(deck_only=True)
+            if self.text_paste.active is not None:
+                self.text_paste.active.cancel()
             self.deck_context = context
             self.linked_profile_id = linked.id if linked is not None else ""
         page = self.deck_page
@@ -527,9 +534,12 @@ class MainWindow(Gtk.ApplicationWindow):
                              "subtle")
         instructions.set_wrap(True)
         card.append(instructions)
-        controls = box(spacing=8)
+        controls = box(True, 8)
+        controls.set_halign(Gtk.Align.START)
         controls.append(button("Allow keyboard control", self.allow_shortcuts, "quiet"))
-        controls.append(button("Disable keyboard control", lambda _: self.keyboard.close(), "quiet"))
+        controls.append(button("Allow keyboard and clipboard control",
+                               lambda _: self.allow_shortcuts(None, clipboard=True), "quiet"))
+        controls.append(button("Disable keyboard control", self.disable_shortcuts, "quiet"))
         card.append(controls)
         self.shortcut_access = label("Desktop keyboard control is off", "subtle")
         self.shortcut_access.set_wrap(True)
@@ -539,11 +549,19 @@ class MainWindow(Gtk.ApplicationWindow):
     def report_shortcut_access(self, message):
         self.shortcut_access.set_text(message)
 
-    def allow_shortcuts(self, _):
+    def allow_shortcuts(self, _, *, clipboard=False):
+        if self.text_paste.active is not None:
+            self.report_shortcut_access("Wait for the text paste to finish")
+            return
         try:
-            self.keyboard.portal.enable()
+            self.keyboard.portal.enable(clipboard=clipboard)
         except GLib.Error as error:
             self.report_shortcut_access(f"Keyboard portal unavailable. {error.message}")
+
+    def disable_shortcuts(self, _):
+        if self.text_paste.finish_before(self.keyboard.close):
+            return
+        self.keyboard.close()
 
     def record_shortcut(self, entry):
         dialog = Gtk.Dialog(title="Record shortcut", modal=True, transient_for=entry.get_root(), default_width=390)
@@ -1047,6 +1065,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value_caption)
         value = Gtk.Entry(text=binding.value, activates_default=False)
         self.editor.append(value)
+        text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
+        self.editor.append(text)
         choose_scene = button("Choose OBS scene", lambda _: self.choose_obs_scene(value), "quiet")
         self.editor.append(choose_scene)
         record_shortcut = button("Record shortcut", lambda _: self.record_shortcut(value), "quiet")
@@ -1146,7 +1166,8 @@ class MainWindow(Gtk.ApplicationWindow):
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
             value_caption.set_visible(bool(value_label))
-            value.set_visible(bool(value_label) and kind not in {"app", "page"})
+            value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text"})
+            text.set_visible(kind == "paste_text")
             value.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else None)
             choose_scene.set_visible(kind == "obs_scene")
             record_shortcut.set_visible(kind == "hotkey")
@@ -1187,7 +1208,14 @@ class MainWindow(Gtk.ApplicationWindow):
             if kind == "obs_scene" and not argument.strip():
                 self.flash("Enter or choose an OBS scene", True)
                 return
-            if kind == "app":
+            text_settings = None
+            if kind == "paste_text":
+                try:
+                    argument, text_settings = text.read(validate=True)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+            elif kind == "app":
                 argument = application.application_id
                 if not argument:
                     self.flash("Choose an installed application", True)
@@ -1215,6 +1243,8 @@ class MainWindow(Gtk.ApplicationWindow):
             elif not ACTIONS[kind][3]:
                 argument = ""
             settings = binding.settings if (kind, argument) == (binding.kind, binding.value) else {}
+            if text_settings is not None:
+                settings = {**(binding.settings if binding.kind == kind else {}), **text_settings}
             if kind == "plugin":
                 try:
                     if action == binding.value and plugin_settings.get_text() == initial_settings:
@@ -1670,6 +1700,8 @@ class MainWindow(Gtk.ApplicationWindow):
             request = self.run_obs(binding)
             return request if wait else None
         if binding.kind == "hotkey":
+            if self.text_paste.active is not None:
+                raise ValueError("Wait for the text paste to finish")
             delivery = self.keyboard.send(binding.value, direction)
             if delivery is not None:
                 if wait:
@@ -1677,6 +1709,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 delivery.callback = self.shortcut_finished
             else:
                 self.shortcut_finished(None)
+            return None
+        if binding.kind == "paste_text":
+            delivery = self.text_paste.start(binding.value, binding.settings.get("paste_shortcut", DEFAULT_PASTE),
+                                             binding.settings.get("send_enter") is True)
+            if wait:
+                return delivery
+            delivery.callback = lambda error: self.flash(error or "Text pasted", error is not None)
             return None
         if binding.kind == "app":
             app = desktop_application(binding.value)
@@ -1824,6 +1863,8 @@ class MainWindow(Gtk.ApplicationWindow):
         background = self.workspace.keep_running or getattr(self.app.args, "background", False)
         if background and not self.app.exiting:
             self.set_visible(False)
+            return True
+        if self.text_paste.finish_before(self.close):
             return True
         self.sequences.stop()
         self.stop_focus_watch()

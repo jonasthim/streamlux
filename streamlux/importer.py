@@ -103,6 +103,15 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     elif action == SYSTEM + "hotkey":
         shortcut = elgato_shortcut(settings, "press")
         binding.kind, binding.value = ("hotkey", shortcut) if shortcut else ("unavailable", action)
+    elif action == SYSTEM + "text":
+        content = settings.get("text", settings.get("pastedText"))
+        typing = settings.get("typing_mode", settings.get("isTypingMode"))
+        if isinstance(content, str) and content and typing is not True:
+            binding.kind, binding.value = "paste_text", content
+            binding.settings = {**settings, "send_enter": settings.get("send_enter", settings.get("isSendingEnter"))
+                                is True}
+        else:
+            binding.kind = "unavailable"
     elif action == SYSTEM + "open":
         binding.kind = "unavailable"
     elif action == PROFILE + "openchild" and target:

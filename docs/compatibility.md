@@ -23,6 +23,8 @@ The bundled Key Logic container stores its press, double press, and hold slots a
 
 The built-in System Hotkey action schema names `press`, `rotate_left` and `rotate_right` separately. The legacy `Hotkeys` fixtures also show separate left and right turn slots. Streamlux maps supported keys and modifiers, including left and right modifiers where the profile specifies them. The 14 bundled default archives yielded 70 usable shortcut bindings. Empty or unsupported actions retain their original settings. Legacy encoder press slots with an unverified layout remain available for manual assignment. Linux delivery uses XTest on X11 and the desktop's consented Remote Desktop portal on supported Wayland compositors.
 
+The built-in System Text action uses `text`, `typing_mode`, and `send_enter`. Older profiles use `pastedText`, `isTypingMode`, and `isSendingEnter`. Streamlux imported 118 paste bindings from the 14 bundled default archives. Character-by-character modes retain their settings for reassignment. X11 paste uses XTest and GDK clipboard formats. On supported Wayland desktops, paste uses the separately enabled Clipboard interface on the Remote Desktop portal. [Clipboard portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Clipboard.html)
+
 The Elgato Open Application action can name an application and carry executable paths, arguments, and hold behavior from another operating system. Streamlux imports the name and settings and prompts for an installed Linux application. The selected desktop entry determines the launch behavior. Imported executable paths, arguments, and hold-to-close behavior require reassignment.
 
 ## SDK
