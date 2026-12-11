@@ -24,6 +24,19 @@ for name in portable deb arch rpm; do
     test -f "$verify_root/usr/lib/udev/rules.d/70-streamlux.rules"
     diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux" "$verify_root/usr/lib/streamlux"
 done
+recipe="$scratch/aur-recipe"
+mkdir -p "$recipe"/{source,build,packages,unpacked}
+tar -xzf "$assets/streamlux-bin-${tag#v}-aur.tar.gz" -C "$recipe"
+cp -- "$assets/"*.pkg.tar.zst "$recipe/source/"
+(
+    cd "$recipe"
+    export SRCDEST="$recipe/source" BUILDDIR="$recipe/build" PKGDEST="$recipe/packages"
+    makepkg --noconfirm --verifysource
+    makepkg --noconfirm --nodeps
+)
+bsdtar -xf "$recipe/packages/"streamlux-bin-*.pkg.tar.* -C "$recipe/unpacked"
+[[ $("$recipe/unpacked/usr/bin/streamlux" --version) == "$expect" ]]
+diff -r --exclude=__pycache__ "$scratch/arch/usr" "$recipe/unpacked/usr"
 test -f "$scratch/image/squashfs-root/usr/share/doc/streamlux/APPIMAGE_RUNTIME.json"
 diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux"     "$scratch/image/squashfs-root/usr/lib/streamlux"
 image_copy="$scratch/image/Streamlux QA.AppImage"
@@ -71,8 +84,10 @@ output, source, tag = sys.argv[1:]
 receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch", "rpm", "appimage"],
            "desktops": ["x11", "wayland"], "platform": platform.platform(),
            "desktop_workflows": ["editing and history", "key and dial routing", "backup and recovery",
-                                 "hide and reopen", "ordered sequences", "imported page jumps and controls"],
+                                 "hide and reopen", "ordered sequences", "imported page jumps and controls",
+                                 "edit and trigger key gestures"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version",
+                              "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers"],
            "physical_events": "outside of hosted desktop tests"}
 (Path(output) / "ACCEPTANCE.json").write_text(json.dumps(receipt, indent=2) + "\n")

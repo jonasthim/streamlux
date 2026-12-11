@@ -20,6 +20,7 @@ ACTIONS = {
     "previous": ("Previous page", "go-previous-symbolic", "amber", ""),
     "back": ("Parent page", "go-up-symbolic", "amber", ""),
     "sequence": ("Action sequence", "view-list-symbolic", "amber", ""),
+    "key_gestures": ("Key gestures", "input-keyboard-symbolic", "mint", ""),
     "delay": ("Wait", "alarm-symbolic", "neutral", "Milliseconds"),
     "plugin": ("SDK action", "application-x-addon-symbolic", "iris", ""),
     "unavailable": ("Imported action", "dialog-warning-symbolic", "neutral", ""),

@@ -1,0 +1,67 @@
+import unittest
+
+from streamlux.gestures import DOUBLE_PRESS_MS, HOLD_MS, KeyGestures
+from streamlux.model import Binding
+
+
+class GestureTest(unittest.TestCase):
+    def setUp(self):
+        self.timers = {}
+        self.next_timer = 0
+        self.events = []
+        self.gestures = KeyGestures(self.record, schedule=self.schedule, remove=self.timers.pop)
+        self.binding = Binding("key_gestures", steps=[
+            Binding("brightness", value="1"), Binding("brightness", value="2"), Binding("brightness", value="3"),
+        ])
+
+    def record(self, action, direction, location):
+        self.events.append((action.value, direction, location))
+
+    def schedule(self, delay, callback, *args):
+        self.next_timer += 1
+        self.timers[self.next_timer] = (delay, callback, args)
+        return self.next_timer
+
+    def fire(self, expected):
+        index, = self.timers
+        delay, callback, args = self.timers.pop(index)
+        self.assertEqual(delay, expected)
+        self.assertFalse(callback(*args))
+
+    def press(self, down, address="0,0"):
+        self.gestures.event(address, self.binding, down)
+
+    def tap(self):
+        self.press(True)
+        self.press(False)
+
+    def test_press_and_double_press_are_exclusive(self):
+        self.tap()
+        self.assertEqual(self.events, [])
+        self.fire(DOUBLE_PRESS_MS)
+        self.assertEqual(self.events, [("1", 1, ("keys", "0,0"))])
+        self.tap()
+        self.tap()
+        self.assertEqual(self.events[-1], ("2", 1, ("keys", "0,0")))
+        self.assertEqual(len(self.events), 2)
+        self.assertEqual(self.timers, {})
+
+    def test_hold_runs_once_and_a_release_cannot_trigger_a_second_action(self):
+        self.press(True)
+        self.press(True)
+        self.fire(HOLD_MS)
+        self.press(False)
+        self.assertEqual(self.events, [("3", 1, ("keys", "0,0"))])
+        self.assertEqual(self.timers, {})
+
+    def test_no_double_binding_runs_on_release_and_context_loss_cancels_pending_actions(self):
+        self.binding.steps[1] = Binding()
+        self.tap()
+        self.assertEqual(self.events, [("1", 1, ("keys", "0,0"))])
+        self.press(True, "1,0")
+        _, callback, args = next(iter(self.timers.values()))
+        self.gestures.cancel()
+        callback(*args)
+        self.press(False, "1,0")
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.timers, {})

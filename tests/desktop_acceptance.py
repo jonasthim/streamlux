@@ -16,9 +16,14 @@ def import_profile(window, path):
             "Pages": {"Pages": ["entry", "mix"], "Current": "entry"},
         }))
         archive.writestr(f"{root}/Profiles/entry/manifest.json", json.dumps({
-            "Name": "Entry", "Actions": {"0,0": {
-                "UUID": "com.elgato.streamdeck.page.goto", "Settings": {"PageIndex": 2},
-            }},
+            "Name": "Entry", "Actions": {
+                "0,0": {"UUID": "com.elgato.streamdeck.page.goto", "Settings": {"PageIndex": 2}},
+                "1,0": {"UUID": "com.elgato.streamdeck.keys.logic", "Actions": [
+                    {"UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 1}},
+                    {"UUID": "com.elgato.streamdeck.page.goto", "Settings": {"PageIndex": 2}},
+                    {"UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 0}},
+                ]},
+            },
         }))
         archive.writestr(f"{root}/Profiles/mix/manifest.json", json.dumps({
             "Name": "Mix", "Actions": {"0,0": {
@@ -38,6 +43,7 @@ def main():
     from gi.repository import GLib
 
     from streamlux.backup import export_backup
+    from streamlux.gestures import HOLD_MS
     from streamlux.model import Binding, Store
     from streamlux.ui import Application, Gtk
 
@@ -111,6 +117,37 @@ def main():
 
                 import_profile(win, Path(directory) / "actions.streamDeckProfile")
                 assert win.page.name == "Entry"
+                win.pick("keys", "1,0")
+                next(item for item in descendants(win.editor, Gtk.Button)
+                     if item.get_label() == "Edit gestures").emit("clicked")
+                dialog = next(window for window in Gtk.Window.list_toplevels()
+                              if window.get_title() == "Edit key gestures")
+                field = next(descendants(dialog.get_content_area(), Gtk.Entry))
+                field.set_text("-2")
+                dialog.response(Gtk.ResponseType.OK)
+                next(item for item in descendants(win.editor, Gtk.Button)
+                     if item.get_label() == "Save binding").emit("clicked")
+                saved = Store(path).load().profile.page.keys["1,0"]
+                assert saved.kind == "key_gestures" and saved.steps[0].value == "-2"
+                for down in (True, False, True, False):
+                    win.on_hardware("keys", 1, "press", down)
+                assert win.page.name == "Mix" and win.workspace.brightness == 60
+                win.choose_page(win.profile.pages[0])
+                win.on_hardware("keys", 1, "press", True)
+                GLib.timeout_add(HOLD_MS + 50, after_hold)
+            except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
+                errors.append(error)
+                app.close_application()
+            return False
+
+        def after_hold():
+            win = app.window
+            try:
+                assert win.workspace.brightness == 65 and win.page.name == "Entry"
+                win.on_hardware("keys", 1, "press", False)
+                assert win.workspace.brightness == 65
+                complete.add("edit and trigger key gestures")
+                win.brightness.set_value(60)
                 win.on_hardware("keys", 0, "press", True)
                 assert win.page.name == "Mix" and not win.page.parent
                 win.pick("keys", "0,0")
@@ -170,7 +207,7 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 6:
+        if len(complete) != 7:
             raise RuntimeError(f"Only {len(complete)} desktop workflows completed")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 

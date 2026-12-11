@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 
 from streamlux.actions import command
-from streamlux.importer import ADAPTOR, MULTI, PAGE, SYSTEM, read_profiles
+from streamlux.importer import ADAPTOR, KEY_LOGIC, MULTI, PAGE, SYSTEM, read_profiles
 from streamlux.model import Binding, Store, Workspace
 
 
@@ -78,6 +78,7 @@ class ProfilesTest(unittest.TestCase):
                             "0,0": jump(3), "1,0": jump(2), "2,0": media(3),
                             "3,0": {"UUID": MULTI + "routine", "Actions": [
                                 {"Actions": [jump(3), media(1)]}, {"Actions": []}]},
+                            "4,0": {"UUID": KEY_LOGIC, "Actions": [jump(3), {}, media(2)]},
                         }},
                         {"Type": "Encoder", "Routers": {"0,0": "0,0", "1,0": "1,1"}, "Actions": {
                             "0,0": {"UUID": ADAPTOR, "Actions": [media(6), jump(3), media(5)]},
@@ -97,6 +98,8 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(command(main.keys["2,0"], 1), ["playerctl", "stop"])
         self.assertEqual([(step.kind, step.value) for step in main.keys["3,0"].steps],
                          [("page", music.id), ("play", "")])
+        self.assertEqual([(step.kind, step.value) for step in main.keys["4,0"].steps],
+                         [("page", music.id), ("empty", ""), ("next_track", "")])
         self.assertEqual(main.dials["0:press"].value, music.id)
         self.assertEqual(command(main.dials["0:ccw"], -2)[-1], "10%-")
         self.assertEqual(command(main.dials["0:cw"], 2)[-1], "10%+")

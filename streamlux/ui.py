@@ -14,9 +14,10 @@ from StreamDeck.Transport.Transport import TransportError
 
 from .actions import ACTIONS, command, signed_step
 from .backup import export_backup, restore_backup
+from .gestures import KeyGestures
 from .hardware import AUTO, IDLE, PREVIEWS, Hardware
 from .importer import MAX_IMAGE, read_profiles, store_image
-from .model import Binding, Page, Profile, Store, Workspace, uid
+from .model import KEY_GESTURES, Binding, Page, Profile, Store, Workspace, uid
 from .plugins import PluginHost, install
 from .sequence import Sequences
 from .sequence_editor import SequenceEditor
@@ -121,6 +122,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.set_size_request(940, 640)
         self.build()
         self.sequences = Sequences(self.dispatch_action, self.flash, self.update_sequences)
+        self.key_gestures = KeyGestures(self.trigger)
         self.register_shortcuts()
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
                                   self.redraw_plugin, self.flash)
@@ -525,6 +527,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.schedule_sync()
 
     def refresh(self, *, rebuild_editor=True):
+        self.key_gestures.cancel()
         self.page_title.set_text(self.page.name)
         self.active_profile.set_text(self.profile.name)
         self.undo_button.set_sensitive(bool(self.workspace.undo))
@@ -687,6 +690,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash("That destination belongs to another profile", True)
             return
         group, address = self.selection
+        if self.clipboard.kind == "key_gestures" and group != "keys":
+            self.flash("Key gestures require a keypad key", True)
+            return
         if (self.clipboard.kind == "plugin"
                 and self.clipboard.value not in {key for key, _ in self.plugins.choices(group)}):
             self.flash("This plugin action cannot run on the selected control", True)
@@ -719,7 +725,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         self.editor.append(label("Action", "field-label"))
         actions = [(k, "", model[0]) for k, model in ACTIONS.items()
-                   if k not in {"plugin", "unavailable", "delay"}]
+                   if k not in {"plugin", "unavailable", "delay"} and (group == "keys" or k != "key_gestures")]
         if group == "keys" or self.dial_mode == "press":
             actions.extend(("plugin", action, name) for action, name in self.plugins.choices(group))
         current = (binding.kind, binding.value if binding.kind in {"plugin", "unavailable"} else "")
@@ -764,7 +770,8 @@ class MainWindow(Gtk.ApplicationWindow):
                              "quiet", "edit-clear-symbolic")
         image_row.append(image_clear)
         self.editor.append(image_row)
-        draft_steps = [binding.steps]
+        draft_steps = [binding.steps if binding.kind == "sequence" else []]
+        draft_gestures = [binding.steps if binding.kind == "key_gestures" else [Binding() for _ in KEY_GESTURES]]
 
         def update_steps(steps):
             draft_steps[0] = steps
@@ -778,12 +785,35 @@ class MainWindow(Gtk.ApplicationWindow):
                                  "quiet")
         show_step_count()
         self.editor.append(sequence_button)
+        def update_gestures(steps):
+            draft_gestures[0] = steps
+
+        gestures_button = button("Edit gestures",
+                                 lambda _: SequenceEditor(self, draft_gestures[0], update_gestures,
+                                                          gestures=True).present(), "quiet")
+        self.editor.append(gestures_button)
         primary = button("Save binding", lambda _: save_binding(), "accent")
         self.editor.append(primary)
         toolbar = box(spacing=8)
         test = button("Run action", lambda _: self.test_action(group, address, binding), "quiet")
         test.set_hexpand(True)
-        toolbar.append(test)
+        if binding.kind == "key_gestures":
+            menu = Gtk.MenuButton(label="Run gesture", hexpand=True)
+            popover = Gtk.Popover()
+            options = box(True, 4)
+            popover.set_child(options)
+            for gesture_label, action in zip(KEY_GESTURES, binding.steps, strict=True):
+                def run_gesture(_, action=action):
+                    popover.popdown()
+                    self.test_action(group, address, action)
+
+                option = button(gesture_label, run_gesture, "quiet")
+                option.set_sensitive(action.kind not in {"empty", "unavailable"})
+                options.append(option)
+            menu.set_popover(popover)
+            toolbar.append(menu)
+        else:
+            toolbar.append(test)
         copy = button("Copy binding", lambda _: self.copy_binding(), "quiet", "edit-copy-symbolic")
         copy.set_sensitive(binding.kind != "empty")
         toolbar.append(copy)
@@ -809,6 +839,7 @@ class MainWindow(Gtk.ApplicationWindow):
             image_row.set_visible(group == "keys" and kind != "empty")
             show_title.set_visible(group == "keys" and kind != "empty")
             sequence_button.set_visible(kind == "sequence")
+            gestures_button.set_visible(kind == "key_gestures")
             settings_caption.set_visible(kind == "plugin")
             plugin_settings.set_visible(kind == "plugin")
             inspector_button.set_visible(kind == "plugin" and action == binding.value
@@ -828,6 +859,9 @@ class MainWindow(Gtk.ApplicationWindow):
             argument = value.get_text()
             if kind == "sequence" and not draft_steps[0]:
                 self.flash("Add at least one step before saving", True)
+                return
+            if kind == "key_gestures" and all(slot.kind == "empty" for slot in draft_gestures[0]):
+                self.flash("Assign at least one gesture before saving", True)
                 return
             if kind == "page":
                 if target.get_selected() >= len(destinations):
@@ -857,9 +891,9 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.flash("Plugin settings must be a JSON object", True)
                     return
             before = self.workspace.snapshot()
+            steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0]}.get(kind, [])
             source[address] = Binding(kind, title.get_text().strip(), argument, draft_image[0],
-                                      settings, show_title.get_active(),
-                                      draft_steps[0] if kind == "sequence" else [])
+                                      settings, show_title.get_active(), steps)
             self.commit_edit("edit binding", before, f"{name} saved")
 
         kind_picker.connect("notify::selected", visibility)
@@ -1217,6 +1251,10 @@ class MainWindow(Gtk.ApplicationWindow):
             address = f"{x},{y}"
             if self.plugins.event(group, address, "keyDown" if value else "keyUp"):
                 return
+            binding = self.page.keys.get(address)
+            if binding and binding.kind == "key_gestures":
+                self.key_gestures.event(address, binding, bool(value))
+                return
         elif mode == "turn":
             if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value):
                 return
@@ -1272,7 +1310,7 @@ class MainWindow(Gtk.ApplicationWindow):
             value = self.workspace.brightness + signed_step(binding.value) * direction
             self.brightness.set_value(max(0, min(100, value)))
             return None
-        if binding.kind in {"unavailable", "plugin"}:
+        if binding.kind in {"unavailable", "plugin", "key_gestures"}:
             raise ValueError(f"Action unavailable on Linux · {binding.value}")
         if binding.kind == "empty":
             return None
@@ -1386,6 +1424,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_visible(False)
             return True
         self.sequences.stop()
+        self.key_gestures.cancel()
         self.plugins.close()
         for source in (self.tick_source, self.sync_source, self.note_source, self.plugin_redraw):
             if source:

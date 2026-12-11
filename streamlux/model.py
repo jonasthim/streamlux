@@ -9,6 +9,7 @@ from uuid import uuid4
 HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
 MAX_STEPS = 32
+KEY_GESTURES = ("Press", "Double press", "Hold")
 
 
 def uid():
@@ -33,6 +34,8 @@ class Binding:
         steps = fields.pop("steps", [])
         if not isinstance(steps, list) or len(steps) > MAX_STEPS or (child and steps):
             raise ValueError("Invalid action sequence")
+        if fields.get("kind") == "key_gestures" and (child or len(steps) != len(KEY_GESTURES)):
+            raise ValueError("Key gestures require three action slots")
         binding = cls(**fields, steps=[cls.from_data(item, child=True) for item in steps])
         if (not all(isinstance(s, str) for s in (binding.kind, binding.title, binding.value, binding.image))
                 or not isinstance(binding.settings, dict) or not isinstance(binding.show_title, bool)):

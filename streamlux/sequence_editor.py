@@ -1,21 +1,26 @@
 from copy import deepcopy
+from dataclasses import replace
 
 from gi.repository import Gtk
 
 from .actions import ACTIONS, signed_step
-from .model import MAX_STEPS, Binding
+from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .sequence import SEQUENCE_KINDS, delay_ms
 
 
 class SequenceEditor(Gtk.Dialog):
-    def __init__(self, owner, steps, update):
-        super().__init__(transient_for=owner, title="Edit action sequence", modal=True,
+    def __init__(self, owner, steps, update, *, gestures=False):
+        title = "Edit key gestures" if gestures else "Edit action sequence"
+        super().__init__(transient_for=owner, title=title, modal=True,
                          default_width=630, default_height=460)
         self.owner = owner
         self.steps = deepcopy(steps)
         self.update = update
+        self.gestures = gestures
+        self.kinds = (("empty", *(kind for kind in SEQUENCE_KINDS if kind != "delay"))
+                      if gestures else SEQUENCE_KINDS)
         self.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        self.add_button("Use steps", Gtk.ResponseType.OK)
+        self.add_button("Use gestures" if gestures else "Use steps", Gtk.ResponseType.OK)
         self.connect("response", self.response_action)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         content.add_css_class("dialog-body")
@@ -24,10 +29,11 @@ class SequenceEditor(Gtk.Dialog):
         self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         scroll.set_child(self.rows)
         content.append(scroll)
-        add = Gtk.Button(label="Add step")
-        add.connect("clicked", self.add_step)
-        add.set_halign(Gtk.Align.START)
-        content.append(add)
+        if not gestures:
+            add = Gtk.Button(label="Add step")
+            add.connect("clicked", self.add_step)
+            add.set_halign(Gtk.Align.START)
+            content.append(add)
         self.error = Gtk.Label(xalign=0, wrap=True)
         self.error.add_css_class("event-error")
         self.error.set_visible(False)
@@ -46,8 +52,8 @@ class SequenceEditor(Gtk.Dialog):
             row.add_css_class("settings-card")
             header = Gtk.Box(spacing=5)
             row.append(header)
-            header.append(Gtk.Label(label=str(index + 1)))
-            kinds = list(SEQUENCE_KINDS)
+            header.append(Gtk.Label(label=KEY_GESTURES[index] if self.gestures else str(index + 1)))
+            kinds = list(self.kinds)
             if binding.kind not in kinds:
                 kinds.append(binding.kind)
             names = [ACTIONS.get(k, ("Imported action",))[0] for k in kinds]
@@ -55,13 +61,14 @@ class SequenceEditor(Gtk.Dialog):
             pick.set_selected(kinds.index(binding.kind))
             pick.set_hexpand(True)
             header.append(pick)
-            for icon, tooltip, offset in (("go-up-symbolic", "Move step up", -1),
-                                          ("go-down-symbolic", "Move step down", 1),
-                                          ("edit-delete-symbolic", "Remove step", 0)):
-                control = Gtk.Button(icon_name=icon, tooltip_text=tooltip)
-                header.append(control)
-                control.set_sensitive(offset == 0 or 0 <= index + offset < len(self.steps))
-                control.connect("clicked", lambda _, i=index, amount=offset: self.reorder(i, amount))
+            if not self.gestures:
+                for icon, tooltip, offset in (("go-up-symbolic", "Move step up", -1),
+                                              ("go-down-symbolic", "Move step down", 1),
+                                              ("edit-delete-symbolic", "Remove step", 0)):
+                    control = Gtk.Button(icon_name=icon, tooltip_text=tooltip)
+                    header.append(control)
+                    control.set_sensitive(offset == 0 or 0 <= index + offset < len(self.steps))
+                    control.connect("clicked", lambda _, i=index, amount=offset: self.reorder(i, amount))
             value = Gtk.Entry(text=binding.value, hexpand=True)
             row.append(value)
             destinations = self.owner.profile.pages
@@ -80,7 +87,7 @@ class SequenceEditor(Gtk.Dialog):
                 entry.set_placeholder_text(caption)
                 entry.set_visible(bool(caption) and kind != "page")
                 destination.set_visible(kind == "page")
-                checkbox.set_visible(kind == "command")
+                checkbox.set_visible(kind == "command" and not self.gestures)
 
             pick.connect("notify::selected", visibility)
             visibility()
@@ -101,12 +108,16 @@ class SequenceEditor(Gtk.Dialog):
                 argument = str(delay_ms(argument))
             elif validate and kind in {"brightness", "volume"}:
                 argument = str(signed_step(argument))
-            if kind not in SEQUENCE_KINDS:
+            if kind == "empty":
+                steps.append(Binding())
+            elif kind not in self.kinds:
                 steps.append(deepcopy(binding))
             else:
-                settings = {"wait": wait.get_active()} if kind == "command" else {}
-                steps.append(Binding(kind, binding.title if kind == binding.kind else "", argument,
-                                     settings=settings))
+                base = binding if kind == binding.kind else Binding(kind)
+                settings = dict(base.settings)
+                if kind == "command" and not self.gestures:
+                    settings["wait"] = wait.get_active()
+                steps.append(replace(base, value=argument, settings=settings))
         return steps
 
     def add_step(self, _):

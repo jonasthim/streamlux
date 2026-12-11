@@ -11,7 +11,7 @@ from uuid import UUID
 
 from PIL import Image
 
-from .model import MAX_STEPS, Binding, Page, Profile
+from .model import KEY_GESTURES, MAX_STEPS, Binding, Page, Profile
 
 MAX_MANIFEST = 4 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
@@ -20,6 +20,7 @@ PROFILE = "com.elgato.streamdeck.profile."
 PAGE = "com.elgato.streamdeck.page."
 MULTI = "com.elgato.streamdeck.multiactions."
 ADAPTOR = "com.elgato.streamdeck.keys.adaptor"
+KEY_LOGIC = "com.elgato.streamdeck.keys.logic"
 MEDIA = {
     0: ("prev_track", ""),
     1: ("play", ""),
@@ -83,7 +84,7 @@ def _manifest(archive, member):
     return value
 
 
-def _action(raw, parent, root, archive, image_dir, images, *, child=False):
+def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False):
     action = str(raw.get("UUID", ""))
     settings = raw.get("Settings") or {}
     states = raw.get("States") or []
@@ -108,6 +109,20 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False):
         operation = settings.get("actionIdx")
         binding.kind, binding.value = (options.get(operation, ("unavailable", action))
                                        if type(operation) is int else ("unavailable", action))
+    elif action == KEY_LOGIC and keypad:
+        children = (raw.get("Actions") or [])[:len(KEY_GESTURES)]
+        if any(isinstance(item, dict) and item.get("UUID") for item in children):
+            binding.kind, binding.value = "key_gestures", ""
+            for index in range(len(KEY_GESTURES)):
+                raw_child = children[index] if index < len(children) else None
+                slot = Binding()
+                if isinstance(raw_child, dict) and raw_child.get("UUID"):
+                    slot = _action(raw_child, parent, root, archive, image_dir, images, child=True)
+                    if slot.kind in {"plugin", "delay"}:
+                        slot.kind = "unavailable"
+                binding.steps.append(slot)
+        else:
+            binding.kind = "unavailable"
     elif action == MULTI + "routine" and not child:
         groups = raw.get("Actions") or []
         steps = groups[0].get("Actions") if groups and not any(g.get("Actions") for g in groups[1:]) else []
@@ -225,16 +240,17 @@ def read_profiles(path, image_dir=None):
                             if re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
                                 x, y = map(int, coordinate.split(","))
                                 page.keys[f"{x},{y}"] = _action(action, member.parent, root, archive, image_dir,
-                                                                images)
+                                                                images, keypad=True)
                 pages[page_id] = page
 
             order = [profile_folder(i) for i in metadata.get("Pages", [])]
             root_pages = [pages[i] for i in dict.fromkeys(order) if i in pages]
             for page in pages.values():
-                for binding in page.keys.values():
-                    if binding.kind == "page" and (child := pages.get(binding.value)):
-                        child.parent = page.id
-                        child.name = child.name or binding.title
+                for binding in (*page.keys.values(), *page.dials.values()):
+                    for target in (binding, *binding.steps):
+                        if target.kind == "page" and (child := pages.get(target.value)):
+                            child.parent = page.id
+                            child.name = child.name or target.title
             if not root_pages:
                 root_pages = [p for p in pages.values() if not p.parent]
             _resolve_page_jumps(pages, order or [p.id for p in root_pages])
