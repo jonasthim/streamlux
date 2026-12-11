@@ -7,6 +7,7 @@ ACTIONS = {
     "empty": ("Unassigned", "list-add-symbolic", "neutral", ""),
     "url": ("Open website", "web-browser-symbolic", "iris", "Website URL"),
     "app": ("Launch application", "application-x-executable-symbolic", "mint", "Application"),
+    "window_layout": ("Place focused window", "view-restore-symbolic", "mint", "Window placement"),
     "command": ("Run program", "utilities-terminal-symbolic", "mint", "Program and arguments"),
     "hotkey": ("Keyboard shortcut", "input-keyboard-symbolic", "mint", "Shortcut"),
     "paste_text": ("Paste text", "edit-paste-symbolic", "mint", "Text"),

@@ -107,6 +107,12 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     elif action == SYSTEM + "openapp":
         binding.kind, binding.value = "app", ""
         binding.title = str(state.get("Title") or settings.get("app_name") or title)
+    elif action == "com.elgato.window-mover.layout":
+        bounds = settings.get("configuredBounds")
+        binding.kind = "window_layout"
+        binding.value = {"leftHalf": "left", "rightHalf": "right"}.get(bounds, "") if isinstance(bounds, str) else ""
+    elif action == "com.elgato.window-mover.maximize":
+        binding.kind, binding.value = "window_layout", "maximize"
     elif action == SYSTEM + "hotkey":
         shortcut = elgato_shortcut(settings, "press")
         binding.kind, binding.value = ("hotkey", shortcut) if shortcut else ("unavailable", action)

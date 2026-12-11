@@ -1,9 +1,7 @@
 """Identify the focused application on X11 and KDE Wayland."""
 
-import ctypes
 import json
 import os
-import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +10,7 @@ from uuid import uuid4
 from gi.repository import Gio, GLib
 
 from .applications import desktop_application
+from .x11 import X11Session
 
 KWIN = "org.kde.KWin"
 SCRIPTING = "org.kde.kwin.Scripting"
@@ -88,90 +87,17 @@ def match_profile(profiles, identity):
     return matches[0] if len(matches) == 1 else None
 
 
-class XcbScreenIterator(ctypes.Structure):
-    _fields_ = [("screen", ctypes.POINTER(ctypes.c_uint32)), ("remaining", ctypes.c_int), ("index", ctypes.c_int)]
-
-
-class XcbCookie(ctypes.Structure):
-    _fields_ = [("sequence", ctypes.c_uint)]
-
-
-class XcbAtomReply(ctypes.Structure):
-    _fields_ = [("header", ctypes.c_uint32 * 2), ("atom", ctypes.c_uint32)]
-
-
-class XcbPropertyReply(ctypes.Structure):
-    _fields_ = [("response", ctypes.c_uint8), ("format", ctypes.c_uint8), ("sequence", ctypes.c_uint16),
-                ("length", ctypes.c_uint32), ("type", ctypes.c_uint32)]
-
-
-class X11Focus:
+class X11Focus(X11Session):
     def __init__(self, display, changed):
-        xcb = self.xcb = ctypes.CDLL("libxcb.so.1")
-        self.free = ctypes.CDLL(None).free
-        self.free.argtypes = [ctypes.c_void_p]
-        self.free.restype = None
-        pointer, integer = ctypes.c_void_p, ctypes.c_uint32
-        for name, result, arguments in (
-            ("connect", pointer, (ctypes.c_char_p, ctypes.POINTER(ctypes.c_int))),
-            ("disconnect", None, (pointer,)),
-            ("connection_has_error", ctypes.c_int, (pointer,)),
-            ("get_setup", pointer, (pointer,)),
-            ("setup_roots_iterator", XcbScreenIterator, (pointer,)),
-            ("screen_next", None, (ctypes.POINTER(XcbScreenIterator),)),
-            ("intern_atom", XcbCookie, (pointer, ctypes.c_uint8, ctypes.c_uint16, ctypes.c_char_p)),
-            ("intern_atom_reply", ctypes.POINTER(XcbAtomReply), (pointer, XcbCookie, pointer)),
-            ("get_property", XcbCookie, (pointer, ctypes.c_uint8, integer, integer, integer, integer, integer)),
-            ("get_property_reply", ctypes.POINTER(XcbPropertyReply), (pointer, XcbCookie, pointer)),
-            ("get_property_value", pointer, (ctypes.POINTER(XcbPropertyReply),)),
-            ("get_property_value_length", ctypes.c_int, (ctypes.POINTER(XcbPropertyReply),)),
-        ):
-            function = getattr(xcb, "xcb_" + name)
-            function.restype = result
-            function.argtypes = arguments
-        screen = ctypes.c_int()
-        self.connection = xcb.xcb_connect(display.encode(), ctypes.byref(screen))
-        if xcb.xcb_connection_has_error(self.connection):
-            xcb.xcb_disconnect(self.connection)
-            raise OSError("Could not observe the X11 display")
-        roots = xcb.xcb_setup_roots_iterator(xcb.xcb_get_setup(self.connection))
-        for _ in range(screen.value):
-            xcb.xcb_screen_next(ctypes.byref(roots))
-        self.root = roots.screen[0]
-        self.atoms = {name: self.atom(name) for name in (
-            "_NET_ACTIVE_WINDOW", "_GTK_APPLICATION_ID", "_KDE_NET_WM_DESKTOP_FILE", "WM_CLASS")}
+        super().__init__(display)
         self.changed = changed
         self.source = GLib.timeout_add(220, self.poll)
-
-    def atom(self, name):
-        code = name.encode()
-        cookie = self.xcb.xcb_intern_atom(self.connection, False, len(code), code)
-        reply = self.xcb.xcb_intern_atom_reply(self.connection, cookie, None)
-        try:
-            return reply.contents.atom if reply else 0
-        finally:
-            self.free(reply)
-
-    def property(self, window, name, size):
-        atom = self.atoms[name]
-        if not atom:
-            return b""
-        xcb = self.xcb
-        cookie = xcb.xcb_get_property(self.connection, False, window, atom, 0, 0, 256)
-        reply = xcb.xcb_get_property_reply(self.connection, cookie, None)
-        try:
-            if not reply or reply.contents.format != size:
-                return b""
-            return ctypes.string_at(xcb.xcb_get_property_value(reply), xcb.xcb_get_property_value_length(reply))
-        finally:
-            self.free(reply)
 
     def poll(self):
         if self.xcb.xcb_connection_has_error(self.connection):
             self.changed(None, "X11 focus detection is unavailable")
             return True
-        active = self.property(self.root, "_NET_ACTIVE_WINDOW", 32)
-        window = int.from_bytes(active[:4], byteorder=sys.byteorder)
+        window = self.active_window()
         identity = Identity()
         if window:
             desktop = (self.property(window, "_GTK_APPLICATION_ID", 8)
@@ -185,7 +111,7 @@ class X11Focus:
 
     def close(self):
         GLib.source_remove(self.source)
-        self.xcb.xcb_disconnect(self.connection)
+        super().close()
 
 
 class KWinFocus:

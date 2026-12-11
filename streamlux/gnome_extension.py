@@ -1,12 +1,16 @@
 """Install the bundled GNOME extension for the current desktop user."""
 
+import hashlib
 import tempfile
 from pathlib import Path
 
 from gi.repository import Gio, GLib
 
+from .model import atomic_file
+
 EXTENSION_UUID = "streamlux-app-profiles@jonasthim.github.io"
 EXTENSION_FILES = ("metadata.json", "extension.js")
+FOCUS_ONLY_SCRIPT = "b5a78bc0f85cd76a7830f67dbfc4d68d079c3924f97a698e8579f51e1421a038"
 
 
 def install_extension(data_home=None):
@@ -19,10 +23,15 @@ def install_extension(data_home=None):
     def installed():
         if (destination.is_dir() and not destination.is_symlink()
                 and {item.name for item in destination.iterdir()} == set(bundle)
-                and all((destination / name).is_file()
-                        and not (destination / name).is_symlink()
-                        and (destination / name).read_bytes() == data for name, data in bundle.items())):
-            return destination
+                and all((destination / name).is_file() and not (destination / name).is_symlink() for name in bundle)):
+            current = {name: (destination / name).read_bytes() for name in bundle}
+            if current == bundle:
+                return destination
+            if (current["metadata.json"] == bundle["metadata.json"]
+                    and hashlib.sha256(current["extension.js"]).hexdigest() == FOCUS_ONLY_SCRIPT):
+                with atomic_file(destination / "extension.js", "wb") as file:
+                    file.write(bundle["extension.js"])
+                return destination
         raise FileExistsError(f"A different extension already exists at {destination}")
 
     if destination.exists() or destination.is_symlink():

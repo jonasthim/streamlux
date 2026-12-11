@@ -85,6 +85,22 @@ class ProfilesTest(unittest.TestCase):
             self.assertTrue(dials[f"1:{mode}"].settings["audio_reassign"])
             self.assertEqual(dials[f"1:{mode}"].settings["deviceId"], "foreign microphone")
 
+    def test_imports_window_mover_placements_with_unconfigured_slots(self):
+        plugin = "com.elgato.window-mover."
+        actions = {
+            f"{index},0": {"UUID": plugin + "layout", "Settings": settings}
+            for index, settings in enumerate(({"configuredBounds": "leftHalf"}, {"configuredBounds": "rightHalf"}, {}))
+        }
+        actions["3,0"] = {"UUID": plugin + "maximize", "Settings": {}}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Window placements.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({"Actions": actions}))
+            profile, = read_profiles(path)
+        self.assertEqual([(binding.kind, binding.value) for binding in profile.page.keys.values()],
+                         [("window_layout", value) for value in ("left", "right", "", "maximize")])
+        self.assertEqual(profile.page.keys["1,0"].settings["configuredBounds"], "rightHalf")
+
     def test_import_resolves_page_positions_and_maps_media_dial_gestures(self):
         first = "00000000-0000-0000-0000-000000000003"
         missing = "00000000-0000-0000-0000-000000000002"

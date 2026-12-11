@@ -13,7 +13,7 @@ from .actions import ACTIONS, COLORS
 IDLE = "preview"
 AUTO = "auto"
 SYMBOLS = {
-    "empty": "+", "url": "↗", "app": "↗", "command": "›_", "obs_scene": "▦", "obs_record": "●",
+    "empty": "+", "url": "↗", "app": "↗", "window_layout": "◧", "command": "›_", "obs_scene": "▦", "obs_record": "●",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
     "brightness": "☀", "page": "▣", "next": "→", "previous": "←",

@@ -31,6 +31,7 @@ from .hardware import AUTO, IDLE, PREVIEWS, Hardware
 from .importer import MAX_IMAGE, read_profiles, store_image
 from .keyboard import Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
+from .layout_editor import WindowLayoutPicker
 from .model import KEY_GESTURES, Binding, Page, Profile, Store, Workspace, uid
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
@@ -40,6 +41,7 @@ from .sound_editor import SoundField
 from .soundboard import Soundboard
 from .text_editor import TextField
 from .text_paste import DEFAULT_PASTE, TextPaste
+from .window_layout import WindowActions
 
 
 def box(vertical=False, spacing=0, css=None):
@@ -149,6 +151,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.paste_from_deck = False
         self.soundboard = Soundboard(self.store.sounds, self.flash, self.update_soundboard)
         self.audio_devices = AudioDevices()
+        self.window_actions = WindowActions(self.get_display())
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
         self.obs_config_error = ""
@@ -1101,6 +1104,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(sound)
         audio = AudioField(binding.value, binding.settings) if binding.kind == "audio_device" else AudioField()
         self.editor.append(audio)
+        layout_picker = WindowLayoutPicker(binding.value)
+        self.editor.append(layout_picker)
         choose_scene = button("Choose OBS scene", lambda _: self.choose_obs_scene(value), "quiet")
         self.editor.append(choose_scene)
         record_shortcut = button("Record shortcut", lambda _: self.record_shortcut(value), "quiet")
@@ -1200,10 +1205,11 @@ class MainWindow(Gtk.ApplicationWindow):
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
             value_caption.set_visible(bool(value_label))
-            value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text", "sound"})
+            value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text", "sound", "window_layout"})
             text.set_visible(kind == "paste_text")
             sound.set_visible(kind == "sound")
             audio.set_visible(kind == "audio_device")
+            layout_picker.set_visible(kind == "window_layout")
             value.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else None)
             choose_scene.set_visible(kind == "obs_scene")
             record_shortcut.set_visible(kind == "hotkey")
@@ -1260,6 +1266,12 @@ class MainWindow(Gtk.ApplicationWindow):
             elif kind == "audio_device":
                 try:
                     argument, action_settings = audio.read(validate=True)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+            elif kind == "window_layout":
+                try:
+                    argument = layout_picker.read(validate=True)
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
@@ -1789,6 +1801,15 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "stop_sound":
             self.soundboard.stop()
             return None
+        if binding.kind == "window_layout":
+            request = self.window_actions.place(binding.value)
+            if wait:
+                return request
+            if request is not None:
+                request.callback = self.window_placed
+            else:
+                self.window_placed(None)
+            return None
         if binding.kind in {"audio_device", "mute", "volume"}:
             request = self.audio_devices.control(binding, direction)
             if wait:
@@ -1820,6 +1841,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def shortcut_finished(self, error):
         self.flash(error or "Keyboard shortcut sent", error is not None)
+
+    def window_placed(self, error):
+        self.flash(error or "Window placement requested", error is not None)
 
     def run_obs(self, binding):
         scene = binding.value
@@ -1948,6 +1972,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sequences.stop()
         self.soundboard.stop()
         self.audio_devices.clear()
+        self.window_actions.close()
         self.stop_focus_watch()
         self.keyboard.close()
         self.obs.close()

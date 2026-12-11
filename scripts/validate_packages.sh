@@ -86,6 +86,13 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
         trap "kill $manager 2>/dev/null || true" EXIT
         "$2" -I "$3" --payload "$1/deb/usr/lib/streamlux" --desktop x11 --x11-wm
     ' bash "$scratch" "$python_for_desktop" "$focus_acceptance"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    bash -c '
+        openbox --sm-disable >"$1/openbox.log" 2>&1 &
+        manager=$!
+        trap "kill $manager 2>/dev/null || true" EXIT
+        "$2" -I "$3" --payload "$1/deb/usr/lib/streamlux" --desktop x11
+    ' bash "$scratch" "$python_for_desktop" "$repo/tests/window_layout_acceptance.py"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 dbus-run-session -- env XDG_CURRENT_DESKTOP=GNOME bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
@@ -109,6 +116,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "edit and trigger key gestures", "search, save and launch desktop applications",
                                  "save and deliver shortcuts on X11", "enforce shortcut permission on Wayland",
                                  "switch linked profiles on X11 and preserve unlinked fallback on Wayland",
+                                 "place focused windows on both halves and maximize from X11",
                                  "install GNOME integration from the GTK editor",
                                  "paste multiline Unicode and preserve clipboard formats on X11",
                                  "cancel delayed deck input and clipboard submission after losing a USB session",
