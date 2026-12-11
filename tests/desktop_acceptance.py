@@ -1,6 +1,7 @@
 """Exercise the installed GTK application on a private X11 or Wayland display."""
 
 import argparse
+import ctypes
 import json
 import os
 import sys
@@ -75,7 +76,7 @@ def main():
         from streamlux.backup import export_backup
         from streamlux.gestures import HOLD_MS
         from streamlux.model import Binding, Store
-        from streamlux.ui import Application, Gtk
+        from streamlux.ui import Application, Gdk, Gtk
 
         app = Application(SimpleNamespace(config=path, preview=True, background=False))
         errors = []
@@ -111,6 +112,78 @@ def main():
             saved = Store(path).load().profile.page.keys["3,1"]
             assert (saved.kind, saved.value, saved.title) == ("app", APP_ID, "Acceptance Browser")
             win.on_hardware("keys", 7, "press", True)
+
+        def finish_shortcut():
+            win = app.window
+            win.pick("keys", "2,0")
+            choices = next(descendants(win.editor, Gtk.DropDown))
+            models = choices.get_model()
+            kinds = [models.get_string(index) for index in range(models.get_n_items())]
+            choices.set_selected(kinds.index("Keyboard shortcut"))
+            entry = next(item for item in descendants(win.editor, Gtk.Entry)
+                         if item.get_placeholder_text() == "Ctrl+Shift+S")
+            entry.set_text("Ctrl+NoSuchKey")
+            save = next(item for item in descendants(win.editor, Gtk.Button) if item.get_label() == "Save binding")
+            save.emit("clicked")
+            assert "2,0" not in win.page.keys
+            entry.set_text("Ctrl+Shift+S")
+            save.emit("clicked")
+            saved = Store(path).load().profile.page.keys["2,0"]
+            assert (saved.kind, saved.value) == ("hotkey", "Ctrl+Shift+S")
+            if args.desktop == "wayland":
+                assert win.shortcut_access.get_text() == "Desktop keyboard control is off"
+                win.on_hardware("keys", 2, "press", True)
+                assert win.activity[-1] == (
+                    "Allow keyboard control in Streamlux Settings before running a shortcut", True)
+                complete.add("save shortcut and require Wayland permission")
+                app.close_application()
+                return
+
+            # With no window manager, set X11 focus explicitly to the test recipient.
+            import gi
+
+            gi.require_version("GdkX11", "4.0")
+            from gi.repository import GdkX11
+
+            recipient = Gtk.Window(application=app, title="Shortcut recipient")
+            events = []
+            keys = Gtk.EventControllerKey()
+            keys.connect("key-pressed", lambda _, key, _code, state: events.append((key, state)) or True)
+            recipient.add_controller(keys)
+            recipient.present()
+
+            def send():
+                x11 = ctypes.CDLL("libX11.so.6")
+                pointer = ctypes.c_void_p
+                x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+                x11.XOpenDisplay.restype = pointer
+                x11.XSetInputFocus.argtypes = [pointer, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+                x11.XSync.argtypes = [pointer, ctypes.c_int]
+                x11.XCloseDisplay.argtypes = [pointer]
+                display = x11.XOpenDisplay(None)
+                try:
+                    surface = recipient.get_surface()
+                    x11.XSetInputFocus(display, GdkX11.X11Surface.get_xid(surface), 1, 0)
+                    x11.XSync(display, 0)
+                    win.on_hardware("keys", 2, "press", True)
+                finally:
+                    x11.XCloseDisplay(display)
+                GLib.timeout_add(100, received)
+                return False
+
+            def received():
+                try:
+                    mask = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
+                    assert any(key == Gdk.KEY_S and state & mask == mask for key, state in events), events
+                    assert win.activity[-1] == ("Keyboard shortcut sent", False)
+                    complete.add("deliver shortcut to a focused X11 window")
+                except AssertionError as error:
+                    errors.append(error)
+                recipient.destroy()
+                app.close_application()
+                return False
+
+            GLib.timeout_add(100, send)
 
         def run():
             win = app.window
@@ -237,9 +310,10 @@ def main():
                 assert any(error and "Acceptance Browser is unavailable" in message
                            for message, error in win.activity)
                 complete.add("search, save and launch desktop applications")
+                finish_shortcut()
             except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
                 errors.append(error)
-            app.close_application()
+                app.close_application()
             return False
 
         def set_size():
@@ -266,7 +340,7 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 8:
+        if len(complete) != 9:
             raise RuntimeError(f"Only {len(complete)} desktop workflows completed")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 

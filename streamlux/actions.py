@@ -8,6 +8,7 @@ ACTIONS = {
     "url": ("Open website", "web-browser-symbolic", "iris", "Website URL"),
     "app": ("Launch application", "application-x-executable-symbolic", "mint", "Application"),
     "command": ("Run program", "utilities-terminal-symbolic", "mint", "Program and arguments"),
+    "hotkey": ("Keyboard shortcut", "input-keyboard-symbolic", "mint", "Shortcut"),
     "obs_scene": ("OBS switch scene", "view-grid-symbolic", "iris", "OBS scene name"),
     "obs_record": ("OBS toggle recording", "media-record-symbolic", "amber", ""),
     "file": ("Open file", "folder-open-symbolic", "amber", "File or folder path"),

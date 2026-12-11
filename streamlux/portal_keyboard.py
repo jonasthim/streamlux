@@ -1,0 +1,185 @@
+"""Use the desktop portal's consented keyboard session on Wayland."""
+
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import uuid4
+
+from gi.repository import Gio, GLib
+
+DESTINATION = "org.freedesktop.portal.Desktop"
+DESKTOP = "/org/freedesktop/portal/desktop"
+REMOTE = "org.freedesktop.portal.RemoteDesktop"
+REQUEST = "org.freedesktop.portal.Request"
+SESSION = "org.freedesktop.portal.Session"
+KEYBOARD = 1
+CALL_TIMEOUT = 5000
+
+
+@dataclass
+class ShortcutDelivery:
+    events: deque[tuple[int, int]]
+    callback: Callable[[str | None], None] | None = None
+    started: bool = False
+
+    def cancel(self):
+        # A shortcut already in flight must still release its pressed keys.
+        self.callback = None
+        if not self.started:
+            self.events.clear()
+
+
+class PortalKeyboard:
+    def __init__(self, status, *, connection=None):
+        self.bus = connection
+        self.status = status
+        self.session = None
+        self.session_watch = None
+        self.request_watch = None
+        self.request_path = None
+        self.enabled = False
+        self.deliveries = deque()
+
+    def enable(self):
+        if self.enabled or self.request_watch is not None:
+            return
+        if self.bus is None:
+            self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.status("Waiting for the desktop to allow keyboard control")
+        self._request("CreateSession", "()", (),
+                      {"session_handle_token": GLib.Variant("s", "streamlux_" + uuid4().hex)}, self._created)
+
+    def _request(self, method, prefix, values, options, done):
+        token = "streamlux_" + uuid4().hex
+        options["handle_token"] = GLib.Variant("s", token)
+        owner = self.bus.get_unique_name().lstrip(":").replace(".", "_")
+        path = f"{DESKTOP}/request/{owner}/{token}"
+        self.request_path = path
+
+        def finish(_bus, _name, received_path, _interface, _member, parameters):
+            if self.request_path != received_path:
+                return
+            self._forget_request()
+            response, data = parameters.unpack()
+            if response:
+                self.disable("The desktop did not grant keyboard control")
+            else:
+                done(data)
+
+        def watch(handle):
+            self.request_watch = self.bus.signal_subscribe(
+                DESTINATION, REQUEST, "Response", handle, None, Gio.DBusSignalFlags.NONE, finish)
+
+        def called(bus, result):
+            try:
+                handle, = bus.call_finish(result).unpack()
+            except GLib.Error as error:
+                if self.request_path == path:
+                    self._forget_request()
+                    self.disable(f"Keyboard portal unavailable. {error.message}")
+                return
+            if self.request_path != path:
+                return
+            if handle != path:
+                self._forget_request()
+                self.request_path = handle
+                watch(handle)
+
+        watch(path)
+        arguments = GLib.Variant(prefix[:-1] + "a{sv})", (*values, options))
+        self.bus.call(DESTINATION, DESKTOP, REMOTE, method, arguments, GLib.VariantType.new("(o)"),
+                      Gio.DBusCallFlags.NONE, CALL_TIMEOUT, None, called)
+
+    def _created(self, result):
+        session = result.get("session_handle")
+        if not isinstance(session, str) or not GLib.Variant.is_object_path(session):
+            self.disable("The desktop did not provide a keyboard session")
+            return
+        self.session = session
+        self.session_watch = self.bus.signal_subscribe(
+            DESTINATION, SESSION, "Closed", self.session, None, Gio.DBusSignalFlags.NONE, self._closed)
+        self._request("SelectDevices", "(o)", (self.session,), {"types": GLib.Variant("u", KEYBOARD)},
+                      self._selected)
+
+    def _selected(self, _result):
+        self._request("Start", "(os)", (self.session, ""), {}, self._started)
+
+    def _started(self, result):
+        if not result.get("devices", 0) & KEYBOARD:
+            self.disable("The session did not grant keyboard control")
+            return
+        self.enabled = True
+        self.status("Keyboard control allowed for this session")
+
+    def _closed(self, *_):
+        self.session = None
+        self.disable("Desktop keyboard control ended")
+
+    def _forget_request(self):
+        if self.request_watch is not None:
+            self.bus.signal_unsubscribe(self.request_watch)
+            self.request_watch = None
+        self.request_path = None
+
+    def _close(self, path, interface):
+        if path:
+            self.bus.call(DESTINATION, path, interface, "Close", None, None, Gio.DBusCallFlags.NONE,
+                          CALL_TIMEOUT, None, None)
+
+    def disable(self, message="Desktop keyboard control is off"):
+        self.enabled = False
+        self._close(self.request_path, REQUEST)
+        self._forget_request()
+        if self.session_watch is not None:
+            self.bus.signal_unsubscribe(self.session_watch)
+            self.session_watch = None
+        self._close(self.session, SESSION)
+        self.session = None
+        self.status(message)
+        while self.deliveries:
+            delivery = self.deliveries.popleft()
+            if delivery.callback is not None:
+                delivery.callback(message)
+
+    def send(self, keys, repeat):
+        if not self.enabled:
+            raise ValueError("Allow keyboard control in Streamlux Settings before running a shortcut")
+        events = ([(key, 1) for key in keys] + [(key, 0) for key in reversed(keys)]) * repeat
+        delivery = ShortcutDelivery(deque(events))
+        self.deliveries.append(delivery)
+        if len(self.deliveries) == 1:
+            self._send_event()
+        return delivery
+
+    def _send_event(self):
+        while self.deliveries and not self.deliveries[0].events:
+            self.deliveries.popleft()
+        if not self.deliveries:
+            return
+        session = self.session
+        delivery = self.deliveries[0]
+        delivery.started = True
+        key, state = delivery.events.popleft()
+
+        def sent(bus, result):
+            try:
+                bus.call_finish(result)
+            except GLib.Error as error:
+                if self.session == session:
+                    self.disable(f"Could not send shortcut. {error.message}")
+                return
+            if self.session != session:
+                return
+            # Keep each modifier press in front of the key on portal backends that process calls asynchronously.
+            if delivery.events:
+                self._send_event()
+                return
+            self.deliveries.popleft()
+            if self.deliveries:
+                self._send_event()
+            if delivery.callback is not None:
+                delivery.callback(None)
+
+        self.bus.call(DESTINATION, DESKTOP, REMOTE, "NotifyKeyboardKeysym",
+                      GLib.Variant("(oa{sv}iu)", (session, {}, key, state)), None,
+                      Gio.DBusCallFlags.NONE, CALL_TIMEOUT, None, sent)

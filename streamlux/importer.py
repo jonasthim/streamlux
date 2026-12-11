@@ -12,6 +12,7 @@ from uuid import UUID
 from PIL import Image
 
 from .model import KEY_GESTURES, MAX_STEPS, Binding, Page, Profile
+from .shortcuts import elgato_shortcut
 
 MAX_MANIFEST = 4 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
@@ -99,6 +100,9 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     elif action == SYSTEM + "openapp":
         binding.kind, binding.value = "app", ""
         binding.title = str(state.get("Title") or settings.get("app_name") or title)
+    elif action == SYSTEM + "hotkey":
+        shortcut = elgato_shortcut(settings, "press")
+        binding.kind, binding.value = ("hotkey", shortcut) if shortcut else ("unavailable", action)
     elif action == SYSTEM + "open":
         binding.kind = "unavailable"
     elif action == PROFILE + "openchild" and target:
@@ -171,7 +175,16 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images):
         return
     binding = _action(raw, parent, root, archive, image_dir, images)
     operation = binding.settings.get("actionIdx")
-    if binding.value == SYSTEM + "multimedia" and type(operation) is int and operation == 18:
+    if raw.get("UUID") == SYSTEM + "hotkey":
+        slots = {"press": "press", "ccw": "rotate_left", "cw": "rotate_right"}
+        translated = [(mode, elgato_shortcut(binding.settings, name, dial=True)) for mode, name in slots.items()]
+        if any(value for _, value in translated):
+            for mode, value in translated:
+                if value:
+                    yield mode, replace(binding, kind="hotkey", value=value)
+        else:
+            yield "press", replace(binding, kind="unavailable", value=SYSTEM + "hotkey")
+    elif binding.value == SYSTEM + "multimedia" and type(operation) is int and operation == 18:
         yield "press", replace(binding, kind="mute", value="")
         for mode in ("cw", "ccw"):
             yield mode, replace(binding, kind="volume", value="5")

@@ -5,7 +5,7 @@ Summary: Native Linux configuration for Elgato Stream Deck
 License: MIT AND OFL-1.1
 URL: https://github.com/jonasthim/streamlux
 BuildArch: noarch
-Requires: python3 >= 3.11, python3-gobject, python3-pillow, gtk4, libsoup3, hidapi, xdg-utils
+Requires: python3 >= 3.11, python3-gobject, python3-pillow, gtk4, libsoup3, hidapi, libXtst, xdg-utils
 %global debug_package %{nil}
 %global __brp_python_bytecompile %{nil}
 

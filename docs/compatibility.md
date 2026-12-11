@@ -21,6 +21,8 @@ Direct page jumps use the one-based `PageIndex` in the original page order. A mi
 
 The bundled Key Logic container stores its press, double press, and hold slots as child actions in `Actions`. Streamlux keeps empty slots and resolves direct navigation inside the container. Gesture slots run native actions. SDK plugins and nested containers are retained for reassignment. Streamlux uses a 250 ms double press window and a 550 ms hold threshold.
 
+The built-in System Hotkey action schema names `press`, `rotate_left` and `rotate_right` separately. The legacy `Hotkeys` fixtures also show separate left and right turn slots. Streamlux maps supported keys and modifiers, including left and right modifiers where the profile specifies them. The 14 bundled default archives yielded 70 usable shortcut bindings. Empty or unsupported actions retain their original settings. Legacy encoder press slots with an unverified layout remain available for manual assignment. Linux delivery uses XTest on X11 and the desktop's consented Remote Desktop portal on supported Wayland compositors.
+
 The Elgato Open Application action can name an application and carry executable paths, arguments, and hold behavior from another operating system. Streamlux imports the name and settings and prompts for an installed Linux application. The selected desktop entry determines the launch behavior. Imported executable paths, arguments, and hold-to-close behavior require reassignment.
 
 ## SDK

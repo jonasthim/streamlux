@@ -1,0 +1,118 @@
+import unittest
+
+from streamlux.keyboard import Gdk, captured_shortcut, parse
+from streamlux.portal_keyboard import (
+    DESKTOP,
+    DESTINATION,
+    REMOTE,
+    REQUEST,
+    SESSION,
+    Gio,
+    GLib,
+    PortalKeyboard,
+)
+
+INTERFACES = Gio.DBusNodeInfo.new_for_xml(f"""<node>
+  <interface name="{REMOTE}">
+    <method name="CreateSession"><arg type="a{{sv}}" direction="in"/><arg type="o" direction="out"/></method>
+    <method name="SelectDevices">
+      <arg type="o" direction="in"/><arg type="a{{sv}}" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="Start">
+      <arg type="o" direction="in"/><arg type="s" direction="in"/>
+      <arg type="a{{sv}}" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="NotifyKeyboardKeysym">
+      <arg type="o" direction="in"/><arg type="a{{sv}}" direction="in"/>
+      <arg type="i" direction="in"/><arg type="u" direction="in"/>
+    </method>
+  </interface>
+</node>""")
+
+
+class KeyboardTest(unittest.TestCase):
+    def test_validate_and_capture_shortcut(self):
+        state = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
+        self.assertEqual(captured_shortcut(Gdk.KEY_S, state), "Ctrl+Shift+s")
+        self.assertEqual(captured_shortcut(Gdk.KEY_Shift_L, state), "")
+        self.assertEqual(parse("Ctrl+Shift+S"), (Gdk.KEY_Control_L, Gdk.KEY_Shift_L, Gdk.KEY_s))
+        self.assertEqual(parse("RightAlt+plus"), (Gdk.KEY_Alt_R, Gdk.KEY_plus))
+        self.assertEqual(parse("PageDown"), (Gdk.KEY_Page_Down,))
+        for value in ("", "Ctrl++", "Caps+S", "Ctrl+LeftCtrl+S", "Ctrl+Shift_L", "Ctrl+unknown"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse(value)
+
+    def test_portal_requests_permission_and_releases_keys_in_order(self):
+        test_bus = Gio.TestDBus.new(Gio.TestDBusFlags.NONE)
+        test_bus.up()
+        self.addCleanup(test_bus.down)
+        flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+        service = Gio.DBusConnection.new_for_address_sync(test_bus.get_bus_address(), flags)
+        client = Gio.DBusConnection.new_for_address_sync(test_bus.get_bus_address(), flags)
+        self.addCleanup(service.close_sync)
+        self.addCleanup(client.close_sync)
+        service.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                          "RequestName", GLib.Variant("(su)", (DESTINATION, 0)), None,
+                          Gio.DBusCallFlags.NONE, 1000)
+        session = DESKTOP + "/session/test/test"
+        statuses, received, errors = [], [], []
+        loop = GLib.MainLoop()
+        portal = PortalKeyboard(statuses.append, connection=client)
+        grant = False
+
+        def call(bus, sender, _path, _interface, name, parameters, invocation):
+            arguments = parameters.unpack()
+            received.append((name, arguments))
+            if name == "NotifyKeyboardKeysym":
+                invocation.return_value(GLib.Variant("()", ()))
+                return
+            token = arguments[-1]["handle_token"]
+            path = f"{DESKTOP}/request/{sender[1:].replace('.', '_')}/{token}"
+            data = {}
+            if name == "CreateSession":
+                data["session_handle"] = GLib.Variant("s", session)
+            if name == "Start" and grant:
+                data["devices"] = GLib.Variant("u", 1)
+            response = 1 if name == "Start" and not grant else 0
+            invocation.return_value(GLib.Variant("(o)", (path,)))
+            bus.emit_signal(sender, path, REQUEST, "Response", GLib.Variant("(ua{sv})", (response, data)))
+
+        registration = service.register_object(DESKTOP, INTERFACES.interfaces[0], call)
+        self.addCleanup(service.unregister_object, registration)
+
+        def wait_until(condition):
+            deadline = GLib.get_monotonic_time() + 2_000_000
+
+            def poll():
+                if condition() or GLib.get_monotonic_time() >= deadline:
+                    loop.quit()
+                    return False
+                return True
+
+            GLib.timeout_add(10, poll)
+            loop.run()
+            self.assertTrue(condition(), (statuses, received))
+
+        with self.assertRaisesRegex(ValueError, "Allow keyboard control"):
+            portal.send(parse("Ctrl+s"), 1)
+        portal.enable()
+        wait_until(lambda: statuses[-1] == "The desktop did not grant keyboard control")
+        self.assertFalse(portal.enabled)
+        grant = True
+        portal.enable()
+        wait_until(lambda: portal.enabled)
+        self.assertEqual([name for name, _ in received], ["CreateSession", "SelectDevices", "Start"] * 2)
+        self.assertEqual(received[1][1][-1]["types"], 1)
+        keys = parse("Ctrl+s")
+        portal.send(keys, 2).callback = errors.append
+        portal.send(parse("x"), 1).cancel()
+        portal.send(parse("Tab"), 1).callback = errors.append
+        wait_until(lambda: len(errors) == 2)
+        self.assertEqual(errors, [None, None])
+        events = [args for name, args in received if name == "NotifyKeyboardKeysym"]
+        shortcut = [(session, {}, keys[0], 1), (session, {}, keys[1], 1),
+                    (session, {}, keys[1], 0), (session, {}, keys[0], 0)]
+        self.assertEqual(events, shortcut * 2 + [(session, {}, Gdk.KEY_Tab, 1), (session, {}, Gdk.KEY_Tab, 0)])
+        service.emit_signal(client.get_unique_name(), session, SESSION, "Closed", GLib.Variant("(a{sv})", ({},)))
+        wait_until(lambda: statuses[-1] == "Desktop keyboard control ended")
+        self.assertFalse(portal.enabled)

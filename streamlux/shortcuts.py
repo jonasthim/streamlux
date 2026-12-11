@@ -1,0 +1,94 @@
+"""Names and Elgato profile mappings for keyboard shortcuts."""
+
+MODIFIERS = {
+    "Ctrl": "Control_L", "Shift": "Shift_L", "Alt": "Alt_L", "Super": "Super_L",
+    "LeftCtrl": "Control_L", "LeftShift": "Shift_L", "LeftAlt": "Alt_L", "LeftSuper": "Super_L",
+    "RightCtrl": "Control_R", "RightShift": "Shift_R", "RightAlt": "Alt_R", "RightSuper": "Super_R",
+}
+KEY_NAMES = {
+    "enter": "Return", "esc": "Escape", "backspace": "BackSpace", "space": "space",
+    "pageup": "Page_Up", "pagedown": "Page_Down",
+    "printscreen": "Print", "quoteleft": "grave", "bracketleft": "bracketleft", "bracketright": "bracketright",
+    "minus": "minus", "equal": "equal", "comma": "comma", "period": "period", "slash": "slash",
+    "semicolon": "semicolon", "apostrophe": "apostrophe", "backslash": "backslash", "section": "section",
+    "sleep": "Sleep",
+}
+PUNCTUATION = {
+    " ": "space", "!": "exclam", '"': "quotedbl", "#": "numbersign", "$": "dollar", "%": "percent",
+    "&": "ampersand", "'": "apostrophe", "(": "parenleft", ")": "parenright", "*": "asterisk", "+": "plus",
+    ",": "comma", "-": "minus", ".": "period", "/": "slash", ":": "colon", ";": "semicolon", "<": "less",
+    "=": "equal", ">": "greater", "?": "question", "@": "at", "[": "bracketleft", "\\": "backslash",
+    "]": "bracketright", "^": "asciicircum", "_": "underscore", "`": "grave", "{": "braceleft",
+    "|": "bar", "}": "braceright", "~": "asciitilde",
+}
+QT_NAMES = {
+    0x01000000: "Escape", 0x01000001: "Tab", 0x01000003: "BackSpace", 0x01000004: "Return",
+    0x01000005: "KP_Enter", 0x01000006: "Insert", 0x01000007: "Delete", 0x01000008: "Pause",
+    0x01000009: "Print", 0x01000010: "Home", 0x01000011: "End",
+    0x01000012: "Left", 0x01000013: "Up", 0x01000014: "Right", 0x01000015: "Down",
+    0x01000016: "Page_Up", 0x01000017: "Page_Down", 0x01000055: "Menu",
+}
+KEYPAD_NAMES = {"+": "KP_Add", "-": "KP_Subtract", "*": "KP_Multiply", "/": "KP_Divide",
+                ".": "KP_Decimal", ",": "KP_Separator", "=": "KP_Equal"}
+ELGATO_MODIFIERS = {
+    "Ctrl": "Ctrl", "Shift": "Shift", "Opt": "Alt", "Alt": "Alt", "Win": "Super", "Cmd": "Super",
+}
+ELGATO_MODIFIERS |= {
+    prefix + source: side + target
+    for prefix, side in (("L", "Left"), ("R", "Right"))
+    for source, target in ELGATO_MODIFIERS.items()
+}
+
+
+def elgato_shortcut(settings, mode, *, dial=False):
+    """Translate a named slot or a slot from an older profile manifest."""
+    if mode in settings:
+        named = settings[mode]
+        if not isinstance(named, dict):
+            return ""
+        labels = named.get("modifiers", [])
+        if not isinstance(labels, list) or not all(isinstance(item, str) and item in ELGATO_MODIFIERS
+                                                   for item in labels):
+            return ""
+        key = named.get("key")
+        if not isinstance(key, str):
+            return ""
+        modifiers = [ELGATO_MODIFIERS[item] for item in labels]
+        if key == "Enter":
+            key = "KP_Enter"
+        elif key.startswith("Numpad"):
+            part = key.removeprefix("Numpad")
+            named_pad = {"Minus": "KP_Subtract", "Plus": "KP_Add", "Equal": "KP_Equal", "Period": "KP_Decimal",
+                         "Slash": "KP_Divide", "Asterisk": "KP_Multiply", "Clear": "KP_Begin"}
+            key = f"KP_{part}" if len(part) == 1 and part.isdigit() else named_pad.get(part, "")
+        elif len(key) == 1:
+            key = PUNCTUATION.get(key, key.lower())
+        else:
+            key = KEY_NAMES.get(key.casefold(), key)
+        return "+".join((*modifiers, key)) if key else ""
+
+    slots = settings.get("Hotkeys")
+    # The legacy profile fixtures establish the two rotation slots.
+    if not isinstance(slots, list) or (dial and mode == "press"):
+        return ""
+    index = {"press": 0, "rotate_left": 0, "rotate_right": 1}[mode]
+    if index >= len(slots) or not isinstance(slots[index], dict):
+        return ""
+    slot = slots[index]
+    code = slot.get("QTKeyCode")
+    flags = slot.get("KeyModifiers", 0)
+    if type(code) is not int or type(flags) is not int or flags & ~0x400f:
+        return ""
+    key = QT_NAMES.get(code)
+    if 0x01000030 <= code <= 0x01000047:
+        key = f"F{code - 0x0100002f}"
+    if 32 <= code < 127:
+        character = chr(code)
+        if flags & 0x4000:
+            key = f"KP_{character}" if character.isdigit() else KEYPAD_NAMES.get(character)
+        else:
+            key = PUNCTUATION.get(character, character.lower())
+    modifiers = [label for bit, field, label in ((1, "KeyShift", "Shift"), (2, "KeyCtrl", "Ctrl"),
+                                                  (4, "KeyOption", "Alt"), (8, "KeyCmd", "Super"))
+                 if flags & bit or slot.get(field) is True]
+    return "+".join((*modifiers, key)) if key else ""

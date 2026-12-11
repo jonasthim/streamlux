@@ -18,6 +18,8 @@ from .backup import export_backup, restore_backup
 from .gestures import KeyGestures
 from .hardware import AUTO, IDLE, PREVIEWS, Hardware
 from .importer import MAX_IMAGE, read_profiles, store_image
+from .keyboard import Keyboard, captured_shortcut
+from .keyboard import parse as parse_shortcut
 from .model import KEY_GESTURES, Binding, Page, Profile, Store, Workspace, uid
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
@@ -116,6 +118,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.drag_token = uid()
         self.activity = []
         self.monitor_input = False
+        self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
         self.obs_config_error = ""
@@ -365,6 +368,54 @@ class MainWindow(Gtk.ApplicationWindow):
         plugin_card.append(label("SDK plugins", "section-title"))
         plugin_card.append(button("Install SDK plugin", lambda _: self.install_plugin(), "quiet"))
         content.append(self.obs_settings_card())
+        if self.keyboard.portal is not None:
+            content.append(self.keyboard_settings_card())
+
+    def keyboard_settings_card(self):
+        card = box(True, 12, "settings-card")
+        card.append(label("Keyboard control", "section-title"))
+        instructions = label("Allow Streamlux to send shortcuts to the focused app. Your desktop will ask for access.",
+                             "subtle")
+        instructions.set_wrap(True)
+        card.append(instructions)
+        controls = box(spacing=8)
+        controls.append(button("Allow keyboard control", self.allow_shortcuts, "quiet"))
+        controls.append(button("Disable keyboard control", lambda _: self.keyboard.close(), "quiet"))
+        card.append(controls)
+        self.shortcut_access = label("Desktop keyboard control is off", "subtle")
+        self.shortcut_access.set_wrap(True)
+        card.append(self.shortcut_access)
+        return card
+
+    def report_shortcut_access(self, message):
+        self.shortcut_access.set_text(message)
+
+    def allow_shortcuts(self, _):
+        try:
+            self.keyboard.portal.enable()
+        except GLib.Error as error:
+            self.report_shortcut_access(f"Keyboard portal unavailable. {error.message}")
+
+    def record_shortcut(self, entry):
+        dialog = Gtk.Dialog(title="Record shortcut", modal=True, transient_for=entry.get_root(), default_width=390)
+        dialog.add_css_class("streamlux")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        dialog.connect("response", lambda *_: dialog.destroy())
+        content = box(True, css="dialog-body")
+        content.append(label("Press a key with any modifiers you want to use.", "subtle"))
+        dialog.get_content_area().append(content)
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def capture(_, key, _code, state):
+            if shortcut := captured_shortcut(key, state):
+                entry.set_text(shortcut)
+                dialog.destroy()
+            return True
+
+        keys.connect("key-pressed", capture)
+        dialog.add_controller(keys)
+        dialog.present()
 
     def obs_settings_card(self):
         card = box(True, 12, "settings-card")
@@ -851,6 +902,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value)
         choose_scene = button("Choose OBS scene", lambda _: self.choose_obs_scene(value), "quiet")
         self.editor.append(choose_scene)
+        record_shortcut = button("Record shortcut", lambda _: self.record_shortcut(value), "quiet")
+        self.editor.append(record_shortcut)
         application = ApplicationField(self, binding.value if binding.kind == "app" else "",
                                        suggested_name=binding.settings.get("app_name", ""))
         self.editor.append(application)
@@ -947,7 +1000,9 @@ class MainWindow(Gtk.ApplicationWindow):
             value_caption.set_text(value_label)
             value_caption.set_visible(bool(value_label))
             value.set_visible(bool(value_label) and kind not in {"app", "page"})
+            value.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else None)
             choose_scene.set_visible(kind == "obs_scene")
+            record_shortcut.set_visible(kind == "hotkey")
             application.set_visible(kind == "app")
             target.set_visible(kind == "page")
             title_caption.set_visible(kind != "empty")
@@ -1000,6 +1055,12 @@ class MainWindow(Gtk.ApplicationWindow):
                     argument = str(signed_step(argument))
                 except ValueError:
                     self.flash("Enter a whole number for the step", True)
+                    return
+            elif kind == "hotkey":
+                try:
+                    parse_shortcut(argument)
+                except ValueError as error:
+                    self.flash(str(error), True)
                     return
             elif kind in {"plugin", "unavailable"}:
                 argument = action
@@ -1440,6 +1501,15 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind in OBS_ACTIONS:
             request = self.run_obs(binding)
             return request if wait else None
+        if binding.kind == "hotkey":
+            delivery = self.keyboard.send(binding.value, direction)
+            if delivery is not None:
+                if wait:
+                    return delivery
+                delivery.callback = self.shortcut_finished
+            else:
+                self.shortcut_finished(None)
+            return None
         if binding.kind == "app":
             app = desktop_application(binding.value)
             if app is None:
@@ -1461,6 +1531,9 @@ class MainWindow(Gtk.ApplicationWindow):
         name = binding.title or ACTIONS[binding.kind][0]
         process.wait_async(None, self.action_finished, name)
         return None
+
+    def shortcut_finished(self, error):
+        self.flash(error or "Keyboard shortcut sent", error is not None)
 
     def run_obs(self, binding):
         scene = binding.value
@@ -1584,6 +1657,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_visible(False)
             return True
         self.sequences.stop()
+        self.keyboard.close()
         self.obs.close()
         self.key_gestures.cancel()
         self.plugins.close()

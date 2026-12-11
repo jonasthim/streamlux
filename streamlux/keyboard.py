@@ -1,0 +1,155 @@
+"""Resolve shortcuts against the desktop keymap and send them to the focused app."""
+
+import ctypes
+
+import gi
+
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk
+
+from .portal_keyboard import PortalKeyboard
+from .shortcuts import KEY_NAMES, MODIFIERS, PUNCTUATION
+
+MODIFIER_NAMES = {name.casefold(): name for name in MODIFIERS}
+MODIFIER_KEYS = frozenset(Gdk.keyval_from_name(name) for name in MODIFIERS.values()) | {
+    Gdk.KEY_Caps_Lock, Gdk.KEY_Num_Lock, Gdk.KEY_Scroll_Lock, Gdk.KEY_ISO_Level3_Shift, Gdk.KEY_Meta_L, Gdk.KEY_Meta_R,
+}
+CAPTURE_MASKS = (
+    (Gdk.ModifierType.CONTROL_MASK, "Ctrl"), (Gdk.ModifierType.SHIFT_MASK, "Shift"),
+    (Gdk.ModifierType.ALT_MASK, "Alt"), (Gdk.ModifierType.SUPER_MASK, "Super"),
+)
+
+
+def parse(text):
+    parts = [part.strip() for part in text.split("+")]
+    if not parts or not all(parts):
+        raise ValueError("Enter a shortcut such as Ctrl+Shift+S. Use plus for the + key.")
+    names = []
+    for modifier in parts[:-1]:
+        if modifier.casefold() not in MODIFIER_NAMES:
+            raise ValueError(f"Unknown shortcut modifier {modifier}")
+        names.append(MODIFIER_NAMES[modifier.casefold()])
+    modifiers = [Gdk.keyval_from_name(MODIFIERS[name]) for name in names]
+    key = parts[-1]
+    if len(key) == 1:
+        key = PUNCTUATION.get(key, key.lower())
+    else:
+        key = KEY_NAMES.get(key.casefold(), key)
+    symbol = Gdk.keyval_from_name(key)
+    if symbol in {0, Gdk.KEY_VoidSymbol}:
+        symbol = Gdk.keyval_from_name(key.capitalize())
+    if symbol in {0, Gdk.KEY_VoidSymbol}:
+        raise ValueError(f"Unknown shortcut key {key}")
+    if len(set(modifiers)) != len(modifiers):
+        raise ValueError("Enter each shortcut modifier once")
+    if symbol in MODIFIER_KEYS:
+        raise ValueError("Choose a shortcut key in addition to its modifiers")
+    return (*modifiers, symbol)
+
+
+def captured_shortcut(key, state):
+    if key in MODIFIER_KEYS:
+        return ""
+    if key == Gdk.KEY_ISO_Left_Tab:
+        key = Gdk.KEY_Tab
+    name = Gdk.keyval_name(Gdk.keyval_to_lower(key))
+    if not name or key == Gdk.KEY_VoidSymbol:
+        return ""
+    return "+".join((*(modifier for mask, modifier in CAPTURE_MASKS if state & mask), name))
+
+
+class XkbState(ctypes.Structure):
+    # XkbStateRec from XKBstr.h.
+    _fields_ = [
+        ("group", ctypes.c_ubyte), ("locked_group", ctypes.c_ubyte),
+        ("base_group", ctypes.c_ushort), ("latched_group", ctypes.c_ushort),
+        ("modifiers", ctypes.c_ubyte * 3), ("locked_modifiers", ctypes.c_ubyte),
+        ("lookup_state", ctypes.c_ubyte * 5), ("pointer_buttons", ctypes.c_ushort),
+    ]
+
+
+def send_x11(display, symbols, repeat):
+    try:
+        x11 = ctypes.CDLL("libX11.so.6")
+        xtest = ctypes.CDLL("libXtst.so.6")
+    except OSError as error:
+        raise ValueError("X11 shortcuts require the XTest library") from error
+    pointer = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = pointer
+    x11.XCloseDisplay.argtypes = [pointer]
+    x11.XSync.argtypes = [pointer, ctypes.c_int]
+    x11.XQueryKeymap.argtypes = [pointer, ctypes.POINTER(ctypes.c_char)]
+    x11.XkbGetState.argtypes = [pointer, ctypes.c_uint, ctypes.POINTER(XkbState)]
+    xtest.XTestQueryExtension.argtypes = [pointer, *([ctypes.POINTER(ctypes.c_int)] * 4)]
+    xtest.XTestFakeKeyEvent.argtypes = [pointer, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    connection = x11.XOpenDisplay(display.get_name().encode())
+    if not connection:
+        raise ValueError("Could not open the X11 display")
+    try:
+        version = [ctypes.c_int() for _ in range(4)]
+        if not xtest.XTestQueryExtension(connection, *(ctypes.byref(value) for value in version)):
+            raise ValueError("This X11 display does not provide XTest")
+        state = XkbState()
+        if x11.XkbGetState(connection, 0x0100, ctypes.byref(state)):
+            raise ValueError("Could not read the active X11 keyboard layout")
+        codes = x11_keycodes(display, symbols, state.group, state.locked_modifiers)
+        held = ctypes.create_string_buffer(32)
+        x11.XQueryKeymap(connection, held)
+        if held.raw[codes[-1] // 8] & (1 << (codes[-1] % 8)):
+            raise ValueError("Release the shortcut key before triggering it again")
+        keys = [code for code in codes if not held.raw[code // 8] & (1 << (code % 8))]
+        for _ in range(repeat):
+            pressed = []
+            try:
+                for code in keys:
+                    if not xtest.XTestFakeKeyEvent(connection, code, 1, 0):
+                        raise ValueError("X11 could not send the shortcut")
+                    pressed.append(code)
+            finally:
+                for code in reversed(pressed):
+                    xtest.XTestFakeKeyEvent(connection, code, 0, 0)
+        x11.XSync(connection, 0)
+    finally:
+        x11.XCloseDisplay(connection)
+
+
+def x11_keycodes(display, symbols, group, locked):
+    def resolve(symbol):
+        found, keys = display.map_keyval(symbol)
+        # GTK translates the effective layout, including Num Lock. Caps Lock does not change physical key positions.
+        modifiers = Gdk.ModifierType(locked & ~int(Gdk.ModifierType.LOCK_MASK))
+        for shift in (False, True):
+            state = modifiers | Gdk.ModifierType.SHIFT_MASK if shift else modifiers
+            for key in keys if found else ():
+                success, translated, *_ = display.translate_key(key.keycode, state, group)
+                if success and translated == symbol:
+                    return key.keycode, shift
+        raise ValueError(f"{Gdk.keyval_name(symbol)} is unavailable in the active X11 keyboard layout")
+
+    codes = [resolve(symbol)[0] for symbol in symbols[:-1]]
+    main, needs_shift = resolve(symbols[-1])
+    if needs_shift and not {Gdk.KEY_Shift_L, Gdk.KEY_Shift_R}.intersection(symbols[:-1]):
+        codes.append(resolve(Gdk.KEY_Shift_L)[0])
+    return [*dict.fromkeys(codes), main]
+
+
+class Keyboard:
+    def __init__(self, display, status):
+        self.display = display
+        self.wayland = "wayland" in type(display).__name__.casefold()
+        self.portal = PortalKeyboard(status) if self.wayland else None
+
+    def send(self, value, direction):
+        symbols = parse(value)
+        repeat = max(1, abs(direction))
+        if self.portal is not None:
+            return self.portal.send(symbols, repeat)
+        if "x11" not in type(self.display).__name__.casefold():
+            raise ValueError("Keyboard shortcuts require an X11 or Wayland display")
+        send_x11(self.display, symbols, repeat)
+        return None
+
+    def close(self):
+        if self.portal is not None:
+            self.portal.disable()

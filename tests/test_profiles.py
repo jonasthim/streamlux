@@ -111,6 +111,35 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(main.dials["1:press"].kind, "mute")
         self.assertEqual(command(main.dials["1:ccw"], -1)[-1], "5%-")
 
+    def test_imports_hotkeys_and_keeps_encoder_turn_slots_separate(self):
+        def hotkey(**settings):
+            return {"UUID": SYSTEM + "hotkey", "Settings": settings}
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Shortcuts.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Controllers": [
+                        {"Type": "Keypad", "Actions": {
+                            "0,0": hotkey(press={"modifiers": ["RCtrl"], "key": "S"}),
+                            "1,0": hotkey(Hotkeys=[{"KeyModifiers": 0x80000000, "QTKeyCode": 90}]),
+                        }},
+                        {"Type": "Encoder", "Actions": {
+                            "0,0": hotkey(Hotkeys=[{"KeyModifiers": 2, "QTKeyCode": 90},
+                                                   {"KeyModifiers": 3, "QTKeyCode": 90}]),
+                            "1,0": hotkey(press={"key": "Return"}, rotate_left={"key": "Up"},
+                                          rotate_right={"key": "Down"}),
+                        }},
+                    ],
+                }))
+            profile, = read_profiles(path)
+        page = profile.page
+        self.assertEqual((page.keys["0,0"].kind, page.keys["0,0"].value), ("hotkey", "RightCtrl+s"))
+        self.assertEqual(page.keys["1,0"].kind, "unavailable")
+        self.assertEqual({name: binding.value for name, binding in page.dials.items()}, {
+            "0:ccw": "Ctrl+z", "0:cw": "Shift+Ctrl+z", "1:press": "Return", "1:ccw": "Up", "1:cw": "Down",
+        })
+
     def test_store_preserves_action_settings_and_navigation(self):
         with tempfile.TemporaryDirectory() as temp:
             store = Store(Path(temp) / "workspace.json")

@@ -5,6 +5,7 @@ from gi.repository import Gtk
 
 from .actions import ACTIONS, signed_step
 from .applications import ApplicationField
+from .keyboard import parse as parse_shortcut
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .sequence import SEQUENCE_KINDS, delay_ms
 
@@ -79,6 +80,10 @@ class SequenceEditor(Gtk.Dialog):
             scene.add_css_class("quiet")
             scene.connect("clicked", lambda _, entry=value: self.owner.choose_obs_scene(entry))
             row.append(scene)
+            record = Gtk.Button(label="Record shortcut")
+            record.add_css_class("quiet")
+            record.connect("clicked", lambda _, entry=value: self.owner.record_shortcut(entry))
+            row.append(record)
             application = ApplicationField(self, binding.value if binding.kind == "app" else "",
                                            suggested_name=binding.settings.get("app_name", ""))
             row.append(application)
@@ -92,13 +97,14 @@ class SequenceEditor(Gtk.Dialog):
                                    active=binding.settings.get("wait", True))
             row.append(wait)
 
-            def visibility(*_, combo=pick, entry=value, scene_picker=scene, app=application, destination=target,
-                           checkbox=wait, available=kinds):
+            def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
+                           app=application, destination=target, checkbox=wait, available=kinds):
                 kind = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
-                entry.set_placeholder_text(caption)
+                entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
                 entry.set_visible(bool(caption) and kind not in {"app", "page"})
                 scene_picker.set_visible(kind == "obs_scene")
+                recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind == "app")
                 destination.set_visible(kind == "page")
                 checkbox.set_visible(kind == "command" and not self.gestures)
@@ -126,6 +132,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument = str(delay_ms(argument))
             elif validate and kind == "obs_scene" and not argument.strip():
                 raise ValueError("Enter or choose an OBS scene")
+            elif validate and kind == "hotkey":
+                parse_shortcut(argument)
             elif validate and kind in {"brightness", "volume"}:
                 argument = str(signed_step(argument))
             if kind == "empty":
