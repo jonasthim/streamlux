@@ -692,8 +692,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value)
         settings_caption = label("Plugin settings (JSON)", "field-label")
         self.editor.append(settings_caption)
-        plugin_settings = Gtk.Entry(text=json.dumps(binding.settings))
+        initial_settings = json.dumps(binding.settings)
+        plugin_settings = Gtk.Entry(text=initial_settings)
         self.editor.append(plugin_settings)
+        inspector_button = button("Open plugin settings",
+                                  lambda _: self.launch_inspector(group, address), "quiet")
+        self.editor.append(inspector_button)
         destinations = [p for p in self.profile.pages if p.id != self.page.id]
         target = Gtk.DropDown.new_from_strings([p.name for p in destinations])
         if binding.value in [p.id for p in destinations]:
@@ -760,6 +764,8 @@ class MainWindow(Gtk.ApplicationWindow):
             sequence_button.set_visible(kind == "sequence")
             settings_caption.set_visible(kind == "plugin")
             plugin_settings.set_visible(kind == "plugin")
+            inspector_button.set_visible(kind == "plugin" and action == binding.value
+                                         and self.plugins.has_inspector(group, address))
             test.set_sensitive(binding.kind not in {"empty", "unavailable"}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions))
             if kind in {"plugin", "unavailable"}:
@@ -794,7 +800,10 @@ class MainWindow(Gtk.ApplicationWindow):
             settings = binding.settings if (kind, argument) == (binding.kind, binding.value) else {}
             if kind == "plugin":
                 try:
-                    settings = json.loads(plugin_settings.get_text())
+                    if action == binding.value and plugin_settings.get_text() == initial_settings:
+                        settings = binding.settings
+                    else:
+                        settings = json.loads(plugin_settings.get_text())
                     if not isinstance(settings, dict):
                         raise TypeError("Expected an object")
                 except (TypeError, ValueError):
@@ -1050,6 +1059,17 @@ class MainWindow(Gtk.ApplicationWindow):
         self.workspace.profile_id = profiles[0].id
         self.commit_edit("import profiles", before,
                          f"Imported {len(profiles)} profile{'s' if len(profiles) != 1 else ''}")
+
+    def launch_inspector(self, group, address):
+        try:
+            url = self.plugins.open_inspector(group, address)
+            if not Gio.AppInfo.launch_default_for_uri(url, None):
+                raise OSError("No browser accepted the plugin settings page")
+        except (GLib.Error, OSError, ValueError) as error:
+            self.plugins.close_inspector()
+            self.flash(f"Plugin settings could not open. {error}", True)
+            return
+        self.flash("Plugin settings opened in your browser")
 
     def install_plugin(self):
         def confirm(path):

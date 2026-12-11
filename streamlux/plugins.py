@@ -18,6 +18,7 @@ gi.require_version("Soup", "3.0")
 from gi.repository import Gio, GLib, Soup
 
 from .importer import MAX_IMAGE, store_image
+from .inspector import Inspector, inspector_entry
 
 PLUGIN_SUFFIX = ".sdPlugin"
 
@@ -36,6 +37,7 @@ class Plugin:
     actions: dict
     identity: str
     version: str
+    inspector: str | None = None
     process: Gio.Subprocess | None = None
     socket: Soup.WebsocketConnection | None = None
     token: str = ""
@@ -50,7 +52,7 @@ class Plugin:
         if not actions:
             raise ValueError("Plugin has no actions")
         return cls(root, script, actions, manifest.get("UUID") or root.stem,
-                   manifest.get("Version") or "1.0.0")
+                   manifest.get("Version") or "1.0.0", manifest.get("PropertyInspectorPath"))
 
 
 def install(archive_path, destination):
@@ -105,6 +107,7 @@ class PluginHost:
         self.connections = set()
         self.server = None
         self.port = None
+        self.inspector = None
         self.device = ""
         self.layout = None
         self.images = tempfile.TemporaryDirectory(prefix="streamlux-icons-")
@@ -138,17 +141,7 @@ class PluginHost:
         try:
             self._listen()
             plugin.token = uuid4().hex
-            info = {
-                "application": {"font": "Adwaita Sans", "language": "en", "platform": "linux",
-                                "platformVersion": platform.release(), "version": "8.0.0"},
-                "plugin": {"uuid": plugin.identity, "version": plugin.version},
-                "colors": {"buttonMouseOverBackgroundColor": "#403854",
-                           "buttonPressedBackgroundColor": "#3d3158",
-                           "buttonPressedBorderColor": "#dbbaff",
-                           "buttonPressedTextColor": "#eeebf7", "highlightColor": "#d3b9ff"},
-                "devicePixelRatio": 1,
-                "devices": [self._device_info()],
-            }
+            info = self.registration_info(plugin)
             launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
             launcher.set_cwd(str(plugin.root))
             plugin.process = launcher.spawnv([
@@ -158,6 +151,88 @@ class PluginHost:
             plugin.process.wait_async(None, self._exited, plugin)
         except (GLib.Error, OSError) as error:
             self.report(f"Could not start {plugin.root.stem}. {error}", True)
+
+    def registration_info(self, plugin):
+        return {
+            "application": {"font": "Inter", "language": "en", "platform": "linux",
+                            "platformVersion": platform.release(), "version": "8.0.0"},
+            "plugin": {"uuid": plugin.identity, "version": plugin.version},
+            "colors": {"buttonMouseOverBackgroundColor": "#222226",
+                       "buttonPressedBackgroundColor": "#222711",
+                       "buttonPressedBorderColor": "#d2f65a",
+                       "buttonPressedTextColor": "#f4f4f5", "highlightColor": "#d2f65a"},
+            "devicePixelRatio": 1,
+            "devices": [self._device_info()],
+        }
+
+    def has_inspector(self, group, address):
+        slot = self.slots.get((group, address))
+        return bool(slot and inspector_entry(slot.plugin, slot.binding.value))
+
+    def open_inspector(self, group, address):
+        slot = self.slots.get((group, address))
+        path = inspector_entry(slot.plugin, slot.binding.value) if slot else None
+        if path is None:
+            raise ValueError("This plugin action has no bundled settings page")
+        self.close_inspector()
+        if not slot.plugin.process:
+            self._start(slot.plugin)
+        self.inspector = Inspector(slot, slot.plugin.root, path, self.registration_info(slot.plugin),
+                                   self._action_message(slot, "willAppear"),
+                                   self.inspector_command, self.inspector_state)
+        return self.inspector.url
+
+    def close_inspector(self):
+        if self.inspector:
+            inspector, self.inspector = self.inspector, None
+            inspector.close()
+
+    def inspector_state(self, inspector, opened):
+        slot = inspector.slot
+        if opened is not None:
+            event = "propertyInspectorDidAppear" if opened else "propertyInspectorDidDisappear"
+            self._emit(slot, event)
+        if not opened and self.inspector is inspector:
+            self.inspector = None
+
+    def inspector_command(self, session, body):
+        if session is not self.inspector:
+            return
+        slot = session.slot
+        plugin = slot.plugin
+        if self.slots.get(slot.address) is not slot:
+            self.close_inspector()
+            return
+
+        event = body.get("event")
+        payload = body.get("payload")
+        request_id = body.get("id")
+        if event == "getGlobalSettings":
+            session.send(self.global_message(plugin, request_id))
+        elif event == "setGlobalSettings" and isinstance(payload, dict):
+            self.workspace.plugin_settings[plugin.identity] = payload
+            self.save()
+            self._send(plugin, self.global_message(plugin))
+        elif body.get("context") in (slot.context, session.token):
+            if event == "getSettings":
+                session.send(self._action_message(slot, "didReceiveSettings", request_id=request_id))
+            elif event == "setSettings" and isinstance(payload, dict):
+                slot.binding.settings = payload
+                self.save()
+                self._emit(slot, "didReceiveSettings")
+            elif event == "getResources":
+                session.send(self._action_message(slot, "didReceiveResources", request_id=request_id))
+            elif event == "sendToPlugin":
+                message = self._action_message(slot, "sendToPlugin")
+                message["payload"] = payload
+                self._send(plugin, message)
+
+    def global_message(self, plugin, request_id=None):
+        values = self.workspace.plugin_settings.get(plugin.identity, {})
+        response = {"event": "didReceiveGlobalSettings", "payload": {"settings": values}}
+        if request_id is not None:
+            response["id"] = request_id
+        return response
 
     def _device_info(self):
         rows, cols = self.layout.rows, self.layout.columns
@@ -208,23 +283,33 @@ class PluginHost:
                     for slot in self.slots.values():
                         if slot.plugin is plugin:
                             self._emit(slot, "willAppear")
+                    if self.inspector and self.inspector.slot.plugin is plugin and self.inspector.socket:
+                        self._emit(self.inspector.slot, "propertyInspectorDidAppear")
                 else:
                     connection.close(Soup.WebsocketCloseCode.POLICY_VIOLATION, "Unknown plugin")
                 return
 
-            payload = body.get("payload") or {}
+            inspector = self.inspector
+            if (event == "sendToPropertyInspector" and inspector
+                    and inspector.slot.plugin is plugin and body.get("context") == inspector.slot.context):
+                packet = self._action_message(inspector.slot, event)
+                packet["payload"] = body.get("payload")
+                inspector.send(packet)
+                return
+
+            payload = body.get("payload")
+            if payload is None:
+                payload = {}
             if not isinstance(payload, dict):
                 return
             if event == "getGlobalSettings":
-                values = self.workspace.plugin_settings.get(plugin.identity, {})
-                response = {"event": "didReceiveGlobalSettings", "payload": {"settings": values}}
-                if "id" in body:
-                    response["id"] = body["id"]
-                self._send(plugin, response)
+                self._send(plugin, self.global_message(plugin, body.get("id")))
                 return
             if event == "setGlobalSettings":
                 self.workspace.plugin_settings[plugin.identity] = payload
                 self.save()
+                if inspector and inspector.slot.plugin is plugin:
+                    inspector.send(self.global_message(plugin))
                 return
             if event == "logMessage":
                 return
@@ -238,6 +323,8 @@ class PluginHost:
             elif event == "setSettings":
                 slot.binding.settings = payload
                 self.save()
+                if inspector and inspector.slot is slot:
+                    inspector.send(self._action_message(slot, "didReceiveSettings"))
             elif event == "setTitle":
                 slot.title = str(payload["title"])[:120] if "title" in payload else None
                 self.redraw()
@@ -271,7 +358,7 @@ class PluginHost:
         if plugin.socket and plugin.socket.get_state() == Soup.WebsocketState.OPEN:
             plugin.socket.send_text(json.dumps(body))
 
-    def _emit(self, slot, event, *, request_id=None, **extra):
+    def _action_message(self, slot, event, *, request_id=None, **extra):
         group, address = slot.address
         if group == "keys":
             x, y = map(int, address.split(","))
@@ -284,10 +371,14 @@ class PluginHost:
                 "device": self.device, "payload": payload}
         if request_id is not None:
             body["id"] = request_id
-        self._send(slot.plugin, body)
+        return body
+
+    def _emit(self, slot, event, **options):
+        self._send(slot.plugin, self._action_message(slot, event, **options))
 
     def sync(self, page, device, layout):
         if self.device != device or self.layout != layout:
+            self.close_inspector()
             for slot in self.slots.values():
                 self._emit(slot, "willDisappear")
             self.slots.clear()
@@ -317,6 +408,8 @@ class PluginHost:
 
         for address, previous in list(self.slots.items()):
             if visible.get(address) is not previous.binding:
+                if self.inspector and self.inspector.slot is previous:
+                    self.close_inspector()
                 self._emit(previous, "willDisappear")
                 del self.slots[address]
         for address, binding in visible.items():
@@ -353,6 +446,7 @@ class PluginHost:
         return False
 
     def close(self):
+        self.close_inspector()
         for slot in self.slots.values():
             self._emit(slot, "willDisappear")
         for connection in tuple(self.connections):

@@ -7,8 +7,8 @@ import zipfile
 from pathlib import Path
 
 from streamlux.hardware import PREVIEWS
-from streamlux.model import Binding, Workspace
-from streamlux.plugins import GLib, PluginHost, install
+from streamlux.model import Binding, Page, Workspace
+from streamlux.plugins import GLib, PluginHost, Soup, install
 
 
 class PluginTest(unittest.TestCase):
@@ -67,6 +67,103 @@ class PluginTest(unittest.TestCase):
             self.wait_for(lambda: host.display("keys", "0,0", binding).title == "Released")
             self.assertEqual(binding.settings, {"column": 0})
             self.assertEqual(messages, [])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_browser_inspector_exchanges_plugin_settings_and_closes_with_its_binding(self):
+        workspace = Workspace()
+        workspace.profile.page.keys["0,0"] = Binding("plugin", "", "sample.inspector.key",
+                                                       settings={"initial": True})
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            plugin = directory / "sample.inspector.sdPlugin"
+            (plugin / "ui").mkdir(parents=True)
+            (plugin / "manifest.json").write_text(json.dumps({
+                "Actions": [{"Name": "Inspector", "UUID": "sample.inspector.key",
+                             "PropertyInspectorPath": "ui/settings.html"}],
+                "CodePath": "plugin.mjs"
+            }))
+            (plugin / "ui/settings.html").write_text('<html><body><script src="panel.js"></script></body></html>')
+            (plugin / "ui/panel.js").write_text('window.connectElgatoStreamDeckSocket = () => {};')
+            (plugin / "plugin.mjs").write_text("""
+                const options = Object.fromEntries(Array.from(
+                    {length: (process.argv.length - 2) / 2},
+                    (_, i) => process.argv.slice(2 + i * 2, 4 + i * 2)));
+                const ws = new WebSocket('ws://127.0.0.1:' + options['-port']);
+                ws.onopen = () => ws.send(JSON.stringify({
+                    event: options['-registerEvent'], uuid: options['-pluginUUID']
+                }));
+                ws.onmessage = ({ data }) => {
+                    const { context, event, payload } = JSON.parse(data);
+                    if (['propertyInspectorDidAppear', 'didReceiveSettings', 'sendToPlugin'].includes(event)) {
+                        ws.send(JSON.stringify({context, event: 'sendToPropertyInspector', payload: {
+                            event, fromPlugin: payload?.settings ?? payload
+                        }}));
+                    }
+                };
+            """)
+            host = PluginHost(directory, workspace, lambda: None, lambda: None, lambda *_: None)
+            self.addCleanup(host.close)
+            page = workspace.profile.page
+            host.sync(page, "preview", PREVIEWS[0])
+            self.wait_for(lambda: host.actions["sample.inspector.key"].socket is not None)
+
+            url = host.open_inspector("keys", "0,0")
+            inspector = host.inspector
+            response = self.http_get(url)
+            self.assertIn(b'window.connectElgatoStreamDeckSocket(...args)', response)
+            self.assertIn(inspector.token.encode(), response)
+            self.assertEqual(self.http_get(url.rsplit("/", 1)[0] + "/panel.js"), (plugin / "ui/panel.js").read_bytes())
+            self.http_get(inspector.origin + "/ui/settings.html", expected_status=400)
+
+            session, client = self.browser_socket(inspector.origin)
+            received = []
+            client.connect("message", lambda _, __, data: received.append(json.loads(bytes(data.get_data()))))
+            client.send_text(json.dumps({"event": "registerPropertyInspector", "uuid": inspector.token}))
+            self.wait_for(lambda: any(m.get("payload", {}).get("event") == "propertyInspectorDidAppear"
+                                      for m in received))
+            context = inspector.slot.context
+
+            def send(event, payload=None, **extra):
+                client.send_text(json.dumps({"event": event, "context": context, "payload": payload, **extra}))
+
+            send("getSettings", id="read-action")
+            self.wait_for(lambda: any(m.get("id") == "read-action" for m in received))
+            initial = next(m for m in received if m.get("id") == "read-action")
+            self.assertEqual(initial["payload"]["settings"], {"initial": True})
+            send("setSettings", {"source": "inspector"})
+            self.wait_for(lambda: any(m.get("payload", {}).get("fromPlugin") == {"source": "inspector"}
+                                      for m in received))
+            self.assertEqual(page.keys["0,0"].settings, {"source": "inspector"})
+            send("sendToPlugin", ["payload"])
+            self.wait_for(lambda: any(m.get("payload", {}).get("fromPlugin") == ["payload"] for m in received))
+            send("setGlobalSettings", {"plugin-wide": 1})
+            send("getGlobalSettings", id="read-global")
+            self.wait_for(lambda: any(m.get("id") == "read-global" for m in received))
+            self.assertEqual(workspace.plugin_settings["sample.inspector"], {"plugin-wide": 1})
+
+            host.sync(Page("Other page"), "preview", PREVIEWS[0])
+            self.wait_for(lambda: client.get_state() != Soup.WebsocketState.OPEN)
+            self.assertIsNone(host.inspector)
+            session.abort()
+
+    def http_get(self, url, expected_status=200):
+        session = Soup.Session()
+        message = Soup.Message.new("GET", url)
+        result = []
+        session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, None,
+                                    lambda caller, value: result.append(caller.send_and_read_finish(value)))
+        self.wait_for(lambda: bool(result))
+        self.assertEqual(message.get_status(), expected_status)
+        return bytes(result[0].get_data())
+
+    def browser_socket(self, origin):
+        session = Soup.Session()
+        message = Soup.Message.new("GET", origin.replace("http://", "ws://", 1) + "/")
+        result = []
+        session.websocket_connect_async(message, origin, None, GLib.PRIORITY_DEFAULT, None,
+                                        lambda caller, value: result.append(caller.websocket_connect_finish(value)))
+        self.wait_for(lambda: bool(result))
+        return session, result[0]
 
     def wait_for(self, condition):
         context = GLib.MainContext.default()
