@@ -26,6 +26,7 @@ class Run:
     name: str
     steps: list
     direction: int
+    deck: bool
     position: int = 0
     source: int | None = None
     process: Gio.Subprocess | None = None
@@ -39,7 +40,7 @@ class Sequences:
         self.changed = changed
         self.active = {}
 
-    def start(self, key, binding, direction):
+    def start(self, key, binding, direction, *, deck=False):
         if key in self.active:
             self.report(f"{self.active[key].name} is already running", True)
             return
@@ -47,7 +48,7 @@ class Sequences:
             self.report("Add at least one step to this sequence", True)
             return
         name = binding.title or "Sequence"
-        run = Run(name, deepcopy(binding.steps), direction)
+        run = Run(name, deepcopy(binding.steps), direction, deck)
         self.active[key] = run
         self.changed()
         self.report(f"{name} started", False)
@@ -70,7 +71,7 @@ class Sequences:
             elif binding.kind in SEQUENCE_KINDS:
                 wait = (binding.kind in (*OBS_ACTIONS, "hotkey")
                         or binding.settings.get("wait", binding.kind not in {"app", "url", "file"}))
-                result = self.dispatch(binding, run.direction, wait=wait)
+                result = self.dispatch(binding, run.direction, wait=wait, deck=run.deck)
                 if isinstance(result, ObsRequest):
                     run.pending = result
                     result.callback = lambda _, error: self.action_done(key, run, error)
@@ -128,6 +129,7 @@ class Sequences:
         self.changed()
         self.report(message, error)
 
-    def stop(self):
+    def stop(self, *, deck_only=False):
         for key, run in list(self.active.items()):
-            self.finish(key, run, f"{run.name} canceled")
+            if not deck_only or run.deck:
+                self.finish(key, run, f"{run.name} canceled")

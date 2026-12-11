@@ -434,7 +434,7 @@ class PluginHost:
 
     def display(self, group, address, binding):
         slot = self.slots.get((group, address))
-        if not slot:
+        if not slot or slot.binding is not binding:
             return binding
         return replace(binding, title=slot.title if slot.title is not None else binding.title,
                        image=slot.image if slot.image is not None else binding.image)

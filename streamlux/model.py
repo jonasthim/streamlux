@@ -58,6 +58,7 @@ class Profile:
     id: str = field(default_factory=uid)
     pages: list[Page] = field(default_factory=lambda: [Page("Home")])
     page_id: str = ""
+    application_id: str = ""
 
     @property
     def page(self):
@@ -83,8 +84,11 @@ def read_profiles(data, *, strict=False):
             pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", "")))
         if strict and (not pages or len({page.id for page in pages}) != len(pages)):
             raise ValueError("Each profile must contain pages with unique identifiers")
+        application_id = profile.get("application_id", "")
+        if not isinstance(application_id, str):
+            raise TypeError("Invalid linked application")
         profiles.append(Profile(profile["name"], profile["id"], pages or [Page("Home")],
-                                profile["page_id"]))
+                                profile["page_id"], application_id))
     if strict and (not profiles or len({profile.id for profile in profiles}) != len(profiles)):
         raise ValueError("Backup must contain profiles with unique identifiers")
     return profiles or [Profile("Default")]
@@ -108,6 +112,7 @@ class Workspace:
     undo: list[dict] = field(default_factory=list)
     redo: list[dict] = field(default_factory=list)
     keep_running: bool = False
+    follow_applications: bool = False
 
     @property
     def profile(self):
@@ -148,7 +153,8 @@ class Workspace:
 
     def to_data(self, *, include_history=True):
         data = {"version": 1, "brightness": self.brightness, **self.snapshot(),
-                "plugin_settings": self.plugin_settings, "keep_running": self.keep_running}
+                "plugin_settings": self.plugin_settings, "keep_running": self.keep_running,
+                "follow_applications": self.follow_applications}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -167,7 +173,7 @@ class Workspace:
         return cls(brightness, profiles, profile_id, global_settings,
                    [] if backup else read_history(data.get("undo", [])),
                    [] if backup else read_history(data.get("redo", [])),
-                   data.get("keep_running") is True)
+                   data.get("keep_running") is True, data.get("follow_applications") is True)
 
 
 @contextmanager

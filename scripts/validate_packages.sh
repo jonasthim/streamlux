@@ -73,6 +73,16 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+focus_acceptance="$repo/tests/focus_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    bash -c '
+        openbox --sm-disable >"$1/openbox.log" 2>&1 &
+        manager=$!
+        trap "kill $manager 2>/dev/null || true" EXIT
+        "$2" -I "$3" --payload "$1/deb/usr/lib/streamlux" --desktop x11 --x11-wm
+    ' bash "$scratch" "$python_for_desktop" "$focus_acceptance"
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 
 python3 - "$assets" "$source_commit" "$tag" <<'PY'
 import json
@@ -86,7 +96,8 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
            "desktop_workflows": ["editing and history", "key and dial routing", "backup and recovery",
                                  "hide and reopen", "ordered sequences", "imported page jumps and controls",
                                  "edit and trigger key gestures", "search, save and launch desktop applications",
-                                 "save and deliver shortcuts on X11", "enforce shortcut permission on Wayland"],
+                                 "save and deliver shortcuts on X11", "enforce shortcut permission on Wayland",
+                                 "switch linked profiles on X11 and preserve unlinked fallback on Wayland"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version",
                               "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers"],

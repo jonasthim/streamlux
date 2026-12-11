@@ -44,6 +44,8 @@ Select a key or dial, assign an action, and choose **Save binding**. Select an e
 
 Drag keys to rearrange them, or copy a binding and paste it onto another control. Use **Ctrl Z** and **Ctrl Shift Z** to undo and redo profile edits, including after restarting the app. **Ctrl K** searches profiles and pages. On **Activity**, enable **Monitor deck input** to see key, dial and touch events. The monitor lasts for the current session.
 
+On X11 and KDE Plasma Wayland, a deck can follow the focused application. Select a profile, open **Settings → Application profiles**, choose an installed application, and enable automatic switching. The profile selected in the editor is the fallback for unlinked apps. The editor keeps its selection and unsaved changes while the deck switches, and the bottom bar shows the deck's active profile. Switching continues when the editor is hidden if **Keep the deck active when I close the editor** is enabled. An automatic profile remembers its current deck page for that session.
+
 An **Action sequence** runs ordered actions and waits. Choose whether a launched program should exit before proceeding. The activity panel records each step. The dock offers a stop control while a sequence runs. A failed awaited step stops the sequence.
 
 **Key gestures** assigns a native action to a press, double press, or hold on one key. Use **Edit gestures** to assign the slots and **Run gesture** to try a saved slot. The single press runs on release, with a 250 ms wait when a double press is assigned. A hold runs at 550 ms. Changing the page or losing the deck cancels pending gestures.

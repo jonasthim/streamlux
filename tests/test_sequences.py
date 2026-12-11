@@ -11,7 +11,7 @@ class SequenceTests(unittest.TestCase):
     def test_sequence_order_delay_and_failed_step(self):
         actions, reports = [], []
 
-        def dispatch(binding, direction, *, wait):
+        def dispatch(binding, direction, *, wait, deck):
             actions.append((binding.kind, direction, wait))
             if binding.kind == "command":
                 return Gio.Subprocess.new(["/usr/bin/false"], Gio.SubprocessFlags.NONE)

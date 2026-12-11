@@ -13,8 +13,9 @@ from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
 from .actions import ACTIONS, command, signed_step
-from .applications import ApplicationField, desktop_application
+from .applications import ApplicationChooser, ApplicationField, desktop_application
 from .backup import export_backup, restore_backup
+from .foreground import X11Focus, desktop_key, match_profile, watch_focus
 from .gestures import KeyGestures
 from .hardware import AUTO, IDLE, PREVIEWS, Hardware
 from .importer import MAX_IMAGE, read_profiles, store_image
@@ -118,6 +119,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.drag_token = uid()
         self.activity = []
         self.monitor_input = False
+        self.focus_watcher = None
+        self.focus_identity = None
+        self.focus_error = ""
+        self.linked_profile_id = ""
+        self.deck_context = None
+        self.linked_pages = {}
+        self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
@@ -135,7 +143,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.set_size_request(940, 640)
         self.build()
         self.sequences = Sequences(self.dispatch_action, self.flash, self.update_sequences)
-        self.key_gestures = KeyGestures(self.trigger)
+        self.key_gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True))
         self.register_shortcuts()
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
                                   self.redraw_plugin, self.flash)
@@ -160,6 +168,17 @@ class MainWindow(Gtk.ApplicationWindow):
     @property
     def page(self):
         return self.profile.page
+
+    @property
+    def deck_profile(self):
+        return next((profile for profile in self.workspace.profiles if profile.id == self.linked_profile_id),
+                    self.profile)
+
+    @property
+    def deck_page(self):
+        profile = self.deck_profile
+        page_id = self.linked_pages.get(profile.id) if self.linked_profile_id else None
+        return next((page for page in profile.pages if page.id == page_id), profile.page)
 
     def build(self):
         root = box(True)
@@ -353,6 +372,7 @@ class MainWindow(Gtk.ApplicationWindow):
         quit_button = button("Quit Streamlux", lambda _: self.app.close_application(), "quiet")
         quit_button.set_halign(Gtk.Align.START)
         runtime.append(quit_button)
+        content.append(self.profile_settings_card())
         backups = box(True, 12, "settings-card")
         content.append(backups)
         backups.append(label("Workspace backup", "section-title"))
@@ -370,6 +390,108 @@ class MainWindow(Gtk.ApplicationWindow):
         content.append(self.obs_settings_card())
         if self.keyboard.portal is not None:
             content.append(self.keyboard_settings_card())
+
+    def profile_settings_card(self):
+        card = box(True, 12, "settings-card")
+        card.append(label("Application profiles", "section-title"))
+        self.profile_follow = Gtk.CheckButton(label="Switch the deck to the focused application's profile",
+                                             active=self.workspace.follow_applications)
+        self.profile_follow.connect("toggled", self.toggle_profile_follow)
+        card.append(self.profile_follow)
+        self.profile_follow_status = label("", "subtle")
+        self.profile_follow_status.set_wrap(True)
+        card.append(self.profile_follow_status)
+        self.profile_link_name = label("", "field-label")
+        self.profile_link_name.set_wrap(True)
+        card.append(self.profile_link_name)
+        controls = box(spacing=8)
+        self.link_button = button("Choose application", lambda _: self.choose_profile_application(), "quiet")
+        self.unlink_button = button("Remove link", lambda _: self.link_profile_application(self.profile, ""), "quiet")
+        controls.append(self.link_button)
+        controls.append(self.unlink_button)
+        card.append(controls)
+        return card
+
+    def toggle_profile_follow(self, switch):
+        self.workspace.follow_applications = switch.get_active()
+        self.save()
+        self.update_focus_watch()
+        self.refresh_deck()
+        if self.refresh_binding_controls is not None:
+            self.refresh_binding_controls()
+
+    def choose_profile_application(self):
+        profile = self.profile
+        ApplicationChooser(self, lambda app: self.link_profile_application(profile, app.get_id())).present()
+
+    def link_profile_application(self, profile, application_id):
+        if application_id and any(item is not profile and desktop_key(item.application_id) == desktop_key(application_id)
+                                  for item in self.workspace.profiles):
+            self.flash("This application is already linked to another profile", True)
+            return
+        before = self.workspace.snapshot()
+        profile.application_id = application_id
+        self.commit_edit("change linked application", before)
+
+    def update_focus_watch(self):
+        enabled = self.workspace.follow_applications and any(profile.application_id for profile in self.workspace.profiles)
+        if enabled and self.focus_watcher is None:
+            try:
+                self.focus_watcher = watch_focus(self.get_display(), self.focus_changed)
+            except (OSError, GLib.Error) as error:
+                self.focus_error = str(error)
+        elif not enabled:
+            self.stop_focus_watch()
+
+    def stop_focus_watch(self):
+        if self.focus_watcher is not None:
+            self.focus_watcher.close()
+            self.focus_watcher = None
+        self.focus_identity = None
+        self.focus_error = ""
+
+    def focus_changed(self, identity, error):
+        if (identity, error) == (self.focus_identity, self.focus_error):
+            return
+        application_changed = identity != self.focus_identity
+        self.focus_identity, self.focus_error = identity, error
+        self.refresh_deck(application_changed=application_changed)
+        if self.refresh_binding_controls is not None:
+            self.refresh_binding_controls()
+
+    def refresh_deck(self, *, application_changed=False):
+        linked = match_profile(self.workspace.profiles, self.focus_identity)
+        profile = linked or self.profile
+        context = (profile.id, linked is not None)
+        if application_changed or context != self.deck_context:
+            self.key_gestures.cancel()
+            self.sequences.stop(deck_only=True)
+            self.deck_context = context
+            self.linked_profile_id = linked.id if linked is not None else ""
+        page = self.deck_page
+        self.active_profile.set_text(f"Deck · {profile.name}" if linked is not None else profile.name)
+        self.active_profile.set_tooltip_text(f"{profile.name} · {page.name}")
+        if self.workspace.follow_applications:
+            if linked is not None:
+                status = f"Deck uses {profile.name}"
+            elif self.focus_error:
+                status = f"{self.focus_error}. Deck uses {profile.name}."
+            elif self.focus_watcher is None:
+                status = "Link an application to one of your profiles to start switching"
+            else:
+                status = f"Deck uses {profile.name} for unlinked apps"
+        else:
+            status = "The deck uses the profile selected in the editor"
+        self.profile_follow_status.set_text(status)
+        self.profile_link_name.set_text(f"Selected profile · {self.profile.name}")
+        application_id = self.profile.application_id
+        app = desktop_application(application_id)
+        self.link_button.set_label(app.get_display_name() if app is not None else application_id or "Choose application")
+        self.link_button.set_tooltip_text(application_id or "Link an installed application to the selected profile")
+        self.unlink_button.set_sensitive(bool(application_id))
+        sdk_device = self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
+        self.plugins.sync(page, sdk_device, self.layout)
+        self.schedule_sync()
 
     def keyboard_settings_card(self):
         card = box(True, 12, "settings-card")
@@ -687,7 +809,6 @@ class MainWindow(Gtk.ApplicationWindow):
     def refresh(self, *, rebuild_editor=True):
         self.key_gestures.cancel()
         self.page_title.set_text(self.page.name)
-        self.active_profile.set_text(self.profile.name)
         self.undo_button.set_sensitive(bool(self.workspace.undo))
         self.redo_button.set_sensitive(bool(self.workspace.redo))
         if self.workspace.undo:
@@ -713,12 +834,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 valid = self.dial_index < dials
             if not valid:
                 self.selection = ("keys", "0,0")
-        sdk_device = self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
-        self.plugins.sync(self.page, sdk_device, self.layout)
+        self.update_focus_watch()
+        self.refresh_deck()
         self.build_console()
         if rebuild_editor:
             self.build_editor()
-        self.schedule_sync()
 
     def list_profiles(self):
         clear(self.profiles)
@@ -1014,6 +1134,7 @@ class MainWindow(Gtk.ApplicationWindow):
             settings_caption.set_visible(kind == "plugin")
             plugin_settings.set_visible(kind == "plugin")
             inspector_button.set_visible(kind == "plugin" and action == binding.value
+                                         and self.page is self.deck_page
                                          and self.plugins.has_inspector(group, address))
             test.set_sensitive(binding.kind not in {"empty", "unavailable"}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
@@ -1093,6 +1214,7 @@ class MainWindow(Gtk.ApplicationWindow):
         kind_picker.connect("notify::selected", update_draft)
         title.connect("activate", lambda _: save_binding())
         value.connect("activate", lambda _: save_binding())
+        self.refresh_binding_controls = visibility
         visibility()
 
     def pick(self, group, address):
@@ -1310,6 +1432,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.plugins.workspace = restored
         self.brightness.set_value(restored.brightness)
         self.background_switch.set_active(restored.keep_running)
+        self.linked_pages.clear()
+        self.profile_follow.set_active(restored.follow_applications)
         self.refresh()
         self.flash(f"Workspace restored. Previous workspace saved to {recovery}", timeout=0)
 
@@ -1330,6 +1454,9 @@ class MainWindow(Gtk.ApplicationWindow):
                          f"Imported {len(profiles)} profile{'s' if len(profiles) != 1 else ''}")
 
     def launch_inspector(self, group, address):
+        if self.page is not self.deck_page:
+            self.flash("The plugin settings are available while its page is on the deck", True)
+            return
         try:
             url = self.plugins.open_inspector(group, address)
             if not Gio.AppInfo.launch_default_for_uri(url, None):
@@ -1413,6 +1540,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.commit_edit("load sample profile", before)
 
     def on_hardware(self, group, index, mode, value):
+        if isinstance(self.focus_watcher, X11Focus):
+            self.focus_watcher.poll()
         if self.monitor_input:
             if group == "touch":
                 message = f"Touch strip · {str(index).lower()}"
@@ -1432,14 +1561,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 if index == "SHORT":
                     self.on_hardware("dials", dial, "press", True)
             elif index == "DRAG" and abs(value["x"] - value["x_out"]) > 70:
-                self.navigate("next" if value["x_out"] < value["x"] else "previous")
+                self.navigate("next" if value["x_out"] < value["x"] else "previous", deck=True)
             return
         if group == "keys":
             y, x = divmod(index, self.layout.columns)
             address = f"{x},{y}"
             if self.plugins.event(group, address, "keyDown" if value else "keyUp"):
                 return
-            binding = self.page.keys.get(address)
+            binding = self.deck_page.keys.get(address)
             if binding and binding.kind == "key_gestures":
                 self.key_gestures.event(address, binding, bool(value))
                 return
@@ -1453,11 +1582,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
         if mode == "press" and not value:
             return
-        if binding := getattr(self.page, group).get(address):
-            self.trigger(binding, value if mode == "turn" else 1, (group, address))
+        if binding := getattr(self.deck_page, group).get(address):
+            self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True)
 
     def test_action(self, group, address, binding):
         if binding.kind == "plugin":
+            if self.page is not self.deck_page:
+                self.flash("The plugin action is available while its page is on the deck", True)
+                return
             prefix = "key" if group == "keys" else "dial"
             self.plugins.event(group, address, prefix + "Down")
             self.plugins.event(group, address, prefix + "Up")
@@ -1465,34 +1597,43 @@ class MainWindow(Gtk.ApplicationWindow):
             self.trigger(binding, -1 if group == "dials" and address.endswith(":ccw") else 1,
                          (group, address))
 
-    def navigate(self, kind, value=""):
-        pages = self.profile.pages
+    def navigate(self, kind, value="", *, deck=False):
+        profile, current = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
+        pages = profile.pages
         target = value
         if kind == "back":
-            target = self.page.parent
+            target = current.parent
         elif kind in {"next", "previous"}:
-            siblings = [p for p in pages if p.parent == self.page.parent]
-            index = siblings.index(self.page) + (1 if kind == "next" else -1)
+            siblings = [p for p in pages if p.parent == current.parent]
+            index = siblings.index(current) + (1 if kind == "next" else -1)
             if 0 <= index < len(siblings):
                 target = siblings[index].id
         if page := next((p for p in pages if p.id == target), None):
-            self.choose_page(page)
+            if deck and self.linked_profile_id:
+                self.linked_pages[profile.id] = page.id
+                self.key_gestures.cancel()
+                self.refresh_deck()
+                if self.refresh_binding_controls is not None:
+                    self.refresh_binding_controls()
+            else:
+                self.choose_page(page)
         elif kind == "page":
             raise ValueError("The destination page is unavailable. Edit the action to choose a page.")
 
-    def trigger(self, binding, direction, location=None):
+    def trigger(self, binding, direction, location=None, *, deck=False):
         if binding.kind == "sequence":
-            key = (self.profile.id, self.page.id, location or self.selection)
-            self.sequences.start(key, binding, direction)
+            profile, page = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
+            key = (profile.id, page.id, location or self.selection)
+            self.sequences.start(key, binding, direction, deck=deck)
             return
         try:
-            self.dispatch_action(binding, direction)
+            self.dispatch_action(binding, direction, deck=deck)
         except (OSError, ValueError, GLib.Error) as error:
             self.flash(str(error), True)
 
-    def dispatch_action(self, binding, direction, *, wait=False):
+    def dispatch_action(self, binding, direction, *, wait=False, deck=False):
         if binding.kind in {"page", "next", "previous", "back"}:
-            self.navigate(binding.kind, binding.value)
+            self.navigate(binding.kind, binding.value, deck=deck)
             return None
         if binding.kind == "brightness":
             value = self.workspace.brightness + signed_step(binding.value) * direction
@@ -1634,11 +1775,12 @@ class MainWindow(Gtk.ApplicationWindow):
     def sync_deck(self):
         self.sync_source = None
         try:
-            display = replace(self.page,
+            page = self.deck_page
+            display = replace(page,
                               keys={k: self.plugins.display("keys", k, b)
-                                    for k, b in self.page.keys.items()},
+                                    for k, b in page.keys.items()},
                               dials={k: self.plugins.display("dials", k, b)
-                                     for k, b in self.page.dials.items()})
+                                     for k, b in page.dials.items()})
             self.hardware.sync(display, self.workspace.brightness, self.store.images)
         except TransportError as error:
             self.hardware.close()
@@ -1657,6 +1799,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_visible(False)
             return True
         self.sequences.stop()
+        self.stop_focus_watch()
         self.keyboard.close()
         self.obs.close()
         self.key_gestures.cancel()
