@@ -36,7 +36,7 @@ With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` 
 - `streamlux --background` starts with the editor hidden. Launch Streamlux again to open the editor.
 - `streamlux --list-devices` lists compatible detected devices.
 - `streamlux --config /path/to/workspace.json` opens a separate workspace.
-- Running without flags opens the first detected deck. Streamlux keeps trying the selected deck if the USB connection drops, and restores its images and brightness when it returns. Use the toolbar picker to choose another deck or switch to **Virtual preview**. Choose **Auto-connect** after selecting **Virtual preview** to accept the first available deck. Close other deck apps if the device is already in use. Linux must grant your desktop session access to the USB device. See the [HIDAPI setup in the Stream Deck library documentation](https://python-elgato-streamdeck.readthedocs.io/en/stable/pages/installation.html#hid-backend-setup).
+- Running without flags opens the first detected deck. If the USB connection drops, pending gestures and sequences started from that deck are canceled. Streamlux keeps trying the selected deck and restores its images and brightness when it returns. Use the toolbar picker to choose another deck or switch to **Virtual preview**. Choose **Auto-connect** after selecting **Virtual preview** to accept the first available deck. Close other deck apps if the device is already in use. Linux must grant your desktop session access to the USB device. See the [HIDAPI setup in the Stream Deck library documentation](https://python-elgato-streamdeck.readthedocs.io/en/stable/pages/installation.html#hid-backend-setup).
 
 ## Configure a deck
 

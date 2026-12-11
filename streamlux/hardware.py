@@ -193,8 +193,11 @@ class Hardware:
     def delay_reconnect(self):
         self.retry_after = self.clock() + 4
 
+    def owns_input(self, session):
+        return session is not None and session is self.session and self.deck is not None and self.deck.is_open()
+
     def deliver(self, session, group, index, mode, value):
-        if session is self.session and self.deck and self.deck.is_open():
+        if self.owns_input(session):
             self.callback(group, index, mode, value)
         return False
 

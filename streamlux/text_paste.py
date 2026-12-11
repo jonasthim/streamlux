@@ -20,13 +20,14 @@ def validate_text(content, shortcut=DEFAULT_PASTE):
 
 
 class PasteDelivery:
-    def __init__(self, backend, keyboard, content, shortcut, send_enter, finished):
+    def __init__(self, backend, keyboard, content, shortcut, send_enter, finished, available=None):
         self.backend = backend
         self.keyboard = keyboard
         self.content = content
         self.shortcut = shortcut
         self.send_enter = send_enter
         self.finished = finished
+        self.available = available
         self.callback = None
         self.selection = None
         self.cancellable = Gio.Cancellable()
@@ -35,9 +36,20 @@ class PasteDelivery:
         GLib.idle_add(self.start)
 
     def start(self):
-        if not self.cancelled:
+        if self.cancelled or self.timeout is None:
+            return False
+        if error := self.deck_error():
+            GLib.source_remove(self.timeout)
+            self.timeout = None
+            self.complete(error)
+        else:
             self.backend.snapshot(self.cancellable, self.saved)
         return False
+
+    def deck_error(self):
+        if self.available is not None and not self.available():
+            return "Text delivery canceled because the deck disconnected"
+        return None
 
     def timed_out(self):
         self.timeout = None
@@ -50,13 +62,14 @@ class PasteDelivery:
             return
         GLib.source_remove(self.timeout)
         self.timeout = None
-        if error:
+        if error := error or self.deck_error():
             self.complete(error)
             return
         self.selection = snapshot
         self.backend.replace(self.content, snapshot, self.prepared)
 
     def prepared(self, error):
+        error = error or self.deck_error()
         if error or self.cancelled:
             self.restore(error)
             return
@@ -83,7 +96,10 @@ class PasteDelivery:
         def restored(problem):
             message = problem or error
             if not message and not self.cancelled and self.send_enter:
-                self.send("Return", self.complete)
+                if message := self.deck_error():
+                    self.complete(message)
+                else:
+                    self.send("Return", self.complete)
             else:
                 self.complete(message)
 
@@ -112,7 +128,7 @@ class TextPaste:
         self.active = None
         self.after = None
 
-    def start(self, content, shortcut=DEFAULT_PASTE, send_enter=False):
+    def start(self, content, shortcut=DEFAULT_PASTE, send_enter=False, *, available=None):
         validate_text(content, shortcut)
         if self.active is not None:
             raise ValueError("A text paste is already in progress")
@@ -127,7 +143,7 @@ class TextPaste:
             if self.x11 is None:
                 self.x11 = X11Clipboard(self.keyboard.display)
             backend = self.x11
-        self.active = PasteDelivery(backend, self.keyboard, content, shortcut, send_enter, self.finished)
+        self.active = PasteDelivery(backend, self.keyboard, content, shortcut, send_enter, self.finished, available)
         return self.active
 
     def finished(self, delivery):

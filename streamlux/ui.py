@@ -129,6 +129,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.dial_index = 0
         self.dial_mode = "press"
         self.device_handler = None
+        self.device_selection_source = None
         self.sync_source = None
         self.note_source = None
         self.clipboard = None
@@ -140,10 +141,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.focus_error = ""
         self.linked_profile_id = ""
         self.deck_context = None
+        self.deck_session = None
         self.linked_pages = {}
         self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
         self.text_paste = TextPaste(self.keyboard)
+        self.paste_from_deck = False
         self.soundboard = Soundboard(self.store.sounds, self.flash, self.update_soundboard)
         self.audio_devices = AudioDevices()
         self.obs = ObsClient()
@@ -508,12 +511,15 @@ class MainWindow(Gtk.ApplicationWindow):
         linked = match_profile(self.workspace.profiles, self.focus_identity)
         profile = linked or self.profile
         context = (profile.id, linked is not None)
-        if application_changed or context != self.deck_context:
+        profile_changed = application_changed or context != self.deck_context
+        device_changed = self.hardware.session is not self.deck_session
+        if profile_changed or device_changed:
             self.key_gestures.cancel()
             self.sequences.stop(deck_only=True)
-            if self.text_paste.active is not None:
+            if self.text_paste.active is not None and (profile_changed or self.paste_from_deck):
                 self.text_paste.active.cancel()
             self.deck_context = context
+            self.deck_session = self.hardware.session
             self.linked_profile_id = linked.id if linked is not None else ""
         page = self.deck_page
         self.active_profile.set_text(f"Deck · {profile.name}" if linked is not None else profile.name)
@@ -817,9 +823,18 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def select_device(self, picker, _):
         index = picker.get_selected()
-        if index >= len(self.picker_ids):
-            return
-        selected = self.picker_ids[index]
+        if index < len(self.picker_ids):
+            if self.device_selection_source is not None:
+                GLib.source_remove(self.device_selection_source)
+            # Rebuilding a Gtk.DropDown model from its selection notification can invalidate GTK's active item.
+            self.device_selection_source = GLib.idle_add(self.apply_device_selection, self.picker_ids[index])
+
+    def apply_device_selection(self, selected):
+        self.device_selection_source = None
+        if selected not in {AUTO, IDLE} and selected not in self.hardware.options:
+            self.fill_devices(self.device_options)
+            self.flash("That deck is no longer available", True)
+            return GLib.SOURCE_REMOVE
         previous_layout = self.layout
         self.auto_connect = selected != IDLE
         if selected == AUTO:
@@ -830,6 +845,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.scan(now=True)
         else:
             self.connect_device(selected, previous_layout=previous_layout)
+        return GLib.SOURCE_REMOVE
 
     def connect_device(self, device, *, previous_layout):
         try:
@@ -1632,6 +1648,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.commit_edit("load sample profile", before)
 
     def on_hardware(self, group, index, mode, value):
+        if self.device_selection_source is not None:
+            return
         if isinstance(self.focus_watcher, X11Focus):
             self.focus_watcher.poll()
         if self.monitor_input:
@@ -1662,7 +1680,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             binding = self.deck_page.keys.get(address)
             if binding and binding.kind == "key_gestures":
-                self.key_gestures.event(address, binding, bool(value))
+                self.key_gestures.event(address, binding, bool(value), available=self.deck_input_guard())
                 return
         elif mode == "turn":
             if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value):
@@ -1716,12 +1734,19 @@ class MainWindow(Gtk.ApplicationWindow):
         profile, page = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
         key = (profile.id, page.id, location or self.selection)
         if binding.kind == "sequence":
-            self.sequences.start(key, binding, direction, deck=deck)
+            available = self.deck_input_guard() if deck else None
+            self.sequences.start(key, binding, direction, deck=deck, available=available)
             return
         try:
             self.dispatch_action(binding, direction, deck=deck, slot=key)
         except (OSError, ValueError, GLib.Error) as error:
             self.flash(str(error), True)
+
+    def deck_input_guard(self):
+        session = self.hardware.session
+        if session is not None:
+            return lambda: self.device_selection_source is None and self.hardware.owns_input(session)
+        return None
 
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None):
         if binding.kind in {"page", "next", "previous", "back"}:
@@ -1746,8 +1771,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.shortcut_finished(None)
             return None
         if binding.kind == "paste_text":
+            available = self.deck_input_guard() if deck else None
             delivery = self.text_paste.start(binding.value, binding.settings.get("paste_shortcut", DEFAULT_PASTE),
-                                             binding.settings.get("send_enter") is True)
+                                             binding.settings.get("send_enter") is True, available=available)
+            self.paste_from_deck = deck
             if wait:
                 return delivery
             delivery.callback = lambda error: self.flash(error or "Text pasted", error is not None)
@@ -1926,7 +1953,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.obs.close()
         self.key_gestures.cancel()
         self.plugins.close()
-        for source in (self.tick_source, self.sync_source, self.note_source, self.plugin_redraw):
+        for source in (self.tick_source, self.sync_source, self.note_source, self.plugin_redraw,
+                       self.device_selection_source):
             if source:
                 GLib.source_remove(source)
         self.hardware.close()

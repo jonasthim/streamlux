@@ -174,7 +174,24 @@ def main():
                     selection.read_text_finish(result)))
                 wait_until(lambda: bool(current))
                 assert current == [new], current
+
+                buffer.set_text("")
+                connected = True
+                stopped = []
+                delivery = win.text_paste.start(CONTENT, send_enter=True, available=lambda: connected)
+                delivery.callback = stopped.append
+                wait_until(lambda: buffer.get_char_count() == len(CONTENT))
+                connected = False
+                wait_until(lambda: bool(stopped))
+                assert stopped == ["Text delivery canceled because the deck disconnected"]
+                assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == CONTENT
+                current.clear()
+                clipboard.read_text_async(None, lambda selection, result: current.append(
+                    selection.read_text_finish(result)))
+                wait_until(lambda: bool(current))
+                assert current == [new], current
                 print(f"{args.desktop}: saved, pasted multiline Unicode, sent Enter, restored clipboard, advanced sequence")
+                print(f"{args.desktop}: restored clipboard and skipped Enter when the deck disconnected")
                 target.destroy()
                 app.close_application()
             finally:

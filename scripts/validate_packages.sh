@@ -73,6 +73,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+device_acceptance="$repo/tests/device_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$device_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$device_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 focus_acceptance="$repo/tests/focus_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     bash -c '
@@ -106,6 +111,8 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "switch linked profiles on X11 and preserve unlinked fallback on Wayland",
                                  "install GNOME integration from the GTK editor",
                                  "paste multiline Unicode and preserve clipboard formats on X11",
+                                 "cancel delayed deck input and clipboard submission after losing a USB session",
+                                 "switch and reconnect simulated USB devices on X11 and Wayland",
                                  "play and record WAV, FLAC, MP3 and M4A on a selected private PipeWire output",
                                  "adjust named outputs and the default microphone in an isolated PipeWire graph"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version",
