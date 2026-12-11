@@ -64,18 +64,19 @@ def main():
     parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(args.payload.resolve()))
-    from gi.repository import GLib
-
-    from streamlux.applications import ApplicationChooser, ApplicationField
-    from streamlux.backup import export_backup
-    from streamlux.gestures import HOLD_MS
-    from streamlux.model import Binding, Store
-    from streamlux.ui import Application, Gtk
 
     with tempfile.TemporaryDirectory(prefix="streamlux-desktop-") as directory:
         directory = Path(directory)
         path = directory / "workspace.json"
         desktop_entry, marker = register_application(directory)
+        from gi.repository import GLib
+
+        from streamlux.applications import ApplicationChooser, ApplicationField
+        from streamlux.backup import export_backup
+        from streamlux.gestures import HOLD_MS
+        from streamlux.model import Binding, Store
+        from streamlux.ui import Application, Gtk
+
         app = Application(SimpleNamespace(config=path, preview=True, background=False))
         errors = []
         complete = set()
@@ -100,7 +101,8 @@ def main():
             chooser = next(window for window in Gtk.Window.list_toplevels()
                            if isinstance(window, ApplicationChooser))
             chooser.search.set_text("graphfruit browser")
-            assert [row.application.get_id() for row in chooser.rows if chooser.matches(row)] == [APP_ID]
+            matches = [row.application.get_id() for row in chooser.rows if chooser.matches(row)]
+            assert matches == [APP_ID], matches
             chooser.search.emit("activate")
             assert field.get_label() == "Acceptance Browser"
             next(descendants(win.editor, Gtk.Entry)).set_text("")
