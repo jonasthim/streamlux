@@ -1,0 +1,7 @@
+{
+  "uuid": "streamlux-app-profiles@jonasthim.github.io",
+  "name": "Streamlux App Profiles",
+  "description": "Reports the focused application to Streamlux for automatic deck profiles.",
+  "shell-version": ["46", "50"],
+  "url": "https://github.com/jonasthim/streamlux"
+}

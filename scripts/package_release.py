@@ -50,7 +50,8 @@ def stage(destination, tools):
     lib = destination / "usr/lib/streamlux"
     notes = destination / "usr/share/doc/streamlux"
     for file in sorted((ROOT / "streamlux").rglob("*")):
-        if file.is_file() and "__pycache__" not in file.parts and file.suffix in {".py", ".css", ".ttf", ".txt"}:
+        if (file.is_file() and "__pycache__" not in file.parts
+                and file.suffix in {".py", ".css", ".ttf", ".txt", ".js", ".json"}):
             install(file, lib / file.relative_to(ROOT))
     with zipfile.ZipFile(usb) as wheel:
         for path in wheel.namelist():

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "streamlux"
-version = "1.0.0rc9"
+version = "1.0.0rc10"
 description = "Native Linux workspace for Elgato Stream Deck"
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -18,4 +18,4 @@ streamlux = "streamlux.__main__:main"
 packages = ["streamlux"]
 
 [tool.setuptools.package-data]
-streamlux = ["*.css", "fonts/*.ttf", "fonts/*.txt"]
+streamlux = ["*.css", "fonts/*.ttf", "fonts/*.txt", "gnome-focus/*.js", "gnome-focus/*.json"]

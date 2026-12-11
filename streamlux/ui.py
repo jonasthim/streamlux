@@ -15,8 +15,16 @@ from StreamDeck.Transport.Transport import TransportError
 from .actions import ACTIONS, command, signed_step
 from .applications import ApplicationChooser, ApplicationField, desktop_application
 from .backup import export_backup, restore_backup
-from .foreground import X11Focus, desktop_key, match_profile, watch_focus
+from .foreground import (
+    GnomeFocus,
+    X11Focus,
+    desktop_key,
+    is_gnome_wayland,
+    match_profile,
+    watch_focus,
+)
 from .gestures import KeyGestures
+from .gnome_extension import install_extension
 from .hardware import AUTO, IDLE, PREVIEWS, Hardware
 from .importer import MAX_IMAGE, read_profiles, store_image
 from .keyboard import Keyboard, captured_shortcut
@@ -410,7 +418,26 @@ class MainWindow(Gtk.ApplicationWindow):
         controls.append(self.link_button)
         controls.append(self.unlink_button)
         card.append(controls)
+        if is_gnome_wayland(self.get_display()):
+            setup = button("Install GNOME integration", lambda _: self.install_gnome_focus(), "quiet")
+            setup.set_halign(Gtk.Align.START)
+            card.append(setup)
+            instructions = label("Enable Streamlux App Profiles in GNOME Extensions on GNOME Shell 46 or 50.",
+                                 "subtle")
+            instructions.set_wrap(True)
+            card.append(instructions)
         return card
+
+    def install_gnome_focus(self):
+        try:
+            install_extension()
+        except (OSError, GLib.Error) as error:
+            self.flash(f"GNOME integration could not be installed. {error}", True, timeout=0)
+            return
+        if isinstance(self.focus_watcher, GnomeFocus) and self.focus_identity is not None:
+            self.flash("Streamlux App Profiles is enabled")
+        else:
+            self.flash("Sign out and back in, then enable Streamlux App Profiles in GNOME Extensions", timeout=0)
 
     def toggle_profile_follow(self, switch):
         self.workspace.follow_applications = switch.get_active()

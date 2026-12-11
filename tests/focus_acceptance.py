@@ -68,7 +68,8 @@ def main():
             "Exec=/usr/bin/true\nStartupWMClass=StreamluxLinkedFixture\n")
 
         from streamlux.applications import ApplicationChooser
-        from streamlux.foreground import KWIN, OBSERVER, SCRIPTING
+        from streamlux.foreground import KWIN, OBSERVER, SCRIPTING, is_gnome_wayland
+        from streamlux.gnome_extension import EXTENSION_FILES, EXTENSION_UUID
         from streamlux.model import Binding, Page, Profile, Store
         from streamlux.ui import Application, Gio, GLib, Gtk
 
@@ -129,14 +130,35 @@ def main():
             return bus.call_sync(name, object_path, interface, method, parameters, None,
                                  Gio.DBusCallFlags.NONE, 1500).unpack()[0]
 
-        kde = args.desktop == "wayland" and query(
+        gnome = is_gnome_wayland(win.get_display())
+        kde = args.desktop == "wayland" and not gnome and query(
             "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
             GLib.Variant("(s)", (KWIN,)))
         if args.desktop == "wayland" and not kde:
             wait_until(lambda: bool(win.focus_error))
             assert win.deck_profile.id == fallback.id and path.read_bytes() == baseline
+            if gnome:
+                win.show_view("settings")
+
+                def buttons(widget):
+                    child = widget.get_first_child()
+                    while child:
+                        if isinstance(child, Gtk.Button):
+                            yield child
+                        yield from buttons(child)
+                        child = child.get_next_sibling()
+
+                setup = next(button for button in buttons(win.views.get_child_by_name("settings"))
+                             if button.get_label() == "Install GNOME integration")
+                setup.emit("clicked")
+                target = work / "data/gnome-shell/extensions" / EXTENSION_UUID
+                assert {file.name for file in target.iterdir()} == set(EXTENSION_FILES)
+                setup.emit("clicked")
+                assert "enable Streamlux App Profiles" in win.activity[-1][0]
+                assert not win.activity[-1][1] and path.read_bytes() == baseline
+                print("GNOME integration installs idempotently from the GTK editor")
             app.close_application()
-            print("Wayland without KWin uses the selected profile")
+            print("Wayland without a focus observer uses the selected profile")
             return
 
         fixture_app = Gtk.Application(application_id=APP_ID)

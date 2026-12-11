@@ -83,6 +83,8 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     ' bash "$scratch" "$python_for_desktop" "$focus_acceptance"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+dbus-run-session -- env XDG_CURRENT_DESKTOP=GNOME bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 
 python3 - "$assets" "$source_commit" "$tag" <<'PY'
 import json
@@ -97,7 +99,8 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "hide and reopen", "ordered sequences", "imported page jumps and controls",
                                  "edit and trigger key gestures", "search, save and launch desktop applications",
                                  "save and deliver shortcuts on X11", "enforce shortcut permission on Wayland",
-                                 "switch linked profiles on X11 and preserve unlinked fallback on Wayland"],
+                                 "switch linked profiles on X11 and preserve unlinked fallback on Wayland",
+                                 "install GNOME integration from the GTK editor"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version",
                               "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers"],

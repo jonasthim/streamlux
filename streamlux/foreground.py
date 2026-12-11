@@ -2,6 +2,7 @@
 
 import ctypes
 import json
+import os
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ from .applications import desktop_application
 KWIN = "org.kde.KWin"
 SCRIPTING = "org.kde.kwin.Scripting"
 OBSERVER = "dev.streamlux.Foreground"
+GNOME_FOCUS = "dev.streamlux.GnomeFocus"
+GNOME_SHELL = "org.gnome.Shell"
 OBSERVE_XML = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{OBSERVER}">
   <method name="Changed"><arg type="s" direction="in"/></method>
 </interface></node>""")
@@ -242,7 +245,7 @@ class KWinFocus:
 
     def vanished(self, _bus, _name):
         self.owner = ""
-        self.changed(None, "Wayland focus detection requires KDE Plasma")
+        self.changed(None, "Wayland focus detection requires KDE Plasma or GNOME integration")
 
     def remove_script(self, path):
         self.pending_files.discard(path)
@@ -274,10 +277,54 @@ class KWinFocus:
             self.remove_script(path)
 
 
+def is_gnome_wayland(display):
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":")
+    return "wayland" in type(display).__name__.casefold() and "gnome" in desktop
+
+
+class GnomeFocus:
+    def __init__(self, display, changed):
+        self.display = display
+        self.changed = changed
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.handle = Gio.Cancellable()
+        self.pending = False
+        self.source = GLib.timeout_add(250, self.poll)
+        self.poll()
+
+    def poll(self):
+        if not self.pending:
+            self.pending = True
+            self.bus.call(GNOME_SHELL, "/dev/streamlux/GnomeFocus", GNOME_FOCUS, "GetFocus", None,
+                          GLib.VariantType.new("(sss)"), Gio.DBusCallFlags.NO_AUTO_START, 1100, self.handle,
+                          self.received)
+        return True
+
+    def received(self, bus, result):
+        self.pending = False
+        if self.handle.is_cancelled():
+            return
+        try:
+            display, desktop, window_class = bus.call_finish(result).unpack()
+        except GLib.Error:
+            self.changed(None, "Enable Streamlux App Profiles in GNOME Extensions")
+            return
+        if not display or display != self.display:
+            self.changed(None, "GNOME focus detection belongs to a different display")
+            return
+        self.changed(Identity(desktop, window_class), "")
+
+    def close(self):
+        GLib.source_remove(self.source)
+        self.handle.cancel()
+
+
 def watch_focus(display, changed):
     backend = type(display).__name__.casefold()
     if "x11" in backend:
         return X11Focus(display.get_name(), changed)
+    if is_gnome_wayland(display):
+        return GnomeFocus(display.get_name(), changed)
     if "wayland" in backend:
         return KWinFocus(changed)
-    raise OSError("Focus detection requires X11 or KDE Wayland")
+    raise OSError("Focus detection requires X11, KDE Wayland or GNOME Wayland")
