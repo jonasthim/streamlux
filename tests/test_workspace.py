@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 import zipfile
@@ -78,3 +79,19 @@ class BackupTests(unittest.TestCase):
                 restore_backup(bad, target, old)
             self.assertFalse((base / "backups").exists())
             self.assertEqual(target.load(), old)
+
+    def test_backup_with_an_invalid_page_name_cannot_replace_the_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = Store(base / "workspace.json")
+            old = Workspace()
+            store.save(old)
+            workspace = old.to_data()
+            workspace["profiles"][0]["pages"][0]["name"] = ["invalid"]
+            path = base / "invalid.streamlux"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("workspace.json",
+                                 json.dumps({"format": "streamlux-workspace", "workspace": workspace}))
+            with self.assertRaisesRegex(ValueError, "Invalid page"):
+                restore_backup(path, store, old)
+            self.assertEqual(store.load(), old)

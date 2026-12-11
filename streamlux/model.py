@@ -63,7 +63,7 @@ class Profile:
 
 def read_profiles(data, *, strict=False):
     if not isinstance(data, list):
-        raise ValueError("Invalid profile list")
+        raise TypeError("Invalid profile list")
     profiles = []
     for profile in data:
         if (not isinstance(profile, dict) or not isinstance(profile.get("pages"), list)
