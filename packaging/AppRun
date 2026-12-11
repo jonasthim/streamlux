@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+image_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export STREAMLUX_APPDIR="$image_directory/usr/lib/streamlux"
+exec "$image_directory/usr/bin/streamlux" "$@"

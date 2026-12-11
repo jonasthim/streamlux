@@ -1,0 +1,26 @@
+Name: streamlux
+Version: %{app_version}
+Release: 1
+Summary: Native Linux configuration for Elgato Stream Deck
+License: MIT AND OFL-1.1
+URL: https://github.com/jonasthim/streamlux
+BuildArch: noarch
+Requires: python3 >= 3.11, python3-gobject, python3-pillow, gtk4, libsoup3, hidapi, xdg-utils
+%global debug_package %{nil}
+%global __brp_python_bytecompile %{nil}
+
+%description
+Streamlux edits Stream Deck profiles and runs actions locally on Linux.
+
+%install
+install -d "%{buildroot}"
+cp -a "%{payload}/." "%{buildroot}"
+
+%files
+/usr/bin/streamlux
+/usr/lib/streamlux
+/usr/lib/udev/rules.d/70-streamlux.rules
+/usr/share/applications/dev.streamlux.Streamlux.desktop
+/usr/share/icons/hicolor/scalable/apps/dev.streamlux.Streamlux.svg
+%license /usr/share/licenses/streamlux
+%doc /usr/share/doc/streamlux

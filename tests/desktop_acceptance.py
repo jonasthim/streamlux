@@ -1,0 +1,142 @@
+"""Exercise the installed GTK application on a private X11 or Wayland display."""
+
+import argparse
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--payload", type=Path, required=True)
+    parser.add_argument("--desktop", choices=["x11", "wayland"], required=True)
+    parser.add_argument("--compact", action="store_true")
+    args = parser.parse_args()
+    sys.path.insert(0, str(args.payload.resolve()))
+    from gi.repository import GLib
+
+    from streamlux.backup import export_backup
+    from streamlux.model import Binding, Store
+    from streamlux.ui import Application, Gtk
+
+    with tempfile.TemporaryDirectory(prefix="streamlux-desktop-") as directory:
+        path = Path(directory) / "workspace.json"
+        app = Application(SimpleNamespace(config=path, preview=True, background=False))
+        errors = []
+        complete = set()
+
+        def descendants(parent, kind):
+            child = parent.get_first_child()
+            while child:
+                if isinstance(child, kind):
+                    yield child
+                yield from descendants(child, kind)
+                child = child.get_next_sibling()
+
+        def run():
+            win = app.window
+            try:
+                assert win.get_display().__class__.__name__.lower().find(args.desktop) >= 0
+                assert win.get_width() >= 900 and win.get_height() >= 580, (
+                    win.get_width(), win.get_height())
+                win.sample()
+                assert win.page.name == "Studio"
+                win.pick("keys", "0,0")
+                title = next(descendants(win.editor, Gtk.Entry))
+                title.set_text("Playback")
+                title.emit("activate")
+                assert Store(path).load().profile.page.keys["0,0"].title == "Playback"
+                win.change_history(True)
+                assert win.page.keys["0,0"].title == "Play / pause"
+                win.change_history(False)
+                assert win.page.keys["0,0"].title == "Playback"
+                assert win.drop_key('["wrong", "profile", "page", "0,0"]', "3,1") is False
+                assert win.move_key("0,0", "3,1")
+                win.copy_binding()
+                win.pick("keys", "0,0")
+                win.paste_binding()
+                assert win.page.keys["0,0"].title == "Playback"
+                assert win.page.keys["3,1"].title == "Playback"
+                complete.add("edit, undo, redo, move and copy")
+
+                win.on_hardware("keys", 6, "press", True)
+                assert win.page.name == "Web"
+                win.on_hardware("keys", 0, "press", True)
+                assert win.page.name == "Studio"
+                win.on_hardware("dials", 1, "turn", -2)
+                assert win.workspace.brightness == 60
+                win.monitor_input = True
+                win.on_hardware("keys", 4, "press", False)
+                assert any("Key 5" in message for message, _ in win.activity)
+                complete.add("key navigation, dial action and monitor")
+
+                backup = Path(directory) / "backup.streamlux"
+                export_backup(backup, win.workspace, win.store.images)
+                win.clear_binding()
+                win.restore_file(backup)
+                assert win.page.keys["0,0"].title == "Playback"
+                backups = list((path.parent / "backups").glob("before-restore-*.streamlux"))
+                assert len(backups) == 1
+                complete.add("portable backup and recovery")
+
+                win.background_switch.set_active(True)
+                win.close()
+                assert not win.get_visible()
+                app.activate()
+                assert win.get_visible()
+                win.background_switch.set_active(False)
+                complete.add("hide and reopen with the same workspace")
+
+                win.trigger(Binding("sequence", "QA delay", steps=[
+                    Binding("delay", value="10"), Binding("brightness", value="-10")]), 1)
+                assert win.stop_sequences.get_visible()
+                GLib.timeout_add(300, finish)
+            except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
+                errors.append(error)
+                app.close_application()
+            return False
+
+        def finish():
+            try:
+                win = app.window
+                assert win.workspace.brightness == 50
+                assert ("QA delay completed", False) in win.activity
+                assert not win.stop_sequences.get_visible()
+                complete.add("ordered non-blocking sequence")
+            except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
+                errors.append(error)
+            app.close_application()
+            return False
+
+        def set_size():
+            if args.compact:
+                app.window.set_default_size(940, 640)
+            GLib.timeout_add(500, run)
+            return False
+
+        def activated(*_):
+            if not launch[0]:
+                launch[0] = True
+                GLib.idle_add(set_size)
+
+        def watchdog():
+            errors.append(RuntimeError("The desktop acceptance did not complete"))
+            app.close_application()
+            return False
+
+        launch = [False]
+        app.connect("activate", activated)
+        watchdog_id = GLib.timeout_add_seconds(15, watchdog)
+        app.run(["streamlux-acceptance"])
+        if not errors or not isinstance(errors[-1], RuntimeError):
+            GLib.source_remove(watchdog_id)
+        if errors:
+            raise errors[0]
+        if len(complete) != 5:
+            raise RuntimeError(f"Only {len(complete)} desktop workflows completed")
+        print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
+
+
+if __name__ == "__main__":
+    main()

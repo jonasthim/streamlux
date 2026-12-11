@@ -1,0 +1,30 @@
+# Stream Deck 8.0 compatibility
+
+The analysis target is Stream Deck for Windows 8.0.0.24582, published by Elgato on December 8, 2026. The extracted `StreamDeck.exe` is an x86-64 PE executable. Its imports include Qt 6 Widgets, WebSockets, and WebEngine, as well as Windows HID, libusb, and Win32 libraries. [Elgato release notes](https://help.elgato.com/hc/en-us/articles/53867545882385-Elgato-Stream-Deck-8-0-Release-Notes)
+
+| File | SHA-256 |
+| --- | --- |
+| `Stream_Deck_8.0.0.24582.msi` | `ede4b856299933251208270f1184df3264175748a60c408f767505f0b6683574` |
+| `StreamDeck.exe` | `cb4d731197280a612df9afeffbade97dd2fcab38d02e2c1f8a4cf05ae84c13dc` |
+
+## Profiles
+
+The installer ships ZIP-format `.streamDeckProfile` files. The `.sdProfile/manifest.json` stores the profile name, device model, and ordered page UUIDs. Page manifests are under `Profiles/<encoded-id>/manifest.json`. To match the observed directory names, encode the UUID's 16 bytes with base32hex, strip padding, translate the last two alphabet symbols `U` and `V` to `V` and `W`, and append `Z`. Some archives use uppercase UUID directory names. Streamlux normalizes both forms before resolving links.
+
+REA decompiled the encoder at `0x140d10ad0`, bounded by the PE unwind table to file offsets `0xd0fed0` through `0xd10546`. The output shows five-bit indexes into two case-specific alphabets and a final `Z` or `z`. The uppercase table is at `0x141997100`. The extracted routine has SHA-256 `f30715f7bd6e439d56fa2526870efd95ec7d637f6a8dac7dfbfc698eaddf4425`. The local REA evidence ID is `ev_9844a3988dd8c3f42d6cfd73642e46293148db93410ea8cddae6a7dc1b8a9f02`.
+
+A page manifest stores its bindings in typed controller records. Keypad and encoder actions have separate coordinate maps keyed by column and row. Folder links carry `Settings.ProfileUUID`. Action states carry presentation fields such as `Title` and relative `Image` paths. Streamlux preserves the page and folder relationships, reads the saved state for the key image and title, and translates supported built-in actions.
+
+Every imported folder link was checked against its target in all 14 default profile archives packaged in the Windows installer. Some archives for other hardware contain control coordinates beyond the physical geometry of a Stream Deck +. Streamlux retains those bindings so they remain available on a layout with the required keys or dials.
+
+## SDK
+
+The Windows binary contains the SDK launch arguments `-port`, `-pluginUUID`, `-registerEvent`, and `-info` next to references to `registerPlugin`. The Linux host implements the public JSON/WebSocket protocol over a loopback socket. It uses the SDK's runtime registration and action-context conventions. [Elgato plugin WebSocket reference](https://docs.elgato.com/streamdeck/sdk/references/websocket/plugin/)
+
+REA 7.1.0 with Ghidra 12.2 decompiled the function at virtual address `0x140223390`. The PE unwind table bounds the function to file offsets `0x222790` through `0x222a71`. The pseudocode shows a sequence of values added to one list. Resolving the instructions' references against the full PE identifies the four launch flags above and the literal `registerPlugin` in that sequence. This focused result covers construction of the child process arguments. It leaves WebSocket handling and Qt imports outside the selected function. The local REA evidence ID is `ev_24edd0804569bdf8112fbbf9d8ec2c560bf823e1b40076962ffae041037c0f2d`.
+
+The function bytes have SHA-256 `214b80f20d12d09b6cedea6655cd9470afa30cd2cc67bb71ed9f36cdffbd4375`. REA imported them as a raw x86-64 range at the original address. The full PE supplies the Windows calling convention, symbols for imported functions, and read-only string data that the raw range omits.
+
+## Linux implementation
+
+Streamlux uses GTK 4 for its interface, libsoup for loopback WebSockets, and the Python Stream Deck library for USB I/O. The Windows application supplies the compatibility evidence. Streamlux ships its own implementation, interface, and sample profile.

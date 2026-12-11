@@ -1,0 +1,1320 @@
+import json
+import zipfile
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk
+from StreamDeck.DeviceManager import ProbeError
+from StreamDeck.Transport.Transport import TransportError
+
+from .actions import ACTIONS, command, step
+from .backup import export_backup, restore_backup
+from .hardware import IDLE, PREVIEWS, Hardware
+from .importer import MAX_IMAGE, read_profiles, store_image
+from .model import Binding, Page, Profile, Store, Workspace, uid
+from .plugins import PluginHost, install
+from .sequence import Sequences
+from .sequence_editor import SequenceEditor
+
+
+def box(vertical=False, spacing=0, css=None):
+    item = Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL,
+                   spacing=spacing)
+    if css:
+        item.add_css_class(css)
+    return item
+
+
+def label(text="", css=None, x=0):
+    item = Gtk.Label(label=text, xalign=x)
+    if css:
+        item.add_css_class(css)
+    return item
+
+
+def button(text, callback, css=None, icon=None):
+    if icon:
+        item = Gtk.Button(icon_name=icon, tooltip_text=text)
+        item.update_property([Gtk.AccessibleProperty.LABEL], [text])
+    else:
+        item = Gtk.Button(label=text)
+    item.connect("clicked", callback)
+    if css:
+        item.add_css_class(css)
+    return item
+
+
+def clear(container):
+    while child := container.get_first_child():
+        container.remove(child)
+
+
+class Application(Gtk.Application):
+    def __init__(self, args):
+        super().__init__(application_id="dev.streamlux.Streamlux",
+                         flags=Gio.ApplicationFlags.NON_UNIQUE if args.config or args.preview
+                         else Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.args = args
+        self.store = Store(args.config)
+        self.load_error = None
+        self.window = None
+        self.exiting = False
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        quit_action = Gio.SimpleAction.new("quit", None)
+        quit_action.connect("activate", lambda *_: self.close_application())
+        self.add_action(quit_action)
+        self.set_accels_for_action("app.quit", ["<Control>q"])
+
+    def close_application(self):
+        self.exiting = True
+        if self.window:
+            self.window.close()
+        self.quit()
+
+    def do_activate(self):
+        if self.window:
+            self.window.present()
+            return
+        try:
+            workspace = self.store.load()
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            workspace = Workspace()
+            self.load_error = f"Workspace could not be opened. {error}"
+        self.window = MainWindow(self, workspace)
+        if not getattr(self.args, "background", False) or self.load_error:
+            self.window.present()
+
+
+class MainWindow(Gtk.ApplicationWindow):
+    def __init__(self, app, workspace):
+        super().__init__(application=app, title="Streamlux", default_width=1280, default_height=800)
+        self.app = app
+        self.workspace = workspace
+        self.store = app.store
+        self.hardware = Hardware(GLib.idle_add, self.on_hardware)
+        self.device = IDLE
+        self.device_options = {}
+        self.auto_connect = not app.args.preview
+        self.preview = PREVIEWS[0]
+        self.selection = ("keys", "0,0")
+        self.dial_index = 0
+        self.dial_mode = "press"
+        self.device_handler = None
+        self.sync_source = None
+        self.note_source = None
+        self.clipboard = None
+        self.drag_token = uid()
+        self.activity = []
+        self.monitor_input = False
+        self.css = Gtk.CssProvider()
+        self.css.load_from_path(str(Path(__file__).with_name("style.css")))
+        Gtk.StyleContext.add_provider_for_display(self.get_display(), self.css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.add_css_class("streamlux")
+        self.set_size_request(940, 640)
+        self.build()
+        self.sequences = Sequences(self.dispatch_action, self.flash, self.update_sequences)
+        self.register_shortcuts()
+        self.plugins = PluginHost(self.store.plugins, workspace, self.save,
+                                  self.redraw_plugin, self.flash)
+        self.plugin_redraw = None
+        self.scan()
+        self.refresh()
+        self.tick_source = GLib.timeout_add_seconds(2, self.scan) if not app.args.preview else None
+        self.connect("close-request", self.close_window)
+        if app.load_error:
+            self.flash(app.load_error, True, timeout=0)
+
+    @property
+    def layout(self):
+        return self.hardware.layout if self.hardware.deck else self.preview
+
+    @property
+    def profile(self):
+        return self.workspace.profile
+
+    @property
+    def page(self):
+        return self.profile.page
+
+    def build(self):
+        root = box(True)
+        self.set_child(root)
+        header = Gtk.HeaderBar()
+        header.add_css_class("topbar")
+        self.set_titlebar(header)
+        brand = box(spacing=9)
+        brand.append(label("S", "mark", .5))
+        brand.append(label("Streamlux", "wordmark"))
+        header.pack_start(brand)
+        self.device_picker = Gtk.DropDown()
+        self.device_picker.set_tooltip_text("Select a USB deck or switch to virtual preview")
+        self.device_handler = self.device_picker.connect("notify::selected", self.select_device)
+        header.set_title_widget(self.device_picker)
+        header.pack_end(button("Search  Ctrl K", lambda _: self.quick_search(), "quiet"))
+        header.pack_end(button("Rescan devices", lambda _: self.scan(), "quiet", "view-refresh-symbolic"))
+
+        shell = box()
+        shell.set_vexpand(True)
+        root.append(shell)
+        rail = box(True, 6, "rail")
+        shell.append(rail)
+        self.views = Gtk.Stack()
+        self.views.set_hexpand(True)
+        shell.append(self.views)
+        self.rail_buttons = {}
+        for page, title, icon in (("deck", "Deck", "input-dialpad-symbolic"),
+                                  ("activity", "Activity", "document-open-recent-symbolic"),
+                                  ("settings", "Settings", "emblem-system-symbolic")):
+            item = button(title, lambda _, name=page: self.show_view(name), "rail-button")
+            contents = box(True, 4)
+            contents.append(Gtk.Image.new_from_icon_name(icon))
+            contents.append(label(title, None, .5))
+            item.set_child(contents)
+            rail.append(item)
+            self.rail_buttons[page] = item
+
+        body = box()
+        self.views.add_named(body, "deck")
+        self.sidebar = box(True, 12, "sidebar")
+        self.sidebar.set_size_request(202, -1)
+        self.sidebar.set_hexpand(False)
+        body.append(self.sidebar)
+        profile_header = box(spacing=8)
+        profile_label = label("Profiles", "section-title")
+        profile_label.set_hexpand(True)
+        profile_header.append(profile_label)
+        self.delete_profile_button = button("Delete selected profile", lambda _: self.delete_profile(),
+                                            "quiet", "edit-delete-symbolic")
+        profile_header.append(self.delete_profile_button)
+        self.sidebar.append(profile_header)
+        self.profiles = box(True, 6)
+        profile_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        profile_scroll.set_child(self.profiles)
+        profile_scroll.set_vexpand(True)
+        self.sidebar.append(profile_scroll)
+        self.sidebar.append(button("New profile", lambda _: self.new_profile(), "quiet"))
+        self.sidebar.append(button("Import Elgato profile", lambda _: self.import_profiles(), "quiet"))
+        self.sidebar.append(Gtk.Separator())
+        brightbar = box(spacing=10)
+        brightbar.append(label("Brightness", "field-label"))
+        self.brightness_label = label(f"{self.workspace.brightness}%")
+        self.brightness_label.set_hexpand(True)
+        self.brightness_label.set_xalign(1)
+        brightbar.append(self.brightness_label)
+        self.sidebar.append(brightbar)
+        self.brightness = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.brightness.set_draw_value(False)
+        self.brightness.set_value(self.workspace.brightness)
+        self.brightness.connect("value-changed", self.on_brightness)
+        self.sidebar.append(self.brightness)
+        self.sidebar.append(button("Load sample profile", lambda _: self.sample(), "quiet"))
+
+        middle = box(True, 16, "middle")
+        middle.set_hexpand(True)
+        body.append(middle)
+        titlebar = box(spacing=8)
+        text = box(True, 3)
+        text.set_hexpand(True)
+        self.page_title = label("", "page-title")
+        self.details = label("", "subtle")
+        text.append(self.page_title)
+        text.append(self.details)
+        titlebar.append(text)
+        rename = button("Edit profile and page names", lambda _: self.rename(), "quiet",
+                        "document-edit-symbolic")
+        rename.set_valign(Gtk.Align.CENTER)
+        titlebar.append(rename)
+        self.undo_button = button("Undo edit", lambda _: self.change_history(True), "quiet", "edit-undo-symbolic")
+        self.redo_button = button("Redo edit", lambda _: self.change_history(False), "quiet", "edit-redo-symbolic")
+        for history_button in (self.undo_button, self.redo_button):
+            history_button.set_valign(Gtk.Align.CENTER)
+            titlebar.append(history_button)
+        middle.append(titlebar)
+        viewport = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                                       vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+        viewport.set_vexpand(True)
+        self.console = box(True, 12, "console")
+        self.console.set_halign(Gtk.Align.CENTER)
+        self.console.set_valign(Gtk.Align.CENTER)
+        viewport.set_child(self.console)
+        middle.append(viewport)
+        pages = box(spacing=8, css="pages-bar")
+        pages.append(label("Pages", "field-label"))
+        self.pages = box(spacing=6)
+        page_scroll = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER)
+        page_scroll.set_propagate_natural_height(True)
+        page_scroll.set_hexpand(True)
+        page_scroll.set_child(self.pages)
+        pages.append(page_scroll)
+        pages.append(button("New page", lambda _: self.new_page(), "quiet", "list-add-symbolic"))
+        self.delete_page_button = button("Delete selected page", lambda _: self.delete_page(),
+                                         "quiet", "edit-delete-symbolic")
+        pages.append(self.delete_page_button)
+        middle.append(pages)
+
+        editor_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        editor_scroll.set_size_request(292, -1)
+        editor_scroll.set_hexpand(False)
+        self.editor = box(True, 12, "editor")
+        editor_scroll.set_child(self.editor)
+        body.append(editor_scroll)
+        self.build_settings()
+        self.build_activity()
+        self.show_view("deck")
+        dock = box(spacing=12, css="dock")
+        self.status = label("Ready", "status")
+        self.status.set_ellipsize(3)
+        self.status.set_hexpand(True)
+        self.active_profile = label("", "subtle")
+        self.active_profile.set_ellipsize(3)
+        self.active_profile.set_max_width_chars(32)
+        dock.append(self.active_profile)
+        dock.append(self.status)
+        self.stop_sequences = button("Stop sequences", lambda _: self.sequences.stop(), "quiet",
+                                     "media-playback-stop-symbolic")
+        self.stop_sequences.set_visible(False)
+        dock.append(self.stop_sequences)
+        root.append(dock)
+        self.apply_theme_fonts()
+
+    def register_shortcuts(self):
+        shortcuts = {
+            "undo": (["<Control>z"], lambda: self.change_history(True)),
+            "redo": (["<Control><Shift>z", "<Control>y"], lambda: self.change_history(False)),
+            "search": (["<Control>k"], self.quick_search),
+        }
+        for name, (keys, callback) in shortcuts.items():
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda _, __, run=callback: run())
+            self.add_action(action)
+            self.app.set_accels_for_action("win." + name, keys)
+
+    def apply_theme_fonts(self):
+        from .theme import set_fonts
+
+        set_fonts()
+
+    def update_sequences(self):
+        self.stop_sequences.set_visible(bool(self.sequences.active))
+
+    def show_view(self, name):
+        self.views.set_visible_child_name(name)
+        for key, item in self.rail_buttons.items():
+            if key == name:
+                item.add_css_class("rail-current")
+            else:
+                item.remove_css_class("rail-current")
+
+    def build_settings(self):
+        content = box(True, 16, "workspace-view")
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.set_child(content)
+        self.views.add_named(scroll, "settings")
+        content.append(label("Settings", "page-title"))
+        card = box(True, 12, "settings-card")
+        content.append(card)
+        card.append(label("Device preview", "section-title"))
+        previews = Gtk.DropDown.new_from_strings([p.name for p in PREVIEWS])
+        previews.set_halign(Gtk.Align.START)
+        previews.connect("notify::selected", self.change_preview)
+        card.append(previews)
+        runtime = box(True, 12, "settings-card")
+        content.append(runtime)
+        runtime.append(label("Runtime", "section-title"))
+        self.background_switch = Gtk.CheckButton(label="Keep the deck active when I close the editor",
+                                                active=self.workspace.keep_running)
+        self.background_switch.connect("toggled", self.toggle_background)
+        runtime.append(self.background_switch)
+        quit_button = button("Quit Streamlux", lambda _: self.app.close_application(), "quiet")
+        quit_button.set_halign(Gtk.Align.START)
+        runtime.append(quit_button)
+        backups = box(True, 12, "settings-card")
+        content.append(backups)
+        backups.append(label("Workspace backup", "section-title"))
+        description = label("Keep profiles, icons and settings in a single archive.", "subtle")
+        description.set_wrap(True)
+        backups.append(description)
+        shortcuts = box(spacing=8)
+        shortcuts.append(button("Export backup", lambda _: self.export_workspace(), "accent"))
+        shortcuts.append(button("Restore backup", lambda _: self.restore_workspace(), "quiet"))
+        backups.append(shortcuts)
+        plugin_card = box(True, 12, "settings-card")
+        content.append(plugin_card)
+        plugin_card.append(label("SDK plugins", "section-title"))
+        plugin_card.append(button("Install SDK plugin", lambda _: self.install_plugin(), "quiet"))
+
+    def toggle_background(self, switch):
+        self.workspace.keep_running = switch.get_active()
+        self.save()
+
+    def build_activity(self):
+        content = box(True, 14, "workspace-view")
+        self.views.add_named(content, "activity")
+        content.append(label("Activity", "page-title"))
+        monitor = Gtk.CheckButton(label="Monitor deck input")
+        monitor.connect("toggled", lambda widget: setattr(self, "monitor_input", widget.get_active()))
+        content.append(monitor)
+        self.activity_rows = box(True, 6)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.set_child(self.activity_rows)
+        scroll.set_vexpand(True)
+        content.append(scroll)
+        self.update_activity()
+
+    def update_activity(self):
+        clear(self.activity_rows)
+        if not self.activity:
+            self.activity_rows.append(label("Recent actions and errors will appear here.", "subtle"))
+        for message, error in reversed(self.activity):
+            row = label(message, "event-error" if error else "event-row")
+            row.set_wrap(True)
+            row.set_selectable(True)
+            self.activity_rows.append(row)
+
+    def quick_search(self):
+        dialog = Gtk.Dialog(title="Find a profile or page", transient_for=self, modal=True,
+                            default_width=460, default_height=360)
+        search = Gtk.SearchEntry(placeholder_text="Search profiles and pages")
+        content = box(True, 10, "dialog-body")
+        dialog.get_content_area().append(content)
+        content.append(search)
+        rows = box(True, 6)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.set_vexpand(True)
+        scroll.set_child(rows)
+        content.append(scroll)
+        matches = []
+
+        def jump(profile, page):
+            dialog.destroy()
+            self.workspace.profile_id = profile.id
+            profile.page_id = page.id
+            self.show_view("deck")
+            self.save()
+            self.refresh()
+
+        def filter_rows(*_):
+            clear(rows)
+            matches.clear()
+            query = search.get_text().casefold().split()
+            for profile in self.workspace.profiles:
+                for page in profile.pages:
+                    text = f"{profile.name} / {page.name}"
+                    if all(part in text.casefold() for part in query):
+                        matches.append((profile, page))
+                        rows.append(button(text, lambda _, p=profile, s=page: jump(p, s), "quiet"))
+            if not matches:
+                rows.append(label("No matching profiles or pages", "subtle"))
+
+        search.connect("search-changed", filter_rows)
+        search.connect("activate", lambda _: jump(*matches[0]) if matches else None)
+        dialog.connect("response", lambda *_: dialog.destroy())
+        filter_rows()
+        dialog.present()
+        search.grab_focus()
+
+    def scan(self):
+        if self.app.args.preview:
+            self.fill_devices({})
+            return False
+        try:
+            options = self.hardware.scan()
+        except (ProbeError, OSError, TransportError) as error:
+            if self.device_options or not self.device_keys_exist():
+                self.fill_devices({})
+            self.flash(f"USB devices are unavailable. {error}", True)
+            return True
+        if options != self.device_options or not self.device_keys_exist():
+            self.fill_devices(options)
+        if self.device != IDLE and not self.hardware.deck:
+            self.device = IDLE
+            self.update_picker()
+            self.refresh()
+        if self.auto_connect and self.device == IDLE and options:
+            self.connect_device(next(iter(options)))
+        return True
+
+    def device_keys_exist(self):
+        return self.device_picker.get_model() is not None
+
+    def fill_devices(self, options):
+        self.device_options = options
+        self.device_picker.handler_block(self.device_handler)
+        self.device_picker.set_model(Gtk.StringList.new(["Virtual preview", *options.values()]))
+        self.device_picker.handler_unblock(self.device_handler)
+        self.update_picker()
+
+    def update_picker(self):
+        ids = [IDLE, *self.device_options]
+        self.device_picker.handler_block(self.device_handler)
+        self.device_picker.set_selected(ids.index(self.device) if self.device in ids else 0)
+        self.device_picker.handler_unblock(self.device_handler)
+
+    def select_device(self, picker, _):
+        options = [IDLE, *self.device_options]
+        if picker.get_selected() < len(options):
+            device = options[picker.get_selected()]
+            self.auto_connect = device != IDLE
+            self.connect_device(device)
+
+    def connect_device(self, device):
+        try:
+            self.hardware.open(device)
+            self.device = device
+            self.flash("Virtual preview" if device == IDLE else f"{self.layout.name} connected")
+        except (TransportError, OSError, ValueError) as error:
+            self.device = IDLE
+            self.auto_connect = False
+            self.flash(f"Could not open the deck. {error}", True)
+        self.update_picker()
+        self.selection = ("keys", "0,0")
+        self.refresh()
+
+    def change_preview(self, picker, _):
+        self.preview = PREVIEWS[picker.get_selected()]
+        if self.device == IDLE:
+            self.selection = ("keys", "0,0")
+            self.refresh()
+
+    def on_brightness(self, scale):
+        brightness = int(scale.get_value())
+        self.workspace.brightness = brightness
+        self.brightness_label.set_text(f"{brightness}%")
+        self.save()
+        self.schedule_sync()
+
+    def refresh(self):
+        self.page_title.set_text(self.page.name)
+        self.active_profile.set_text(self.profile.name)
+        self.undo_button.set_sensitive(bool(self.workspace.undo))
+        self.redo_button.set_sensitive(bool(self.workspace.redo))
+        if self.workspace.undo:
+            self.undo_button.set_tooltip_text("Undo " + self.workspace.undo[-1]["label"])
+        if self.workspace.redo:
+            self.redo_button.set_tooltip_text("Redo " + self.workspace.redo[-1]["label"])
+        rows, cols, dials = self.layout.rows, self.layout.columns, self.layout.dials
+        details = f"{self.layout.name}  ·  {cols * rows} keys"
+        if dials:
+            details += f"  ·  {dials} dials"
+        self.details.set_text(details)
+        self.delete_profile_button.set_sensitive(len(self.workspace.profiles) > 1)
+        self.delete_page_button.set_sensitive(
+            bool(self.page.parent) or sum(not page.parent for page in self.profile.pages) > 1)
+        self.list_profiles()
+        self.list_pages()
+        self.plugins.sync(self.page, "streamlux-" + str(self.device), self.layout)
+        self.build_console()
+        self.build_editor()
+        self.schedule_sync()
+
+    def list_profiles(self):
+        clear(self.profiles)
+        for profile in self.workspace.profiles:
+            item = button(profile.name, lambda _, item=profile: self.choose_profile(item),
+                          "profile-active" if profile is self.profile else "profile")
+            item.get_child().set_ellipsize(3)
+            item.get_child().set_xalign(0)
+            self.profiles.append(item)
+
+    def list_pages(self):
+        clear(self.pages)
+        for page in self.profile.pages:
+            item = button(page.name, lambda _, item=page: self.choose_page(item),
+                          "pill-active" if page is self.page else "pill")
+            item.set_tooltip_text(f"Folder {page.name}" if page.parent else page.name)
+            item.get_child().set_ellipsize(3)
+            item.get_child().set_max_width_chars(17)
+            self.pages.append(item)
+
+    def build_console(self):
+        clear(self.console)
+        layout = self.layout
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, row_homogeneous=True)
+        self.console.append(grid)
+        for row in range(layout.rows):
+            for col in range(layout.columns):
+                coordinate = f"{col},{row}"
+                binding = self.plugins.display("keys", coordinate,
+                                               self.page.keys.get(coordinate, Binding()))
+                item = self.make_key(binding, "keys", coordinate, row * layout.columns + col + 1)
+                item.set_size_request(57 if layout.columns > 5 else 78,
+                                      62 if layout.columns > 5 else 89)
+                grid.attach(item, col, row, 1, 1)
+        if layout.dials:
+            strip = box(spacing=4, css="dial-strip")
+            self.console.append(strip)
+            for i in range(layout.dials):
+                binding = next((b for mode in ("press", "cw", "ccw")
+                                if (b := self.page.dials.get(f"{i}:{mode}"))), Binding())
+                if binding.kind == "plugin":
+                    binding = self.plugins.display("dials", f"{i}:press", binding)
+                dial = button("", lambda _, index=i: self.choose_dial(index), "dial")
+                dial.set_hexpand(True)
+                dial_text = box(True, 5)
+                dial_text.append(label("◉", "dial-mark", .5))
+                text = label(binding.title or f"Dial {i + 1}", None, .5)
+                text.set_ellipsize(3)
+                text.set_max_width_chars(13)
+                dial_text.append(text)
+                dial.set_child(dial_text)
+                dial.set_tooltip_text(f"Edit dial {i + 1}")
+                dial.update_property([Gtk.AccessibleProperty.LABEL], [f"Dial {i + 1}"])
+                if self.selection[0] == "dials" and self.dial_index == i:
+                    dial.add_css_class("selected")
+                strip.append(dial)
+
+    def make_key(self, binding, group, address, number):
+        kind, icon, color, _ = ACTIONS[binding.kind]
+        item = button("", lambda _: self.pick(group, address), "key")
+        item.add_css_class(color)
+        item.set_tooltip_text(f"Key {number} · {binding.title or kind}")
+        item.update_property([Gtk.AccessibleProperty.LABEL], [f"Key {number}, {binding.title or kind}"])
+        if self.selection == (group, address):
+            item.add_css_class("selected")
+        content = box(True, 7)
+        content.set_valign(Gtk.Align.CENTER)
+        content.set_halign(Gtk.Align.FILL)
+        path = self.store.images / binding.image
+        if binding.image and path.is_file():
+            graphic = Gtk.Image.new_from_file(str(path))
+        else:
+            graphic = Gtk.Image.new_from_icon_name(icon)
+        graphic.set_pixel_size(24)
+        content.append(graphic)
+        if binding.kind != "empty" and binding.show_title:
+            title = label(binding.title or kind, "key-title", .5)
+            title.set_ellipsize(3)
+            title.set_max_width_chars(11 if self.layout.columns <= 5 else 6)
+            content.append(title)
+        item.set_child(content)
+        if binding.kind != "empty":
+            drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+            drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(
+                json.dumps([self.drag_token, self.profile.id, self.page.id, address])))
+            item.add_controller(drag)
+        drop = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
+        drop.connect("drop", lambda _, value, x, y: self.drop_key(value, address))
+        item.add_controller(drop)
+        return item
+
+    def drop_key(self, payload, target):
+        try:
+            token, profile_id, page_id, source = json.loads(payload)
+        except (TypeError, ValueError):
+            return False
+        if (token, profile_id, page_id) != (self.drag_token, self.profile.id, self.page.id):
+            return False
+        return self.move_key(source, target)
+
+    def move_key(self, source, target):
+        keys = self.page.keys
+        if source == target or source not in keys:
+            return False
+        before = self.workspace.snapshot()
+        source_binding = keys.pop(source)
+        if target in keys:
+            keys[source] = keys[target]
+        keys[target] = source_binding
+        self.selection = ("keys", target)
+        self.commit_edit("move key", before)
+        return True
+
+    def copy_binding(self):
+        group, address = self.selection
+        if binding := getattr(self.page, group).get(address):
+            self.clipboard = deepcopy(binding)
+            self.flash("Binding copied")
+            self.build_editor()
+
+    def paste_binding(self):
+        if not self.clipboard:
+            return
+        if self.clipboard.kind == "page" and self.clipboard.value not in {p.id for p in self.profile.pages}:
+            self.flash("That destination belongs to another profile", True)
+            return
+        group, address = self.selection
+        if (self.clipboard.kind == "plugin"
+                and self.clipboard.value not in {key for key, _ in self.plugins.choices(group)}):
+            self.flash("This plugin action cannot run on the selected control", True)
+            return
+        before = self.workspace.snapshot()
+        getattr(self.page, group)[address] = deepcopy(self.clipboard)
+        self.commit_edit("paste binding", before)
+
+    def build_editor(self):
+        clear(self.editor)
+        group, address = self.selection
+        source = getattr(self.page, group)
+        binding = source.get(address, Binding())
+        if group == "keys":
+            x, y = map(int, address.split(","))
+            name = f"Key {y * self.layout.columns + x + 1:02}"
+        else:
+            name = f"Dial {self.dial_index + 1}"
+        self.editor.append(label("Binding", "field-label"))
+        self.editor.append(label(name, "editor-title"))
+        if group == "dials":
+            self.editor.append(label("Trigger", "field-label"))
+            modes = ("press", "cw", "ccw")
+            mode_picker = Gtk.DropDown.new_from_strings(["Press or tap", "Turn clockwise",
+                                                          "Turn counterclockwise"])
+            mode_picker.set_selected(modes.index(self.dial_mode))
+            mode_picker.connect("notify::selected", lambda picker, _: self.pick(
+                "dials", f"{self.dial_index}:{modes[picker.get_selected()]}"))
+            self.editor.append(mode_picker)
+
+        self.editor.append(label("Action", "field-label"))
+        actions = [(k, "", model[0]) for k, model in ACTIONS.items()
+                   if k not in {"plugin", "unavailable", "delay"}]
+        if group == "keys" or self.dial_mode == "press":
+            actions.extend(("plugin", action, name) for action, name in self.plugins.choices(group))
+        current = (binding.kind, binding.value if binding.kind in {"plugin", "unavailable"} else "")
+        if current not in [item[:2] for item in actions]:
+            actions.append((*current, ACTIONS[binding.kind][0]))
+        kind_picker = Gtk.DropDown.new_from_strings([item[2] for item in actions])
+        kind_picker.set_selected([item[:2] for item in actions].index(current))
+        self.editor.append(kind_picker)
+        title_caption = label("Key title", "field-label")
+        self.editor.append(title_caption)
+        title = Gtk.Entry(text=binding.title, placeholder_text="Use action name")
+        self.editor.append(title)
+        value_caption = label("", "field-label")
+        self.editor.append(value_caption)
+        value = Gtk.Entry(text=binding.value, activates_default=False)
+        self.editor.append(value)
+        settings_caption = label("Plugin settings (JSON)", "field-label")
+        self.editor.append(settings_caption)
+        plugin_settings = Gtk.Entry(text=json.dumps(binding.settings))
+        self.editor.append(plugin_settings)
+        destinations = [p for p in self.profile.pages if p.id != self.page.id]
+        target = Gtk.DropDown.new_from_strings([p.name for p in destinations])
+        if binding.value in [p.id for p in destinations]:
+            target.set_selected([p.id for p in destinations].index(binding.value))
+        self.editor.append(target)
+        show_title = Gtk.CheckButton(label="Show title on key", active=binding.show_title)
+        self.editor.append(show_title)
+        draft_image = [binding.image]
+        image_row = box(spacing=8)
+        image_label = label("Custom icon" if binding.image else "Default icon", "subtle")
+        image_label.set_hexpand(True)
+        image_row.append(image_label)
+        image_pick = button("Choose image", lambda _: self.choose_image(draft_image, image_label),
+                            "quiet", "image-x-generic-symbolic")
+        image_row.append(image_pick)
+        image_clear = button("Remove image", lambda _: self.remove_image(draft_image, image_label),
+                             "quiet", "edit-clear-symbolic")
+        image_row.append(image_clear)
+        self.editor.append(image_row)
+        draft_steps = [binding.steps]
+
+        def update_steps(steps):
+            draft_steps[0] = steps
+            show_step_count()
+
+        def show_step_count():
+            count = len(draft_steps[0])
+            sequence_button.set_label(f"Edit {count} step{'s' if count != 1 else ''}" if count else "Add steps")
+
+        sequence_button = button("", lambda _: SequenceEditor(self, draft_steps[0], update_steps).present(),
+                                 "quiet")
+        show_step_count()
+        self.editor.append(sequence_button)
+        primary = button("Save binding", lambda _: save_binding(), "accent")
+        self.editor.append(primary)
+        toolbar = box(spacing=8)
+        test = button("Run action", lambda _: self.test_action(group, address, binding), "quiet")
+        test.set_hexpand(True)
+        toolbar.append(test)
+        copy = button("Copy binding", lambda _: self.copy_binding(), "quiet", "edit-copy-symbolic")
+        copy.set_sensitive(binding.kind != "empty")
+        toolbar.append(copy)
+        paste = button("Paste binding", lambda _: self.paste_binding(), "quiet", "edit-paste-symbolic")
+        paste.set_sensitive(self.clipboard is not None)
+        toolbar.append(paste)
+        toolbar.append(button("Clear binding", lambda _: self.clear_binding(), "quiet",
+                              "edit-delete-symbolic"))
+        self.editor.append(toolbar)
+        if group == "keys" and binding.kind == "empty":
+            self.editor.append(button("Create folder on this key",
+                                      lambda _: self.new_folder(address), "quiet"))
+
+        def visibility(*_):
+            kind, action, _ = actions[kind_picker.get_selected()]
+            value_label = ACTIONS[kind][3]
+            value_caption.set_text(value_label)
+            value_caption.set_visible(bool(value_label))
+            value.set_visible(bool(value_label) and kind != "page")
+            target.set_visible(kind == "page")
+            title_caption.set_visible(kind != "empty")
+            title.set_visible(kind != "empty")
+            image_row.set_visible(group == "keys" and kind != "empty")
+            show_title.set_visible(group == "keys" and kind != "empty")
+            sequence_button.set_visible(kind == "sequence")
+            settings_caption.set_visible(kind == "plugin")
+            plugin_settings.set_visible(kind == "plugin")
+            test.set_sensitive(binding.kind not in {"empty", "unavailable"}
+                               and (binding.kind != "plugin" or binding.value in self.plugins.actions))
+            if kind in {"plugin", "unavailable"}:
+                value_caption.set_text(action)
+                value_caption.set_wrap(True)
+                value_caption.set_visible(True)
+
+        def save_binding():
+            kind, action, _ = actions[kind_picker.get_selected()]
+            if kind == "empty":
+                self.clear_binding()
+                return
+            argument = value.get_text()
+            if kind == "sequence" and not draft_steps[0]:
+                self.flash("Add at least one step before saving", True)
+                return
+            if kind == "page":
+                if target.get_selected() >= len(destinations):
+                    self.flash("Add another page before assigning a destination", True)
+                    return
+                argument = destinations[target.get_selected()].id
+            elif kind in {"volume", "brightness"}:
+                try:
+                    argument = str(step(argument))
+                except ValueError:
+                    self.flash("Enter a whole number for the step", True)
+                    return
+            elif kind in {"plugin", "unavailable"}:
+                argument = action
+            elif not ACTIONS[kind][3]:
+                argument = ""
+            settings = binding.settings if (kind, argument) == (binding.kind, binding.value) else {}
+            if kind == "plugin":
+                try:
+                    settings = json.loads(plugin_settings.get_text())
+                    if not isinstance(settings, dict):
+                        raise TypeError("Expected an object")
+                except (TypeError, ValueError):
+                    self.flash("Plugin settings must be a JSON object", True)
+                    return
+            before = self.workspace.snapshot()
+            source[address] = Binding(kind, title.get_text().strip(), argument, draft_image[0],
+                                      settings, show_title.get_active(),
+                                      draft_steps[0] if kind == "sequence" else [])
+            self.commit_edit("edit binding", before, f"{name} saved")
+
+        kind_picker.connect("notify::selected", visibility)
+        def update_draft(*_):
+            kind, action, _ = actions[kind_picker.get_selected()]
+            value.set_text(binding.value if kind == binding.kind else "")
+            plugin_settings.set_text(json.dumps(binding.settings) if action == binding.value else "{}")
+
+        kind_picker.connect("notify::selected", update_draft)
+        title.connect("activate", lambda _: save_binding())
+        value.connect("activate", lambda _: save_binding())
+        visibility()
+
+    def pick(self, group, address):
+        self.selection = (group, address)
+        if group == "dials":
+            index, self.dial_mode = address.split(":")
+            self.dial_index = int(index)
+        self.build_console()
+        self.build_editor()
+
+    def choose_dial(self, index):
+        self.pick("dials", f"{index}:{self.dial_mode}")
+
+    def clear_binding(self):
+        group, address = self.selection
+        before = self.workspace.snapshot()
+        getattr(self.page, group).pop(address, None)
+        self.commit_edit("clear binding", before, "Binding cleared")
+
+    def choose_page(self, page):
+        self.profile.page_id = page.id
+        self.save()
+        self.refresh()
+
+    def choose_profile(self, profile):
+        self.workspace.profile_id = profile.id
+        saved = self.save()
+        self.refresh()
+        return saved
+
+    def entry_dialog(self, title, values, callback):
+        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Save", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        contents = box(True, 8, "dialog-body")
+        dialog.get_content_area().append(contents)
+        fields = []
+        for name, value in values:
+            contents.append(label(name, "field-label"))
+            entry = Gtk.Entry(text=value, activates_default=True, max_length=80)
+            contents.append(entry)
+            fields.append(entry)
+
+        def response(_, answer):
+            if answer == Gtk.ResponseType.OK:
+                names = [entry.get_text().strip() for entry in fields]
+                if not all(names):
+                    return
+                callback(*names)
+            dialog.destroy()
+
+        dialog.connect("response", response)
+        dialog.present()
+        fields[0].grab_focus()
+
+    def new_profile(self):
+        def add(name):
+            profile = Profile(name)
+            before = self.workspace.snapshot()
+            self.workspace.profiles.append(profile)
+            self.workspace.profile_id = profile.id
+            self.commit_edit("add profile", before)
+        self.entry_dialog("New profile", [("Profile name", "")], add)
+
+    def new_page(self):
+        def add(name):
+            page = Page(name)
+            before = self.workspace.snapshot()
+            self.profile.pages.append(page)
+            self.profile.page_id = page.id
+            self.commit_edit("add page", before)
+        self.entry_dialog("New page", [("Page name", "")], add)
+
+    def new_folder(self, address):
+        def add(name):
+            before = self.workspace.snapshot()
+            parent = self.page
+            folder = Page(name, parent=parent.id)
+            folder.keys["0,0"] = Binding("back", "Back")
+            self.profile.pages.append(folder)
+            parent.keys[address] = Binding("page", name, folder.id)
+            self.profile.page_id = folder.id
+            self.commit_edit("add folder", before)
+
+        self.entry_dialog("New folder", [("Folder name", "")], add)
+
+    def confirm_delete(self, title, explanation, action, confirm_label="Delete"):
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, text=title,
+                                   secondary_text=explanation)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        remove = dialog.add_button(confirm_label, Gtk.ResponseType.OK)
+        remove.add_css_class("destructive-action")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+        def response(_, answer):
+            dialog.destroy()
+            if answer == Gtk.ResponseType.OK:
+                action()
+
+        dialog.connect("response", response)
+        dialog.present()
+
+    def delete_profile(self):
+        profile = self.profile
+
+        def remove():
+            before = self.workspace.snapshot()
+            self.workspace.profiles.remove(profile)
+            self.workspace.profile_id = self.workspace.profiles[0].id
+            self.commit_edit("delete profile", before)
+
+        self.confirm_delete(f"Delete {profile.name}?",
+                            "This removes all pages and bindings in this profile.", remove)
+
+    def delete_page(self):
+        current = self.page
+        profile = self.profile
+        pending = [current.id]
+        children = {}
+        for page in profile.pages:
+            children.setdefault(page.parent, []).append(page.id)
+        removed = set()
+        while pending:
+            page_id = pending.pop()
+            if page_id not in removed:
+                removed.add(page_id)
+                pending.extend(children.get(page_id, []))
+
+        if len(removed) == len(profile.pages):
+            self.flash("Keep at least one page in the profile", True)
+            return
+
+        def remove():
+            before = self.workspace.snapshot()
+            profile.pages[:] = [p for p in profile.pages if p.id not in removed]
+            for page in profile.pages:
+                for group in (page.keys, page.dials):
+                    for address, binding in list(group.items()):
+                        if binding.kind == "page" and binding.value in removed:
+                            del group[address]
+            parent = next((p for p in profile.pages if p.id == current.parent), None)
+            profile.page_id = (parent or profile.pages[0]).id
+            self.commit_edit("delete page", before)
+
+        self.confirm_delete(f"Delete {current.name}?",
+                            "This removes its bindings, nested folders, and links to them.", remove)
+
+    def rename(self):
+        def update(profile, page):
+            before = self.workspace.snapshot()
+            self.profile.name = profile
+            self.page.name = page
+            self.commit_edit("rename profile or page", before)
+        self.entry_dialog("Edit names", [("Profile name", self.profile.name),
+                                         ("Page name", self.page.name)], update)
+
+    def pick_file(self, title, patterns, action, save_name=None):
+        mode = Gtk.FileChooserAction.SAVE if save_name else Gtk.FileChooserAction.OPEN
+        dialog = Gtk.FileChooserNative(title=title, transient_for=self, action=mode)
+        if save_name:
+            dialog.set_current_name(save_name)
+        file_filter = Gtk.FileFilter()
+        file_filter.set_name(title)
+        for pattern in patterns:
+            file_filter.add_pattern(pattern)
+        dialog.add_filter(file_filter)
+
+        def response(_, result):
+            if result == Gtk.ResponseType.ACCEPT:
+                path = dialog.get_file().get_path()
+                if path:
+                    action(Path(path))
+                else:
+                    self.flash("Choose a local file", True)
+            dialog.destroy()
+
+        dialog.connect("response", response)
+        dialog.show()
+
+    def export_workspace(self):
+        def write(path):
+            if path.resolve() == self.store.path.resolve():
+                self.flash("Choose a path outside the active workspace file", True)
+                return
+            try:
+                export_backup(path, self.workspace, self.store.images)
+            except (OSError, ValueError, TypeError) as error:
+                self.flash(f"Backup failed. {error}", True)
+                return
+            self.flash(f"Backup saved to {path}")
+
+        self.pick_file("Export Streamlux workspace", ["*.streamlux"], write,
+                       save_name="streamlux-workspace.streamlux")
+
+    def restore_workspace(self):
+        def confirm(path):
+            self.confirm_delete("Restore this workspace?",
+                                "Streamlux saves the current workspace before replacing it. "
+                                "Only restore a backup from a source you trust.",
+                                lambda: self.restore_file(path), "Restore backup")
+
+        self.pick_file("Restore Streamlux workspace", ["*.streamlux"], confirm)
+
+    def restore_file(self, path):
+        if self.app.load_error:
+            self.flash(self.app.load_error, True, timeout=0)
+            return
+        try:
+            restored, recovery = restore_backup(path, self.store, self.workspace)
+        except (OSError, TypeError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+            self.flash(f"Restore failed. {error}", True)
+            return
+        self.workspace = restored
+        self.plugins.workspace = restored
+        self.brightness.set_value(restored.brightness)
+        self.background_switch.set_active(restored.keep_running)
+        self.refresh()
+        self.flash(f"Workspace restored. Previous workspace saved to {recovery}", timeout=0)
+
+    def import_profiles(self):
+        self.pick_file("Import Elgato profile", ["*.streamDeckProfile", "*.streamDeckProfilesBackup",
+                                                "*.streamdeckprofile", "*.zip"], self.import_file)
+
+    def import_file(self, path):
+        try:
+            profiles = read_profiles(path, self.store.images)
+        except (OSError, TypeError, KeyError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+            self.flash(f"Profile import failed. {error}", True)
+            return
+        before = self.workspace.snapshot()
+        self.workspace.profiles.extend(profiles)
+        self.workspace.profile_id = profiles[0].id
+        self.commit_edit("import profiles", before,
+                         f"Imported {len(profiles)} profile{'s' if len(profiles) != 1 else ''}")
+
+    def install_plugin(self):
+        def confirm(path):
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True,
+                                       text=f"Install {path.name}?",
+                                       secondary_text="Plugin code runs with your Linux user permissions.")
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dialog.add_button("Install plugin", Gtk.ResponseType.OK)
+
+            def response(_, answer):
+                dialog.destroy()
+                if answer != Gtk.ResponseType.OK:
+                    return
+                try:
+                    self.plugins.add(install(path, self.store.plugins))
+                except (OSError, KeyError, TypeError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+                    self.flash(f"Plugin install failed. {error}", True)
+                    return
+                self.refresh()
+                self.flash(f"Installed {path.stem}")
+
+            dialog.connect("response", response)
+            dialog.present()
+
+        self.pick_file("Install SDK plugin", ["*.streamDeckPlugin", "*.streamdeckplugin", "*.zip"], confirm)
+
+    def choose_image(self, image, message):
+        def apply(path):
+            try:
+                with path.open("rb") as handle:
+                    image[0] = store_image(self.store.images, handle.read(MAX_IMAGE + 1))
+            except (OSError, ValueError, Image.DecompressionBombError,
+                    Image.DecompressionBombWarning) as error:
+                self.flash(f"Could not load the image. {error}", True)
+                return
+            message.set_text("Custom icon selected")
+        from PIL import Image
+        self.pick_file("Choose a key image", ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"], apply)
+
+    @staticmethod
+    def remove_image(image, message):
+        image[0] = ""
+        message.set_text("Default icon")
+
+    def sample(self):
+        existing = next((p for p in self.workspace.profiles if p.name == "Sample deck"), None)
+        if existing:
+            self.choose_profile(existing)
+            return
+        profile = Profile("Sample deck")
+        main, second = Page("Studio"), Page("Web")
+        profile.pages = [main, second]
+        main.keys = {
+            "0,0": Binding("play", "Play / pause"), "1,0": Binding("prev_track", "Previous"),
+            "2,0": Binding("next_track", "Next track"), "3,0": Binding("mute", "Mute"),
+            "0,1": Binding("file", "Home folder", "~"),
+            "1,1": Binding("url", "Elgato SDK", "https://docs.elgato.com/streamdeck/sdk/"),
+            "2,1": Binding("page", "Web links", second.id)
+        }
+        main.dials = {
+            "0:press": Binding("mute", "Mute"), "0:cw": Binding("volume", "Volume"),
+            "0:ccw": Binding("volume", "Volume"),
+            "1:cw": Binding("brightness", "Brightness"), "1:ccw": Binding("brightness", "Brightness"),
+            "2:press": Binding("play", "Play / pause"), "3:press": Binding("page", "Web", second.id),
+        }
+        second.keys = {"0,0": Binding("page", "Studio", main.id),
+                       "1,0": Binding("url", "Elgato", "https://www.elgato.com/"),
+                       "2,0": Binding("url", "Wikipedia", "https://www.wikipedia.org/")}
+        before = self.workspace.snapshot()
+        self.workspace.profiles.append(profile)
+        self.workspace.profile_id = profile.id
+        self.commit_edit("load sample profile", before)
+
+    def on_hardware(self, group, index, mode, value):
+        if self.monitor_input:
+            if group == "touch":
+                message = f"Touch strip · {str(index).lower()}"
+            elif mode == "turn":
+                message = f"Dial {index + 1} · {value:+d}"
+            else:
+                message = f"{'Key' if group == 'keys' else 'Dial'} {index + 1} · {'down' if value else 'up'}"
+            self.flash(message)
+        if group == "touch":
+            if index in {"SHORT", "LONG"} and self.layout.dials:
+                width = self.hardware.deck.touchscreen_image_format()["size"][0]
+                section = width // self.layout.dials
+                dial = min(self.layout.dials - 1, value["x"] // section)
+                if self.plugins.event("dials", f"{dial}:press", "touchTap",
+                                      tapPos=[value["x"] % section, value["y"]], hold=index == "LONG"):
+                    return
+                if index == "SHORT":
+                    self.on_hardware("dials", dial, "press", True)
+            elif index == "DRAG" and abs(value["x"] - value["x_out"]) > 70:
+                self.navigate("next" if value["x_out"] < value["x"] else "previous")
+            return
+        if group == "keys":
+            y, x = divmod(index, self.layout.columns)
+            address = f"{x},{y}"
+            if self.plugins.event(group, address, "keyDown" if value else "keyUp"):
+                return
+        elif mode == "turn":
+            if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value):
+                return
+            address = f"{index}:{'cw' if value > 0 else 'ccw'}"
+        else:
+            address = f"{index}:press"
+            if self.plugins.event(group, address, "dialDown" if value else "dialUp"):
+                return
+        if mode == "press" and not value:
+            return
+        if binding := getattr(self.page, group).get(address):
+            self.trigger(binding, value if mode == "turn" else 1, (group, address))
+
+    def test_action(self, group, address, binding):
+        if binding.kind == "plugin":
+            prefix = "key" if group == "keys" else "dial"
+            self.plugins.event(group, address, prefix + "Down")
+            self.plugins.event(group, address, prefix + "Up")
+        else:
+            self.trigger(binding, -1 if group == "dials" and address.endswith(":ccw") else 1,
+                         (group, address))
+
+    def navigate(self, kind, value=""):
+        pages = self.profile.pages
+        target = value
+        if kind == "back":
+            target = self.page.parent
+        elif kind in {"next", "previous"}:
+            siblings = [p for p in pages if p.parent == self.page.parent]
+            index = siblings.index(self.page) + (1 if kind == "next" else -1)
+            if 0 <= index < len(siblings):
+                target = siblings[index].id
+        if page := next((p for p in pages if p.id == target), None):
+            self.choose_page(page)
+
+    def trigger(self, binding, direction, location=None):
+        if binding.kind == "sequence":
+            key = (self.profile.id, self.page.id, location or self.selection)
+            self.sequences.start(key, binding, direction)
+            return
+        try:
+            self.dispatch_action(binding, direction)
+        except (OSError, ValueError, GLib.Error) as error:
+            self.flash(str(error), True)
+
+    def dispatch_action(self, binding, direction, *, wait=False):
+        if binding.kind in {"page", "next", "previous", "back"}:
+            self.navigate(binding.kind, binding.value)
+            return None
+        if binding.kind in {"volume", "brightness"} and binding.value.startswith("-"):
+            binding = replace(binding, value=binding.value[1:])
+            direction = -direction
+        if binding.kind == "brightness":
+            value = self.workspace.brightness + step(binding.value) * direction
+            self.brightness.set_value(max(0, min(100, value)))
+            return None
+        if binding.kind in {"unavailable", "plugin"}:
+            raise ValueError(f"Action unavailable on Linux · {binding.value}")
+        if binding.kind == "empty":
+            return None
+        process = Gio.Subprocess.new(command(binding, direction),
+                                     Gio.SubprocessFlags.STDOUT_SILENCE |
+                                     Gio.SubprocessFlags.STDERR_SILENCE)
+        if wait:
+            return process
+        name = binding.title or ACTIONS[binding.kind][0]
+        process.wait_async(None, self.action_finished, name)
+        return None
+
+    def action_finished(self, process, result, name):
+        process.wait_finish(result)
+        if process.get_successful():
+            self.flash(f"{name} completed")
+        else:
+            self.flash(f"{name} could not finish", True)
+
+    def flash(self, message, error=False, timeout=6000):
+        if not self.activity or self.activity[-1] != (message, error):
+            self.activity.append((message, error))
+            del self.activity[:-60]
+            self.update_activity()
+        self.status.set_text(message)
+        self.status.set_tooltip_text(message)
+        if error:
+            self.status.add_css_class("error")
+        else:
+            self.status.remove_css_class("error")
+        if self.note_source:
+            GLib.source_remove(self.note_source)
+        self.note_source = GLib.timeout_add(timeout, self.reset_status) if timeout else None
+
+    def reset_status(self):
+        self.note_source = None
+        self.status.remove_css_class("error")
+        text = f"{self.layout.name} connected" if self.hardware.deck else "Virtual preview"
+        self.status.set_text(text)
+        self.status.set_tooltip_text(text)
+        return False
+
+    def commit_edit(self, description, before, message=None):
+        if self.workspace.record(description, before):
+            saved = self.save()
+            self.refresh()
+            if saved and message:
+                self.flash(message)
+        return True
+
+    def change_history(self, revert):
+        try:
+            description = self.workspace.move_history(revert=revert)
+        except (KeyError, ValueError, TypeError) as error:
+            self.flash(f"Edit history could not be opened. {error}", True)
+            return
+        if description:
+            saved = self.save()
+            self.refresh()
+            if saved:
+                self.flash(("Undid " if revert else "Redid ") + description)
+
+    def save(self):
+        if self.app.load_error:
+            self.flash(self.app.load_error, True, timeout=0)
+            return False
+        try:
+            self.store.save(self.workspace)
+        except (OSError, TypeError, ValueError) as error:
+            self.flash(f"Workspace could not be saved. {error}", True)
+            return False
+        return True
+
+    def redraw_plugin(self):
+        if self.plugin_redraw is None:
+            self.plugin_redraw = GLib.idle_add(self.flush_plugin_redraw)
+
+    def flush_plugin_redraw(self):
+        self.plugin_redraw = None
+        self.build_console()
+        self.schedule_sync()
+        return False
+
+    def schedule_sync(self):
+        if self.hardware.deck and self.sync_source is None:
+            self.sync_source = GLib.idle_add(self.sync_deck)
+
+    def sync_deck(self):
+        self.sync_source = None
+        try:
+            display = replace(self.page,
+                              keys={k: self.plugins.display("keys", k, b)
+                                    for k, b in self.page.keys.items()},
+                              dials={k: self.plugins.display("dials", k, b)
+                                     for k, b in self.page.dials.items()})
+            self.hardware.sync(display, self.workspace.brightness, self.store.images)
+        except (OSError, TransportError, ValueError) as error:
+            self.flash(f"Deck update failed. {error}", True)
+        return False
+
+    def close_window(self, _):
+        if self.workspace.keep_running and not self.app.exiting:
+            self.set_visible(False)
+            return True
+        self.sequences.stop()
+        self.plugins.close()
+        for source in (self.tick_source, self.sync_source, self.note_source, self.plugin_redraw):
+            if source:
+                GLib.source_remove(source)
+        self.hardware.close()
+        return False

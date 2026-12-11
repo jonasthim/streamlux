@@ -1,0 +1,87 @@
+name: Release packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Successful Streamlux CI run ID on main
+        required: true
+      accepted_sha256:
+        description: SHA256 of the reviewed candidate SHA256SUMS
+        required: true
+      publish:
+        description: Publish the accepted candidate as a GitHub prerelease
+        type: boolean
+        default: false
+
+concurrency:
+  group: streamlux-publish
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source: ${{ steps.candidate.outputs.source }}
+      tag: ${{ steps.candidate.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_RUN: ${{ inputs.candidate_run }}
+      ACCEPTED_SHA: ${{ inputs.accepted_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - id: candidate
+        name: Select a successful main candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $CANDIDATE_RUN =~ ^[0-9]+$ && $ACCEPTED_SHA =~ ^[0-9a-f]{64}$ ]]
+          gh run view "$CANDIDATE_RUN" --repo "$GITHUB_REPOSITORY" \
+            --json workflowName,headBranch,headSha,conclusion,event > "$RUNNER_TEMP/source-run.json"
+          source=$(jq -er 'select(.workflowName=="Streamlux CI" and .headBranch=="main" and
+            .conclusion=="success" and (.event=="push" or .event=="workflow_dispatch")) | .headSha' "$RUNNER_TEMP/source-run.json")
+          [[ $source =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$source" origin/main
+          git switch --detach "$source"
+          gh run download "$CANDIDATE_RUN" --repo "$GITHUB_REPOSITORY" -n streamlux-candidate \
+            -D "$RUNNER_TEMP/selected"
+          # Artifact extraction does not preserve the AppImage's executable mode.
+          chmod +x "$RUNNER_TEMP/selected/"*.AppImage
+          python3 scripts/check_candidate.py "$RUNNER_TEMP/selected" "$source" --accepted-sha256 "$ACCEPTED_SHA"
+          tag=$(jq -er .tag "$RUNNER_TEMP/selected/release.json")
+          printf 'source=%s\ntag=%s\n' "$source" "$tag" >> "$GITHUB_OUTPUT"
+      - name: Retain verified download preview
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checked-release-preview
+          path: ${{ runner.temp }}/selected
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ACCEPTED_SHA: ${{ inputs.accepted_sha256 }}
+      SOURCE_SHA: ${{ needs.verify.outputs.source }}
+      RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.verify.outputs.source }}
+          fetch-depth: 0
+      - name: Download the exact reviewed preview
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n checked-release-preview \
+              -D "$RUNNER_TEMP/selected"
+      - name: Publish only the validated assets
+        run: bash scripts/publish_release.sh "$RUNNER_TEMP/selected" "$RELEASE_TAG" "$SOURCE_SHA" "$ACCEPTED_SHA"

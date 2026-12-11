@@ -1,0 +1,27 @@
+# Release candidates
+
+The release pipeline follows the Razinux and Logilux pattern. Build once from a successful main commit, test the exact packaged payloads, and keep the checksummed candidate immutable through publication.
+
+## Acceptance
+
+Streamlux 1.0 uses these gates:
+
+| Gate | Expected evidence |
+| --- | --- |
+| Profile editing and recovery | Persistent undo and redo, movement and copy, verified backup restore and pre-restore recovery |
+| Action execution | Ordered and stoppable sequences, clear failure feedback, key and dial triggers |
+| Desktop | Normal and compact windows on X11 and Wayland, optional hidden runtime that reopens the same editor |
+| Packages | Portable, Debian, Arch, RPM, AppImage and pinned binary AUR recipe from one staged payload |
+| Hardware | Real input and output on the supported release model, reconnect and brightness recovery |
+| Compatibility | Shipped profile and SDK coverage documented explicitly, with pending scope called out |
+
+Local development can use `scripts/fetch_release_tools.py`, `scripts/package_release.py`, and `scripts/validate_packages.sh`. The AppImage uses the exact verified Razinux runtime and its accompanying source and relink materials. No vendor application or private analysis artifacts are included. The portable builds depend on the host's Python and GTK libraries.
+
+## Publication
+
+1. Set the version in the Python package and add `docs/releases/vVERSION.md`. Main CI builds, extracts, compares, and tests the distribution set. It uploads the package acceptance receipt with the exact source SHA and seals the output with `SHA256SUMS`.
+2. Download `streamlux-candidate` from the exact successful main run you reviewed. Run `sha256sum SHA256SUMS` to obtain the accepted digest.
+3. Run **Release packages** using that CI run ID and digest. Leave **Publish** clear to create the checked download preview.
+4. To publish, run with **Publish** selected. The workflow reuses and verifies the reviewed bytes, binds the digest to an annotated tag, uploads an immutable draft, checks GitHub's stored asset hashes, and publishes it as a prerelease.
+
+The binary AUR recipe pins the released Arch artifact. Registry publication is a separate operation. A stable 1.0 label requires the hardware gate and a reviewed decision on the remaining compatibility scope.

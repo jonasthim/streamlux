@@ -1,0 +1,42 @@
+name: Streamlux CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install build and desktop acceptance dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv python3-gi python3-pil \
+            gir1.2-gtk-4.0 gir1.2-soup-3.0 libhidapi-libusb0 xdg-utils adwaita-icon-theme \
+            xvfb xauth xdg-desktop-portal weston dbus-x11 desktop-file-utils rpm \
+            binutils libarchive-tools zstd libfuse2t64 fuse3 curl
+      - name: Fetch and verify packaging tools
+        run: python3 scripts/fetch_release_tools.py "$RUNNER_TEMP/streamlux-tools"
+      - name: Run source and plugin tests
+        run: |
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/streamlux-test"
+          "$RUNNER_TEMP/streamlux-test/bin/pip" install --no-deps "$RUNNER_TEMP/streamlux-tools/"*.whl
+          "$RUNNER_TEMP/streamlux-test/bin/python" -m unittest discover -s tests -v
+      - name: Build candidate from this commit
+        run: python3 scripts/package_release.py --tools "$RUNNER_TEMP/streamlux-tools" --out "$RUNNER_TEMP/streamlux-candidate"
+      - name: Verify native packages and desktop workflows on X11 and Wayland
+        run: bash scripts/validate_packages.sh "$RUNNER_TEMP/streamlux-candidate"
+      - name: Retain the accepted candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: streamlux-candidate
+          path: ${{ runner.temp }}/streamlux-candidate
+          if-no-files-found: error
+          retention-days: 30

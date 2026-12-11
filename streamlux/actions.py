@@ -1,0 +1,65 @@
+import os
+import shlex
+from urllib.parse import urlsplit
+
+# label, icon, color, value label
+ACTIONS = {
+    "empty": ("Unassigned", "list-add-symbolic", "neutral", ""),
+    "url": ("Open website", "web-browser-symbolic", "iris", "Website URL"),
+    "command": ("Run program", "utilities-terminal-symbolic", "mint", "Program and arguments"),
+    "file": ("Open file", "folder-open-symbolic", "amber", "File or folder path"),
+    "play": ("Play / pause", "media-playback-start-symbolic", "iris", ""),
+    "next_track": ("Next track", "media-skip-forward-symbolic", "iris", ""),
+    "prev_track": ("Previous track", "media-skip-backward-symbolic", "iris", ""),
+    "mute": ("Toggle mute", "audio-volume-muted-symbolic", "mint", ""),
+    "volume": ("Adjust volume", "audio-volume-high-symbolic", "mint", "Percent per step"),
+    "brightness": ("Adjust brightness", "display-brightness-symbolic", "amber", "Percent per step"),
+    "page": ("Go to page", "folder-symbolic", "amber", "Destination"),
+    "next": ("Next page", "go-next-symbolic", "amber", ""),
+    "previous": ("Previous page", "go-previous-symbolic", "amber", ""),
+    "back": ("Parent page", "go-up-symbolic", "amber", ""),
+    "sequence": ("Action sequence", "view-list-symbolic", "amber", ""),
+    "delay": ("Wait", "alarm-symbolic", "neutral", "Milliseconds"),
+    "plugin": ("SDK action", "application-x-addon-symbolic", "iris", ""),
+    "unavailable": ("Imported action", "dialog-warning-symbolic", "neutral", ""),
+}
+
+COLORS = {
+    "neutral": ("#19191c", "#a1a1aa"),
+    "iris": ("#262b17", "#d2f65a"),
+    "amber": ("#342918", "#ffb547"),
+    "mint": ("#1e372c", "#70dbb1"),
+}
+
+
+def step(value):
+    return min(100, max(1, int(value or 5)))
+
+
+def command(binding, direction):
+    """Resolve a local desktop action to an argument vector."""
+    kind, value = binding.kind, binding.value.strip()
+    if kind == "url":
+        target = urlsplit(value)
+        if target.scheme not in {"https", "http"} or not target.netloc:
+            raise ValueError("Enter a full HTTP or HTTPS website URL")
+        args = ["xdg-open", value]
+    elif kind == "command":
+        args = shlex.split(value)
+        if not args:
+            raise ValueError("Enter a program to run")
+    elif kind == "file":
+        path = os.path.abspath(os.path.expanduser(value))
+        if not value or not os.path.exists(path):
+            raise ValueError("Choose an existing file or folder")
+        args = ["xdg-open", path]
+    elif kind == "mute":
+        args = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]
+    elif kind == "volume":
+        volume = step(value) * abs(direction)
+        args = ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@",
+                f"{volume}%{'+' if direction > 0 else '-'}"]
+    else:
+        verbs = {"play": "play-pause", "next_track": "next", "prev_track": "previous"}
+        args = ["playerctl", verbs[kind]]
+    return args

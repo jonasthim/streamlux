@@ -1,0 +1,185 @@
+import base64
+import hashlib
+import io
+import json
+import re
+import warnings
+import zipfile
+from pathlib import Path, PurePosixPath
+from uuid import UUID
+
+from PIL import Image
+
+from .model import MAX_STEPS, Binding, Page, Profile
+
+MAX_MANIFEST = 4 * 1024 * 1024
+MAX_IMAGE = 8 * 1024 * 1024
+SYSTEM = "com.elgato.streamdeck.system."
+PROFILE = "com.elgato.streamdeck.profile."
+PAGE = "com.elgato.streamdeck.page."
+MULTI = "com.elgato.streamdeck.multiactions."
+
+
+def profile_folder(identity):
+    """Normalize UUID directory names and encoded directory names to the same ID."""
+    if not isinstance(identity, str):
+        raise TypeError("Invalid page identifier")
+    try:
+        binary = UUID(identity).bytes
+    except ValueError:
+        return identity.upper()
+    encoded = base64.b32hexencode(binary).decode().rstrip("=")
+    return encoded.translate(str.maketrans("UV", "VW")) + "Z"
+
+
+def normalize_image(data):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "GIF", "WEBP", "BMP"]) as image:
+            if max(image.size) > 4096:
+                raise ValueError("Images must be at most 4096 pixels per side")
+            result = image.convert("RGBA")
+            result.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            with io.BytesIO() as output:
+                result.save(output, format="PNG")
+                return output.getvalue()
+
+
+def store_image(directory, data):
+    if len(data) > MAX_IMAGE:
+        raise ValueError("Images must be at most 8 MB")
+    image = normalize_image(data)
+    filename = hashlib.sha256(image).hexdigest() + ".png"
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / filename
+    if not target.exists():
+        target.write_bytes(image)
+    return filename
+
+
+def _read(archive, member, limit):
+    info = archive.getinfo(str(member))
+    if info.file_size > limit:
+        raise ValueError(f"{member.name} exceeds the import limit")
+    return archive.read(info)
+
+
+def _manifest(archive, member):
+    value = json.loads(_read(archive, member, MAX_MANIFEST))
+    if not isinstance(value, dict):
+        raise TypeError(f"Invalid manifest at {member}")
+    return value
+
+
+def _action(raw, parent, root, archive, image_dir, images, *, child=False):
+    action = str(raw.get("UUID", ""))
+    settings = raw.get("Settings") or {}
+    states = raw.get("States") or []
+    index = raw.get("State", 0)
+    state = states[index] if isinstance(index, int) and 0 <= index < len(states) else {}
+    title = state.get("Title") or raw.get("Name") or action
+    binding = Binding("plugin", str(title), action, settings=settings,
+                      show_title=state.get("ShowTitle", True))
+    target = settings.get("ProfileUUID")
+    if action == SYSTEM + "website" and settings.get("openInBrowser", True):
+        binding.kind, binding.value = "url", str(settings.get("path", ""))
+    elif action == SYSTEM + "open":
+        binding.kind = "unavailable"
+    elif action == PROFILE + "openchild" and target:
+        binding.kind, binding.value = "page", profile_folder(target)
+    elif action == PROFILE + "backtoparent":
+        binding.kind, binding.value = "back", ""
+    elif action in (PAGE + "next", PAGE + "previous"):
+        binding.kind, binding.value = action.removeprefix(PAGE), ""
+    elif action == MULTI + "routine" and not child:
+        sequences = raw.get("Actions") or []
+        if len(sequences) == 1 and isinstance(sequences[0].get("Actions"), list):
+            steps = sequences[0]["Actions"]
+            if 0 < len(steps) <= MAX_STEPS:
+                binding.kind, binding.value = "sequence", ""
+                binding.steps = [_action(item, parent, root, archive, image_dir, images, child=True)
+                                 for item in steps]
+        if not binding.steps:
+            binding.kind = "unavailable"
+    elif action == MULTI + "delay" and child and type(settings.get("delay")) is int:
+        binding.kind, binding.value = "delay", str(settings["delay"])
+    elif action.startswith("com.elgato.streamdeck."):
+        binding.kind = "unavailable"
+    image = state.get("Image")
+    if isinstance(image, str) and image and image_dir is not None:
+        relative = PurePosixPath(image.replace("\\", "/"))
+        if not relative.is_absolute() and ".." not in relative.parts:
+            for candidate in (parent / relative, root / relative):
+                if str(candidate) in images:
+                    binding.image = images[str(candidate)]
+                    break
+                try:
+                    binding.image = store_image(image_dir, _read(archive, candidate, MAX_IMAGE))
+                except (KeyError, OSError, ValueError, Image.DecompressionBombError,
+                        Image.DecompressionBombWarning):
+                    continue
+                images[str(candidate)] = binding.image
+                break
+    return binding
+
+
+def read_profiles(path, image_dir=None):
+    """Import profile versions with Controllers or the legacy Actions map."""
+    profiles = []
+    with zipfile.ZipFile(path) as archive:
+        members = {PurePosixPath(n) for n in archive.namelist()
+                   if n.endswith("/manifest.json") and ".." not in PurePosixPath(n).parts}
+        roots = sorted(m for m in members if m.parent.suffix.lower() == ".sdprofile")
+        if not roots or len(members) > 512:
+            raise ValueError("Expected a Stream Deck profile archive with up to 512 manifests")
+        images = {}
+        for root_member in roots:
+            root = root_member.parent
+            manifest = _manifest(archive, root_member)
+            metadata = manifest.get("Pages") or {}
+            pages = {}
+            for member in sorted(members):
+                if member == root_member and ("Controllers" in manifest or "Actions" in manifest):
+                    page_id, content = "home", manifest
+                elif member.parent.parent == root / "Profiles":
+                    page_id, content = profile_folder(member.parent.name), _manifest(archive, member)
+                else:
+                    continue
+                page = Page(content.get("Name") or "", id=page_id)
+                controllers = content.get("Controllers") or [
+                    {"Type": "Keypad", "Actions": content.get("Actions", {})}
+                ]
+                for controller in controllers:
+                    kind = controller.get("Type")
+                    if kind not in {"Keypad", "Encoder"}:
+                        continue
+                    bindings = page.dials if kind == "Encoder" else page.keys
+                    for coordinate, raw in (controller.get("Actions") or {}).items():
+                        if not re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
+                            continue
+                        x, y = map(int, coordinate.split(","))
+                        address = f"{x}:press" if kind == "Encoder" else f"{x},{y}"
+                        bindings[address] = _action(raw, member.parent, root, archive, image_dir, images)
+                pages[page_id] = page
+
+            order = [profile_folder(i) for i in metadata.get("Pages", [])]
+            root_pages = [pages[i] for i in dict.fromkeys(order) if i in pages]
+            for page in pages.values():
+                for binding in page.keys.values():
+                    if binding.kind == "page" and (child := pages.get(binding.value)):
+                        child.parent = page.id
+                        child.name = child.name or binding.title
+            if not root_pages:
+                root_pages = [p for p in pages.values() if not p.parent]
+            folders = [p for p in pages.values() if p not in root_pages]
+            all_pages = root_pages + folders
+            for index, page in enumerate(all_pages, 1):
+                page.name = page.name or f"Page {index}"
+            profile = Profile(manifest.get("Name") or Path(path).stem)
+            if all_pages:
+                profile.pages = all_pages
+                current = metadata.get("Current")
+                if current and profile_folder(current) in pages:
+                    profile.page_id = profile_folder(current)
+            profiles.append(profile)
+    return profiles

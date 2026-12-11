@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Streamlux
+Comment=Configure Elgato Stream Deck profiles and actions
+Exec=streamlux
+Icon=dev.streamlux.Streamlux
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=Stream Deck;Elgato;Keypad;Macros;
+StartupWMClass=dev.streamlux.Streamlux

@@ -1,0 +1,80 @@
+import tempfile
+import unittest
+import zipfile
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image
+
+from streamlux.backup import export_backup, read_backup, restore_backup
+from streamlux.importer import store_image
+from streamlux.model import Binding, Store, Workspace
+
+
+class HistoryTests(unittest.TestCase):
+    def test_undo_redo_survive_reload_and_new_edit_replaces_redo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "workspace.json")
+            workspace = Workspace()
+            before = workspace.snapshot()
+            workspace.profile.page.keys["0,0"] = Binding("url", "Docs", "https://example.org")
+            workspace.record("edit binding", before)
+            store.save(workspace)
+            restored = store.load()
+            self.assertEqual(restored.move_history(revert=True), "edit binding")
+            self.assertEqual(restored.profile.page.keys, {})
+            store.save(restored)
+            restored = store.load()
+            self.assertEqual(restored.move_history(revert=False), "edit binding")
+            self.assertEqual(restored.profile.page.keys["0,0"].title, "Docs")
+            restored.move_history(revert=True)
+            edit = restored.snapshot()
+            restored.profile.page.keys["0,0"] = Binding("mute")
+            restored.record("replace binding", edit)
+            self.assertFalse(restored.redo)
+
+
+class BackupTests(unittest.TestCase):
+    def test_round_trip_and_recovery_before_replacing_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = Store(base / "original" / "workspace.json")
+            target = Store(base / "new" / "workspace.json")
+            source = Workspace(brightness=28)
+            source.profile.name = "Source"
+            image = BytesIO()
+            Image.new("RGB", (4, 4), "red").save(image, format="PNG")
+            name = store_image(store.images, image.getvalue())
+            source.profile.page.keys["0,0"] = Binding(
+                "sequence", "Sequence", image=name, steps=[Binding("delay", value="500")])
+            source.plugin_settings["local.plugin"] = {"saved": True}
+            before = source.snapshot()
+            source.profile.page.keys["0,1"] = Binding("mute")
+            source.record("add action", before)
+            path = base / "portable.streamlux"
+            export_backup(path, source, store.images)
+            old = Workspace()
+            old.profile.name = "Old"
+            target.save(old)
+            result, recovery = restore_backup(path, target, old)
+            self.assertEqual(read_backup(recovery)[0].profile.name, "Old")
+            self.assertEqual(target.load(), result)
+            self.assertEqual(result.profile.page.keys["0,0"].steps[0].value, "500")
+            self.assertEqual((target.images / name).read_bytes(), (store.images / name).read_bytes())
+            self.assertEqual(result.plugin_settings, source.plugin_settings)
+            self.assertEqual(result.undo, [])
+
+    def test_invalid_archive_preserves_current_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = Store(base / "workspace.json")
+            old = Workspace(brightness=30)
+            target.save(old)
+            bad = base / "invalid.streamlux"
+            export_backup(bad, old, target.images)
+            with zipfile.ZipFile(bad, "a") as archive:
+                archive.writestr("../outside", "invalid")
+            with self.assertRaises(ValueError):
+                restore_backup(bad, target, old)
+            self.assertFalse((base / "backups").exists())
+            self.assertEqual(target.load(), old)

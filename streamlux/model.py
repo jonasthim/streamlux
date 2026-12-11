@@ -1,0 +1,182 @@
+import json
+import os
+import tempfile
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from uuid import uuid4
+
+HISTORY_LIMIT = 25
+HISTORY_BYTES = 8 * 1024 * 1024
+MAX_STEPS = 32
+
+
+def uid():
+    return str(uuid4())
+
+
+@dataclass
+class Binding:
+    kind: str = "empty"
+    title: str = ""
+    value: str = ""
+    image: str = ""
+    settings: dict = field(default_factory=dict)
+    show_title: bool = True
+    steps: list["Binding"] = field(default_factory=list)
+
+    @classmethod
+    def from_data(cls, data, *, child=False):
+        if not isinstance(data, dict):
+            raise TypeError("Invalid binding")
+        fields = dict(data)
+        steps = fields.pop("steps", [])
+        if not isinstance(steps, list) or len(steps) > MAX_STEPS or (child and steps):
+            raise ValueError("Invalid action sequence")
+        binding = cls(**fields, steps=[cls.from_data(item, child=True) for item in steps])
+        if (not all(isinstance(s, str) for s in (binding.kind, binding.title, binding.value, binding.image))
+                or not isinstance(binding.settings, dict) or not isinstance(binding.show_title, bool)):
+            raise ValueError("Invalid binding fields")
+        return binding
+
+
+@dataclass
+class Page:
+    name: str
+    id: str = field(default_factory=uid)
+    keys: dict[str, Binding] = field(default_factory=dict)
+    dials: dict[str, Binding] = field(default_factory=dict)
+    parent: str = ""
+
+
+@dataclass
+class Profile:
+    name: str
+    id: str = field(default_factory=uid)
+    pages: list[Page] = field(default_factory=lambda: [Page("Home")])
+    page_id: str = ""
+
+    @property
+    def page(self):
+        return next((p for p in self.pages if p.id == self.page_id), self.pages[0])
+
+
+def read_profiles(data, *, strict=False):
+    profiles = []
+    for profile in data:
+        pages = []
+        for page in profile["pages"]:
+            keys = {k: Binding.from_data(v) for k, v in page["keys"].items()}
+            dials = {k: Binding.from_data(v) for k, v in page["dials"].items()}
+            pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", "")))
+        if strict and not pages:
+            raise ValueError("Each profile must contain a page")
+        profiles.append(Profile(profile["name"], profile["id"], pages or [Page("Home")],
+                                profile["page_id"]))
+    if strict and not profiles:
+        raise ValueError("Backup contains no profiles")
+    return profiles or [Profile("Default")]
+
+
+@dataclass
+class Workspace:
+    brightness: int = 70
+    profiles: list[Profile] = field(default_factory=lambda: [Profile("Default")])
+    profile_id: str = ""
+    plugin_settings: dict = field(default_factory=dict)
+    undo: list[dict] = field(default_factory=list)
+    redo: list[dict] = field(default_factory=list)
+    keep_running: bool = False
+
+    @property
+    def profile(self):
+        return next((p for p in self.profiles if p.id == self.profile_id), self.profiles[0])
+
+    def snapshot(self):
+        return {"profiles": [asdict(profile) for profile in self.profiles], "profile_id": self.profile_id}
+
+    def apply_snapshot(self, snapshot):
+        self.profiles[:] = read_profiles(snapshot["profiles"])
+        self.profile_id = snapshot["profile_id"]
+
+    def record(self, description, before):
+        after = self.snapshot()
+        if before == after:
+            return False
+        entry = {"label": description, "state": before}
+        self.push_history(self.undo, entry)
+        self.redo.clear()
+        return True
+
+    @staticmethod
+    def push_history(stack, item):
+        stack.append(item)
+        while len(stack) > HISTORY_LIMIT or (stack and len(json.dumps(stack)) > HISTORY_BYTES):
+            del stack[0]
+
+    def move_history(self, *, revert):
+        source, target = (self.undo, self.redo) if revert else (self.redo, self.undo)
+        if not source:
+            return None
+        entry = source[-1]
+        earlier = {"label": entry["label"], "state": self.snapshot()}
+        self.apply_snapshot(entry["state"])
+        source.pop()
+        self.push_history(target, earlier)
+        return entry["label"]
+
+    def to_data(self, *, include_history=True):
+        data = {"version": 1, "brightness": self.brightness, **self.snapshot(),
+                "plugin_settings": self.plugin_settings, "keep_running": self.keep_running}
+        if include_history:
+            data.update(undo=self.undo, redo=self.redo)
+        return data
+
+    @classmethod
+    def from_data(cls, data, *, backup=False):
+        if not isinstance(data, dict) or data.get("version") != 1:
+            raise ValueError("This workspace uses an unsupported format")
+        profiles = read_profiles(data["profiles"], strict=backup)
+        profile_id = data["profile_id"]
+        brightness = data["brightness"]
+        global_settings = data.get("plugin_settings", {})
+        if (type(brightness) is not int or not 0 <= brightness <= 100
+                or not isinstance(profile_id, str) or not isinstance(global_settings, dict)):
+            raise ValueError("Invalid workspace settings")
+        return cls(brightness, profiles, profile_id, global_settings,
+                   [] if backup else data.get("undo", []), [] if backup else data.get("redo", []),
+                   data.get("keep_running") is True)
+
+
+@contextmanager
+def atomic_file(path, mode):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    options = {} if "b" in mode else {"encoding": "utf-8"}
+    with tempfile.NamedTemporaryFile(mode=mode, dir=path.parent, delete=False, **options) as handle:
+        temp = Path(handle.name)
+        try:
+            yield handle
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+class Store:
+    def __init__(self, path=None):
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        self.path = Path(path) if path else config / "streamlux" / "workspace.json"
+        self.images = self.path.parent / "images"
+        self.plugins = self.path.parent / "plugins"
+
+    def load(self):
+        if not self.path.exists():
+            return Workspace()
+        return Workspace.from_data(json.loads(self.path.read_text(encoding="utf-8")))
+
+    def save(self, workspace):
+        with atomic_file(self.path, "w") as handle:
+            json.dump(workspace.to_data(), handle, ensure_ascii=False, indent=2)

@@ -1,0 +1,55 @@
+# Streamlux
+
+Streamlux is a native GTK 4 application for configuring and using an Elgato Stream Deck on Linux. It has a virtual deck for editing profiles with no USB device attached.
+
+## Install
+
+Download a versioned package and its checksums from [GitHub Releases](https://github.com/jonasthim/streamlux/releases). The Debian, Arch and RPM packages install desktop integration and active-seat USB access rules. Reconnect the deck after installation if needed. The AppImage and portable archive use the host's Python and desktop libraries. See [the release workflow](docs/releases.md) for how candidates are built and checked.
+
+## Run from source
+
+Install Python 3.11 or later, GTK 4 and its introspection data, PyGObject, libsoup 3 and its introspection data, HIDAPI with the libusb backend, and DejaVu Sans. On Arch these are provided by `python gtk4 python-gobject libsoup3 hidapi ttf-dejavu`. On Debian 12 or later use `python3 python3-venv python3-gi gir1.2-gtk-4.0 gir1.2-soup-3.0 libhidapi-libusb0 fonts-dejavu-core`.
+
+From this directory, create a virtual environment using the system Python so it can load the distro's PyGObject.
+
+```sh
+/usr/bin/python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install .
+.venv/bin/streamlux
+```
+
+With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` and `uv pip install --python .venv/bin/python .`. A wheel built with `uv build --wheel` can also be installed in that environment.
+
+- `streamlux --preview` opens the virtual editor without accessing USB.
+- `streamlux --background` starts with the editor hidden. Launch Streamlux again to open the editor.
+- `streamlux --list-devices` lists compatible detected devices.
+- `streamlux --config /path/to/workspace.json` opens a separate workspace.
+- Running without flags opens the first detected deck. Close other deck apps if the device is already in use. Linux must grant your desktop session access to the USB device. See the [HIDAPI setup in the Stream Deck library documentation](https://python-elgato-streamdeck.readthedocs.io/en/stable/pages/installation.html#hid-backend-setup).
+
+## Configure a deck
+
+Select a key or dial, assign an action, and choose **Save binding**. Select an empty key to create a folder. Dials support independent press, clockwise, and counterclockwise bindings for native actions. On Stream Deck +, the touch strip shows dial labels, taps activate the underlying dial binding, and swipes switch pages. Choose **Load sample profile** for a working layout.
+
+Drag keys to rearrange them, or copy a binding and paste it onto another control. Use **Ctrl Z** and **Ctrl Shift Z** to undo and redo profile edits, including after restarting the app. **Ctrl K** searches profiles and pages. On **Activity**, enable **Monitor deck input** to see key, dial and touch events. The monitor lasts for the current session.
+
+An **Action sequence** runs ordered actions and waits. Choose whether a launched program should exit before proceeding. The activity panel records each step. The dock offers a stop control while a sequence runs. A failed awaited step stops the sequence.
+
+**Run program** takes an executable and arguments, with shell-style quoting for spaces. File and website actions use `xdg-open`. Playback uses `playerctl` with MPRIS players. Volume and mute use WirePlumber's `wpctl`.
+
+**Import Elgato profile** reads `.streamDeckProfile` archives and backups using the same profile layout. Streamlux imports pages, folders, key and dial assignments, settings, and supported raster images. Website and page navigation actions map to Linux actions. Platform-specific and other unsupported Elgato actions retain their titles, identifiers, and settings for reassignment. Device model and geometry follow the USB device or the selected preview model.
+
+**Install SDK plugin** accepts a local `.streamDeckPlugin` ZIP containing a `.sdPlugin` directory and a bundled JavaScript entry point. Node.js must be on your path. An installed plugin runs as your Linux user when you bind one of its actions. SDK compatibility covers key and dial events, touch taps, action and global settings, key titles, raster images, and status events. Edit plugin settings as a JSON object in the binding panel. Windows and macOS binaries, browser-based property inspectors, Marketplace sign-in, and custom SDK touch-strip layouts require additional support.
+
+Open **Settings** to export or restore a portable `.streamlux` workspace with images and settings. Restore first saves a recovery archive alongside the current workspace. Plugin packages and edit history are local and can be installed or rebuilt independently. Backups contain plugin settings, so share them only with trusted recipients.
+
+Streamlux writes its workspace, images, and installed plugins under `$XDG_CONFIG_HOME/streamlux`, defaulting to `~/.config/streamlux`. Enable **Keep the deck active when I close the editor** for background operation. **Ctrl Q** quits Streamlux and releases the deck.
+
+## Verification
+
+```sh
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+The current hardware check covers the Stream Deck +, including USB writes to its keys, touch strip, and brightness. Hands-on input acceptance remains open and can be recorded through Activity. The GTK editor was tested through saving bindings, reopening saved state, navigating pages, and triggering a dial binding with simulated input. A fixture using Elgato's Node SDK 3.0.8 exercised registration, key and dial events, settings, and title updates. See [the compatibility notes](docs/compatibility.md) for the Stream Deck 8.0 analysis.
+
+Original code is available under the [MIT license](LICENSE). The bundled Inter and JetBrains Mono fonts retain their OFL notices.

@@ -1,0 +1,124 @@
+from copy import deepcopy
+
+from gi.repository import Gtk
+
+from .actions import ACTIONS, step
+from .model import MAX_STEPS, Binding
+from .sequence import SEQUENCE_KINDS, delay_ms
+
+
+class SequenceEditor(Gtk.Dialog):
+    def __init__(self, owner, steps, update):
+        super().__init__(transient_for=owner, title="Edit action sequence", modal=True,
+                         default_width=630, default_height=460)
+        self.owner = owner
+        self.steps = deepcopy(steps)
+        self.update = update
+        self.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        self.add_button("Use steps", Gtk.ResponseType.OK)
+        self.connect("response", self.response_action)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        content.add_css_class("dialog-body")
+        self.get_content_area().append(content)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        scroll.set_child(self.rows)
+        content.append(scroll)
+        add = Gtk.Button(label="Add step")
+        add.connect("clicked", self.add_step)
+        add.set_halign(Gtk.Align.START)
+        content.append(add)
+        self.error = Gtk.Label(xalign=0, wrap=True)
+        self.error.add_css_class("event-error")
+        self.error.set_visible(False)
+        content.append(self.error)
+        self.fields = []
+        self.render()
+
+    def render(self):
+        while child := self.rows.get_first_child():
+            self.rows.remove(child)
+        self.fields.clear()
+        if not self.steps:
+            self.rows.append(Gtk.Label(label="Add an action or a wait.", xalign=0))
+        for index, binding in enumerate(self.steps):
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            row.add_css_class("settings-card")
+            header = Gtk.Box(spacing=5)
+            row.append(header)
+            header.append(Gtk.Label(label=str(index + 1)))
+            kinds = list(SEQUENCE_KINDS)
+            if binding.kind not in kinds:
+                kinds.append(binding.kind)
+            names = [ACTIONS.get(k, ("Imported action",))[0] for k in kinds]
+            pick = Gtk.DropDown.new_from_strings(names)
+            pick.set_selected(kinds.index(binding.kind))
+            pick.set_hexpand(True)
+            header.append(pick)
+            for icon, tooltip, offset in (("go-up-symbolic", "Move step up", -1),
+                                          ("go-down-symbolic", "Move step down", 1),
+                                          ("edit-delete-symbolic", "Remove step", 0)):
+                control = Gtk.Button(icon_name=icon, tooltip_text=tooltip)
+                header.append(control)
+                control.set_sensitive(offset == 0 or 0 <= index + offset < len(self.steps))
+                control.connect("clicked", lambda _, i=index, amount=offset: self.reorder(i, amount))
+            value = Gtk.Entry(text=binding.value, hexpand=True)
+            row.append(value)
+            wait = Gtk.CheckButton(label="Wait for the program to exit before continuing",
+                                   active=binding.settings.get("wait", True))
+            row.append(wait)
+
+            def visibility(*_, combo=pick, entry=value, checkbox=wait, available=kinds):
+                kind = available[combo.get_selected()]
+                caption = ACTIONS.get(kind, ("", "", "", ""))[3]
+                entry.set_placeholder_text(caption)
+                entry.set_visible(bool(caption))
+                checkbox.set_visible(kind == "command")
+
+            pick.connect("notify::selected", visibility)
+            visibility()
+            self.fields.append((binding, kinds, pick, value, wait))
+            self.rows.append(row)
+
+    def read_steps(self, *, validate=False):
+        steps = []
+        for binding, kinds, pick, value, wait in self.fields:
+            kind = kinds[pick.get_selected()]
+            argument = value.get_text()
+            if validate and kind == "delay":
+                argument = str(delay_ms(argument))
+            elif validate and kind in {"brightness", "volume"}:
+                argument = str(-step(argument[1:]) if argument.startswith("-") else step(argument))
+            if kind not in SEQUENCE_KINDS:
+                steps.append(deepcopy(binding))
+            else:
+                settings = {"wait": wait.get_active()} if kind == "command" else {}
+                steps.append(Binding(kind, binding.title if kind == binding.kind else "", argument,
+                                     settings=settings))
+        return steps
+
+    def add_step(self, _):
+        if len(self.steps) >= MAX_STEPS:
+            self.error.set_text(f"A sequence can contain up to {MAX_STEPS} steps")
+            self.error.set_visible(True)
+            return
+        self.steps = self.read_steps()
+        self.steps.append(Binding("delay", value="500"))
+        self.render()
+
+    def reorder(self, index, offset):
+        self.steps = self.read_steps()
+        step_binding = self.steps.pop(index)
+        if offset:
+            self.steps.insert(index + offset, step_binding)
+        self.render()
+
+    def response_action(self, _, response):
+        if response == Gtk.ResponseType.OK:
+            try:
+                self.update(self.read_steps(validate=True))
+            except ValueError as error:
+                self.error.set_text(str(error))
+                self.error.set_visible(True)
+                return
+        self.destroy()

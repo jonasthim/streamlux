@@ -1,0 +1,111 @@
+"""Execute deck actions in order without blocking the GTK main loop."""
+
+from copy import deepcopy
+from dataclasses import dataclass
+
+from gi.repository import Gio, GLib
+
+from .actions import ACTIONS
+
+STEP_LIMIT_MS = 30_000
+SEQUENCE_KINDS = ("command", "url", "file", "delay", "play", "prev_track", "next_track",
+                  "mute", "volume", "brightness", "next", "previous", "back")
+
+
+def delay_ms(value):
+    millis = int(value)
+    if not 0 <= millis <= 60_000:
+        raise ValueError("A delay must be between 0 and 60000 milliseconds")
+    return millis
+
+
+@dataclass
+class Run:
+    name: str
+    steps: list
+    direction: int
+    position: int = 0
+    source: int | None = None
+    process: Gio.Subprocess | None = None
+
+
+class Sequences:
+    def __init__(self, dispatch, report, changed):
+        self.dispatch = dispatch
+        self.report = report
+        self.changed = changed
+        self.active = {}
+
+    def start(self, key, binding, direction):
+        if key in self.active:
+            self.report(f"{self.active[key].name} is already running", True)
+            return
+        if not binding.steps:
+            self.report("Add at least one step to this sequence", True)
+            return
+        name = binding.title or "Sequence"
+        run = Run(name, deepcopy(binding.steps), direction)
+        self.active[key] = run
+        self.changed()
+        self.report(f"{name} started", False)
+        run.source = GLib.idle_add(self.advance, key, run)
+
+    def advance(self, key, run):
+        if self.active.get(key) is not run:
+            return False
+        run.source = None
+        if run.position == len(run.steps):
+            self.finish(key, run, f"{run.name} completed")
+            return False
+        binding = run.steps[run.position]
+        run.position += 1
+        label = binding.title or ACTIONS.get(binding.kind, (binding.kind,))[0]
+        self.report(f"{run.name} · {run.position}/{len(run.steps)} · {label}", False)
+        try:
+            if binding.kind == "delay":
+                run.source = GLib.timeout_add(delay_ms(binding.value), self.advance, key, run)
+            elif binding.kind in SEQUENCE_KINDS:
+                wait = binding.settings.get("wait", binding.kind not in {"url", "file"})
+                run.process = self.dispatch(binding, run.direction, wait=wait)
+                if run.process:
+                    run.process.wait_async(None, self.process_done, (key, run))
+                    run.source = GLib.timeout_add(STEP_LIMIT_MS, self.timed_out, key, run)
+                else:
+                    run.source = GLib.idle_add(self.advance, key, run)
+            else:
+                raise ValueError(f"{label} is unavailable in this sequence")
+        except (OSError, ValueError, GLib.Error) as error:
+            self.finish(key, run, f"{run.name} stopped at step {run.position}. {error}", True)
+        return False
+
+    def process_done(self, process, result, state):
+        process.wait_finish(result)
+        key, run = state
+        if self.active.get(key) is not run:
+            return
+        GLib.source_remove(run.source)
+        run.source = None
+        run.process = None
+        if process.get_successful():
+            self.advance(key, run)
+        else:
+            status = process.get_exit_status() if process.get_if_exited() else "terminated"
+            self.finish(key, run, f"{run.name} stopped at step {run.position} ({status})", True)
+
+    def timed_out(self, key, run):
+        run.source = None
+        self.finish(key, run, f"{run.name} timed out at step {run.position}", True)
+        return False
+
+    def finish(self, key, run, message, error=False):
+        del self.active[key]
+        if run.source:
+            GLib.source_remove(run.source)
+        if run.process:
+            run.process.force_exit()
+        self.changed()
+        self.report(message, error)
+
+    def stop(self):
+        for key, run in list(self.active.items()):
+            self.finish(key, run, f"{run.name} canceled")

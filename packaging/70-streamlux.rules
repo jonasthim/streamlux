@@ -1,0 +1,2 @@
+# Grant access to Stream Deck models supported by the installed USB backend.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fd9", ATTR{idProduct}=="0060|0063|006c|006d|0080|0084|008f|0090|009a|00a5|00aa|00b3|00b8|00b9|00ba|00c6", TAG+="uaccess"
