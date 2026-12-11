@@ -8,6 +8,7 @@ from .applications import ApplicationField
 from .keyboard import parse as parse_shortcut
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .sequence import SEQUENCE_KINDS, delay_ms
+from .sound_editor import SoundField
 from .text_editor import TextField
 
 
@@ -79,6 +80,9 @@ class SequenceEditor(Gtk.Dialog):
             row.append(value)
             text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
             row.append(text)
+            sound = SoundField(self.owner.store.sounds, binding.value if binding.kind == "sound" else "",
+                               binding.settings if binding.kind == "sound" else None, sequence=not self.gestures)
+            row.append(sound)
             scene = Gtk.Button(label="Choose OBS scene")
             scene.add_css_class("quiet")
             scene.connect("clicked", lambda _, entry=value: self.owner.choose_obs_scene(entry))
@@ -101,12 +105,14 @@ class SequenceEditor(Gtk.Dialog):
             row.append(wait)
 
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
-                           app=application, destination=target, checkbox=wait, available=kinds, text_field=text):
+                           app=application, destination=target, checkbox=wait, available=kinds, text_field=text,
+                           sound_field=sound):
                 kind = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
-                entry.set_visible(bool(caption) and kind not in {"app", "page", "paste_text"})
+                entry.set_visible(bool(caption) and kind not in {"app", "page", "paste_text", "sound"})
                 text_field.set_visible(kind == "paste_text")
+                sound_field.set_visible(kind == "sound")
                 scene_picker.set_visible(kind == "obs_scene")
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind == "app")
@@ -115,17 +121,19 @@ class SequenceEditor(Gtk.Dialog):
 
             pick.connect("notify::selected", visibility)
             visibility()
-            self.fields.append((binding, kinds, pick, value, application, target, page_ids, wait, text))
+            self.fields.append((binding, kinds, pick, value, application, target, page_ids, wait, text, sound))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for binding, kinds, pick, value, application, target, page_ids, wait, text in self.fields:
+        for binding, kinds, pick, value, application, target, page_ids, wait, text, sound in self.fields:
             kind = kinds[pick.get_selected()]
             argument = value.get_text()
-            text_settings = {}
+            action_settings = {}
             if kind == "paste_text":
-                argument, text_settings = text.read(validate=validate)
+                argument, action_settings = text.read(validate=validate)
+            elif kind == "sound":
+                argument, action_settings = sound.read(validate=validate)
             elif kind == "app":
                 argument = application.application_id
                 if validate and not argument:
@@ -149,7 +157,7 @@ class SequenceEditor(Gtk.Dialog):
                 steps.append(deepcopy(binding))
             else:
                 base = binding if kind == binding.kind else Binding(kind)
-                settings = {**base.settings, **text_settings}
+                settings = {**base.settings, **action_settings}
                 if kind == "command" and not self.gestures:
                     settings["wait"] = wait.get_active()
                 title = (base.title or application.application_name) if kind == "app" else base.title
@@ -176,7 +184,7 @@ class SequenceEditor(Gtk.Dialog):
         if response == Gtk.ResponseType.OK:
             try:
                 self.update(self.read_steps(validate=True))
-            except ValueError as error:
+            except (OSError, ValueError) as error:
                 self.error.set_text(str(error))
                 self.error.set_visible(True)
                 return

@@ -10,6 +10,8 @@ ACTIONS = {
     "command": ("Run program", "utilities-terminal-symbolic", "mint", "Program and arguments"),
     "hotkey": ("Keyboard shortcut", "input-keyboard-symbolic", "mint", "Shortcut"),
     "paste_text": ("Paste text", "edit-paste-symbolic", "mint", "Text"),
+    "sound": ("Play sound", "audio-x-generic-symbolic", "iris", "Audio"),
+    "stop_sound": ("Stop soundboard", "media-playback-stop-symbolic", "iris", ""),
     "obs_scene": ("OBS switch scene", "view-grid-symbolic", "iris", "OBS scene name"),
     "obs_record": ("OBS toggle recording", "media-record-symbolic", "amber", ""),
     "file": ("Open file", "folder-open-symbolic", "amber", "File or folder path"),

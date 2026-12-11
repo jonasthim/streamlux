@@ -14,7 +14,7 @@ IDLE = "preview"
 AUTO = "auto"
 SYMBOLS = {
     "empty": "+", "url": "↗", "app": "↗", "command": "›_", "obs_scene": "▦", "obs_record": "●",
-    "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T",
+    "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪",
     "brightness": "☀", "page": "▣", "next": "→", "previous": "←",
     "back": "↑", "sequence": "≡", "key_gestures": "◇", "delay": "◷", "plugin": "◆", "unavailable": "!",

@@ -134,6 +134,32 @@ class ProfilesTest(unittest.TestCase):
             self.assertEqual(bindings[key].kind, "unavailable")
             self.assertEqual(bindings[key].settings, samples[key])
 
+    def test_imports_soundboard_resource_by_catalog_id(self):
+        samples = {
+            "0,0": {"UUID": "com.elgato.streamdeck.soundboard.playaudio", "Resources": {"file": "id"},
+                    "Settings": {"path": "C:/old/base.mp3", "actionType": 3, "volume": 45}},
+            "1,0": {"UUID": "com.elgato.streamdeck.soundboard.playaudio", "Resources": {"file": "escape"},
+                    "Settings": {"path": "/Users/ignored.mp3"}},
+            "2,0": {"UUID": "com.elgato.streamdeck.soundboard.stopaudioplay"},
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Sound.streamDeckProfile"
+            directory = Path(temp) / "sounds"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({"Actions": samples}))
+                archive.writestr("Resources/manifest.json", json.dumps({
+                    "resources": {"id": {"file": "id/clip.mp3"}, "escape": {"file": "../elsewhere.mp3"}},
+                }))
+                archive.writestr("Resources/id/clip.mp3", b"fixture")
+                archive.writestr("elsewhere.mp3", b"unrelated file")
+            profile, = read_profiles(path, sound_dir=directory)
+            saved = profile.page.keys["0,0"]
+            self.assertEqual((saved.kind, saved.value, saved.settings["actionType"]), ("sound", "", 3))
+            self.assertEqual((directory / saved.settings["sound_asset"]).read_bytes(), b"fixture")
+            self.assertEqual(len(list(directory.iterdir())), 1)
+            self.assertNotIn("sound_asset", profile.page.keys["1,0"].settings)
+            self.assertEqual(profile.page.keys["2,0"].kind, "stop_sound")
+
     def test_imports_hotkeys_and_keeps_encoder_turn_slots_separate(self):
         def hotkey(**settings):
             return {"UUID": SYSTEM + "hotkey", "Settings": settings}

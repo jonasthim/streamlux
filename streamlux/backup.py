@@ -1,4 +1,4 @@
-"""Portable workspace archives with bounded reads and verified image assets."""
+"""Portable workspace archives with bounded reads and verified media assets."""
 
 import hashlib
 import io
@@ -12,16 +12,17 @@ from PIL import Image
 from .actions import ACTIONS
 from .importer import MAX_IMAGE
 from .model import Workspace, atomic_file
+from .sound_assets import SOUND_ID, SOUND_LIMIT, verify_sound
 
 FORMAT = "streamlux-workspace"
 MAX_WORKSPACE = 8 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
-MAX_IMAGES = 2048
+MAX_ASSETS = 2048
 IMAGE_ID = re.compile(r"[0-9a-f]{64}\.png\Z")
 
 
 def assets(workspace):
-    names = set()
+    names = {"images": set(), "sounds": set()}
     for profile in workspace.profiles:
         for page in profile.pages:
             for binding in (*page.keys.values(), *page.dials.values()):
@@ -31,9 +32,13 @@ def assets(workspace):
                     if item.image:
                         if not IMAGE_ID.fullmatch(item.image):
                             raise ValueError("Workspace contains an invalid image reference")
-                        names.add(item.image)
-    if len(names) > MAX_IMAGES:
-        raise ValueError("Workspace contains too many image assets")
+                        names["images"].add(item.image)
+                    if item.kind == "sound" and (sound := item.settings.get("sound_asset")):
+                        if not isinstance(sound, str) or not SOUND_ID.fullmatch(sound):
+                            raise ValueError("Workspace contains an invalid sound reference")
+                        names["sounds"].add(sound)
+    if sum(map(len, names.values())) > MAX_ASSETS:
+        raise ValueError("Workspace contains too many media assets")
     return names
 
 
@@ -50,6 +55,12 @@ def check_image(name, data):
         raise ValueError(f"Image asset is invalid or damaged: {name}") from error
 
 
+def asset_checks(names):
+    for folder, limit, verify in (("images", MAX_IMAGE, check_image), ("sounds", SOUND_LIMIT, verify_sound)):
+        for name in sorted(names[folder]):
+            yield folder, name, limit, verify
+
+
 def export_backup(path, workspace, image_dir):
     names = assets(workspace)
     manifest = json.dumps({"format": FORMAT, "workspace": workspace.to_data(include_history=False)},
@@ -59,21 +70,22 @@ def export_backup(path, workspace, image_dir):
     size = len(manifest)
     with atomic_file(path, "w+b") as output, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("workspace.json", manifest)
-        for name in sorted(names):
-            with (image_dir / name).open("rb") as handle:
-                data = handle.read(MAX_IMAGE + 1)
-            check_image(name, data)
+        directories = {"images": image_dir, "sounds": image_dir.with_name("sounds")}
+        for folder, name, limit, verify in asset_checks(names):
+            with (directories[folder] / name).open("rb") as handle:
+                data = handle.read(limit + 1)
+            verify(name, data)
             size += len(data)
             if size > MAX_ARCHIVE_BYTES:
                 raise ValueError("Workspace exceeds the backup size limit")
-            archive.writestr(f"images/{name}", data)
+            archive.writestr(f"{folder}/{name}", data)
 
 
 def read_backup(path):
     with zipfile.ZipFile(path) as archive:
         files = archive.infolist()
         names = {member.filename for member in files}
-        if (len(files) != len(names) or len(files) > MAX_IMAGES + 1
+        if (len(files) != len(names) or len(files) > MAX_ASSETS + 1
                 or sum(m.file_size for m in files) > MAX_ARCHIVE_BYTES):
             raise ValueError("Invalid or oversized workspace backup")
         member = archive.getinfo("workspace.json")
@@ -83,22 +95,22 @@ def read_backup(path):
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise ValueError("This archive is not a Streamlux workspace backup")
         workspace = Workspace.from_data(manifest["workspace"], backup=True)
-        expected = assets(workspace)
-        if names != {"workspace.json", *(f"images/{name}" for name in expected)}:
+        expected = list(asset_checks(assets(workspace)))
+        if names != {"workspace.json", *(f"{folder}/{name}" for folder, name, _, _ in expected)}:
             raise ValueError("Workspace backup has missing or unexpected entries")
-        images = {}
-        for name in expected:
-            item = archive.getinfo(f"images/{name}")
-            if item.file_size > MAX_IMAGE:
-                raise ValueError("Oversized image asset in workspace backup")
+        media = {}
+        for folder, name, limit, verify in expected:
+            item = archive.getinfo(f"{folder}/{name}")
+            if item.file_size > limit:
+                raise ValueError("Oversized media asset in workspace backup")
             data = archive.read(item)
-            check_image(name, data)
-            images[name] = data
-    return workspace, images
+            verify(name, data)
+            media[name] = data
+    return workspace, media
 
 
 def restore_backup(path, store, current):
-    workspace, images = read_backup(path)
+    workspace, media = read_backup(path)
     if Path(path).resolve() == store.path.resolve():
         raise ValueError("Choose a backup archive outside the active workspace file")
     from datetime import UTC, datetime
@@ -106,8 +118,9 @@ def restore_backup(path, store, current):
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     recovery = store.path.parent / "backups" / f"before-restore-{timestamp}.streamlux"
     export_backup(recovery, current, store.images)
-    for name, data in images.items():
-        with atomic_file(store.images / name, "wb") as handle:
+    for name, data in media.items():
+        directory = store.sounds if SOUND_ID.fullmatch(name) else store.images
+        with atomic_file(directory / name, "wb") as handle:
             handle.write(data)
     store.save(workspace)
     return workspace, recovery

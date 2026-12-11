@@ -27,6 +27,8 @@ The built-in System Text action uses `text`, `typing_mode`, and `send_enter`. Ol
 
 The Elgato Open Application action can name an application and carry executable paths, arguments, and hold behavior from another operating system. Streamlux imports the name and settings and prompts for an installed Linux application. The selected desktop entry determines the launch behavior. Imported executable paths, arguments, and hold-to-close behavior require reassignment.
 
+Soundboard Play Audio bindings link `Resources.file` to an entry in the `resources` map in `Resources/manifest.json`. Its `file` value points to an archive member under `Resources/`. Across the 14 bundled default archives, all 15 Play Audio bindings resolved to embedded files, with 11 distinct clips. Streamlux maps the playback mode, fades, volume, and Stop Audio action. Choose a PipeWire output in Streamlux to replace a device saved on Windows or macOS. Bindings with external audio need a local clip or folder. [Elgato Soundboard controls](https://help.elgato.com/hc/en-us/articles/360059017631-Elgato-Stream-Deck-Soundboard)
+
 ## SDK
 
 The Windows binary contains the SDK launch arguments `-port`, `-pluginUUID`, `-registerEvent`, and `-info` next to references to `registerPlugin`. The Linux host implements the public JSON/WebSocket protocol over a loopback socket. It uses the SDK's runtime registration and action-context conventions. [Elgato plugin WebSocket reference](https://docs.elgato.com/streamdeck/sdk/references/websocket/plugin/)

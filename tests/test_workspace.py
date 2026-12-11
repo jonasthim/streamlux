@@ -10,6 +10,7 @@ from PIL import Image
 from streamlux.backup import export_backup, read_backup, restore_backup
 from streamlux.importer import store_image
 from streamlux.model import Binding, Store, Workspace
+from streamlux.sound_assets import store_sound
 
 
 class HistoryTests(unittest.TestCase):
@@ -48,6 +49,8 @@ class BackupTests(unittest.TestCase):
             name = store_image(store.images, image.getvalue())
             source.profile.page.keys["0,0"] = Binding(
                 "sequence", "Sequence", image=name, steps=[Binding("delay", value="500")])
+            sound = store_sound(store.sounds, b"Audio asset fixture", ".wav")
+            source.profile.page.keys["0,0"].steps.append(Binding("sound", settings={"sound_asset": sound}))
             source.plugin_settings["local.plugin"] = {"saved": True}
             before = source.snapshot()
             source.profile.page.keys["0,1"] = Binding("mute")
@@ -62,6 +65,7 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(target.load(), result)
             self.assertEqual(result.profile.page.keys["0,0"].steps[0].value, "500")
             self.assertEqual((target.images / name).read_bytes(), (store.images / name).read_bytes())
+            self.assertEqual((target.sounds / sound).read_bytes(), (store.sounds / sound).read_bytes())
             self.assertEqual(result.plugin_settings, source.plugin_settings)
             self.assertEqual(result.undo, [])
 

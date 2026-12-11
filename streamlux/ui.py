@@ -34,6 +34,8 @@ from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
 from .sequence import Sequences
 from .sequence_editor import SequenceEditor
+from .sound_editor import SoundField
+from .soundboard import Soundboard
 from .text_editor import TextField
 from .text_paste import DEFAULT_PASTE, TextPaste
 
@@ -140,6 +142,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
         self.text_paste = TextPaste(self.keyboard)
+        self.soundboard = Soundboard(self.store.sounds, self.flash, self.update_soundboard)
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
         self.obs_config_error = ""
@@ -331,6 +334,10 @@ class MainWindow(Gtk.ApplicationWindow):
                                      "media-playback-stop-symbolic")
         self.stop_sequences.set_visible(False)
         dock.append(self.stop_sequences)
+        self.stop_sounds = button("Stop soundboard", lambda _: self.soundboard.stop(), "quiet",
+                                  "media-playback-stop-symbolic")
+        self.stop_sounds.set_visible(False)
+        dock.append(self.stop_sounds)
         root.append(dock)
         self.apply_theme_fonts()
 
@@ -350,6 +357,9 @@ class MainWindow(Gtk.ApplicationWindow):
         from .theme import set_fonts
 
         set_fonts()
+
+    def update_soundboard(self):
+        self.stop_sounds.set_visible(bool(self.soundboard.clips))
 
     def update_sequences(self):
         self.stop_sequences.set_visible(bool(self.sequences.active))
@@ -1067,6 +1077,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value)
         text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
         self.editor.append(text)
+        sound = SoundField(self.store.sounds, binding.value if binding.kind == "sound" else "",
+                           binding.settings if binding.kind == "sound" else None)
+        self.editor.append(sound)
         choose_scene = button("Choose OBS scene", lambda _: self.choose_obs_scene(value), "quiet")
         self.editor.append(choose_scene)
         record_shortcut = button("Record shortcut", lambda _: self.record_shortcut(value), "quiet")
@@ -1166,8 +1179,9 @@ class MainWindow(Gtk.ApplicationWindow):
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
             value_caption.set_visible(bool(value_label))
-            value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text"})
+            value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text", "sound"})
             text.set_visible(kind == "paste_text")
+            sound.set_visible(kind == "sound")
             value.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else None)
             choose_scene.set_visible(kind == "obs_scene")
             record_shortcut.set_visible(kind == "hotkey")
@@ -1208,11 +1222,17 @@ class MainWindow(Gtk.ApplicationWindow):
             if kind == "obs_scene" and not argument.strip():
                 self.flash("Enter or choose an OBS scene", True)
                 return
-            text_settings = None
+            action_settings = None
             if kind == "paste_text":
                 try:
-                    argument, text_settings = text.read(validate=True)
+                    argument, action_settings = text.read(validate=True)
                 except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+            elif kind == "sound":
+                try:
+                    argument, action_settings = sound.read(validate=True)
+                except (OSError, ValueError) as error:
                     self.flash(str(error), True)
                     return
             elif kind == "app":
@@ -1243,8 +1263,8 @@ class MainWindow(Gtk.ApplicationWindow):
             elif not ACTIONS[kind][3]:
                 argument = ""
             settings = binding.settings if (kind, argument) == (binding.kind, binding.value) else {}
-            if text_settings is not None:
-                settings = {**(binding.settings if binding.kind == kind else {}), **text_settings}
+            if action_settings is not None:
+                settings = {**(binding.settings if binding.kind == kind else {}), **action_settings}
             if kind == "plugin":
                 try:
                     if action == binding.value and plugin_settings.get_text() == initial_settings:
@@ -1485,6 +1505,7 @@ class MainWindow(Gtk.ApplicationWindow):
         except (OSError, TypeError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
             self.flash(f"Restore failed. {error}", True)
             return
+        self.soundboard.stop()
         self.workspace = restored
         self.plugins.workspace = restored
         self.brightness.set_value(restored.brightness)
@@ -1500,7 +1521,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def import_file(self, path):
         try:
-            profiles = read_profiles(path, self.store.images)
+            profiles = read_profiles(path, self.store.images, sound_dir=self.store.sounds)
         except (OSError, TypeError, KeyError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
             self.flash(f"Profile import failed. {error}", True)
             return
@@ -1678,17 +1699,17 @@ class MainWindow(Gtk.ApplicationWindow):
             raise ValueError("The destination page is unavailable. Edit the action to choose a page.")
 
     def trigger(self, binding, direction, location=None, *, deck=False):
+        profile, page = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
+        key = (profile.id, page.id, location or self.selection)
         if binding.kind == "sequence":
-            profile, page = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
-            key = (profile.id, page.id, location or self.selection)
             self.sequences.start(key, binding, direction, deck=deck)
             return
         try:
-            self.dispatch_action(binding, direction, deck=deck)
+            self.dispatch_action(binding, direction, deck=deck, slot=key)
         except (OSError, ValueError, GLib.Error) as error:
             self.flash(str(error), True)
 
-    def dispatch_action(self, binding, direction, *, wait=False, deck=False):
+    def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None):
         if binding.kind in {"page", "next", "previous", "back"}:
             self.navigate(binding.kind, binding.value, deck=deck)
             return None
@@ -1716,6 +1737,16 @@ class MainWindow(Gtk.ApplicationWindow):
             if wait:
                 return delivery
             delivery.callback = lambda error: self.flash(error or "Text pasted", error is not None)
+            return None
+        if binding.kind == "sound":
+            delivery = self.soundboard.play(binding, slot, wait=wait)
+            if wait:
+                return delivery
+            if delivery is not None:
+                delivery.callback = lambda error: self.flash(error or "Sound started", error is not None)
+            return None
+        if binding.kind == "stop_sound":
+            self.soundboard.stop()
             return None
         if binding.kind == "app":
             app = desktop_application(binding.value)
@@ -1867,6 +1898,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.text_paste.finish_before(self.close):
             return True
         self.sequences.stop()
+        self.soundboard.stop()
         self.stop_focus_watch()
         self.keyboard.close()
         self.obs.close()

@@ -6,20 +6,23 @@ import re
 import warnings
 import zipfile
 from dataclasses import replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from uuid import UUID
 
 from PIL import Image
 
 from .model import KEY_GESTURES, MAX_STEPS, Binding, Page, Profile
 from .shortcuts import elgato_shortcut
+from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 
 MAX_MANIFEST = 4 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
+MAX_IMPORTED_SOUND = 128 * 1024 * 1024
 SYSTEM = "com.elgato.streamdeck.system."
 PROFILE = "com.elgato.streamdeck.profile."
 PAGE = "com.elgato.streamdeck.page."
 MULTI = "com.elgato.streamdeck.multiactions."
+SOUNDBOARD = "com.elgato.streamdeck.soundboard."
 ADAPTOR = "com.elgato.streamdeck.keys.adaptor"
 KEY_LOGIC = "com.elgato.streamdeck.keys.logic"
 MEDIA = {
@@ -112,6 +115,13 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                                 is True}
         else:
             binding.kind = "unavailable"
+    elif action == SOUNDBOARD + "playaudio":
+        binding.kind, binding.value = "sound", ""
+        resources = raw.get("Resources")
+        if isinstance(resources, dict) and isinstance(resources.get("file"), str):
+            binding.settings = {**settings, "elgato_resource": resources["file"]}
+    elif action == SOUNDBOARD + "stopaudioplay":
+        binding.kind, binding.value = "stop_sound", ""
     elif action == SYSTEM + "open":
         binding.kind = "unavailable"
     elif action == PROFILE + "openchild" and target:
@@ -226,7 +236,36 @@ def _resolve_page_jumps(pages, order):
                         step.kind, step.value = "page", order[index - 1]
 
 
-def read_profiles(path, image_dir=None):
+def _resolve_sounds(pages, root, archive, directory, cache, catalog, remaining):
+    for page in pages.values():
+        for binding in (*page.keys.values(), *page.dials.values()):
+            for step in (binding, *binding.steps):
+                if step.kind != "sound":
+                    continue
+                identifier = step.settings.get("elgato_resource")
+                reference = catalog.get(identifier) if isinstance(identifier, str) else None
+                stored = reference.get("file") if isinstance(reference, dict) else step.settings.get("path")
+                if not isinstance(stored, str) or PureWindowsPath(stored).drive:
+                    continue
+                resource = PurePosixPath(stored.replace("\\", "/"))
+                if resource.is_absolute() or ".." in resource.parts or resource.suffix.casefold() not in EXTENSIONS:
+                    continue
+                choices = (PurePosixPath("Resources") / resource,) if reference else (resource, root / resource)
+                for candidate in choices:
+                    if candidate not in cache:
+                        try:
+                            data = _read(archive, candidate, min(SOUND_LIMIT, remaining))
+                            remaining -= len(data)
+                            cache[candidate] = store_sound(directory, data, resource.suffix)
+                        except (KeyError, OSError, ValueError):
+                            cache[candidate] = ""
+                    if cache[candidate]:
+                        step.settings = {**step.settings, "sound_asset": cache[candidate]}
+                        break
+    return remaining
+
+
+def read_profiles(path, image_dir=None, *, sound_dir=None):
     """Import profile versions with Controllers or the legacy Actions map."""
     profiles = []
     with zipfile.ZipFile(path) as archive:
@@ -236,6 +275,13 @@ def read_profiles(path, image_dir=None):
         if not roots or len(members) > 512:
             raise ValueError("Expected a Stream Deck profile archive with up to 512 manifests")
         images = {}
+        sounds = {}
+        remaining_sound = MAX_IMPORTED_SOUND
+        catalog = {}
+        resource_manifest = PurePosixPath("Resources/manifest.json")
+        if sound_dir is not None and resource_manifest in members:
+            data = _manifest(archive, resource_manifest).get("resources")
+            catalog = data if isinstance(data, dict) else {}
         for root_member in roots:
             root = root_member.parent
             manifest = _manifest(archive, root_member)
@@ -279,6 +325,8 @@ def read_profiles(path, image_dir=None):
             if not root_pages:
                 root_pages = [p for p in pages.values() if not p.parent]
             _resolve_page_jumps(pages, order or [p.id for p in root_pages])
+            if sound_dir is not None:
+                remaining_sound = _resolve_sounds(pages, root, archive, sound_dir, sounds, catalog, remaining_sound)
             folders = [p for p in pages.values() if p not in root_pages]
             all_pages = root_pages + folders
             for index, page in enumerate(all_pages, 1):

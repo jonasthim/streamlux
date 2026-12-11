@@ -23,9 +23,11 @@ ARCH_PACKAGE = f"streamlux-{ARCH_VERSION}-1-any.pkg.tar.zst"
 USB_WHEEL = "streamdeck-0.10.0-py3-none-any.whl"
 USB_SHA = "c1b9acee34c186eeb3a954cf873bbaac4b1ffda26dac12d9f7c475d89f70ef0c"
 DESKTOP = "dev.streamlux.Streamlux"
-ARCH_DEPS = ("python", "python-gobject", "python-pillow", "gtk4", "libsoup3", "hidapi", "libxtst", "xdg-utils")
+ARCH_DEPS = ("python", "python-gobject", "python-pillow", "gtk4", "libsoup3", "hidapi", "libxtst", "xdg-utils",
+             "gst-plugins-good", "gst-libav", "gst-plugin-pipewire")
 DEB_DEPS = ("python3 (>= 3.11)", "python3-gi", "python3-pil", "gir1.2-gtk-4.0", "gir1.2-soup-3.0",
-            "libhidapi-libusb0", "libxtst6", "xdg-utils")
+            "libhidapi-libusb0", "libxtst6", "xdg-utils", "gir1.2-gstreamer-1.0", "gstreamer1.0-plugins-base",
+            "gstreamer1.0-plugins-good", "gstreamer1.0-libav", "gstreamer1.0-pipewire", "pipewire-bin")
 
 
 def run(*command, **kwargs):
