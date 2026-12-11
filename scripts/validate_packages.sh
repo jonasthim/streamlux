@@ -26,6 +26,34 @@ for name in portable deb arch rpm; do
 done
 test -f "$scratch/image/squashfs-root/usr/share/doc/streamlux/APPIMAGE_RUNTIME.json"
 diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux"     "$scratch/image/squashfs-root/usr/lib/streamlux"
+image_copy="$scratch/image/Streamlux QA.AppImage"
+cp -- "$appimage" "$image_copy"
+for format in portable appimage; do
+    data_home="$scratch/$format-desktop"
+    if [[ $format == portable ]]; then
+        launcher="$scratch/portable/usr/bin/streamlux"
+        invoke=("$launcher")
+    else
+        launcher="$image_copy"
+        invoke=("$launcher" --appimage-extract-and-run)
+    fi
+    XDG_DATA_HOME="$data_home" "${invoke[@]}" --install-desktop
+    XDG_DATA_HOME="$data_home" "${invoke[@]}" --install-desktop
+    desktop-file-validate "$data_home/applications/dev.streamlux.Streamlux.desktop"
+    XDG_DATA_HOME="$data_home" /usr/bin/python3 - "$launcher" <<'PY'
+import shlex
+import sys
+from pathlib import Path
+
+from gi.repository import Gio, GLib
+
+info = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.desktop")
+assert info is not None and info.should_show()
+assert shlex.split(info.get_commandline()) == [sys.argv[1]]
+assert info.get_string("TryExec") == sys.argv[1]
+assert (Path(GLib.get_user_data_dir()) / "icons/hicolor/scalable/apps/dev.streamlux.Streamlux.svg").is_file()
+PY
+done
 python_for_desktop=${STREAMLUX_TEST_PYTHON:-/usr/bin/python3}
 acceptance="$repo/tests/desktop_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
@@ -43,8 +71,9 @@ output, source, tag = sys.argv[1:]
 receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch", "rpm", "appimage"],
            "desktops": ["x11", "wayland"], "platform": platform.platform(),
            "desktop_workflows": ["editing and history", "key and dial routing", "backup and recovery",
-                                 "hide and reopen", "ordered sequences"],
-           "package_checks": ["extract", "compare payload", "verify installed CLI version"],
+                                 "hide and reopen", "ordered sequences", "imported page jumps and controls"],
+           "package_checks": ["extract", "compare payload", "verify installed CLI version",
+                              "register portable and AppImage launchers"],
            "physical_events": "outside of hosted desktop tests"}
 (Path(output) / "ACCEPTANCE.json").write_text(json.dumps(receipt, indent=2) + "\n")
 PY

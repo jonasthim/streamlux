@@ -11,6 +11,7 @@ ACTIONS = {
     "play": ("Play / pause", "media-playback-start-symbolic", "iris", ""),
     "next_track": ("Next track", "media-skip-forward-symbolic", "iris", ""),
     "prev_track": ("Previous track", "media-skip-backward-symbolic", "iris", ""),
+    "media_stop": ("Stop playback", "media-playback-stop-symbolic", "iris", ""),
     "mute": ("Toggle mute", "audio-volume-muted-symbolic", "mint", ""),
     "volume": ("Adjust volume", "audio-volume-high-symbolic", "mint", "Percent per step"),
     "brightness": ("Adjust brightness", "display-brightness-symbolic", "amber", "Percent per step"),
@@ -36,6 +37,11 @@ def step(value):
     return min(100, max(1, int(value or 5)))
 
 
+def signed_step(value):
+    value = value.strip()
+    return -step(value[1:]) if value.startswith("-") else step(value)
+
+
 def command(binding, direction):
     """Resolve a local desktop action to an argument vector."""
     kind, value = binding.kind, binding.value.strip()
@@ -56,10 +62,11 @@ def command(binding, direction):
     elif kind == "mute":
         args = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]
     elif kind == "volume":
-        volume = step(value) * abs(direction)
+        volume = signed_step(value) * direction
         args = ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@",
-                f"{volume}%{'+' if direction > 0 else '-'}"]
+                f"{abs(volume)}%{'+' if volume > 0 else '-'}"]
     else:
-        verbs = {"play": "play-pause", "next_track": "next", "prev_track": "previous"}
+        verbs = {"play": "play-pause", "next_track": "next", "prev_track": "previous",
+                 "media_stop": "stop"}
         args = ["playerctl", verbs[kind]]
     return args

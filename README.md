@@ -4,7 +4,17 @@ Streamlux is a native GTK 4 application for configuring and using an Elgato Stre
 
 ## Install
 
-Download a versioned package and its checksums from [GitHub Releases](https://github.com/jonasthim/streamlux/releases). The Debian, Arch and RPM packages install desktop integration and active-seat USB access rules. Reconnect the deck after installation if needed. The AppImage and portable archive use the host's Python and desktop libraries. See [the release workflow](docs/releases.md) for how candidates are built and checked.
+Download a versioned package and its checksums from [GitHub Releases](https://github.com/jonasthim/streamlux/releases).
+
+| Your system | Download and install |
+| --- | --- |
+| Arch, CachyOS, or Manjaro | Download the `.pkg.tar.zst` and pass its local path to `sudo pacman -U`. |
+| Debian or Ubuntu | Download the `.deb` and pass its local path to `sudo apt install`. |
+| Fedora | Download the `.rpm` and pass its local path to `sudo dnf install`. |
+
+These packages add **Streamlux** to the desktop menu and install active-seat USB access rules. Reconnect the deck after installation if needed. The separate `-aur.tar.gz` asset contains the `PKGBUILD` for `makepkg`.
+
+For the AppImage, make the file executable and run it with `--install-desktop` to add it to the menu. For the `-linux.tar.gz` portable build, unpack it into its own directory and run `./usr/bin/streamlux --install-desktop` from that directory. Keep the AppImage or unpacked files at that location. Both portable formats use the host's Python and desktop libraries. See [the release workflow](docs/releases.md) for candidate verification.
 
 ## Run from source
 
@@ -36,7 +46,7 @@ An **Action sequence** runs ordered actions and waits. Choose whether a launched
 
 **Run program** takes an executable and arguments, with shell-style quoting for spaces. File and website actions use `xdg-open`. Playback uses `playerctl` with MPRIS players. Volume and mute use WirePlumber's `wpctl`.
 
-**Import Elgato profile** reads `.streamDeckProfile` archives and backups using the same profile layout. Streamlux imports pages, folders, key and dial assignments, settings, and supported raster images. Website and page navigation actions map to Linux actions. Platform-specific and other unsupported Elgato actions retain their titles, identifiers, and settings for reassignment. Device model and geometry follow the USB device or the selected preview model.
+**Import Elgato profile** reads `.streamDeckProfile` archives and backups using the same profile layout. Streamlux imports pages, folders, key and dial assignments, settings, and supported raster images. Website links, direct page jumps, basic multimedia keys, and relative deck brightness map to native actions. Supported dial actions import with separate clockwise, counterclockwise, and press bindings. Platform-specific and other unsupported Elgato actions retain their titles, identifiers, and settings for reassignment. Device model and geometry follow the USB device or the selected preview model. Reimport a profile to pick up newly supported actions.
 
 **Install SDK plugin** accepts a local `.streamDeckPlugin` ZIP containing a `.sdPlugin` directory and a bundled JavaScript entry point. Node.js must be on your path. An installed plugin runs as your Linux user when you bind one of its actions. SDK compatibility covers key and dial events, touch taps, action and global settings, key titles, raster images, and status events. Choose **Open plugin settings** on a saved action to use its bundled Property Inspector in your browser. The JSON settings field remains available. The inspector supports action and global settings plus messages between the page and the plugin. Switching away from its deck page closes the settings session. Native Windows and macOS binaries, Marketplace sign-in, SDK inspector resources, and custom touch-strip layouts require additional support.
 

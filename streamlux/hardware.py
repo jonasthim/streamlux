@@ -14,7 +14,7 @@ IDLE = "preview"
 AUTO = "auto"
 SYMBOLS = {
     "empty": "+", "url": "↗", "command": "›_", "file": "▰", "play": "▶",
-    "next_track": "≫", "prev_track": "≪", "mute": "×", "volume": "♪",
+    "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪",
     "brightness": "☀", "page": "▣", "next": "→", "previous": "←",
     "back": "↑", "sequence": "≡", "delay": "◷", "plugin": "◆", "unavailable": "!",
 }

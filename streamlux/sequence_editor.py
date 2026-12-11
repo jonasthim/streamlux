@@ -2,7 +2,7 @@ from copy import deepcopy
 
 from gi.repository import Gtk
 
-from .actions import ACTIONS, step
+from .actions import ACTIONS, signed_step
 from .model import MAX_STEPS, Binding
 from .sequence import SEQUENCE_KINDS, delay_ms
 
@@ -64,31 +64,43 @@ class SequenceEditor(Gtk.Dialog):
                 control.connect("clicked", lambda _, i=index, amount=offset: self.reorder(i, amount))
             value = Gtk.Entry(text=binding.value, hexpand=True)
             row.append(value)
+            destinations = self.owner.profile.pages
+            page_ids = [page.id for page in destinations]
+            target = Gtk.DropDown.new_from_strings([page.name for page in destinations])
+            target.set_selected(page_ids.index(binding.value) if binding.value in page_ids
+                                else Gtk.INVALID_LIST_POSITION)
+            row.append(target)
             wait = Gtk.CheckButton(label="Wait for the program to exit before continuing",
                                    active=binding.settings.get("wait", True))
             row.append(wait)
 
-            def visibility(*_, combo=pick, entry=value, checkbox=wait, available=kinds):
+            def visibility(*_, combo=pick, entry=value, destination=target, checkbox=wait, available=kinds):
                 kind = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text(caption)
-                entry.set_visible(bool(caption))
+                entry.set_visible(bool(caption) and kind != "page")
+                destination.set_visible(kind == "page")
                 checkbox.set_visible(kind == "command")
 
             pick.connect("notify::selected", visibility)
             visibility()
-            self.fields.append((binding, kinds, pick, value, wait))
+            self.fields.append((binding, kinds, pick, value, target, page_ids, wait))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for binding, kinds, pick, value, wait in self.fields:
+        for binding, kinds, pick, value, target, page_ids, wait in self.fields:
             kind = kinds[pick.get_selected()]
             argument = value.get_text()
-            if validate and kind == "delay":
+            if kind == "page":
+                index = target.get_selected()
+                if validate and index >= len(page_ids):
+                    raise ValueError("Choose a destination page for each page step")
+                argument = page_ids[index] if index < len(page_ids) else ""
+            elif validate and kind == "delay":
                 argument = str(delay_ms(argument))
             elif validate and kind in {"brightness", "volume"}:
-                argument = str(-step(argument[1:]) if argument.startswith("-") else step(argument))
+                argument = str(signed_step(argument))
             if kind not in SEQUENCE_KINDS:
                 steps.append(deepcopy(binding))
             else:

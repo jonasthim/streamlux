@@ -17,6 +17,8 @@ A page manifest stores its bindings in typed controller records. Keypad and enco
 
 Every imported folder link was checked against its target in all 14 default profile archives packaged in the Windows installer. Some archives for other hardware contain control coordinates beyond the physical geometry of a Stream Deck +. Streamlux retains those bindings so they remain available on a layout with the required keys or dials.
 
+Direct page jumps use the one-based `PageIndex` in the original page order. A missing destination leaves the action available for reassignment and preserves the original settings. The bundled Multimedia action schema identifies playback, stop, mute, and volume operations by `actionIdx`. Streamlux maps those operations to the host's MPRIS player and WirePlumber volume control. Relative deck brightness and the Stream Deck Plus System Volume dial use five-point steps. The bundled Action Trigger description orders the encoder's slots as counterclockwise, press, and clockwise. Streamlux imports supported native actions in each slot. Key Logic gestures, preset brightness levels, other platform-specific multimedia operations, and plug-in actions inside encoder slots remain outside this mapping.
+
 ## SDK
 
 The Windows binary contains the SDK launch arguments `-port`, `-pluginUUID`, `-registerEvent`, and `-info` next to references to `registerPlugin`. The Linux host implements the public JSON/WebSocket protocol over a loopback socket. It uses the SDK's runtime registration and action-context conventions. [Elgato plugin WebSocket reference](https://docs.elgato.com/streamdeck/sdk/references/websocket/plugin/)

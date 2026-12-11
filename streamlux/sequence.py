@@ -9,7 +9,7 @@ from .actions import ACTIONS
 
 STEP_LIMIT_MS = 30_000
 SEQUENCE_KINDS = ("command", "url", "file", "delay", "play", "prev_track", "next_track",
-                  "mute", "volume", "brightness", "next", "previous", "back")
+                  "media_stop", "mute", "volume", "brightness", "page", "next", "previous", "back")
 
 
 def delay_ms(value):

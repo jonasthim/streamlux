@@ -2,4 +2,5 @@
 set -eu
 launcher_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 app_directory=${STREAMLUX_APPDIR:-"$launcher_directory/../lib/streamlux"}
+export STREAMLUX_LAUNCHER="$launcher_directory/streamlux"
 exec /usr/bin/python3 -I "$app_directory/entrypoint.py" "$@"

@@ -1,10 +1,31 @@
 """Exercise the installed GTK application on a private X11 or Wayland display."""
 
 import argparse
+import json
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+
+
+def import_profile(window, path):
+    root = "test.sdProfile"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(f"{root}/manifest.json", json.dumps({
+            "Pages": {"Pages": ["entry", "mix"], "Current": "entry"},
+        }))
+        archive.writestr(f"{root}/Profiles/entry/manifest.json", json.dumps({
+            "Name": "Entry", "Actions": {"0,0": {
+                "UUID": "com.elgato.streamdeck.page.goto", "Settings": {"PageIndex": 2},
+            }},
+        }))
+        archive.writestr(f"{root}/Profiles/mix/manifest.json", json.dumps({
+            "Name": "Mix", "Actions": {"0,0": {
+                "UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 1},
+            }},
+        }))
+    window.import_file(path)
 
 
 def main():
@@ -88,8 +109,23 @@ def main():
                 win.background_switch.set_active(False)
                 complete.add("hide and reopen with the same workspace")
 
+                import_profile(win, Path(directory) / "actions.streamDeckProfile")
+                assert win.page.name == "Entry"
+                win.on_hardware("keys", 0, "press", True)
+                assert win.page.name == "Mix" and not win.page.parent
+                win.pick("keys", "0,0")
+                title = next(descendants(win.editor, Gtk.Entry))
+                title.set_text("Deck dimmer")
+                title.emit("activate")
+                assert win.page.keys["0,0"].value == "-5"
+                win.on_hardware("keys", 0, "press", True)
+                assert win.workspace.brightness == 55
+                complete.add("imported page jumps and controls")
+
+                entry = win.profile.pages[0]
                 win.trigger(Binding("sequence", "QA delay", steps=[
-                    Binding("delay", value="10"), Binding("brightness", value="-10")]), 1)
+                    Binding("delay", value="10"), Binding("page", value=entry.id),
+                    Binding("brightness", value="-5")]), 1)
                 assert win.stop_sequences.get_visible()
                 GLib.timeout_add(300, finish)
             except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
@@ -101,6 +137,7 @@ def main():
             try:
                 win = app.window
                 assert win.workspace.brightness == 50
+                assert win.page.name == "Entry"
                 assert ("QA delay completed", False) in win.activity
                 assert not win.stop_sequences.get_visible()
                 complete.add("ordered non-blocking sequence")
@@ -133,7 +170,7 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 5:
+        if len(complete) != 6:
             raise RuntimeError(f"Only {len(complete)} desktop workflows completed")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 

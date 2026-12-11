@@ -4,7 +4,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from streamlux.importer import read_profiles
+from streamlux.actions import command
+from streamlux.importer import ADAPTOR, MULTI, PAGE, SYSTEM, read_profiles
 from streamlux.model import Binding, Store, Workspace
 
 
@@ -52,6 +53,53 @@ class ProfilesTest(unittest.TestCase):
         binding = profile.page.keys["0,0"]
         self.assertEqual(binding.kind, "unavailable")
         self.assertEqual(binding.settings["path"], "winver.exe")
+
+    def test_import_resolves_page_positions_and_maps_media_dial_gestures(self):
+        first = "00000000-0000-0000-0000-000000000003"
+        missing = "00000000-0000-0000-0000-000000000002"
+        last = "00000000-0000-0000-0000-000000000001"
+
+        def jump(index):
+            return {"UUID": PAGE + "goto", "Settings": {"PageIndex": index}}
+
+        def media(index):
+            return {"UUID": SYSTEM + "multimedia", "Settings": {"actionIdx": index}}
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Sample.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                root = "sample.sdProfile"
+                archive.writestr(f"{root}/manifest.json", json.dumps({
+                    "Pages": {"Pages": [first, missing, last], "Current": first},
+                }))
+                archive.writestr(f"{root}/Profiles/{first}/manifest.json", json.dumps({
+                    "Controllers": [
+                        {"Type": "Keypad", "Actions": {
+                            "0,0": jump(3), "1,0": jump(2), "2,0": media(3),
+                            "3,0": {"UUID": MULTI + "routine", "Actions": [
+                                {"Actions": [jump(3), media(1)]}, {"Actions": []}]},
+                        }},
+                        {"Type": "Encoder", "Actions": {
+                            "0,0": {"UUID": ADAPTOR, "Actions": [media(6), jump(3), media(5)]},
+                            "1,0": media(18),
+                        }},
+                    ],
+                }))
+                archive.writestr(f"{root}/Profiles/{last}/manifest.json", '{"Name":"Music"}')
+            profile, = read_profiles(path)
+        main, music = profile.pages
+        self.assertIs(profile.page, main)
+        self.assertEqual(music.parent, "")
+        self.assertEqual(main.keys["0,0"].value, music.id)
+        self.assertEqual((main.keys["1,0"].kind, main.keys["1,0"].value), ("unavailable", PAGE + "goto"))
+        self.assertEqual(command(main.keys["2,0"], 1), ["playerctl", "stop"])
+        self.assertEqual([(step.kind, step.value) for step in main.keys["3,0"].steps],
+                         [("page", music.id), ("play", "")])
+        self.assertEqual(main.dials["0:press"].value, music.id)
+        self.assertEqual(command(main.dials["0:ccw"], -2)[-1], "10%-")
+        self.assertEqual(command(main.dials["0:cw"], 2)[-1], "10%+")
+        self.assertEqual(main.dials["1:press"].kind, "mute")
+        self.assertEqual(command(main.dials["1:ccw"], -1)[-1], "5%-")
 
     def test_store_preserves_action_settings_and_navigation(self):
         with tempfile.TemporaryDirectory() as temp:

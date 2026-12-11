@@ -5,6 +5,7 @@ import json
 import re
 import warnings
 import zipfile
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from uuid import UUID
 
@@ -18,6 +19,17 @@ SYSTEM = "com.elgato.streamdeck.system."
 PROFILE = "com.elgato.streamdeck.profile."
 PAGE = "com.elgato.streamdeck.page."
 MULTI = "com.elgato.streamdeck.multiactions."
+ADAPTOR = "com.elgato.streamdeck.keys.adaptor"
+MEDIA = {
+    0: ("prev_track", ""),
+    1: ("play", ""),
+    2: ("next_track", ""),
+    3: ("media_stop", ""),
+    4: ("mute", ""),
+    5: ("volume", "5"),
+    6: ("volume", "-5"),
+}
+BRIGHTNESS = {0: ("brightness", "5"), 1: ("brightness", "-5")}
 
 
 def profile_folder(identity):
@@ -91,14 +103,18 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False):
         binding.kind, binding.value = "back", ""
     elif action in (PAGE + "next", PAGE + "previous"):
         binding.kind, binding.value = action.removeprefix(PAGE), ""
+    elif action in (SYSTEM + "multimedia", SYSTEM + "keybrightness"):
+        options = MEDIA if action == SYSTEM + "multimedia" else BRIGHTNESS
+        operation = settings.get("actionIdx")
+        binding.kind, binding.value = (options.get(operation, ("unavailable", action))
+                                       if type(operation) is int else ("unavailable", action))
     elif action == MULTI + "routine" and not child:
-        sequences = raw.get("Actions") or []
-        if len(sequences) == 1 and isinstance(sequences[0].get("Actions"), list):
-            steps = sequences[0]["Actions"]
-            if 0 < len(steps) <= MAX_STEPS:
-                binding.kind, binding.value = "sequence", ""
-                binding.steps = [_action(item, parent, root, archive, image_dir, images, child=True)
-                                 for item in steps]
+        groups = raw.get("Actions") or []
+        steps = groups[0].get("Actions") if groups and not any(g.get("Actions") for g in groups[1:]) else []
+        if isinstance(steps, list) and 0 < len(steps) <= MAX_STEPS:
+            binding.kind, binding.value = "sequence", ""
+            binding.steps = [_action(item, parent, root, archive, image_dir, images, child=True)
+                             for item in steps]
         if not binding.steps:
             binding.kind = "unavailable"
     elif action == MULTI + "delay" and child and type(settings.get("delay")) is int:
@@ -121,6 +137,41 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False):
                 images[str(candidate)] = binding.image
                 break
     return binding
+
+
+def _dial_bindings(raw, parent, root, archive, image_dir, images):
+    if raw.get("UUID") == ADAPTOR:
+        for mode, action in zip(("ccw", "press", "cw"), raw.get("Actions") or []):
+            if not action or not action.get("UUID"):
+                continue
+            binding = _action(action, parent, root, archive, image_dir, images)
+            if binding.kind == "plugin":
+                binding.kind = "unavailable"
+            elif mode == "ccw" and binding.kind in {"brightness", "volume"}:
+                binding.value = str(-int(binding.value))
+            yield mode, binding
+        return
+    binding = _action(raw, parent, root, archive, image_dir, images)
+    operation = binding.settings.get("actionIdx")
+    if binding.value == SYSTEM + "multimedia" and type(operation) is int and operation == 18:
+        yield "press", replace(binding, kind="mute", value="")
+        for mode in ("cw", "ccw"):
+            yield mode, replace(binding, kind="volume", value="5")
+    elif binding.kind == "brightness" and operation == 0:
+        for mode in ("cw", "ccw"):
+            yield mode, binding
+    else:
+        yield "press", binding
+
+
+def _resolve_page_jumps(pages, order):
+    for page in pages.values():
+        for binding in (*page.keys.values(), *page.dials.values()):
+            for step in (binding, *binding.steps):
+                if step.kind == "unavailable" and step.value == PAGE + "goto":
+                    index = step.settings.get("PageIndex")
+                    if type(index) is int and 1 <= index <= len(order) and order[index - 1] in pages:
+                        step.kind, step.value = "page", order[index - 1]
 
 
 def read_profiles(path, image_dir=None):
@@ -153,13 +204,15 @@ def read_profiles(path, image_dir=None):
                     kind = controller.get("Type")
                     if kind not in {"Keypad", "Encoder"}:
                         continue
-                    bindings = page.dials if kind == "Encoder" else page.keys
                     for coordinate, raw in (controller.get("Actions") or {}).items():
                         if not re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
                             continue
                         x, y = map(int, coordinate.split(","))
-                        address = f"{x}:press" if kind == "Encoder" else f"{x},{y}"
-                        bindings[address] = _action(raw, member.parent, root, archive, image_dir, images)
+                        if kind == "Encoder":
+                            for mode, binding in _dial_bindings(raw, member.parent, root, archive, image_dir, images):
+                                page.dials[f"{x}:{mode}"] = binding
+                        else:
+                            page.keys[f"{x},{y}"] = _action(raw, member.parent, root, archive, image_dir, images)
                 pages[page_id] = page
 
             order = [profile_folder(i) for i in metadata.get("Pages", [])]
@@ -171,6 +224,7 @@ def read_profiles(path, image_dir=None):
                         child.name = child.name or binding.title
             if not root_pages:
                 root_pages = [p for p in pages.values() if not p.parent]
+            _resolve_page_jumps(pages, order or [p.id for p in root_pages])
             folders = [p for p in pages.values() if p not in root_pages]
             all_pages = root_pages + folders
             for index, page in enumerate(all_pages, 1):

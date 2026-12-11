@@ -12,7 +12,16 @@ def main():
     parser.add_argument("--background", action="store_true", help="Keep the deck active with the editor hidden")
     parser.add_argument("--config", type=Path, help="Use a separate workspace JSON file")
     parser.add_argument("--list-devices", action="store_true", help="List supported connected decks")
+    parser.add_argument("--install-desktop", action="store_true", help="Add a per-user launcher for this package")
     args = parser.parse_args()
+    if args.install_desktop:
+        from .launcher import install_desktop
+        try:
+            path = install_desktop()
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"Could not add Streamlux to the application menu. {error}\n")
+        print(f"Streamlux launcher saved to {path}")
+        return 0
     if args.list_devices:
         from StreamDeck.DeviceManager import DeviceManager
         for deck in DeviceManager().enumerate():

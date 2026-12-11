@@ -12,7 +12,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
-from .actions import ACTIONS, command, step
+from .actions import ACTIONS, command, signed_step
 from .backup import export_backup, restore_backup
 from .hardware import AUTO, IDLE, PREVIEWS, Hardware
 from .importer import MAX_IMAGE, read_profiles, store_image
@@ -681,7 +681,9 @@ class MainWindow(Gtk.ApplicationWindow):
     def paste_binding(self):
         if not self.clipboard:
             return
-        if self.clipboard.kind == "page" and self.clipboard.value not in {p.id for p in self.profile.pages}:
+        page_ids = {page.id for page in self.profile.pages}
+        if any(binding.kind == "page" and binding.value not in page_ids
+               for binding in (self.clipboard, *self.clipboard.steps)):
             self.flash("That destination belongs to another profile", True)
             return
         group, address = self.selection
@@ -742,10 +744,11 @@ class MainWindow(Gtk.ApplicationWindow):
         inspector_button = button("Open plugin settings",
                                   lambda _: self.launch_inspector(group, address), "quiet")
         self.editor.append(inspector_button)
-        destinations = [p for p in self.profile.pages if p.id != self.page.id]
+        destinations = self.profile.pages
+        page_ids = [page.id for page in destinations]
         target = Gtk.DropDown.new_from_strings([p.name for p in destinations])
-        if binding.value in [p.id for p in destinations]:
-            target.set_selected([p.id for p in destinations].index(binding.value))
+        target.set_selected(page_ids.index(binding.value) if binding.value in page_ids
+                            else Gtk.INVALID_LIST_POSITION)
         self.editor.append(target)
         show_title = Gtk.CheckButton(label="Show title on key", active=binding.show_title)
         self.editor.append(show_title)
@@ -828,12 +831,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             if kind == "page":
                 if target.get_selected() >= len(destinations):
-                    self.flash("Add another page before assigning a destination", True)
+                    self.flash("Choose a destination page", True)
                     return
                 argument = destinations[target.get_selected()].id
             elif kind in {"volume", "brightness"}:
                 try:
-                    argument = str(step(argument))
+                    argument = str(signed_step(argument))
                 except ValueError:
                     self.flash("Enter a whole number for the step", True)
                     return
@@ -1248,6 +1251,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 target = siblings[index].id
         if page := next((p for p in pages if p.id == target), None):
             self.choose_page(page)
+        elif kind == "page":
+            raise ValueError("The destination page is unavailable. Edit the action to choose a page.")
 
     def trigger(self, binding, direction, location=None):
         if binding.kind == "sequence":
@@ -1263,11 +1268,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind in {"page", "next", "previous", "back"}:
             self.navigate(binding.kind, binding.value)
             return None
-        if binding.kind in {"volume", "brightness"} and binding.value.startswith("-"):
-            binding = replace(binding, value=binding.value[1:])
-            direction = -direction
         if binding.kind == "brightness":
-            value = self.workspace.brightness + step(binding.value) * direction
+            value = self.workspace.brightness + signed_step(binding.value) * direction
             self.brightness.set_value(max(0, min(100, value)))
             return None
         if binding.kind in {"unavailable", "plugin"}:
