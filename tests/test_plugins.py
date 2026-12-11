@@ -5,6 +5,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import Mock
 
 from streamlux.hardware import PREVIEWS
 from streamlux.model import Binding, Page, Workspace
@@ -20,6 +21,47 @@ class PluginTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 install(base / "fixture.zip", base / "plugins")
             self.assertFalse((base / "outside").exists())
+
+    def test_press_ends_with_the_plugin_context_that_received_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            plugin_dir = directory / "sample.controls.sdPlugin"
+            plugin_dir.mkdir()
+            action = "sample.controls.button"
+            (plugin_dir / "manifest.json").write_text(json.dumps({
+                "Actions": [{"Name": "Controls", "UUID": action, "Controllers": ["Keypad", "Encoder"]}],
+                "CodePath": "plugin.mjs",
+            }))
+            (plugin_dir / "plugin.mjs").touch()
+            host = PluginHost(directory, Workspace(), lambda: None, lambda: None, lambda *_: None)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            plugin.socket = Mock()
+            plugin.socket.get_state.return_value = Soup.WebsocketState.OPEN
+            page = Page("First", keys={"0,0": Binding("plugin", "", action)},
+                        dials={"0:press": Binding("plugin", "", action)})
+            other = Page("Second", keys={"0,0": Binding("plugin", "", action)},
+                         dials={"0:press": Binding("plugin", "", action)})
+
+            host.sync(page, "preview", PREVIEWS[0])
+            first = {address: slot.context for address, slot in host.slots.items()}
+            for group, address, control in (("keys", "0,0", "key"), ("dials", "0:press", "dial")):
+                host.event(group, address, control + "Down")
+                host.event(group, address, control + "Down")
+            host.sync(other, "preview", PREVIEWS[0])
+            second = {address: slot.context for address, slot in host.slots.items()}
+            for group, address, control in (("keys", "0,0", "key"), ("dials", "0:press", "dial")):
+                host.event(group, address, control + "Up")
+                host.event(group, address, control + "Down")
+                host.event(group, address, control + "Up")
+
+            packets = [json.loads(call.args[0]) for call in plugin.socket.send_text.call_args_list]
+            for address, first_context in first.items():
+                control = "key" if address[0] == "keys" else "dial"
+                for context, tail in ((first_context, ["willDisappear"]), (second[address], [])):
+                    events = [packet["event"] for packet in packets if packet.get("context") == context]
+                    self.assertEqual(events, ["willAppear", control + "Down", control + "Up"] + tail)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_node_plugin_registers_renders_and_receives_key_events(self):

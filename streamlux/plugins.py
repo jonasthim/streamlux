@@ -265,6 +265,9 @@ class PluginHost:
         for plugin in self.actions.values():
             if plugin.socket is connection:
                 plugin.socket = None
+                for slot in self.slots.values():
+                    if slot.plugin is plugin:
+                        slot.pressed = False
 
     def _message(self, connection, encoding, data):
         if encoding != Soup.WebsocketDataType.TEXT:
@@ -376,11 +379,17 @@ class PluginHost:
     def _emit(self, slot, event, **options):
         self._send(slot.plugin, self._action_message(slot, event, **options))
 
+    def _retire(self, slot):
+        if slot.pressed:
+            slot.pressed = False
+            self._emit(slot, "keyUp" if slot.address[0] == "keys" else "dialUp")
+        self._emit(slot, "willDisappear")
+
     def sync(self, page, device, layout):
         if self.device != device or self.layout != layout:
             self.close_inspector()
             for slot in self.slots.values():
-                self._emit(slot, "willDisappear")
+                self._retire(slot)
             self.slots.clear()
             for plugin in self.actions.values():
                 if self.device:
@@ -410,7 +419,7 @@ class PluginHost:
             if visible.get(address) is not previous.binding:
                 if self.inspector and self.inspector.slot is previous:
                     self.close_inspector()
-                self._emit(previous, "willDisappear")
+                self._retire(previous)
                 del self.slots[address]
         for address, binding in visible.items():
             if address in self.slots:
@@ -432,15 +441,20 @@ class PluginHost:
 
     def event(self, group, address, event, **data):
         if slot := self.slots.get((group, address)):
+            down = event in {"keyDown", "dialDown"}
+            up = event in {"keyUp", "dialUp"}
+            if (down and slot.pressed) or (up and not slot.pressed):
+                return True
             if not slot.plugin.process:
                 self._start(slot.plugin)
-            if event in {"dialDown", "dialUp"}:
-                slot.pressed = event == "dialDown"
-            if event == "dialRotate":
-                data["pressed"] = slot.pressed
-            if not slot.plugin.socket:
+            socket = slot.plugin.socket
+            if not socket or socket.get_state() != Soup.WebsocketState.OPEN:
                 self.report(f"{slot.plugin.root.stem} is waiting for its SDK connection", True)
                 return True
+            if down or up:
+                slot.pressed = down
+            if event == "dialRotate":
+                data["pressed"] = slot.pressed
             self._emit(slot, event, **data)
             return True
         return False
@@ -448,7 +462,7 @@ class PluginHost:
     def close(self):
         self.close_inspector()
         for slot in self.slots.values():
-            self._emit(slot, "willDisappear")
+            self._retire(slot)
         for connection in tuple(self.connections):
             if connection.get_state() == Soup.WebsocketState.OPEN:
                 connection.close(Soup.WebsocketCloseCode.GOING_AWAY, None)

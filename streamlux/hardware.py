@@ -1,12 +1,17 @@
+import hashlib
 from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from StreamDeck.DeviceManager import DeviceManager
 from StreamDeck.ImageHelpers import PILHelper
+from StreamDeck.Transport.Transport import TransportError
 
 from .actions import ACTIONS, COLORS
 
 IDLE = "preview"
+AUTO = "auto"
 SYMBOLS = {
     "empty": "+", "url": "↗", "command": "›_", "file": "▰", "play": "▶",
     "next_track": "≫", "prev_track": "≪", "mute": "×", "volume": "♪",
@@ -73,14 +78,55 @@ def paint_key(size, binding, image_dir):
     return image
 
 
+@dataclass(frozen=True)
+class DeviceIdentity:
+    path: str
+    vendor: int
+    product: int
+    serial: str = ""
+
+    @property
+    def sdk_id(self):
+        descriptor = f"{self.vendor:04x}:{self.product:04x}:{self.serial or self.path}"
+        return "streamlux-" + hashlib.sha256(descriptor.encode()).hexdigest()[:32]
+
+    def matches(self, other):
+        if (self.vendor, self.product) != (other.vendor, other.product):
+            return False
+        return self.serial == other.serial if self.serial else self.path == other.path
+
+
+def physical_identity(deck, sysfs=Path("/sys/bus/usb/devices")):
+    path = deck.id()
+    vendor, product = deck.vendor_id(), deck.product_id()
+    serial = ""
+    if path and Path(path).name == path:
+        # The libusb interface entry resolves to the parent device with its USB descriptors.
+        try:
+            port = (sysfs / path).resolve().parent
+            if (int((port / "idVendor").read_text(), 16),
+                    int((port / "idProduct").read_text(), 16)) == (vendor, product):
+                serial = (port / "serial").read_text().strip()
+        except (OSError, ValueError):
+            pass
+    return DeviceIdentity(path, vendor, product, serial)
+
+
 class Hardware:
-    def __init__(self, dispatch, callback):
+    def __init__(self, dispatch, callback, *, identity=physical_identity, clock=monotonic):
         self.dispatch = dispatch
         self.callback = callback
+        self.identify = identity
+        self.clock = clock
         self.manager = None
         self.deck = None
+        self.session = None
         self.layout = PREVIEWS[0]
         self.options = {}
+        self.identities = {}
+        self.preference = None
+        self.preferred_name = ""
+        self.retry_after = 0.0
         self.last = {}
         self.last_strip = None
         self.last_brightness = None
@@ -90,46 +136,75 @@ class Hardware:
             self.manager = DeviceManager()
         self.options = {d.id(): d for d in self.manager.enumerate()
                         if d.key_count() and d.is_visual()}
-        if self.deck and (self.deck.id() not in self.options or not self.deck.is_open()):
-            self.close()
+        self.identities = {path: self.identify(deck) for path, deck in self.options.items()}
+        if self.deck:
+            current = self.identities.get(self.deck.id())
+            if not current or not self.preference or not self.preference.matches(current) or not self.deck.is_open():
+                self.close()
         return {key: deck.deck_type() for key, deck in self.options.items()}
+
+    def allow_any_device(self):
+        self.preference = None
+        self.preferred_name = ""
+        self.retry_after = 0.0
+
+    def reconnect_candidate(self, *, now=False):
+        if self.deck or not self.options or (not now and self.clock() < self.retry_after):
+            return None
+        if not self.preference:
+            return next(iter(self.options))
+        matches = [path for path, identity in self.identities.items() if self.preference.matches(identity)]
+        if self.preference.path in matches:
+            return self.preference.path
+        return matches[0] if len(matches) == 1 else None
 
     def open(self, identifier):
         self.close()
         if identifier == IDLE:
+            self.allow_any_device()
             return
         deck = self.options[identifier]
+        self.preference = self.identities[identifier]
+        self.preferred_name = deck.deck_type()
+        self.layout = Layout(self.preferred_name, *deck.key_layout(), deck.dial_count())
+        session = object()
+
+        def emit(group, index, mode, value):
+            self.dispatch(self.deliver, session, group, index, mode, value)
+
         try:
+            deck.set_key_callback(lambda _, i, down: emit("keys", i, "press", down))
+            deck.set_dial_callback(lambda _, i, event, value: emit(
+                "dials", i, "press" if event.name == "PUSH" else "turn", value))
+            if deck.is_touch():
+                deck.set_touchscreen_callback(lambda _, event, value: emit(
+                    "touch", event.name, "touch", value))
             deck.open()
-        except Exception:
+        except (OSError, TransportError, ValueError):
             if deck.is_open():
                 deck.close()
+            self.delay_reconnect()
             raise
         self.deck = deck
-        self.layout = Layout(deck.deck_type(), *deck.key_layout(), deck.dial_count())
+        self.session = session
+        self.retry_after = 0.0
 
-        def emit(current, group, index, mode, value):
-            self.dispatch(self.deliver, current, group, index, mode, value)
+    def delay_reconnect(self):
+        self.retry_after = self.clock() + 4
 
-        deck.set_key_callback(lambda d, i, down: emit(d, "keys", i, "press", down))
-        deck.set_dial_callback(lambda d, i, event, value: emit(
-            d, "dials", i, "press" if event.name == "PUSH" else "turn", value))
-        if deck.is_touch():
-            deck.set_touchscreen_callback(lambda d, event, value: emit(
-                d, "touch", event.name, "touch", value))
-
-    def deliver(self, deck, group, index, mode, value):
-        if deck is self.deck and deck.is_open():
+    def deliver(self, session, group, index, mode, value):
+        if session is self.session and self.deck and self.deck.is_open():
             self.callback(group, index, mode, value)
         return False
 
     def close(self):
-        if self.deck:
-            self.deck.close()
-            self.deck = None
+        deck, self.deck = self.deck, None
+        self.session = None
         self.last.clear()
         self.last_strip = None
         self.last_brightness = None
+        if deck and deck.is_open():
+            deck.close()
 
     def sync(self, page, brightness, image_dir):
         deck = self.deck

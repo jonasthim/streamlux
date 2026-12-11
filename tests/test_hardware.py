@@ -1,0 +1,148 @@
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from StreamDeck.Transport.Transport import TransportError
+
+from streamlux.hardware import IDLE, DeviceIdentity, Hardware
+from streamlux.model import Page
+
+
+class Deck:
+    def __init__(self, path, serial):
+        self.identity = DeviceIdentity(path, 0x0FD9, 0x0084, serial)
+        self.opened = False
+        self.fail_open = False
+        self.writes = []
+
+    def id(self):
+        return self.identity.path
+
+    def deck_type(self):
+        return "Stream Deck +"
+
+    def key_layout(self):
+        return 2, 4
+
+    def key_count(self):
+        return 8
+
+    def dial_count(self):
+        return 4
+
+    def is_touch(self):
+        return True
+
+    def is_visual(self):
+        return True
+
+    def is_open(self):
+        return self.opened
+
+    def open(self):
+        if self.fail_open:
+            raise TransportError("Interface is busy")
+        self.opened = True
+
+    def close(self):
+        self.opened = False
+
+    def set_key_callback(self, callback):
+        self.key_callback = callback
+
+    def set_dial_callback(self, callback):
+        self.dial_callback = callback
+
+    def set_touchscreen_callback(self, callback):
+        self.touch_callback = callback
+
+    def key_image_format(self):
+        return {"size": (72, 72), "format": "JPEG", "flip": (False, False), "rotation": 0}
+
+    def touchscreen_image_format(self):
+        return {**self.key_image_format(), "size": (800, 100)}
+
+    def set_key_image(self, index, image):
+        assert image.startswith(b"\xff\xd8")
+        self.writes.append(("key", index))
+
+    def set_touchscreen_image(self, image, *, width, height):
+        assert image.startswith(b"\xff\xd8")
+        self.writes.append(("strip", width, height))
+
+    def set_brightness(self, value):
+        self.writes.append(("brightness", value))
+
+
+class HardwareTest(unittest.TestCase):
+    def setUp(self):
+        self.now = 10
+        self.queued = []
+        self.received = []
+        self.inventory = []
+        self.hardware = Hardware(lambda *args: self.queued.append(args),
+                                 lambda *event: self.received.append(event),
+                                 identity=lambda deck: deck.identity, clock=lambda: self.now)
+        self.hardware.manager = SimpleNamespace(enumerate=lambda: self.inventory)
+        self.addCleanup(self.hardware.close)
+
+    def scan(self, *decks):
+        self.inventory = decks
+        self.hardware.scan()
+
+    def test_temporary_open_error_keeps_preference_for_retry(self):
+        target = Deck("usb-1", "demo-A")
+        other = Deck("usb-2", "demo-B")
+        target.fail_open = True
+        self.scan(target, other)
+        with self.assertRaises(TransportError):
+            self.hardware.open(target.id())
+        self.assertIsNone(self.hardware.reconnect_candidate())
+        self.assertEqual(self.hardware.reconnect_candidate(now=True), target.id())
+
+        self.now += 4
+        self.scan(other)
+        self.assertIsNone(self.hardware.reconnect_candidate())
+        self.scan(other, target)
+        target.fail_open = False
+        self.hardware.open(self.hardware.reconnect_candidate())
+        self.assertIs(self.hardware.deck, target)
+
+    def test_serial_matches_across_ports_without_adopting_another_deck(self):
+        target = Deck("usb-1", "demo-A")
+        replacement = Deck("usb-1", "demo-B")
+        moved = Deck("usb-2", "demo-A")
+        self.scan(target)
+        self.hardware.open(target.id())
+        self.scan(replacement)
+        self.assertFalse(target.is_open())
+        self.assertIsNone(self.hardware.reconnect_candidate())
+        self.scan(replacement, moved)
+        self.assertEqual(self.hardware.reconnect_candidate(), moved.id())
+        self.hardware.open(moved.id())
+        self.assertEqual(target.identity.sdk_id, moved.identity.sdk_id)
+        self.assertNotEqual(target.identity.sdk_id, replacement.identity.sdk_id)
+        self.hardware.open(IDLE)
+        self.assertEqual(self.hardware.reconnect_candidate(), replacement.id())
+
+    def test_reconnect_repaints_and_drops_callbacks_queued_on_old_handle(self):
+        target = Deck("usb-1", "demo-A")
+        reconnected = Deck("usb-1", "demo-A")
+        page = Page("Home")
+        self.scan(target)
+        self.hardware.open(target.id())
+        self.hardware.sync(page, 67, Path("."))
+        self.hardware.sync(page, 67, Path("."))
+        target.key_callback(target, 0, False)
+        target.close()
+        self.scan(reconnected)
+        self.hardware.open(self.hardware.reconnect_candidate())
+        self.hardware.sync(page, 67, Path("."))
+        reconnected.key_callback(reconnected, 1, True)
+
+        for callback, *args in self.queued:
+            callback(*args)
+        expected = [("brightness", 67), *(("key", i) for i in range(8)), ("strip", 800, 100)]
+        self.assertEqual(target.writes, expected)
+        self.assertEqual(reconnected.writes, expected)
+        self.assertEqual(self.received, [("keys", 1, "press", True)])

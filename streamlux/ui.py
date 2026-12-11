@@ -14,7 +14,7 @@ from StreamDeck.Transport.Transport import TransportError
 
 from .actions import ACTIONS, command, step
 from .backup import export_backup, restore_backup
-from .hardware import IDLE, PREVIEWS, Hardware
+from .hardware import AUTO, IDLE, PREVIEWS, Hardware
 from .importer import MAX_IMAGE, read_profiles, store_image
 from .model import Binding, Page, Profile, Store, Workspace, uid
 from .plugins import PluginHost, install
@@ -134,7 +134,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     @property
     def layout(self):
-        return self.hardware.layout if self.hardware.deck else self.preview
+        if self.hardware.deck or (self.auto_connect and self.hardware.preference):
+            return self.hardware.layout
+        return self.preview
 
     @property
     def profile(self):
@@ -159,7 +161,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_handler = self.device_picker.connect("notify::selected", self.select_device)
         header.set_title_widget(self.device_picker)
         header.pack_end(button("Search  Ctrl K", lambda _: self.quick_search(), "quiet"))
-        header.pack_end(button("Rescan devices", lambda _: self.scan(), "quiet", "view-refresh-symbolic"))
+        header.pack_end(button("Rescan devices", lambda _: self.scan(now=True), "quiet", "view-refresh-symbolic"))
 
         shell = box()
         shell.set_vexpand(True)
@@ -421,25 +423,34 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.present()
         search.grab_focus()
 
-    def scan(self):
+    def scan(self, *, now=False):
         if self.app.args.preview:
             self.fill_devices({})
             return False
+        previous_layout = self.layout
         try:
             options = self.hardware.scan()
         except (ProbeError, OSError, TransportError) as error:
-            if self.device_options or not self.device_keys_exist():
+            if not self.device_keys_exist():
                 self.fill_devices({})
             self.flash(f"USB devices are unavailable. {error}", True)
             return True
-        if options != self.device_options or not self.device_keys_exist():
-            self.fill_devices(options)
-        if self.device != IDLE and not self.hardware.deck:
+
+        disconnected = self.device != IDLE and not self.hardware.deck
+        inventory_changed = options != self.device_options or not self.device_keys_exist()
+        self.device_options = options
+        if disconnected:
             self.device = IDLE
-            self.update_picker()
-            self.refresh()
-        if self.auto_connect and self.device == IDLE and options:
-            self.connect_device(next(iter(options)))
+        candidate = None
+        if self.auto_connect and self.device == IDLE and not disconnected:
+            candidate = self.hardware.reconnect_candidate(now=now)
+        if candidate:
+            self.connect_device(candidate, previous_layout=previous_layout)
+        elif disconnected or inventory_changed:
+            self.fill_devices(options)
+            if disconnected:
+                self.refresh(rebuild_editor=self.layout != previous_layout)
+                self.flash(self.device_status())
         return True
 
     def device_keys_exist(self):
@@ -447,40 +458,62 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def fill_devices(self, options):
         self.device_options = options
+        entries = ["Virtual preview"]
+        ids = [IDLE]
+        if not self.app.args.preview:
+            automatic = "Auto-connect"
+            if self.device == IDLE and self.auto_connect and self.hardware.preferred_name:
+                automatic = f"Waiting for {self.hardware.preferred_name}"
+            entries.append(automatic)
+            ids.append(AUTO)
+        entries.extend(options.values())
+        ids.extend(options)
+        self.picker_ids = ids
+        selected = AUTO if self.device == IDLE and self.auto_connect else self.device
         self.device_picker.handler_block(self.device_handler)
-        self.device_picker.set_model(Gtk.StringList.new(["Virtual preview", *options.values()]))
-        self.device_picker.handler_unblock(self.device_handler)
-        self.update_picker()
-
-    def update_picker(self):
-        ids = [IDLE, *self.device_options]
-        self.device_picker.handler_block(self.device_handler)
-        self.device_picker.set_selected(ids.index(self.device) if self.device in ids else 0)
+        self.device_picker.set_model(Gtk.StringList.new(entries))
+        self.device_picker.set_selected(ids.index(selected) if selected in ids else 0)
         self.device_picker.handler_unblock(self.device_handler)
 
     def select_device(self, picker, _):
-        options = [IDLE, *self.device_options]
-        if picker.get_selected() < len(options):
-            device = options[picker.get_selected()]
-            self.auto_connect = device != IDLE
-            self.connect_device(device)
+        index = picker.get_selected()
+        if index >= len(self.picker_ids):
+            return
+        selected = self.picker_ids[index]
+        previous_layout = self.layout
+        self.auto_connect = selected != IDLE
+        if selected == AUTO:
+            self.hardware.open(IDLE)
+            self.device = IDLE
+            self.fill_devices(self.device_options)
+            self.refresh(rebuild_editor=self.layout != previous_layout)
+            self.scan(now=True)
+        else:
+            self.connect_device(selected, previous_layout=previous_layout)
 
-    def connect_device(self, device):
+    def connect_device(self, device, *, previous_layout):
         try:
             self.hardware.open(device)
             self.device = device
-            self.flash("Virtual preview" if device == IDLE else f"{self.layout.name} connected")
+            self.flash(self.device_status())
         except (TransportError, OSError, ValueError) as error:
             self.device = IDLE
-            self.auto_connect = False
             self.flash(f"Could not open the deck. {error}", True)
-        self.update_picker()
-        self.selection = ("keys", "0,0")
-        self.refresh()
+        self.fill_devices(self.device_options)
+        self.refresh(rebuild_editor=self.layout != previous_layout)
+
+    def device_status(self):
+        if self.hardware.deck:
+            return f"{self.layout.name} connected"
+        if self.auto_connect:
+            if self.hardware.preferred_name:
+                return f"Waiting for {self.hardware.preferred_name}"
+            return "Waiting for a Stream Deck"
+        return "Virtual preview"
 
     def change_preview(self, picker, _):
         self.preview = PREVIEWS[picker.get_selected()]
-        if self.device == IDLE:
+        if self.device == IDLE and not (self.auto_connect and self.hardware.preference):
             self.selection = ("keys", "0,0")
             self.refresh()
 
@@ -491,7 +524,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.save()
         self.schedule_sync()
 
-    def refresh(self):
+    def refresh(self, *, rebuild_editor=True):
         self.page_title.set_text(self.page.name)
         self.active_profile.set_text(self.profile.name)
         self.undo_button.set_sensitive(bool(self.workspace.undo))
@@ -510,9 +543,20 @@ class MainWindow(Gtk.ApplicationWindow):
             bool(self.page.parent) or sum(not page.parent for page in self.profile.pages) > 1)
         self.list_profiles()
         self.list_pages()
-        self.plugins.sync(self.page, "streamlux-" + str(self.device), self.layout)
+        if rebuild_editor:
+            group, slot = self.selection
+            if group == "keys":
+                x, y = map(int, slot.split(","))
+                valid = x < cols and y < rows
+            else:
+                valid = self.dial_index < dials
+            if not valid:
+                self.selection = ("keys", "0,0")
+        sdk_device = self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
+        self.plugins.sync(self.page, sdk_device, self.layout)
         self.build_console()
-        self.build_editor()
+        if rebuild_editor:
+            self.build_editor()
         self.schedule_sync()
 
     def list_profiles(self):
@@ -1264,7 +1308,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def reset_status(self):
         self.note_source = None
         self.status.remove_css_class("error")
-        text = f"{self.layout.name} connected" if self.hardware.deck else "Virtual preview"
+        text = self.device_status()
         self.status.set_text(text)
         self.status.set_tooltip_text(text)
         return False
@@ -1323,7 +1367,14 @@ class MainWindow(Gtk.ApplicationWindow):
                               dials={k: self.plugins.display("dials", k, b)
                                      for k, b in self.page.dials.items()})
             self.hardware.sync(display, self.workspace.brightness, self.store.images)
-        except (OSError, TransportError, ValueError) as error:
+        except TransportError as error:
+            self.hardware.close()
+            self.hardware.delay_reconnect()
+            self.device = IDLE
+            self.fill_devices(self.device_options)
+            self.refresh(rebuild_editor=False)
+            self.flash(f"Deck disconnected during an update. {error}", True)
+        except (OSError, ValueError) as error:
             self.flash(f"Deck update failed. {error}", True)
         return False
 
