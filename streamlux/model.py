@@ -62,20 +62,38 @@ class Profile:
 
 
 def read_profiles(data, *, strict=False):
+    if not isinstance(data, list):
+        raise ValueError("Invalid profile list")
     profiles = []
     for profile in data:
+        if (not isinstance(profile, dict) or not isinstance(profile.get("pages"), list)
+                or not all(isinstance(profile.get(k), str) for k in ("name", "id", "page_id"))):
+            raise ValueError("Invalid profile")
         pages = []
         for page in profile["pages"]:
+            if (not isinstance(page, dict) or not all(isinstance(page.get(k), str) for k in ("name", "id"))
+                    or not isinstance(page.get("parent", ""), str)
+                    or not all(isinstance(page.get(k), dict) for k in ("keys", "dials"))):
+                raise ValueError("Invalid page")
             keys = {k: Binding.from_data(v) for k, v in page["keys"].items()}
             dials = {k: Binding.from_data(v) for k, v in page["dials"].items()}
             pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", "")))
-        if strict and not pages:
-            raise ValueError("Each profile must contain a page")
+        if strict and (not pages or len({page.id for page in pages}) != len(pages)):
+            raise ValueError("Each profile must contain pages with unique identifiers")
         profiles.append(Profile(profile["name"], profile["id"], pages or [Page("Home")],
                                 profile["page_id"]))
-    if strict and not profiles:
-        raise ValueError("Backup contains no profiles")
+    if strict and (not profiles or len({profile.id for profile in profiles}) != len(profiles)):
+        raise ValueError("Backup must contain profiles with unique identifiers")
     return profiles or [Profile("Default")]
+
+
+def read_history(data):
+    if not isinstance(data, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("label"), str)
+        and isinstance(entry.get("state"), dict) for entry in data
+    ):
+        raise ValueError("Invalid edit history")
+    return data[-HISTORY_LIMIT:]
 
 
 @dataclass
@@ -144,7 +162,8 @@ class Workspace:
                 or not isinstance(profile_id, str) or not isinstance(global_settings, dict)):
             raise ValueError("Invalid workspace settings")
         return cls(brightness, profiles, profile_id, global_settings,
-                   [] if backup else data.get("undo", []), [] if backup else data.get("redo", []),
+                   [] if backup else read_history(data.get("undo", [])),
+                   [] if backup else read_history(data.get("redo", [])),
                    data.get("keep_running") is True)
 
 

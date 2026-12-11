@@ -168,6 +168,8 @@ def appimage(out, payload, tools, epoch):
     install(archive_path, lib_docs / relink_name)
     install(ROOT / "packaging/AppRun", payload / "AppRun", 0o755)
     install(ROOT / f"packaging/{DESKTOP}.desktop", payload / f"{DESKTOP}.desktop")
+    legacy_metadata = payload / f"usr/share/metainfo/{DESKTOP}.appdata.xml"
+    legacy_metadata.symlink_to(f"{DESKTOP}.metainfo.xml")
     run("rsvg-convert", "-w", "256", "-h", "256", str(ROOT / f"packaging/{DESKTOP}.svg"),
         "-o", str(payload / f"{DESKTOP}.png"))
     (payload / ".DirIcon").symlink_to(DESKTOP + ".png")

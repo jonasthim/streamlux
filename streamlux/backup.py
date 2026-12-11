@@ -1,10 +1,13 @@
 """Portable workspace archives with bounded reads and verified image assets."""
 
 import hashlib
+import io
 import json
 import re
 import zipfile
 from pathlib import Path
+
+from PIL import Image
 
 from .actions import ACTIONS
 from .importer import MAX_IMAGE
@@ -38,6 +41,13 @@ def check_image(name, data):
     if (len(data) > MAX_IMAGE or not data.startswith(b"\x89PNG\r\n\x1a\n")
             or hashlib.sha256(data).hexdigest() + ".png" != name):
         raise ValueError(f"Image asset is invalid or damaged: {name}")
+    try:
+        with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+            if max(image.size) > 512:
+                raise ValueError("Backup image exceeds the original 512 pixel limit")
+            image.verify()
+    except (OSError, SyntaxError, Image.DecompressionBombError) as error:
+        raise ValueError(f"Image asset is invalid or damaged: {name}") from error
 
 
 def export_backup(path, workspace, image_dir):
