@@ -5,6 +5,7 @@ from gi.repository import Gtk
 
 from .actions import ACTIONS, signed_step
 from .applications import ApplicationField
+from .audio_editor import AudioField
 from .keyboard import parse as parse_shortcut
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .sequence import SEQUENCE_KINDS, delay_ms
@@ -83,6 +84,8 @@ class SequenceEditor(Gtk.Dialog):
             sound = SoundField(self.owner.store.sounds, binding.value if binding.kind == "sound" else "",
                                binding.settings if binding.kind == "sound" else None, sequence=not self.gestures)
             row.append(sound)
+            audio = AudioField(binding.value, binding.settings) if binding.kind == "audio_device" else AudioField()
+            row.append(audio)
             scene = Gtk.Button(label="Choose OBS scene")
             scene.add_css_class("quiet")
             scene.connect("clicked", lambda _, entry=value: self.owner.choose_obs_scene(entry))
@@ -106,13 +109,14 @@ class SequenceEditor(Gtk.Dialog):
 
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
                            app=application, destination=target, checkbox=wait, available=kinds, text_field=text,
-                           sound_field=sound):
+                           sound_field=sound, audio_field=audio):
                 kind = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
                 entry.set_visible(bool(caption) and kind not in {"app", "page", "paste_text", "sound"})
                 text_field.set_visible(kind == "paste_text")
                 sound_field.set_visible(kind == "sound")
+                audio_field.set_visible(kind == "audio_device")
                 scene_picker.set_visible(kind == "obs_scene")
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind == "app")
@@ -121,12 +125,12 @@ class SequenceEditor(Gtk.Dialog):
 
             pick.connect("notify::selected", visibility)
             visibility()
-            self.fields.append((binding, kinds, pick, value, application, target, page_ids, wait, text, sound))
+            self.fields.append((binding, kinds, pick, value, application, target, page_ids, wait, text, sound, audio))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for binding, kinds, pick, value, application, target, page_ids, wait, text, sound in self.fields:
+        for binding, kinds, pick, value, application, target, page_ids, wait, text, sound, audio in self.fields:
             kind = kinds[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
@@ -134,6 +138,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument, action_settings = text.read(validate=validate)
             elif kind == "sound":
                 argument, action_settings = sound.read(validate=validate)
+            elif kind == "audio_device":
+                argument, action_settings = audio.read(validate=validate)
             elif kind == "app":
                 argument = application.application_id
                 if validate and not argument:

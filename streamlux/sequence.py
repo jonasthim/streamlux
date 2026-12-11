@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from gi.repository import Gio, GLib
 
 from .actions import ACTIONS
+from .audio_devices import AudioRequest
 from .obs import OBS_ACTIONS, ObsRequest
 from .portal_keyboard import ShortcutDelivery
 from .soundboard import SoundDelivery
@@ -14,7 +15,8 @@ from .text_paste import PasteDelivery
 STEP_LIMIT_MS = 30_000
 SEQUENCE_KINDS = ("app", "command", "hotkey", "paste_text", "sound", "stop_sound", "url", "file", "delay",
                   "play", "prev_track", "next_track",
-                  "media_stop", "mute", "volume", "brightness", "page", "next", "previous", "back", *OBS_ACTIONS)
+                  "media_stop", "mute", "volume", "audio_device", "brightness", "page", "next", "previous", "back",
+                  *OBS_ACTIONS)
 
 
 def delay_ms(value):
@@ -33,7 +35,7 @@ class Run:
     position: int = 0
     source: int | None = None
     process: Gio.Subprocess | None = None
-    pending: ObsRequest | ShortcutDelivery | PasteDelivery | SoundDelivery | None = None
+    pending: ObsRequest | ShortcutDelivery | PasteDelivery | SoundDelivery | AudioRequest | None = None
 
 
 class Sequences:
@@ -72,13 +74,13 @@ class Sequences:
             if binding.kind == "delay":
                 run.source = GLib.timeout_add(delay_ms(binding.value), self.advance, key, run)
             elif binding.kind in SEQUENCE_KINDS:
-                wait = (binding.kind in (*OBS_ACTIONS, "hotkey", "paste_text", "sound")
+                wait = (binding.kind in (*OBS_ACTIONS, "hotkey", "paste_text", "sound", "audio_device", "mute", "volume")
                         or binding.settings.get("wait", binding.kind not in {"app", "url", "file"}))
                 result = self.dispatch(binding, run.direction, wait=wait, deck=run.deck, slot=(key, run.position))
                 if isinstance(result, ObsRequest):
                     run.pending = result
                     result.callback = lambda _, error: self.action_done(key, run, error)
-                elif isinstance(result, (ShortcutDelivery, PasteDelivery, SoundDelivery)):
+                elif isinstance(result, (ShortcutDelivery, PasteDelivery, SoundDelivery, AudioRequest)):
                     run.pending = result
                     result.callback = lambda error: self.action_done(key, run, error)
                 elif result:

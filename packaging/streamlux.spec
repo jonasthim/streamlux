@@ -6,7 +6,7 @@ License: MIT AND OFL-1.1
 URL: https://github.com/jonasthim/streamlux
 BuildArch: noarch
 Requires: python3 >= 3.11, python3-gobject, python3-pillow, gtk4, libsoup3, hidapi, libXtst, xdg-utils
-Requires: gstreamer1-plugins-base, gstreamer1-plugins-good, gstreamer1-plugin-libav, pipewire-gstreamer, pipewire-utils
+Requires: gstreamer1-plugins-base, gstreamer1-plugins-good, gstreamer1-plugin-libav, pipewire-gstreamer, pipewire-utils, wireplumber
 %global debug_package %{nil}
 %global __brp_python_bytecompile %{nil}
 

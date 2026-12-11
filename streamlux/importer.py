@@ -23,6 +23,10 @@ PROFILE = "com.elgato.streamdeck.profile."
 PAGE = "com.elgato.streamdeck.page."
 MULTI = "com.elgato.streamdeck.multiactions."
 SOUNDBOARD = "com.elgato.streamdeck.soundboard."
+VOLUME_CONTROLLER = {
+    "com.elgato.volume-controller.output-device-control": "output",
+    "com.elgato.volume-controller.input-device-control": "input",
+}
 ADAPTOR = "com.elgato.streamdeck.keys.adaptor"
 KEY_LOGIC = "com.elgato.streamdeck.keys.logic"
 MEDIA = {
@@ -122,6 +126,16 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.settings = {**settings, "elgato_resource": resources["file"]}
     elif action == SOUNDBOARD + "stopaudioplay":
         binding.kind, binding.value = "stop_sound", ""
+    elif action in VOLUME_CONTROLLER and (settings.get("action") == "mute"
+                                          or settings.get("action") is None and not keypad):
+        binding.kind = "audio_device"
+        operation = "toggle" if settings.get("action") == "mute" else "adjust"
+        step = str(settings.get("volumeStep", "5"))
+        if not re.fullmatch(r"[1-9][0-9]?|100", step):
+            step = "5"
+        binding.value = step if operation == "adjust" else ""
+        binding.settings = {**settings, "audio_kind": VOLUME_CONTROLLER[action], "audio_target": "",
+                            "audio_operation": operation, "audio_reassign": settings.get("deviceId") != "default"}
     elif action == SYSTEM + "open":
         binding.kind = "unavailable"
     elif action == PROFILE + "openchild" and target:
@@ -208,6 +222,10 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images):
         for mode in ("cw", "ccw"):
             yield mode, replace(binding, kind="volume", value="5")
     elif binding.kind == "brightness" and operation == 0:
+        for mode in ("cw", "ccw"):
+            yield mode, binding
+    elif binding.kind == "audio_device" and binding.settings["audio_operation"] == "adjust":
+        yield "press", replace(binding, value="", settings={**binding.settings, "audio_operation": "toggle"})
         for mode in ("cw", "ccw"):
             yield mode, binding
     else:

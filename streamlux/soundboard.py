@@ -1,13 +1,12 @@
 """Play local soundboard clips through PipeWire with per-control playback state."""
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from random import choice
 
 import gi
-from gi.repository import Gio, GLib
+from gi.repository import GLib
 
 from .sound_assets import EXTENSIONS, SOUND_ID
 
@@ -65,42 +64,6 @@ def local_sound(value, asset, directory):
     if source.suffix.casefold() not in EXTENSIONS or not source.is_file():
         raise ValueError("The audio file is missing or uses an unsupported format")
     return source
-
-
-def list_outputs(done):
-    timeout = None
-
-    def completed(process, result):
-        if timeout is not None:
-            GLib.source_remove(timeout)
-        try:
-            _, output, _ = process.communicate_utf8_finish(result)
-            if not process.get_successful():
-                raise ValueError("Could not list PipeWire audio outputs")
-            choices = {}
-            for node in json.loads(output):
-                props = (node.get("info") or {}).get("props") or {}
-                if props.get("media.class") == "Audio/Sink" and (name := props.get("node.name")):
-                    choices[name] = props.get("node.description") or props.get("node.nick") or name
-        except (GLib.Error, ValueError, TypeError) as error:
-            done({}, str(error))
-            return
-        done(choices, None)
-
-    try:
-        process = Gio.Subprocess.new(["pw-dump"], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
-    except GLib.Error:
-        done({}, "Install the PipeWire utilities to list audio outputs")
-        return
-
-    def timed_out():
-        nonlocal timeout
-        timeout = None
-        process.force_exit()
-        return False
-
-    timeout = GLib.timeout_add_seconds(5, timed_out)
-    process.communicate_utf8_async(None, None, completed)
 
 
 @dataclass

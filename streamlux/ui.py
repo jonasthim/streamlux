@@ -14,6 +14,8 @@ from StreamDeck.Transport.Transport import TransportError
 
 from .actions import ACTIONS, command, signed_step
 from .applications import ApplicationChooser, ApplicationField, desktop_application
+from .audio_devices import AudioDevices
+from .audio_editor import AudioField
 from .backup import export_backup, restore_backup
 from .foreground import (
     GnomeFocus,
@@ -143,6 +145,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
         self.text_paste = TextPaste(self.keyboard)
         self.soundboard = Soundboard(self.store.sounds, self.flash, self.update_soundboard)
+        self.audio_devices = AudioDevices()
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
         self.obs_config_error = ""
@@ -1080,6 +1083,8 @@ class MainWindow(Gtk.ApplicationWindow):
         sound = SoundField(self.store.sounds, binding.value if binding.kind == "sound" else "",
                            binding.settings if binding.kind == "sound" else None)
         self.editor.append(sound)
+        audio = AudioField(binding.value, binding.settings) if binding.kind == "audio_device" else AudioField()
+        self.editor.append(audio)
         choose_scene = button("Choose OBS scene", lambda _: self.choose_obs_scene(value), "quiet")
         self.editor.append(choose_scene)
         record_shortcut = button("Record shortcut", lambda _: self.record_shortcut(value), "quiet")
@@ -1182,6 +1187,7 @@ class MainWindow(Gtk.ApplicationWindow):
             value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text", "sound"})
             text.set_visible(kind == "paste_text")
             sound.set_visible(kind == "sound")
+            audio.set_visible(kind == "audio_device")
             value.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else None)
             choose_scene.set_visible(kind == "obs_scene")
             record_shortcut.set_visible(kind == "hotkey")
@@ -1233,6 +1239,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 try:
                     argument, action_settings = sound.read(validate=True)
                 except (OSError, ValueError) as error:
+                    self.flash(str(error), True)
+                    return
+            elif kind == "audio_device":
+                try:
+                    argument, action_settings = audio.read(validate=True)
+                except ValueError as error:
                     self.flash(str(error), True)
                     return
             elif kind == "app":
@@ -1505,7 +1517,9 @@ class MainWindow(Gtk.ApplicationWindow):
         except (OSError, TypeError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
             self.flash(f"Restore failed. {error}", True)
             return
+        self.sequences.stop()
         self.soundboard.stop()
+        self.audio_devices.clear()
         self.workspace = restored
         self.plugins.workspace = restored
         self.brightness.set_value(restored.brightness)
@@ -1748,6 +1762,13 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "stop_sound":
             self.soundboard.stop()
             return None
+        if binding.kind in {"audio_device", "mute", "volume"}:
+            request = self.audio_devices.control(binding, direction)
+            if wait:
+                return request
+            name = binding.title or ACTIONS[binding.kind][0]
+            request.callback = lambda error: self.flash(error or f"{name} applied", error is not None)
+            return None
         if binding.kind == "app":
             app = desktop_application(binding.value)
             if app is None:
@@ -1899,6 +1920,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return True
         self.sequences.stop()
         self.soundboard.stop()
+        self.audio_devices.clear()
         self.stop_focus_watch()
         self.keyboard.close()
         self.obs.close()

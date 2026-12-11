@@ -21,6 +21,7 @@ ACTIONS = {
     "media_stop": ("Stop playback", "media-playback-stop-symbolic", "iris", ""),
     "mute": ("Toggle mute", "audio-volume-muted-symbolic", "mint", ""),
     "volume": ("Adjust volume", "audio-volume-high-symbolic", "mint", "Percent per step"),
+    "audio_device": ("Control audio device", "audio-volume-high-symbolic", "mint", ""),
     "brightness": ("Adjust brightness", "display-brightness-symbolic", "amber", "Percent per step"),
     "page": ("Go to page", "folder-symbolic", "amber", "Destination"),
     "next": ("Next page", "go-next-symbolic", "amber", ""),

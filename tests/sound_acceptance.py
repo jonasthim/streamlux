@@ -32,8 +32,8 @@ def process(args, log):
                     child.wait(timeout=4)
 
 
-def create_sink(name, label):
-    properties = ("{ factory.name=support.null-audio-sink media.class=Audio/Sink object.linger=true "
+def create_sink(name, label, media_class="Audio/Sink"):
+    properties = (f"{{ factory.name=support.null-audio-sink media.class={media_class} object.linger=true "
                   f"node.name={name} node.description={label} audio.position=[FL FR] }}")
     subprocess.run(["pw-cli", "create-node", "adapter", properties],
                    check=True, capture_output=True, timeout=5)
@@ -69,6 +69,22 @@ def encode(Gst, source, destination, encoder):
     return destination
 
 
+def wireplumber_policy(config):
+    help_text = subprocess.check_output(["wireplumber", "--help"], text=True)
+    if "--profile" in help_text:
+        return ["--profile=policy"]
+    # WirePlumber 0.4 separates default-device metadata from its linking policy.
+    policy = Path("/usr/share/wireplumber/policy.conf").read_text()
+    components = "wireplumber.components = ["
+    assert policy.count(components) == 1
+    directory = config / "wireplumber"
+    directory.mkdir()
+    (directory / "streamlux-policy.conf").write_text(policy.replace(components, f"""{components}
+      {{ name = libwireplumber-module-metadata, type = module }}
+      {{ name = libwireplumber-module-default-nodes, type = module }}"""))
+    return ["-c", "streamlux-policy.conf"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", type=Path, required=True)
@@ -79,12 +95,13 @@ def main():
         work = Path(directory)
         runtime = work / "run"
         config = work / "config"
+        state = work / "state"
         runtime.mkdir(mode=0o700)
         config.mkdir()
+        state.mkdir()
         os.environ.update(XDG_RUNTIME_DIR=str(runtime), PIPEWIRE_RUNTIME_DIR=str(runtime),
-                          PIPEWIRE_REMOTE="pipewire-0", XDG_CONFIG_HOME=str(config))
-        help_text = subprocess.check_output(["wireplumber", "--help"], text=True)
-        policy = ["--profile=policy"] if "--profile" in help_text else ["-c", "policy.conf"]
+                          PIPEWIRE_REMOTE="pipewire-0", XDG_CONFIG_HOME=str(config), XDG_STATE_HOME=str(state))
+        policy = wireplumber_policy(config)
         with process(["pipewire"], work / "pipewire.log"), process(["wireplumber", *policy], work / "wireplumber.log"):
             try:
                 exercise(work, runtime)
@@ -95,9 +112,10 @@ def main():
 
 
 def exercise(work, runtime):
+    from streamlux.audio_devices import list_devices
     from streamlux.model import Binding, Store
     from streamlux.sound_editor import SoundField
-    from streamlux.soundboard import Gst, list_outputs
+    from streamlux.soundboard import Gst
     from streamlux.ui import Application, GLib, Gtk
 
     context = GLib.MainContext.default()
@@ -117,7 +135,7 @@ def exercise(work, runtime):
     create_sink(TARGET, "FixtureCapture")
     create_sink(OTHER, "FixtureOther")
     outputs = []
-    list_outputs(lambda choices, error: outputs.append((choices, error)))
+    list_devices("output", lambda choices, error: outputs.append(({name: node.label for name, node in choices.items()}, error)))
     wait_until(lambda: bool(outputs))
     assert outputs == [({TARGET: "FixtureCapture", OTHER: "FixtureOther"}, None)], outputs
     medium = tone(work / "Clip with spaces.wav", 1.65)
@@ -232,8 +250,104 @@ def exercise(work, runtime):
                         settings={"output": "missing-streamlux-fixture"}), 1)
     wait_until(lambda: not win.soundboard.clips)
     assert any(error and "Unavailable route" in message for message, error in win.activity), win.activity[-4:]
-    app.close_application()
     print("Soundboard editor, overlap, restart, fade, loop, stop, sequence completion and missing output passed")
+    exercise_devices(win, wait_until, children)
+    app.close_application()
+
+
+def exercise_devices(win, wait_until, children):
+    from streamlux.audio_devices import list_devices
+    from streamlux.audio_editor import AudioField
+    from streamlux.model import Binding, Store
+    from streamlux.ui import Gtk
+
+    mic = "streamlux-test-mic"
+    create_sink(mic, "FixtureMic", "Audio/Source")
+
+    def list_nodes(kind):
+        found = []
+        list_devices(kind, lambda devices, error: found.append((devices, error)))
+        wait_until(lambda: bool(found))
+        nodes, error = found[0]
+        assert error is None, error
+        return {name: str(node.id) for name, node in nodes.items()}
+
+    def wpctl(*args):
+        return subprocess.check_output(["wpctl", *args], text=True, timeout=5).strip()
+
+    ids = {**list_nodes("output"), **list_nodes("input")}
+    assert set(ids) == {TARGET, OTHER, mic}, ids
+    wpctl("set-default", ids[OTHER])
+    wpctl("set-default", ids[mic])
+    for name, percent in ((TARGET, "35%"), (OTHER, "80%"), (mic, "55%")):
+        wpctl("set-volume", ids[name], percent)
+        wpctl("set-mute", ids[name], "0")
+
+    def value(name):
+        return wpctl("get-volume", ids[name])
+
+    win.pick("keys", "0,0")
+    combo = next(children(win.editor, Gtk.DropDown))
+    kinds = combo.get_model()
+    combo.set_selected([kinds.get_string(i) for i in range(kinds.get_n_items())].index("Control audio device"))
+    audio = next(children(win.editor, AudioField))
+    audio.target.emit("clicked")
+    dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Choose audio output")
+    picker = next(children(dialog.get_content_area().get_first_child(), Gtk.DropDown))
+    wait_until(lambda: picker.get_model().get_n_items() == 3)
+    picker.set_selected([picker.get_model().get_string(i) for i in range(3)].index("FixtureCapture"))
+    dialog.response(Gtk.ResponseType.OK)
+    audio.operation.set_selected(1)
+    audio.amount.set_value(32)
+    next(w for w in children(win.editor, Gtk.Button) if w.get_label() == "Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.keys["0,0"]
+    assert saved.kind == "audio_device" and saved.settings["audio_target"] == TARGET and saved.value == "32"
+
+    def settled():
+        return (win.audio_devices.active is None and not win.audio_devices.queue
+                and win.audio_devices.source is None)
+
+    win.on_hardware("keys", 0, "press", True)
+    wait_until(settled)
+    assert value(TARGET) == "Volume: 0.32" and value(OTHER) == "Volume: 0.80"
+
+    def binding(operation, kind="output", target=TARGET, amount=""):
+        return Binding("audio_device", value=amount, settings={"audio_operation": operation,
+                       "audio_kind": kind, "audio_target": target})
+
+    win.deck_page.dials.update({f"0:{turn}": binding("adjust", amount="5") for turn in ("cw", "ccw")})
+    for ticks in (3, -1, 2):
+        win.on_hardware("dials", 0, "turn", ticks)
+    wait_until(settled)
+    assert value(TARGET) == "Volume: 0.52"
+    win.on_hardware("dials", 0, "turn", 25)
+    wait_until(settled)
+    assert value(TARGET) == "Volume: 1.00"
+
+    sequence = Binding("sequence", "Mute input fixture", steps=[
+        binding("toggle", kind="input", target=""), binding("adjust", kind="input", target="", amount="-10")])
+    win.trigger(sequence, 1)
+    wait_until(lambda: settled() and not win.sequences.active)
+    assert ("Mute input fixture completed", False) in win.activity
+    assert value(mic) == "Volume: 0.45 [MUTED]"
+    assert value(TARGET) == "Volume: 1.00" and value(OTHER) == "Volume: 0.80"
+
+    win.audio_devices.control(binding("unmute", kind="input", target=mic), 1).cancel()
+    wait_until(settled)
+    assert value(mic) == "Volume: 0.45 [MUTED]"
+
+    subprocess.run(["pw-cli", "destroy", ids[TARGET]], check=True, capture_output=True, timeout=5)
+    win.trigger(binding("mute"), 1)
+    wait_until(settled)
+    assert any(error and f"Audio device {TARGET} is unavailable" in message
+               for message, error in win.activity), win.activity[-4:]
+    assert value(OTHER) == "Volume: 0.80" and value(mic) == "Volume: 0.45 [MUTED]"
+    create_sink(TARGET, "FixtureCapture")
+    ids.update(list_nodes("output"))
+    win.trigger(binding("set", amount="27"), 1)
+    wait_until(settled)
+    assert value(TARGET).startswith("Volume: 0.27"), value(TARGET)
+    print("Audio device editor, counted dial turns, microphone isolation, missing device, and reconnection passed")
 
 
 if __name__ == "__main__":

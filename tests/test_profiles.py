@@ -59,6 +59,32 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual((app.kind, app.title, app.value), ("app", "Recorder", ""))
         self.assertEqual(app.settings["exec"], "record.exe")
 
+    def test_imports_volume_controller_device_and_dial_slots(self):
+        plugin = "com.elgato.volume-controller."
+        output = {"UUID": plugin + "output-device-control",
+                  "Settings": {"deviceId": "default", "volumeStep": "3"}}
+        foreign = {"UUID": plugin + "input-device-control",
+                   "Settings": {"deviceId": "foreign microphone", "volumeStep": "2"}}
+        mute = {"UUID": plugin + "input-device-control",
+                "Settings": {"deviceId": "default", "action": "mute"}}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Audio.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Controllers": [{"Type": "Keypad", "Actions": {"0,0": mute}},
+                                    {"Type": "Encoder", "Actions": {"0,0": output, "1,0": foreign}}]}))
+            profile, = read_profiles(path)
+        press = profile.page.keys["0,0"]
+        self.assertEqual((press.kind, press.settings["audio_kind"], press.settings["audio_operation"]),
+                         ("audio_device", "input", "toggle"))
+        dials = profile.page.dials
+        self.assertEqual(dials["0:press"].settings["audio_operation"], "toggle")
+        for mode in ("ccw", "cw"):
+            self.assertEqual((dials[f"0:{mode}"].kind, dials[f"0:{mode}"].value), ("audio_device", "3"))
+            self.assertEqual(dials[f"1:{mode}"].settings["audio_kind"], "input")
+            self.assertTrue(dials[f"1:{mode}"].settings["audio_reassign"])
+            self.assertEqual(dials[f"1:{mode}"].settings["deviceId"], "foreign microphone")
+
     def test_import_resolves_page_positions_and_maps_media_dial_gestures(self):
         first = "00000000-0000-0000-0000-000000000003"
         missing = "00000000-0000-0000-0000-000000000002"

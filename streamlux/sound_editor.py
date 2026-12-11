@@ -1,6 +1,5 @@
 """Soundboard action fields shared by the deck and sequence editors."""
 
-from collections import Counter
 from pathlib import PureWindowsPath
 
 import gi
@@ -8,7 +7,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
-from .soundboard import FADES, MODES, SoundOptions, list_outputs, local_sound
+from .audio_editor import AudioTarget
+from .soundboard import FADES, MODES, SoundOptions, local_sound
 
 
 class SoundField(Gtk.Box):
@@ -19,7 +19,6 @@ class SoundField(Gtk.Box):
         self.settings = settings
         options = SoundOptions.from_settings(settings)
         self.asset = settings.get("sound_asset", "")
-        self.output = options.output
         original = settings.get("path")
         self.path = Gtk.Entry(text=value, placeholder_text="Local audio file or folder")
         self.path.update_property([Gtk.AccessibleProperty.LABEL], ["Audio file or folder"])
@@ -49,8 +48,7 @@ class SoundField(Gtk.Box):
         self.add_field("Fade duration (seconds)", self.seconds)
         self.fade.connect("notify::selected", lambda *_: self.seconds.set_sensitive(bool(self.fade.get_selected())))
         self.seconds.set_sensitive(bool(options.fade))
-        self.output_button = Gtk.Button(label=self.output or "System default", css_classes=["quiet"])
-        self.output_button.connect("clicked", self.choose_output)
+        self.output_button = AudioTarget("output", options.output)
         self.add_field("Audio output", self.output_button)
         self.wait = Gtk.CheckButton(label="Wait for the sound to finish", active=settings.get("wait_sound") is True)
         if sequence:
@@ -80,51 +78,6 @@ class SoundField(Gtk.Box):
         dialog.connect("response", chosen)
         dialog.show()
 
-    def choose_output(self, _button):
-        owner = self.get_root()
-        if owner is None:
-            return
-        dialog = Gtk.Dialog(title="Choose audio output", modal=True, transient_for=owner, default_width=390)
-        dialog.add_css_class("streamlux")
-        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        confirm = dialog.add_button("Use output", Gtk.ResponseType.OK)
-        controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["dialog-body"])
-        status = Gtk.Label(label="Reading PipeWire outputs…", xalign=0, wrap=True)
-        controls.append(status)
-        dialog.get_content_area().append(controls)
-        names = [""]
-        labels = ["System default"]
-        picker = Gtk.DropDown.new_from_strings(labels)
-        controls.append(picker)
-
-        def received(outputs, error):
-            if not dialog.get_visible():
-                return
-            names.extend(sorted(outputs, key=lambda node: (outputs[node].casefold(), node)))
-            repeated = Counter(outputs.values())
-            labels.extend(f"{outputs[node]} · {node}" if repeated[outputs[node]] > 1 else outputs[node]
-                          for node in names[1:])
-            if self.output and self.output not in names:
-                names.append(self.output)
-                labels.append(f"{self.output} (unavailable)")
-            picker.set_model(Gtk.StringList.new(labels))
-            picker.set_selected(names.index(self.output))
-            status.set_text(error or "")
-            status.set_visible(bool(error))
-            confirm.set_sensitive(True)
-
-        def selected(_, response):
-            if response == Gtk.ResponseType.OK:
-                index = picker.get_selected()
-                self.output = names[index]
-                self.output_button.set_label(labels[index])
-            dialog.destroy()
-
-        confirm.set_sensitive(False)
-        dialog.connect("response", selected)
-        dialog.present()
-        list_outputs(received)
-
     def read(self, *, validate=False):
         path = self.path.get_text()
         mode = self.mode.get_selected()
@@ -134,5 +87,5 @@ class SoundField(Gtk.Box):
                 raise ValueError("Turn off wait for completion when looping a sound")
         settings = {"actionType": mode, "volume": self.volume.get_value_as_int(),
                     "fadeType": self.fade.get_selected(), "fadeLen": self.seconds.get_value_as_int(),
-                    "output": self.output, "sound_asset": self.asset, "wait_sound": self.wait.get_active()}
+                    "output": self.output_button.name, "sound_asset": self.asset, "wait_sound": self.wait.get_active()}
         return path, settings
