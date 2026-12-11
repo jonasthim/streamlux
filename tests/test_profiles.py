@@ -79,9 +79,11 @@ class ProfilesTest(unittest.TestCase):
                             "3,0": {"UUID": MULTI + "routine", "Actions": [
                                 {"Actions": [jump(3), media(1)]}, {"Actions": []}]},
                         }},
-                        {"Type": "Encoder", "Actions": {
+                        {"Type": "Encoder", "Routers": {"0,0": "0,0", "1,0": "1,1"}, "Actions": {
                             "0,0": {"UUID": ADAPTOR, "Actions": [media(6), jump(3), media(5)]},
-                            "1,0": media(18),
+                            "0,1": jump(1),
+                            "1,0": media(3),
+                            "1,1": media(18),
                         }},
                     ],
                 }))

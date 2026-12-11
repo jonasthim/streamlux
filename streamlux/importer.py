@@ -164,6 +164,18 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images):
         yield "press", binding
 
 
+def _encoder_slots(actions, routes):
+    rows_by_dial = {}
+    for coordinate in actions:
+        if re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
+            column, row = map(int, coordinate.split(","))
+            rows_by_dial.setdefault(column, {})[row] = coordinate
+    for dial, rows in rows_by_dial.items():
+        address = routes.get(f"{dial},0", rows[min(rows)])
+        if isinstance(address, str) and address in actions:
+            yield dial, actions[address]
+
+
 def _resolve_page_jumps(pages, order):
     for page in pages.values():
         for binding in (*page.keys.values(), *page.dials.values()):
@@ -202,17 +214,18 @@ def read_profiles(path, image_dir=None):
                 ]
                 for controller in controllers:
                     kind = controller.get("Type")
-                    if kind not in {"Keypad", "Encoder"}:
-                        continue
-                    for coordinate, raw in (controller.get("Actions") or {}).items():
-                        if not re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
-                            continue
-                        x, y = map(int, coordinate.split(","))
-                        if kind == "Encoder":
-                            for mode, binding in _dial_bindings(raw, member.parent, root, archive, image_dir, images):
-                                page.dials[f"{x}:{mode}"] = binding
-                        else:
-                            page.keys[f"{x},{y}"] = _action(raw, member.parent, root, archive, image_dir, images)
+                    actions = controller.get("Actions") or {}
+                    if kind == "Encoder":
+                        for dial, action in _encoder_slots(actions, controller.get("Routers") or {}):
+                            for mode, binding in _dial_bindings(action, member.parent, root, archive, image_dir,
+                                                                images):
+                                page.dials[f"{dial}:{mode}"] = binding
+                    elif kind == "Keypad":
+                        for coordinate, action in actions.items():
+                            if re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
+                                x, y = map(int, coordinate.split(","))
+                                page.keys[f"{x},{y}"] = _action(action, member.parent, root, archive, image_dir,
+                                                                images)
                 pages[page_id] = page
 
             order = [profile_folder(i) for i in metadata.get("Pages", [])]
