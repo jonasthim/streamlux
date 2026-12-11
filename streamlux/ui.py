@@ -1308,7 +1308,8 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def close_window(self, _):
-        if self.workspace.keep_running and not self.app.exiting:
+        background = self.workspace.keep_running or getattr(self.app.args, "background", False)
+        if background and not self.app.exiting:
             self.set_visible(False)
             return True
         self.sequences.stop()

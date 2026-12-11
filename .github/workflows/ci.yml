@@ -21,7 +21,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-venv python3-gi python3-pil \
             gir1.2-gtk-4.0 gir1.2-soup-3.0 libhidapi-libusb0 xdg-utils adwaita-icon-theme \
             xvfb xauth xdg-desktop-portal weston dbus-x11 desktop-file-utils rpm \
-            binutils libarchive-tools zstd libfuse2t64 fuse3 curl
+            binutils libarchive-tools zstd libfuse2t64 fuse3 librsvg2-bin curl
       - name: Fetch and verify packaging tools
         run: python3 scripts/fetch_release_tools.py "$RUNNER_TEMP/streamlux-tools"
       - name: Run source and plugin tests
@@ -31,6 +31,13 @@ jobs:
           "$RUNNER_TEMP/streamlux-test/bin/python" -m unittest discover -s tests -v
       - name: Build candidate from this commit
         run: python3 scripts/package_release.py --tools "$RUNNER_TEMP/streamlux-tools" --out "$RUNNER_TEMP/streamlux-candidate"
+      - name: Install and remove the exact Debian package
+        run: |
+          sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/streamlux-candidate/"*.deb
+          streamlux --version
+          test -f /usr/lib/udev/rules.d/70-streamlux.rules
+          sudo dpkg --remove streamlux
+          test ! -e /usr/bin/streamlux
       - name: Verify native packages and desktop workflows on X11 and Wayland
         run: bash scripts/validate_packages.sh "$RUNNER_TEMP/streamlux-candidate"
       - name: Retain the accepted candidate

@@ -151,6 +151,8 @@ button.dial:hover, button.dial.selected { border-color: #889a3c; background: #24
   background: #d2f65a;
   color: #11140a;
   border-color: #71862c;
+  min-width: 14px;
+  min-height: 14px;
 }
 .streamlux checkbutton check:checked {
   background: #9db83f;

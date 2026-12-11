@@ -21,6 +21,7 @@ cp -a "%{payload}/." "%{buildroot}"
 /usr/lib/streamlux
 /usr/lib/udev/rules.d/70-streamlux.rules
 /usr/share/applications/dev.streamlux.Streamlux.desktop
+/usr/share/metainfo/dev.streamlux.Streamlux.metainfo.xml
 /usr/share/icons/hicolor/scalable/apps/dev.streamlux.Streamlux.svg
 %license /usr/share/licenses/streamlux
 %doc /usr/share/doc/streamlux

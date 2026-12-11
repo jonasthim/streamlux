@@ -63,6 +63,7 @@ def stage(destination, tools):
         ("streamlux", destination / "usr/bin/streamlux", 0o755),
         ("70-streamlux.rules", destination / "usr/lib/udev/rules.d/70-streamlux.rules", 0o644),
         (DESKTOP + ".desktop", destination / f"usr/share/applications/{DESKTOP}.desktop", 0o644),
+        (DESKTOP + ".metainfo.xml", destination / f"usr/share/metainfo/{DESKTOP}.metainfo.xml", 0o644),
         (DESKTOP + ".svg", destination / f"usr/share/icons/hicolor/scalable/apps/{DESKTOP}.svg", 0o644),
     ):
         install(ROOT / "packaging" / app_file, target, mode)
@@ -167,8 +168,9 @@ def appimage(out, payload, tools, epoch):
     install(archive_path, lib_docs / relink_name)
     install(ROOT / "packaging/AppRun", payload / "AppRun", 0o755)
     install(ROOT / f"packaging/{DESKTOP}.desktop", payload / f"{DESKTOP}.desktop")
-    install(ROOT / f"packaging/{DESKTOP}.svg", payload / f"{DESKTOP}.svg")
-    (payload / ".DirIcon").symlink_to(DESKTOP + ".svg")
+    run("rsvg-convert", "-w", "256", "-h", "256", str(ROOT / f"packaging/{DESKTOP}.svg"),
+        "-o", str(payload / f"{DESKTOP}.png"))
+    (payload / ".DirIcon").symlink_to(DESKTOP + ".png")
     image = out / f"Streamlux-{RELEASE}-x86_64.AppImage"
     env = dict(os.environ, ARCH="x86_64", APPIMAGE_EXTRACT_AND_RUN="1", SOURCE_DATE_EPOCH=str(epoch))
     run(str(tools / "appimagetool"), "--runtime-file", str(runtime), str(payload), str(image), env=env)

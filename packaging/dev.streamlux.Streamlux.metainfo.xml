@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.streamlux.Streamlux</id>
+  <name>Streamlux</name>
+  <summary>Configure Elgato Stream Deck profiles and actions</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="dev.streamlux">
+    <name>Streamlux contributors</name>
+  </developer>
+  <description>
+    <p>Streamlux edits Stream Deck profiles and runs actions locally on Linux.
+      Configure keys, dials and folders, import profiles and build action sequences.</p>
+  </description>
+  <launchable type="desktop-id">dev.streamlux.Streamlux.desktop</launchable>
+  <url type="homepage">https://github.com/jonasthim/streamlux</url>
+  <url type="bugtracker">https://github.com/jonasthim/streamlux/issues</url>
+  <content_rating type="oars-1.1"/>
+</component>
