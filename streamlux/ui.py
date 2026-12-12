@@ -3677,8 +3677,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def sync_deck(self):
         self.sync_source = None
         for view in self.active_deck_views():
-            if view.hardware.deck:
-                self.sync_usb_view(view)
+            self.sync_usb_view(view)
         return False
 
     def sync_usb_view(self, view):
