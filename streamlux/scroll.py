@@ -1,3 +1,5 @@
+ELGATO_WHEEL = "com.elgato.streamdeck.system.mouse-wheel"
+ELGATO_WHEEL_TURNS = {"cw": ("up", "right"), "ccw": ("down", "left")}
 WHEEL_DIRECTIONS = {"up": (0, -1), "down": (0, 1), "left": (1, -1), "right": (1, 1)}
 MAX_WHEEL_STEPS = 20
 

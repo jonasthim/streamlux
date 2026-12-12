@@ -26,10 +26,39 @@ from streamlux.importer import (
 )
 from streamlux.model import PINNED_PARENT, Binding, DialStack, Page, Profile, Store
 from streamlux.resource_assets import store_resource
+from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import elgato_shortcut
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_mouse_wheel_exports_only_when_the_encoder_behavior_matches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            clockwise = Binding("scroll", "Browse", "up", settings={"wheel_held_direction": "right"})
+            counterclockwise = Binding("scroll", "Browse", "down", settings={"wheel_held_direction": "left"})
+            page = Page("Home", dials={"0:cw": clockwise, "0:ccw": counterclockwise})
+            profile = Profile("Browsers", pages=[page])
+            target = base / "mouse.streamDeckProfile"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertEqual(plan.omissions, [])
+            plan.save(target)
+            with zipfile.ZipFile(target) as archive:
+                self.assertEqual(json.loads(archive.read("package.json"))["RequiredPlugins"],
+                                 ["com.elgato.streamdeck.system.mouse"])
+                manifests = [json.loads(archive.read(path)) for path in archive.namelist()
+                             if path.endswith("/manifest.json")]
+                records = [action for manifest in manifests for controller in manifest.get("Controllers", [])
+                           for action in (controller.get("Actions") or {}).values()]
+                self.assertEqual([(record["UUID"], record["Settings"]) for record in records], [(ELGATO_WHEEL, {})])
+            loaded, = read_profiles(target)
+            self.assertEqual(loaded.page.dial_binding(0, "cw").settings,
+                             {"wheel_held_direction": "right", "wheel_steps": 1})
+            self.assertEqual(loaded.page.dial_binding(0, "ccw").title, "Browse")
+            clockwise.settings["wheel_steps"] = 2
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertTrue(any("Dial 0" in omission for omission in plan.omissions), plan.omissions)
+
     def test_virtual_deck_toggle_round_trip_and_target_reassignment(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

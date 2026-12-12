@@ -119,6 +119,8 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None):
         symbol = str(state + 1)
         label = switch_face_title(face)
         binding = face
+    elif binding.kind == "scroll":
+        symbol = {"up": "↑", "down": "↓", "left": "←", "right": "→"}.get(binding.value, "↕")
     else:
         symbol = step or SYMBOLS[binding.kind]
     background, foreground = COLORS[audio.color if audio else color]
@@ -241,6 +243,7 @@ class Hardware:
         self.preferred_name = ""
         self.retry_after = 0.0
         self.sleeping = False
+        self.held_dials = set()
         self.last = {}
         self.last_strip = None
         self.last_screen = None
@@ -334,6 +337,11 @@ class Hardware:
 
     def deliver(self, session, group, index, mode, value):
         if self.owns_input(session):
+            if group == "dials" and mode == "press":
+                if value:
+                    self.held_dials.add(index)
+                else:
+                    self.held_dials.discard(index)
             self.callback(group, index, mode, value)
         return False
 
@@ -341,6 +349,7 @@ class Hardware:
         deck, self.deck = self.deck, None
         self.session = None
         self.sleeping = False
+        self.held_dials.clear()
         self.invalidate_outputs()
         if deck and deck.is_open():
             deck.close()

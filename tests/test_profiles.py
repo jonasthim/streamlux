@@ -29,6 +29,7 @@ from streamlux.importer import (
 from streamlux.infobar import NEO_CLOCK, NEO_PAGINATION
 from streamlux.layouts import PREVIEWS, fit_profile, profile_preview
 from streamlux.model import Binding, Page, Store, Workspace
+from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH
 
 
@@ -502,6 +503,35 @@ class ProfilesTest(unittest.TestCase):
             self.assertEqual(len(list(directory.iterdir())), 1)
             self.assertNotIn("sound_asset", profile.page.keys["1,0"].settings)
             self.assertEqual(profile.page.keys["2,0"].kind, "stop_sound")
+
+    def test_imports_default_mouse_wheel_dials_and_retains_unknown_settings(self):
+        unknown = {"future_option": "horizontal"}
+        wheel = {"UUID": ELGATO_WHEEL, "Settings": {}, "States": [{"Title": "Scroll"}]}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Wheel.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Controllers": [
+                        {"Type": "Keypad", "Actions": {"0,0": wheel}},
+                        {"Type": "Encoder", "Actions": {
+                            "0,0": wheel,
+                            "1,0": {**wheel, "Settings": unknown},
+                            "2,0": {"UUID": DIAL_STACK, "Actions": [wheel]},
+                        }},
+                    ],
+                }))
+            profile, = read_profiles(path)
+        page = profile.page
+        self.assertEqual(page.keys["0,0"].kind, "unavailable")
+        self.assertIsNone(page.dial_binding(0, "press"))
+        for dial in (0, 2):
+            for mode, normal, held in (("cw", "up", "right"), ("ccw", "down", "left")):
+                with self.subTest(dial=dial, mode=mode):
+                    binding = page.dial_binding(dial, mode)
+                    self.assertEqual((binding.kind, binding.title, binding.value), ("scroll", "Scroll", normal))
+                    self.assertEqual(binding.settings, {"wheel_held_direction": held, "wheel_steps": 1})
+        unsupported = page.dial_binding(1, "press")
+        self.assertEqual((unsupported.kind, unsupported.value, unsupported.settings), ("unavailable", ELGATO_WHEEL, unknown))
 
     def test_imports_hotkeys_and_keeps_encoder_turn_slots_separate(self):
         def hotkey(**settings):

@@ -51,6 +51,7 @@ from .profile_switch import (
     switch_profile_target,
 )
 from .resource_assets import read_resource, resource_path, verify_resource
+from .scroll import ELGATO_WHEEL, ELGATO_WHEEL_TURNS, wheel_steps
 from .shortcuts import ELGATO_HOTKEY, ELGATO_HOTKEY_SWITCH, KEY_NAMES, QT_NAMES
 from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
@@ -79,6 +80,7 @@ CLOCKS = "com.elgato.clocks"
 VOLUME_PLUGIN = "com.elgato.volume-controller"
 ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROOT + "timer", ELGATO_CLOCK: CLOCKS,
                       ELGATO_PANEL_TOGGLE: PLUGIN_ROOT + "vsdtoggle",
+                      ELGATO_WHEEL: SYSTEM + "mouse",
                       WINDOW_LAYOUT: WINDOW_MOVER, WINDOW_MAXIMIZE: WINDOW_MOVER,
                       **{action: VOLUME_PLUGIN for action in VOLUME_CONTROLLER}})
 PLUGIN_METADATA = {WINDOW_MOVER: ("Window Mover", "1.1.1.80"), CLOCKS: ("Clocks", "1.2.0.44"),
@@ -389,6 +391,15 @@ class ActionPackage:
         press = bindings.get("press")
         if len(bindings) == 1 and press and press.kind == "plugin" and not press.dial_keypad:
             return self.action(press, current, controller="Encoder")
+        if bindings.keys() == ELGATO_WHEEL_TURNS.keys():
+            clockwise = bindings["cw"]
+            appearance = clockwise.title, clockwise.show_title, clockwise.image, clockwise.folder_exit_ms
+            if all(binding.kind == "scroll"
+                   and (binding.value, binding.settings.get("wheel_held_direction")) == ELGATO_WHEEL_TURNS[mode]
+                   and wheel_steps(binding.settings) == 1
+                   and (binding.title, binding.show_title, binding.image, binding.folder_exit_ms) == appearance
+                   for mode, binding in bindings.items()):
+                return self.record(ELGATO_WHEEL, clockwise)
         if set(bindings) == set(DIAL_MODES):
             clockwise, counterclockwise = bindings["cw"], bindings["ccw"]
             appearance = (press.title, press.show_title, press.image, press.folder_exit_ms)

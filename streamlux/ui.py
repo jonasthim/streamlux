@@ -2326,7 +2326,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(timer_reset)
         text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
         self.editor.append(text)
-        scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {})
+        scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {},
+                             dial_turn=group == "dials" and not wheel and self.dial_mode != "press")
         self.editor.append(scroll)
         sound = SoundField(self.store.sounds, binding.value if binding.kind == "sound" else "",
                            binding.settings if binding.kind == "sound" else None)
@@ -3903,6 +3904,10 @@ class MainWindow(Gtk.ApplicationWindow):
             binding = page.dial_binding(index, turn)
             if binding is None and (press := page.dial_binding(index, "press")) and press.kind == "clock":
                 binding, address = press, f"{index}:press"
+            if binding and binding.kind == "scroll" and panel is None and index in view.hardware.held_dials:
+                held_direction = binding.settings.get("wheel_held_direction")
+                if isinstance(held_direction, str) and held_direction:
+                    binding = replace(binding, value=held_direction)
         else:
             address = f"{index}:press"
             if stack := page.dial_stacks.get(str(index)):

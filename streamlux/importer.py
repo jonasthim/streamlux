@@ -47,6 +47,7 @@ from .resource_assets import (
     store_resource,
     valid_key,
 )
+from .scroll import ELGATO_WHEEL, ELGATO_WHEEL_TURNS
 from .shortcuts import (
     ELGATO_HOTKEY,
     ELGATO_HOTKEY_SWITCH,
@@ -353,6 +354,12 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
                     yield mode, replace(binding, kind="hotkey", value=value)
         else:
             yield "press", replace(binding, kind="unavailable", value=ELGATO_HOTKEY)
+    elif binding.value == ELGATO_WHEEL and raw.get("Settings") in (None, {}):
+        states = raw.get("States")
+        state = _state_at(states if isinstance(states, list) else [], raw.get("State", 0))
+        for mode, (normal, held) in ELGATO_WHEEL_TURNS.items():
+            yield mode, replace(binding, kind="scroll", title=str(state.get("Title") or ""), value=normal,
+                                settings={"wheel_held_direction": held, "wheel_steps": 1})
     elif binding.value == SYSTEM + "multimedia" and type(operation) is int and operation == 18:
         yield "press", replace(binding, kind="mute", value="")
         for mode in ("cw", "ccw"):
