@@ -30,6 +30,7 @@ from .actions import (
 from .applications import ApplicationChooser, ApplicationField, desktop_application
 from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices
 from .audio_editor import AudioField
+from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
 from .backup import export_backup, restore_backup
 from .foreground import (
     GnomeFocus,
@@ -217,6 +218,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.paste_from_deck = False
         self.soundboard = Soundboard(self.store.sounds, self.flash, self.update_soundboard)
         self.audio_devices = AudioDevices()
+        self.audio_widgets = []
+        self.audio_monitor = AudioMonitor(self.refresh_audio_feedback)
         self.window_actions = WindowActions(self.get_display())
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
@@ -239,6 +242,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
                                   self.redraw_plugin, self.flash)
         self.plugin_redraw = None
+        self.connect("notify::visible", self.update_audio_monitor)
+        self.views.connect("notify::visible-child-name", self.update_audio_monitor)
         self.scan()
         self.refresh()
         self.tick_source = GLib.timeout_add_seconds(2, self.scan) if not app.args.preview else None
@@ -672,6 +677,43 @@ class MainWindow(Gtk.ApplicationWindow):
             binding.kind == "clock" for binding in (*page.keys.values(), *page.visible_dials().values())
         )
         self.update_clock_timer()
+        self.update_audio_monitor()
+        self.schedule_sync()
+
+    @staticmethod
+    def displayed_audio_targets(page, layout):
+        keys = (page.keys.get(f"{col},{row}") for row in range(layout.rows) for col in range(layout.columns))
+        dials = (page.dial_binding(i, mode) for i in range(layout.dials) for mode in DIAL_MODES)
+        return {target for binding in (*keys, *dials) if (target := audio_target(binding))}
+
+    def update_audio_monitor(self, *_):
+        targets = set()
+        if not self.app.exiting:
+            if self.get_visible() and self.views.get_visible_child_name() == "deck":
+                targets.update(self.displayed_audio_targets(self.page, self.editor_layout))
+            if self.panel is not None:
+                targets.update(self.displayed_audio_targets(self.deck_page, self.panel_context[2]))
+            elif self.hardware.deck is not None and not self.hardware.sleeping:
+                targets.update(self.displayed_audio_targets(self.deck_page, self.layout))
+        self.audio_monitor.watch(targets)
+
+    def audio_widget(self, binding):
+        face = label("", "audio-level", .5)
+        face.set_ellipsize(3)
+        face.set_max_width_chars(13)
+        self.audio_widgets.append((binding, face))
+        return face
+
+    def refresh_audio_widgets(self):
+        for binding, face in self.audio_widgets:
+            reading = audio_reading(binding, self.audio_monitor.readings)
+            if face.get_text() != reading.summary:
+                face.set_text(reading.summary)
+                face.set_tooltip_text(reading.summary)
+                face.set_css_classes(["audio-level", reading.color])
+
+    def refresh_audio_feedback(self):
+        self.refresh_audio_widgets()
         self.schedule_sync()
 
     def update_clock_timer(self):
@@ -1186,6 +1228,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def build_console(self):
         self.clock_widgets.clear()
         self.countdown_widgets.clear()
+        self.audio_widgets.clear()
         clear(self.console)
         layout = self.editor_layout
         grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, row_homogeneous=True)
@@ -1204,7 +1247,8 @@ class MainWindow(Gtk.ApplicationWindow):
             for i in range(layout.dials):
                 page = self.page
                 stack = page.dial_stacks.get(str(i))
-                binding = next((b for mode in DIAL_MODES if (b := page.dial_binding(i, mode))), Binding())
+                binding = next((b for mode in DIAL_MODES if (b := page.dial_binding(i, mode)) and b.kind != "empty"),
+                               Binding())
                 if binding.kind == "plugin":
                     binding = self.plugins.display("dials", f"{i}:press", binding)
                 dial = button("", lambda _, index=i: self.choose_dial(index), "dial")
@@ -1218,6 +1262,10 @@ class MainWindow(Gtk.ApplicationWindow):
                     dial_text.append(self.clock_widget(binding, text, size=28))
                 elif binding.kind == "countdown":
                     dial_text.append(self.countdown_widget(binding, text))
+                elif binding.kind == "audio_app":
+                    dial_text.append(self.audio_widget(binding))
+                    text.set_text(audio_title(binding))
+                    text.set_visible(binding.show_title)
                 elif binding.kind in SWITCH_FACE_KINDS:
                     state = switch_next(binding)
                     face = binding.steps[state]
@@ -1247,6 +1295,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_clock_widgets()
         if self.countdown_widgets:
             self.refresh_countdown_widgets()
+        self.refresh_audio_widgets()
         self.update_clock_timer()
 
     def make_key(self, binding, group, address, number, *, compact):
@@ -1265,7 +1314,7 @@ class MainWindow(Gtk.ApplicationWindow):
         content = box(True, 7)
         content.set_valign(Gtk.Align.CENTER)
         content.set_halign(Gtk.Align.FILL)
-        if binding.kind not in {"clock", "countdown"}:
+        if binding.kind not in {"clock", "countdown", "audio_app"} or binding.kind == "audio_app" and binding.image:
             path = self.store.images / binding.image
             if switch_state is not None and not (binding.image and path.is_file()):
                 graphic = label(str(switch_state + 1), "dial-mark", .5)
@@ -1283,6 +1332,10 @@ class MainWindow(Gtk.ApplicationWindow):
             content.append(self.clock_widget(binding, title, size=36))
         elif binding.kind == "countdown":
             content.append(self.countdown_widget(binding, title))
+        elif binding.kind == "audio_app":
+            content.append(self.audio_widget(binding))
+            if title is not None:
+                title.set_text(audio_title(binding))
         if title is not None:
             content.append(title)
         item.set_child(content)
@@ -2461,6 +2514,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.wake_button.set_visible(sleeping)
         self.key_gestures.cancel()
         self.countdown_presses.clear()
+        self.update_audio_monitor()
         self.schedule_sync()
         self.flash("Deck asleep" if sleeping else "Deck awake")
 
@@ -2863,7 +2917,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                     for k, b in page.keys.items()})
             display_dials = {k: self.plugins.display("dials", k, b) for k, b in page.visible_dials().items()}
             self.hardware.sync(display, self.workspace.brightness, self.store.images, display_dials=display_dials,
-                               timer_frames=self.countdown_frames)
+                               timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings)
         except TransportError as error:
             self.hardware.close()
             self.hardware.delay_reconnect()
@@ -2894,6 +2948,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.countdown_audio is not None:
             self.countdown_audio.cleanup()
         self.audio_devices.clear()
+        self.audio_monitor.watch(set())
         self.window_actions.close()
         self.stop_focus_watch()
         self.keyboard.close()

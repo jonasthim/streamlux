@@ -11,6 +11,7 @@ from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
 from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, switch_next
+from .audio_monitor import audio_reading, audio_title
 from .model import DIAL_MODES
 
 WHEEL_SIDE_FRACTION = .22
@@ -130,7 +131,7 @@ def paint_countdown(size, binding, reading):
     return image
 
 
-def paint_key(size, binding, image_dir, now=None, *, timer=None):
+def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None):
     if not binding:
         return Image.new("RGB", size, "#0d0d0f")
     if binding.kind == "clock":
@@ -147,7 +148,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None):
         binding = face
     else:
         symbol = SYMBOLS[binding.kind]
-    background, foreground = COLORS[color]
+    background, foreground = COLORS[audio.color if audio else color]
     image = Image.new("RGB", size, background)
     if binding.image:
         try:
@@ -157,6 +158,21 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None):
         except OSError:
             pass
     draw = ImageDraw.Draw(image)
+    if audio:
+        if binding.image:
+            draw.rectangle((0, height * .2, width, height if binding.show_title else height * .8), fill="#111113")
+        face = font(max(9, int((width - 7) / max(3, len(audio.text) * .57))))
+        center = height * (.38 if audio.detail else .45 if binding.show_title else .5)
+        draw.text((width / 2, center), fit(draw, audio.text, width - 6, face),
+                  fill=foreground, font=face, anchor="mm")
+        caption = font(max(9, width // 8))
+        if audio.detail:
+            draw.text((width / 2, height * .64), fit(draw, audio.detail, width - 6, caption),
+                      fill=foreground, font=caption, anchor="mm")
+        if binding.show_title:
+            draw.text((width / 2, height * .86), fit(draw, audio_title(binding), width - 7, caption),
+                      fill="white", font=caption, anchor="mm")
+        return image
     if not binding.image:
         draw.text((width / 2, height * .37), symbol, fill=foreground,
                   font=font(max(12, width // 3)), anchor="mm")
@@ -301,7 +317,7 @@ class Hardware:
         if deck and deck.is_open():
             deck.close()
 
-    def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None):
+    def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None):
         deck = self.deck
         if not deck:
             return
@@ -313,13 +329,15 @@ class Hardware:
         key_size = deck.key_image_format()["size"]
         now = clocks.clock_now()
         timer_frames = timer_frames or {}
+        audio_frames = audio_frames or {}
         black_key = PILHelper.to_native_key_format(deck, Image.new("RGB", key_size)) if self.sleeping else None
         for index in range(deck.key_count()):
             y, x = divmod(index, self.layout.columns)
             payload = black_key
             if payload is None:
                 binding = page.keys.get(f"{x},{y}")
-                image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)))
+                image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
+                                  audio=audio_reading(binding, audio_frames))
                 payload = PILHelper.to_native_key_format(deck, image)
             if self.last.get(index) != payload:
                 deck.set_key_image(index, payload)
@@ -329,14 +347,15 @@ class Hardware:
             width, height = deck.touchscreen_image_format()["size"]
             strip = (Image.new("RGB", (width, height)) if self.sleeping
                      else paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now,
-                                      timer_frames=timer_frames))
+                                      timer_frames=timer_frames, audio_frames=audio_frames))
             payload = PILHelper.to_native_touchscreen_format(deck, strip)
             if self.last_strip != payload:
                 deck.set_touchscreen_image(payload, width=width, height=height)
                 self.last_strip = payload
 
 
-def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None, *, timer_frames=None):
+def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None, *, timer_frames=None,
+                audio_frames=None):
     strip = Image.new("RGB", (width, height), "#111113")
     draw = ImageDraw.Draw(strip)
     section = width / dials
@@ -344,9 +363,10 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
     name_font = font(min(16, height // 5))
     display_dials = page.visible_dials() if display_dials is None else display_dials
     timer_frames = timer_frames or {}
+    audio_frames = audio_frames or {}
     for i in range(dials):
         bindings = [display_dials.get(f"{i}:{mode}") for mode in DIAL_MODES]
-        binding = next((b for b in bindings if b), None)
+        binding = next((b for b in bindings if b and b.kind != "empty"), None)
         label = (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned"
         stack = page.dial_stacks.get(str(i))
         subtitle = (f"Layer {stack.selected + 1}/{len(stack.layers)}"
@@ -363,6 +383,16 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
                 title_width = section - 2 * rail - 8
                 for x, arrow in ((i * section + rail / 2, "‹"), ((i + 1) * section - rail / 2, "›")):
                     draw.text((x, height / 2), arrow, fill="#a1a1aa", font=title_font, anchor="mm")
+        if audio := audio_reading(binding, audio_frames):
+            caption = audio_title(binding)
+            words = (audio.text, *(value for value in (audio.detail, caption if binding.show_title else "") if value))
+            first = (height - (len(words) - 1) * height * .25) / 2
+            for line, word in enumerate(words):
+                face = name_font if line else title_font
+                color = "#d4d4d8" if line else COLORS[audio.color][1]
+                draw.text((center, first + line * height * .25), fit(draw, word, max(title_width, 1), face),
+                          fill=color, font=face, anchor="mm")
+            continue
         reading = clocks.clock_reading(binding, now) if binding and binding.kind == "clock" else None
         foreground = "#d2f65a"
         if reading:

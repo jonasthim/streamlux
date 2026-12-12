@@ -110,6 +110,10 @@ button.key:hover { border-top-color: #d2f65a; }
 button.selected, button.key.selected { border-color: #d2f65a; }
 .key-title { font-size: 11px; font-weight: 730; }
 .clock-time { font-family: "JetBrains Mono", monospace; font-size: 13px; font-weight: 730; }
+.audio-level { font-size: 12px; font-weight: 730; }
+.audio-level.mint { color: #82e1be; }
+.audio-level.amber { color: #ffc465; }
+.audio-level.neutral { color: #a1a1aa; }
 .dial-strip {
   background: #0d0d0f;
   border: 1px solid #2c2c31;

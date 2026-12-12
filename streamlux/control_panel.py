@@ -19,6 +19,7 @@ from gi.repository import Gdk, GLib, Gtk
 
 from . import clocks
 from .actions import ACTIONS, SWITCH_FACE_KINDS, switch_face_title, switch_next
+from .audio_monitor import audio_reading, audio_title
 from .gestures import KeyGestures
 from .hardware import paint_key
 from .model import DIAL_MODES
@@ -190,7 +191,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                 middle = self.button(f"Press dial {i + 1}", lambda i=i: self.tap("dials", i))
                 middle.set_hexpand(True)
                 middle.get_child().set_ellipsize(3)
-                middle.get_child().set_max_width_chars(10)
+                middle.get_child().set_max_width_chars(13)
                 right = self.button(f"Turn dial {i + 1} right",
                                     lambda i=i: self.tap("dials", i, "turn", 1), "go-next-symbolic")
                 for control in (left, middle, right):
@@ -257,11 +258,14 @@ class ControlPanel(Gtk.ApplicationWindow):
     def paint_button(self, index, binding, now):
         control = self.buttons[("keys", index)]
         timer = self.owner.countdown_frames.get(id(binding))
+        audio = audio_reading(binding, self.owner.audio_monitor.readings)
         face = binding.steps[switch_next(binding)] if binding and binding.kind in SWITCH_FACE_KINDS else binding
         title = (switch_face_title(face) if face is not binding else
                  (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned")
+        if audio:
+            title = f"{audio_title(binding)} · {audio.summary}"
         enabled = binding is not None and binding.kind != "empty"
-        image = paint_key((96, 96), binding, self.owner.store.images, now, timer=timer)
+        image = paint_key((96, 96), binding, self.owner.store.images, now, timer=timer, audio=audio)
         signature = (title, enabled, image.tobytes())
         if self.rendered.get(index) == signature:
             return
@@ -283,14 +287,33 @@ class ControlPanel(Gtk.ApplicationWindow):
             mode = next(mode for mode, value in bindings.items() if value is binding)
             binding = self.owner.plugins.display("dials", f"{index}:{mode}", binding)
         name = binding.title or ACTIONS[binding.kind][0] if binding else f"Dial {index + 1}"
+        readings = self.owner.audio_monitor.readings
+        audio = audio_reading(binding, readings)
         middle = self.buttons[("dials", index)]
-        middle.get_child().set_label(name)
+        dial_label = middle.get_child()
+        if audio:
+            name = audio_title(binding)
+            caption = f"{audio.summary}\n{name}" if binding.show_title else audio.summary
+            dial_label.set_label(caption)
+            dial_label.set_css_classes(["audio-level", audio.color])
+            name = f"{name} · {audio.summary}"
+        else:
+            dial_label.set_label(name)
+            dial_label.set_css_classes([])
         middle.set_sensitive(bool(press and press.kind != "empty") or bool(stack and not stack.wheel))
-        middle.set_tooltip_text(f"Press dial {index + 1} · {name}")
-        for mode in ("ccw", "cw"):
-            self.buttons[(mode, index)].set_sensitive(
+        press_name = f"Press dial {index + 1} · {name}"
+        middle.set_tooltip_text(press_name)
+        middle.update_property([Gtk.AccessibleProperty.LABEL], [press_name])
+        for mode, direction in (("ccw", "left"), ("cw", "right")):
+            turn = self.buttons[(mode, index)]
+            turn.set_sensitive(
                 bool(bindings[mode] and bindings[mode].kind != "empty") or bool(stack and stack.wheel)
                 or bool(press and press.kind in {"plugin", "clock"}))
+            detail = f"Turn dial {index + 1} {direction}"
+            if status := audio_reading(bindings[mode], readings):
+                detail += f" · {audio_title(bindings[mode])} · {status.summary}"
+            turn.set_tooltip_text(detail)
+            turn.update_property([Gtk.AccessibleProperty.LABEL], [detail])
 
     def dispose_controls(self):
         self.cancel_inputs()

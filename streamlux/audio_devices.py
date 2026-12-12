@@ -4,6 +4,7 @@ import json
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import cbrt, isfinite
 
 from gi.repository import Gio, GLib
 
@@ -13,6 +14,9 @@ MEDIA_CLASSES = {"output": {"Audio/Sink"}, "input": {"Audio/Source", "Audio/Sour
 DEFAULT = {"output": "@DEFAULT_AUDIO_SINK@", "input": "@DEFAULT_AUDIO_SOURCE@"}
 AUDIO_KINDS = {"audio_device", "audio_app"}
 MIXER_ACTIONS = AUDIO_KINDS | {"mute", "volume"}
+PIPEWIRE_NODE = "PipeWire:Interface:Node"
+PIPEWIRE_CLIENT = "PipeWire:Interface:Client"
+PLAYBACK_CLASS = "Stream/Output/Audio"
 OPERATIONS = {
     "adjust": "Adjust by a step",
     "set": "Set volume",
@@ -32,6 +36,7 @@ class AudioNode:
 class PlaybackStream:
     id: int
     muted: bool | None
+    percent: int | None = None
 
 
 @dataclass
@@ -94,7 +99,7 @@ def _read_graph(parse, done, description):
 
 def node_entries(graph):
     for entry in graph:
-        if entry.get("type") == "PipeWire:Interface:Node" and type(entry.get("id")) is int:
+        if entry.get("type") == PIPEWIRE_NODE and type(entry.get("id")) is int:
             info = entry.get("info") or {}
             yield entry["id"], info, info.get("props") or {}
 
@@ -117,10 +122,10 @@ def list_devices(kind, done):
 
 def playback_applications(graph):
     clients = {entry["id"]: (entry.get("info") or {}).get("props") or {} for entry in graph
-               if entry.get("type") == "PipeWire:Interface:Client" and type(entry.get("id")) is int}
+               if entry.get("type") == PIPEWIRE_CLIENT and type(entry.get("id")) is int}
     applications = {}
     for node, info, props in node_entries(graph):
-        if props.get("media.class") != "Stream/Output/Audio":
+        if props.get("media.class") != PLAYBACK_CLASS:
             continue
         client = clients.get(props.get("client.id"), {})
         app_id = _text_property("application.id", props, client)
@@ -133,9 +138,13 @@ def playback_applications(graph):
         else:
             continue
         params = (info.get("params") or {}).get("Props") or []
-        muted = next((p["mute"] for p in params if isinstance(p, dict) and type(p.get("mute")) is bool), None)
+        mixer = next((p for p in params if isinstance(p, dict) and type(p.get("mute")) is bool), {})
+        channels = mixer.get("channelVolumes")
+        volume = channels[0] if isinstance(channels, list) and channels else mixer.get("volume")
+        # Match the first-channel volume reported by the WirePlumber mixer.
+        percent = round(100 * cbrt(max(0, volume))) if type(volume) in {int, float} and isfinite(volume) else None
         application = applications.setdefault(identity, AudioApplication(name or app_id or binary, app_id or binary, []))
-        application.streams.append(PlaybackStream(node, muted))
+        application.streams.append(PlaybackStream(node, mixer.get("mute"), percent))
     return applications
 
 

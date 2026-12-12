@@ -77,6 +77,8 @@ A **Random action** draws one item from an editable list on each key press or di
 
 **Control application audio** adjusts or mutes a selected app’s playback streams. Start playback in the app, select it in the binding editor, and choose a volume step, fixed percentage, or mute operation. You can use the action on keys, dials, or in sequences. The saved target works again after the app restarts and resumes playback. With multiple streams, **Toggle mute** mutes them together if any is unmuted and unmutes them together when all are muted.
 
+Application audio faces show live volume and mute status in the editor, on-screen controls, and on the deck. Streams with different levels show a range. **Some muted** means the app has both muted and unmuted streams. Changes in your desktop mixer update the faces too.
+
 **Place focused window** moves the active window to the left half or right half of its monitor, or maximizes it. It works on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland. On GNOME, use **Settings → Application profiles → Install GNOME integration**, then sign out and back in to load the installed extension.
 
 **Dial stacks** let one dial control several things. Select a dial and choose **Create dial stack**. Add layers and assign clockwise, counterclockwise, and tap actions to each. Press the physical dial to switch layers and tap the strip above it to run the selected layer's tap action. The strip shows the active layer and the workspace remembers it.

@@ -1,6 +1,7 @@
 import unittest
 
 from streamlux.audio_devices import PlaybackStream, playback_applications
+from streamlux.audio_monitor import AudioReading, summarize_application
 
 
 class PlaybackApplicationsTest(unittest.TestCase):
@@ -32,3 +33,13 @@ class PlaybackApplicationsTest(unittest.TestCase):
                          [PlaybackStream(10, False), PlaybackStream(11, True)])
         fallback = next(item for item in apps.values() if item.detail == "bin" and item.label == "Player")
         self.assertEqual(fallback.streams, [PlaybackStream(13, False)])
+
+    def test_application_readout_matches_wireplumber_and_keeps_mixed_levels(self):
+        graph = []
+        for node, muted, channels in ((1, False, [.125, .512]), (2, True, [.343, .343])):
+            props = {"media.class": "Stream/Output/Audio", "application.id": "org.streamlux.Player"}
+            mixer = {"mute": muted, "volume": 1.0, "channelVolumes": channels}
+            graph.append({"id": node, "type": "PipeWire:Interface:Node",
+                          "info": {"props": props, "params": {"Props": [mixer]}}})
+        reading = summarize_application(playback_applications(graph)["id:org.streamlux.Player"])
+        self.assertEqual(reading, AudioReading("Some muted", "amber", "50–70%"))

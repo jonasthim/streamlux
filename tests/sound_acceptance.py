@@ -91,7 +91,7 @@ def main():
     parser.add_argument("--desktop", default="x11", choices=["x11", "wayland"])
     parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
-    sys.path.insert(0, str(args.payload.resolve()))
+    sys.path[:0] = [str(args.payload.resolve()), str(Path(__file__).parent)]
     if args.desktop == "wayland":
         # GTK still needs the compositor's socket after PipeWire is isolated below.
         socket = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
@@ -373,6 +373,8 @@ def exercise_devices(win, wait_until, children):
 
 
 def exercise_applications(work, win, wait_until, children):
+    from test_hardware import Deck
+
     from streamlux.audio_devices import list_applications
     from streamlux.audio_editor import AudioField
     from streamlux.model import Binding, Store
@@ -403,6 +405,12 @@ def exercise_applications(work, win, wait_until, children):
     def settled():
         return (win.audio_devices.active is None and not win.audio_devices.queue
                 and win.audio_devices.source is None)
+
+    def feedback(text):
+        key = panel.buttons[("keys", 0)]
+        dial = panel.buttons[("dials", 0)]
+        return (text in key.get_tooltip_text() and text in dial.get_child().get_label()
+                and any(face.get_text() == text for _, face in win.audio_widgets))
 
     win.pick("keys", "0,0")
     combo = next(children(win.editor, Gtk.DropDown))
@@ -440,6 +448,19 @@ def exercise_applications(work, win, wait_until, children):
                 settings = {**saved.settings, "audio_operation": operation}
                 return Binding("audio_app", value=amount, settings=settings)
 
+            deck = Deck("audio-fixture", "audio-fixture-plus")
+            win.hardware.manager = SimpleNamespace(enumerate=lambda: [deck])
+            win.hardware.identify = lambda item: item.identity
+            win.hardware.scan()
+            win.hardware.open(deck.id())
+            win.deck_page.dials.update({f"0:{mode}": app_binding("adjust", "4") for mode in ("cw", "ccw")})
+            win.deck_page.dials["0:press"] = app_binding("toggle")
+            win.refresh()
+            win.open_control_panel()
+            panel = win.panel
+            wait_until(lambda: panel.get_mapped() and panel.buttons.get(("keys", 0)) is not None)
+            wait_until(lambda: win.audio_monitor.ready and deck.strip is not None)
+
             values = applications()
             ids = [str(stream.id) for stream in values[target].streams]
             unrelated = str(values[other].streams[0].id)
@@ -450,22 +471,33 @@ def exercise_applications(work, win, wait_until, children):
             win.on_hardware("keys", 0, "press", True)
             wait_until(settled)
             assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.30"] * 2
-            win.deck_page.dials.update({f"0:{mode}": app_binding("adjust", "4") for mode in ("cw", "ccw")})
+            wait_until(lambda: feedback("30%"))
+            key_face, strip_face = deck.key_images[0], deck.strip
             for ticks in (3, -1, 2):
                 win.on_hardware("dials", 0, "turn", ticks)
             wait_until(settled)
             assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.46"] * 2
+            wait_until(lambda: feedback("46%") and deck.key_images[0] != key_face and deck.strip != strip_face)
 
+            wpctl("set-volume", ids[0], "23%")
             wpctl("set-mute", ids[0], "1")
+            wait_until(lambda: feedback("Some muted · 23–46%"))
             win.trigger(app_binding("toggle"), 1)
             wait_until(settled)
-            assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.46 [MUTED]"] * 2
+            assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.23 [MUTED]", "Volume: 0.46 [MUTED]"]
+            wait_until(lambda: feedback("Muted · 23–46%"))
+            old_monitor = win.audio_monitor.process
+            old_monitor.force_exit()
+            wait_until(lambda: feedback("Audio unavailable"))
+            wait_until(lambda: win.audio_monitor.process is not old_monitor and feedback("Muted · 23–46%"))
             win.trigger(Binding("sequence", "Unmute playback group", steps=[app_binding("toggle"),
                                                                             app_binding("set", "37")]), 1)
             wait_until(lambda: settled() and not win.sequences.active)
             assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.37"] * 2
             assert ("Unmute playback group completed", False) in win.activity
+            wait_until(lambda: feedback("37%"))
 
+        wait_until(lambda: feedback("No playback"))
         win.trigger(app_binding("set", "38"), 1)
         wait_until(settled)
         assert any(error and "has no active playback" in message for message, error in win.activity)
@@ -475,8 +507,17 @@ def exercise_applications(work, win, wait_until, children):
             win.trigger(Store(win.store.path).load().profile.page.keys["0,0"], 1)
             wait_until(settled)
             assert wpctl("get-volume", restarted).startswith("Volume: 0.30")
+            wait_until(lambda: feedback("30%"))
         assert wpctl("get-volume", unrelated) == "Volume: 0.76"
         assert wpctl("get-volume", output) == output_before
+    wait_until(lambda: feedback("No playback"))
+    panel.close()
+    win.set_deck_sleep(True)
+    win.set_visible(False)
+    assert win.audio_monitor.process is None and win.audio_monitor.retry_source is None
+    win.present()
+    wait_until(lambda: win.audio_monitor.ready)
+    print("Application volume and mute redrew the editor, controls, USB key and strip and recovered after monitor loss")
     print("Application audio editor, grouped dial turns and mute, sequence completion, restart and mixer isolation passed")
 
 
