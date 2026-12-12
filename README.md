@@ -157,6 +157,8 @@ Saving a title or appearance edit for an active SDK binding sends the plugin a `
 
 SDK plugins can set separate titles and images for each action state, and target the USB deck, the editor and on-screen controls, or both. SDK-driven state changes immediately show the corresponding feedback. Clearing an override restores the saved binding’s appearance or the plugin’s manifest default.
 
+Actions that a plugin reserves for profiles still run from imported and bundled profiles. The action picker leaves them out of new assignments. If the plugin owns a key’s title, its title and style control the display and the editor still lets you edit the artwork and plugin settings.
+
 Two-state SDK keys switch faces on press. Plugins can manage the state themselves with `DisableAutomaticStates`. Each deck keeps its current key state when you leave a page and return during the same session.
 
 For a two-state SDK key, choose its **Starting state** and expand either state to edit its title, image, visibility, and title appearance. Saving a different starting state activates it. On a key with separate faces, custom titles and images take priority over live plugin feedback. Clear a custom title or image to show plugin feedback again. Backups and Windows exports carry both faces. Reimport an older Elgato profile to recover artwork or a starting state missed by earlier versions.

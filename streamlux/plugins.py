@@ -206,6 +206,7 @@ class FeedbackFace:
     title: str | None = None
     image: str | None = None
     title_style: TitleStyle | None = None
+    show_title: bool = True
 
 
 @dataclass
@@ -225,6 +226,7 @@ class Slot:
     frame: bytes | None = None
     hardware_frame: bytes | None = None
     title_change_pending: set[int | None] = field(default_factory=set)
+    user_title_enabled: bool = True
 
     def face(self, hardware=False):
         return self.faces.get((self.state, hardware)) or FeedbackFace()
@@ -239,9 +241,16 @@ class Slot:
         return self.binding.plugin_face(self.state if state is None else state)
 
     def title_style(self, state):
-        saved = self.saved_face(state).title_style
         default = self.defaults[state].title_style
+        saved = self.saved_face(state).title_style if self.user_title_enabled else None
         return saved.over(default) if saved is not None else default
+
+    def show_title(self, state):
+        return self.saved_face(state).show_title if self.user_title_enabled else self.defaults[state].show_title
+
+    def default_title(self, state):
+        saved = self.saved_face(state).title if self.user_title_enabled else ""
+        return saved or self.defaults[state].title or ""
 
     @property
     def prefers_saved_face(self):
@@ -305,7 +314,17 @@ class PluginHost:
 
     def choices(self, group):
         return [(action, p.actions[action].get("Name") or action) for action, p in self.actions.items()
-                if self.supports(group, action)]
+                if p.actions[action].get("VisibleInActionsList") is not False and self.supports(group, action)]
+
+    def action_name(self, action):
+        plugin = self.actions.get(action)
+        if plugin is None:
+            return None
+        return plugin.actions[action].get("Name") or action
+
+    def user_title_enabled(self, action):
+        plugin = self.actions.get(action)
+        return plugin is None or plugin.actions[action].get("UserTitleEnabled") is not False
 
     def state_names(self, action):
         plugin = self.actions.get(action)
@@ -334,7 +353,8 @@ class PluginHost:
                     except (OSError, GLib.Error, ValueError, Image.DecompressionBombError,
                             Image.DecompressionBombWarning):
                         pass
-                faces.append(FeedbackFace(title if isinstance(title, str) else None, image, TitleStyle.from_elgato(state)))
+                faces.append(FeedbackFace(title if isinstance(title, str) else None, image,
+                                          TitleStyle.from_elgato(state), state.get("ShowTitle") is not False))
         self._default_faces[action] = tuple(faces) or (FeedbackFace(),)
         return self._default_faces[action]
 
@@ -487,7 +507,7 @@ class PluginHost:
     def notify_title_changed(self, binding, *, text_changed, state=None):
         redraw = False
         for slot in self._slots.values():
-            if slot.binding is not binding:
+            if slot.binding is not binding or not slot.user_title_enabled:
                 continue
             if len(slot.defaults) == 1 and state not in (None, binding.plugin_initial_state):
                 continue
@@ -508,14 +528,14 @@ class PluginHost:
         saved = slot.saved_face(index)
         style = slot.title_style(index) or TitleStyle()
         override = slot.faces.get((index, False))
-        title = saved.title or slot.defaults[index].title or ""
+        title = slot.default_title(index)
         if override is not None and override.title is not None and not (slot.prefers_saved_face and saved.title):
             title = override.title
         packet = self._action_message(
             slot, "titleParametersDidChange", title=title, state=index,
             titleParameters={"fontFamily": style.family or "DejaVu Sans", "fontSize": style.size or 12,
                              "fontStyle": style.font_style or "Regular", "fontUnderline": bool(style.underline),
-                             "showTitle": saved.show_title,
+                             "showTitle": slot.show_title(index),
                              "titleAlignment": style.position or "bottom", "titleColor": style.color or "#ffffff"},
         )
         packet["payload"].pop("isInMultiAction")
@@ -736,10 +756,9 @@ class PluginHost:
 
     @staticmethod
     def _dial_title(slot):
-        saved = slot.saved_face()
-        if not saved.show_title:
+        if not slot.show_title(slot.state):
             return ""
-        return saved.title or slot.defaults[slot.state].title or slot.plugin.actions[slot.binding.value].get("Name") or ""
+        return slot.default_title(slot.state) or slot.plugin.actions[slot.binding.value].get("Name") or ""
 
     def _load_feedback(self, slot, reference):
         options = self.encoder_options(slot)
@@ -816,7 +835,7 @@ class PluginHost:
                 item = layout.items.get("title", {})
                 if item.get("type") == "text":
                     if face.title is not None:
-                        overlay["title"] = face.title if slot.saved_face().show_title else ""
+                        overlay["title"] = face.title if slot.show_title(slot.state) else ""
                     elif "value" not in item:
                         overlay["title"] = self._dial_title(slot)
                 if face.image and layout.items.get("icon", {}).get("type") == "pixmap":
@@ -920,8 +939,6 @@ class PluginHost:
 
     def visible_actions(self, page, devices):
         visible = {}
-        key_actions = {action for action, _ in self.choices("keys")}
-        dial_actions = {action for action, _ in self.choices("dials")}
         infobar = page.infobar
         if infobar and infobar.kind == "plugin" and self.supports("infobar", infobar.value):
             target = next((name for name, grid in devices.items() if grid.infobar), None)
@@ -956,7 +973,7 @@ class PluginHost:
                     for index, step in enumerate(binding.steps):
                         if step.kind == "plugin" and self.supports("gestures", step.value):
                             visible["gestures", f"{address}:{index}"] = (step, "Keypad", target)
-                elif binding.value in (key_actions if keypad else dial_actions):
+                elif self.supports("keys" if keypad else "dials", binding.value):
                     visible[group, address] = (binding, "Keypad" if keypad else "Encoder", target)
 
         return visible
@@ -1008,7 +1025,8 @@ class PluginHost:
             if (view, address) in self._slots:
                 continue
             plugin = self.actions[binding.value]
-            slot = Slot(address, binding, plugin, controller, target, view, defaults=self.default_faces(plugin, binding.value))
+            slot = Slot(address, binding, plugin, controller, target, view, defaults=self.default_faces(plugin, binding.value),
+                        user_title_enabled=self.user_title_enabled(binding.value))
             if len(slot.defaults) == 2 and address[0] != "multi":
                 slot.state = binding.plugin_initial_state
                 if saved := self._action_states.get(id(binding)):
@@ -1023,15 +1041,22 @@ class PluginHost:
     def display(self, group, address, binding, *, view=None, hardware=False):
         slot = self._slot(group, address, view)
         if not slot or slot.binding is not binding:
+            if binding.kind == "plugin" and not self.user_title_enabled(binding.value):
+                defaults = self.default_faces(self.actions[binding.value], binding.value)
+                default = defaults[min(binding.plugin_initial_state, len(defaults) - 1)]
+                return replace(binding, title=default.title or "", show_title=default.show_title,
+                               title_style=default.title_style, image=binding.image or default.image or "")
             return binding
         face, default = slot.face(hardware), slot.defaults[slot.state]
         saved = slot.saved_face()
         title, image = face.title, face.image or saved.image
         if slot.prefers_saved_face:
-            title, image = saved.title or title, saved.image or image
-        return replace(binding, title=title if title is not None else saved.title or default.title or "",
+            if slot.user_title_enabled:
+                title = saved.title or title
+            image = saved.image or image
+        return replace(binding, title=title if title is not None else slot.default_title(slot.state),
                        image=image or default.image or "", title_style=slot.title_style(slot.state),
-                       show_title=saved.show_title and title != "")
+                       show_title=slot.show_title(slot.state) and title != "")
 
     def feedback_frame(self, group, address, binding, *, view=None, hardware=False):
         slot = self._slot(group, address, view)

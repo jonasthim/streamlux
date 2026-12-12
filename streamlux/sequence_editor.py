@@ -81,7 +81,8 @@ class SequenceEditor(Gtk.Dialog):
             current = (binding.kind, binding.value if binding.kind == "plugin" else "")
             selection = next((i for i, item in enumerate(actions) if item[:2] == current), len(actions))
             if selection == len(actions):
-                actions.append((*current, binding.title or ACTIONS.get(binding.kind, ("Imported action",))[0]))
+                plugin_name = self.owner.plugins.action_name(binding.value) if binding.kind == "plugin" else None
+                actions.append((*current, plugin_name or binding.title or ACTIONS.get(binding.kind, ("Imported action",))[0]))
             names = [action[2] for action in actions]
             pick = Gtk.DropDown.new_from_strings(names)
             pick.set_selected(selection)

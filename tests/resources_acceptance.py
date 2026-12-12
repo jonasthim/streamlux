@@ -26,7 +26,10 @@ def install_fixture(folder, store):
             archive.writestr(root + "manifest.json", json.dumps({
                 "Name": "Streamlux resource fixture", "UUID": "fixture.files", "SDKVersion": 3,
                 "CodePath": "plugin.mjs", "Software": {"MinimumVersion": "7.1"},
-                "Actions": [{"Name": "Show attached image", "UUID": "fixture.files.image"}],
+                "Actions": [{"Name": "Visible fixture", "UUID": "fixture.files.public"}, {
+                    "Name": "Show attached image", "UUID": "fixture.files.image", "VisibleInActionsList": False,
+                    "UserTitleEnabled": False, "States": [{"Name": "Idle"}, {"Name": "Active"}],
+                }],
             }))
             archive.writestr(root + "sample.png", pixels.getvalue())
             archive.writestr(root + "plugin.mjs", """
@@ -66,12 +69,17 @@ def exercise(folder, desktop, compact):
     from PIL import Image
 
     from streamlux.backup import restore_backup
-    from streamlux.model import Binding, Page, Store, Workspace
+    from streamlux.model import Binding, KeyAppearance, Page, Store, Workspace
+    from streamlux.title_style import TitleStyle
     from streamlux.ui import Application, GLib, Gtk
 
     store = Store(folder / "original" / "workspace.json")
     workspace = Workspace()
-    workspace.profile.page.keys["0,0"] = Binding("plugin", "Resource", "fixture.files.image")
+    saved_style = TitleStyle(family="Arial", font_style="Bold")
+    alternate = KeyAppearance("Original idle label", show_title=False)
+    workspace.profile.page.keys["0,0"] = Binding("plugin", "Original active label", "fixture.files.image",
+                                                show_title=False, title_style=saved_style,
+                                                plugin_alternate=alternate, plugin_initial_state=1)
     workspace.profile.pages.append(Page("Page number", infobar=Binding("page_indicator")))
     store.save(workspace)
     install_fixture(folder, store)
@@ -105,6 +113,14 @@ def exercise(folder, desktop, compact):
             widget = widget.get_next_sibling()
         raise AssertionError(f"Missing editor button {title}")
 
+    def descendants(widget, kind):
+        child = widget.get_first_child()
+        while child is not None:
+            if isinstance(child, kind):
+                yield child
+            yield from descendants(child, kind)
+            child = child.get_next_sibling()
+
     app = launch(store)
     win = app.window
 
@@ -116,8 +132,24 @@ def exercise(folder, desktop, compact):
 
     try:
         wait_until(lambda: display().title == "sample.png" and display().image and binding().settings.get("event") == "read")
+        assert display().show_title and display().title_style is None
         assert list(binding().resources) == ["image"]
+        win.pick("keys", "1,0")
+        picker = next(descendants(win.editor, Gtk.DropDown))
+        names = [entry.get_string() for entry in picker.get_model()]
+        assert "Visible fixture" in names and "Show attached image" not in names
         win.pick("keys", "0,0")
+        picker = next(descendants(win.editor, Gtk.DropDown))
+        assert picker.get_selected_item().get_string() == "Show attached image"
+        faces = [field for field in descendants(win.editor, Gtk.Expander) if field.get_label() in {
+            "Idle appearance", "Active appearance",
+        }]
+        assert len(faces) == 2
+        for field in faces:
+            field.set_expanded(True)
+            assert not next(descendants(field, Gtk.Entry)).get_visible()
+            assert any(button.get_visible() and button.get_tooltip_text() == "Choose image"
+                       for button in descendants(field, Gtk.Button))
         editor_button(win, "Plugin files").emit("clicked")
         dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Plugin files")
         body = dialog.get_content_area().get_first_child()
@@ -142,6 +174,8 @@ def exercise(folder, desktop, compact):
         slot = win.plugins.slots["keys", "0,0"]
         editor_button(win, "Save binding").emit("clicked")
         assert binding().resources["image"] == resource
+        assert binding().title == "Original active label" and binding().title_style == saved_style
+        assert binding().plugin_alternate == alternate and not binding().show_title
         win.open_control_panel()
         wait_until(lambda: win.panel.context == win.panel_context)
         assert win.plugins.slots["keys", "0,0"] is slot and binding().settings.get("event") == "change"
@@ -167,6 +201,7 @@ def exercise(folder, desktop, compact):
         assert actual.read_bytes() == (store.resources / resource).read_bytes()
         assert (target.plugins / "fixture.files.sdPlugin" / "sample.png").exists()
         print(f"{desktop}: SDK get/set and live image passed, with native attachment and fresh-workspace restore")
+        print(f"{desktop}: kept profile-only actions runnable and let their plugins control titles")
     finally:
         app.close_application()
 

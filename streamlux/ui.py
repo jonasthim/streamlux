@@ -2456,7 +2456,7 @@ class MainWindow(Gtk.ApplicationWindow):
         row.append(remove)
         return row
 
-    def plugin_faces_editor(self, state_names, appearances, initial):
+    def plugin_faces_editor(self, state_names, appearances, initial, *, user_title_enabled):
         fields = box(True, 7)
         fields.append(label("Starting state", "field-label"))
         start = Gtk.DropDown.new_from_strings(state_names)
@@ -2471,6 +2471,8 @@ class MainWindow(Gtk.ApplicationWindow):
             title.update_property([Gtk.AccessibleProperty.LABEL], [f"{state_name} title"])
             shown = Gtk.CheckButton(label="Show title", active=appearance.show_title)
             style = TitleStyleField(appearance.title_style)
+            for control in (title, shown, style):
+                control.set_visible(user_title_enabled)
             image = [appearance.image]
             controls.append(title)
             controls.append(shown)
@@ -2478,12 +2480,14 @@ class MainWindow(Gtk.ApplicationWindow):
             controls.append(self.binding_image_row(image))
             expander.set_child(controls)
             fields.append(expander)
-            drafts.append((title, image, shown, style))
+            drafts.append((appearance, title, image, shown, style))
 
         def read():
             return start.get_selected(), tuple(
                 KeyAppearance(title.get_text().strip(), image[0], shown.get_active(), style.read())
-                for title, image, shown, style in drafts
+                if user_title_enabled else KeyAppearance(appearance.title, image[0], appearance.show_title,
+                                                         appearance.title_style)
+                for appearance, title, image, shown, style in drafts
             )
 
         return fields, read
@@ -2558,7 +2562,8 @@ class MainWindow(Gtk.ApplicationWindow):
         current = (binding.kind, binding.value if binding.kind in {"plugin", "unavailable"} else "",
                    binding.dial_keypad and not wheel)
         if current not in [item[:3] for item in actions]:
-            actions.append((*current, ACTIONS[binding.kind][0]))
+            plugin_name = self.plugins.action_name(binding.value) if binding.kind == "plugin" else None
+            actions.append((*current, plugin_name or ACTIONS[binding.kind][0]))
         kind_picker = Gtk.DropDown.new_from_strings([item[3] for item in actions])
         kind_picker.set_selected([item[:3] for item in actions].index(current))
         self.editor.append(kind_picker)
@@ -2676,12 +2681,18 @@ class MainWindow(Gtk.ApplicationWindow):
             if action not in plugin_face_drafts:
                 if len(names) != 2 or names[0] == names[1]:
                     names = ["State 1", "State 2"]
-                appearances = (binding.plugin_face(0), binding.plugin_face(1)) if same_action else (
-                    KeyAppearance(title.get_text(), draft_image[0], show_title.get_active(), title_appearance.read()),
-                    KeyAppearance(),
-                )
+                user_title_enabled = self.plugins.user_title_enabled(action)
+                if same_action:
+                    appearances = binding.plugin_face(0), binding.plugin_face(1)
+                else:
+                    appearance = KeyAppearance(image=draft_image[0])
+                    if user_title_enabled:
+                        appearance = KeyAppearance(title.get_text(), draft_image[0],
+                                                   show_title.get_active(), title_appearance.read())
+                    appearances = appearance, KeyAppearance()
                 fields, read = self.plugin_faces_editor(names, appearances,
-                                                        binding.plugin_initial_state if same_action else 0)
+                                                        binding.plugin_initial_state if same_action else 0,
+                                                        user_title_enabled=user_title_enabled)
                 plugin_faces.add_named(fields, action)
                 plugin_face_drafts[action] = read
             plugin_faces.set_visible_child_name(action)
@@ -2884,11 +2895,12 @@ class MainWindow(Gtk.ApplicationWindow):
             folder_exit_caption.set_visible(bool(show_folder_exit))
             folder_exit_field.set_visible(bool(show_folder_exit))
             simple_appearance = not switch and not editing_plugin_faces and kind != "empty"
-            title_caption.set_visible(simple_appearance)
-            title.set_visible(simple_appearance)
+            title_fields = simple_appearance and (kind != "plugin" or self.plugins.user_title_enabled(action))
+            title_caption.set_visible(title_fields)
+            title.set_visible(title_fields)
             image_row.set_visible(simple_appearance and key_face and kind not in {"clock", "countdown"})
-            show_title.set_visible(simple_appearance and key_face)
-            title_appearance.set_visible(simple_appearance and key_face)
+            show_title.set_visible(title_fields and key_face)
+            title_appearance.set_visible(title_fields and key_face)
             sequence_button.set_visible(kind in {"sequence", "random_action"})
             avoid_repeat.set_visible(kind == "random_action")
             show_step_count()
@@ -3105,6 +3117,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 resources = dict(binding.resources) if same_action else {}
                 origin = dict(binding.plugin_source) if same_action else {}
                 appearance = KeyAppearance(display_title, draft_image[0], show_title.get_active(), title_appearance.read())
+                if kind == "plugin" and not self.plugins.user_title_enabled(argument):
+                    appearance = (KeyAppearance(binding.title, draft_image[0], binding.show_title, binding.title_style)
+                                  if same_action else KeyAppearance(image=draft_image[0]))
                 initial = 0
                 alternate = None
                 if plugin_faces.get_visible():
@@ -3185,7 +3200,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     ("page_indicator", "", "Page number")]
         choices = self.plugins.choices("infobar")
         if existing and existing.kind == "plugin" and not any(existing.value == action for action, _ in choices):
-            choices.append((existing.value, f"{existing.title or existing.value} (not installed)"))
+            name = self.plugins.action_name(existing.value)
+            choices.append((existing.value, name or f"{existing.title or existing.value} (not installed)"))
         displays.extend(("plugin", action, name) for action, name in choices)
         mode = Gtk.DropDown.new_from_strings([name for _, _, name in displays])
         selected = next((index for index, (kind, action, _) in enumerate(displays)
@@ -3251,12 +3267,12 @@ class MainWindow(Gtk.ApplicationWindow):
                     error_text.set_visible(True)
                     return
                 before = self.workspace.snapshot()
-                files = (dict(existing.resources) if existing and (existing.kind, existing.value) == (kind, action)
-                         else {})
                 target = profile.pinned if scope.get_selected() else page
-                target.infobar = (None if kind == "default" else
-                                  Binding(kind, title if kind == "plugin" else "", action, settings=settings,
-                                          resources=files))
+                if existing and kind == existing.kind == "plugin" and action == existing.value:
+                    target.infobar = replace(existing, settings=settings)
+                else:
+                    target.infobar = (None if kind == "default" else
+                                      Binding(kind, title if kind == "plugin" else "", action, settings=settings))
                 if target is profile.pinned and kind != "default":
                     page.infobar = None
                 self.commit_edit("change Neo Infobar", before, "Infobar saved")

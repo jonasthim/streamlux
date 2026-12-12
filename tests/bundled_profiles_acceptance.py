@@ -12,13 +12,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 ACTION = "fixture.profiles.switch"
+RETURN = "fixture.profiles.return"
 STUDIO = "layouts/Studio"
 CAMERA = "layouts/Camera"
 OTHER_MODEL = "layouts/Compact"
 
 
-def button_action(title, **settings):
-    return {"UUID": ACTION, "Settings": settings, "States": [{"Title": title}]}
+def button_action(title, *, action=ACTION, **settings):
+    return {"UUID": action, "Settings": settings, "States": [{"Title": title}]}
 
 
 def bundled_profile(name, pages):
@@ -41,7 +42,8 @@ def make_plugin(path, *, auto_switch):
         archive.writestr(root + "manifest.json", json.dumps({
             "Name": "Streamlux profile fixture", "UUID": "fixture.profiles", "SDKVersion": 3,
             "CodePath": "plugin.mjs", "Software": {"MinimumVersion": "7.6"},
-            "Actions": [{"Name": "Switch profile", "UUID": ACTION}],
+            "Actions": [{"Name": "Switch profile", "UUID": ACTION},
+                        {"Name": "Return from profile", "UUID": RETURN, "VisibleInActionsList": False}],
             "Profiles": [
                 {"Name": STUDIO, "DeviceType": 7, "Readonly": True, "DontAutoSwitchWhenInstalled": not auto_switch},
                 {"Name": CAMERA, "DeviceType": 7, "AutoInstall": False},
@@ -49,11 +51,11 @@ def make_plugin(path, *, auto_switch):
             ],
         }))
         archive.writestr(root + STUDIO + ".streamDeckProfile", bundled_profile("Plugin studio", [
-            ("Overview", {"0,0": button_action("Return")}),
-            ("Mix", {"0,0": button_action("Camera", profile=CAMERA), "1,0": button_action("Return")}),
+            ("Overview", {"0,0": button_action("Return", action=RETURN)}),
+            ("Mix", {"0,0": button_action("Camera", profile=CAMERA), "1,0": button_action("Return", action=RETURN)}),
         ]))
         archive.writestr(root + CAMERA + ".streamdeckprofile", bundled_profile("Plugin camera", [
-            ("Cameras", {"0,0": button_action("Return"), "1,0": button_action("Other model", profile=OTHER_MODEL),
+            ("Cameras", {"0,0": button_action("Return", action=RETURN), "1,0": button_action("Other model", profile=OTHER_MODEL),
                          "2,0": button_action("Unavailable name", profile="User workspace")}),
         ]))
         archive.writestr(root + OTHER_MODEL + ".streamDeckProfile", bundled_profile("Plugin mini", [("Mini", {})]))
@@ -161,6 +163,7 @@ def exercise(folder, desktop, compact):
         confirmation = next(item for item in Gtk.Window.list_toplevels() if isinstance(item, Gtk.MessageDialog))
         confirmation.response(Gtk.ResponseType.OK)
         wait_until(lambda: ACTION in win.plugins.actions and win.plugins.actions[ACTION].socket is not None)
+        assert win.plugins.choices("keys") == [(ACTION, "Switch profile")]
         assert [p.name for p in win.workspace.profiles] == ["User workspace", "Plugin studio"]
         studio = win.workspace.profiles[1]
         assert studio.readonly and studio.plugin_source.name == STUDIO
@@ -239,7 +242,7 @@ def exercise(folder, desktop, compact):
         export_backup(backup, win.workspace, store.images)
         restored, _ = read_backup(backup)
         assert [p.plugin_source for p in restored.profiles] == [p.plugin_source for p in win.workspace.profiles]
-        print(f"{desktop}: plugin profiles installed, selected pages, returned and preserved the user workspace")
+        print(f"{desktop}: plugin profiles installed, selected pages, ran profile-only returns and preserved the user workspace")
     finally:
         app.close_application()
 

@@ -9,12 +9,70 @@ from unittest.mock import Mock
 
 from streamlux.feedback_layout import FeedbackLayout, encoder_preset
 from streamlux.hardware import PREVIEWS, fit_profile
-from streamlux.model import Binding, DialStack, Page, Workspace
+from streamlux.model import Binding, DialStack, KeyAppearance, Page, Workspace
 from streamlux.plugins import GLib, PluginHost, Soup, install
 from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_profile_only_actions_keep_runtime_support_and_plugin_controlled_titles(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            plugin_dir = root / "sample.hidden.sdPlugin"
+            plugin_dir.mkdir()
+            action, public = "sample.hidden.profile", "sample.hidden.public"
+            (plugin_dir / "manifest.json").write_text(json.dumps({
+                "CodePath": "plugin.mjs",
+                "Actions": [{"UUID": public, "Name": "Public"}, {
+                    "UUID": action, "Name": "Profile action", "VisibleInActionsList": False,
+                    "UserTitleEnabled": False, "Controllers": ["Keypad", "Encoder"], "States": [
+                        {"Title": "Manifest idle", "FontFamily": "Verdana"},
+                        {"Title": "Manifest live", "ShowTitle": False},
+                    ],
+                }],
+            }))
+            (plugin_dir / "plugin.mjs").touch()
+            host = PluginHost(root, Workspace(), lambda: None, lambda: None, lambda *_: None)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            plugin.socket = Mock()
+            plugin.socket.get_state.return_value = Soup.WebsocketState.OPEN
+            binding = Binding("plugin", "Saved idle", action, "saved-image.png", show_title=False,
+                              title_style=TitleStyle(family="Arial"), plugin_alternate=KeyAppearance("Saved live"))
+            dial, step, gesture = (Binding("plugin", value=action) for _ in range(3))
+            page = Page("Studio", keys={"0,0": binding, "1,0": Binding("sequence", steps=[step]),
+                                        "2,0": Binding("key_gestures", steps=[gesture, Binding(), Binding()])},
+                        dials={"0:press": dial})
+            self.assertEqual(host.choices("keys"), [(public, "Public")])
+            self.assertEqual(host.choices("dials"), [])
+            self.assertEqual(host.choices("multi"), [(public, "Public")])
+            self.assertEqual(host.display("keys", "0,0", binding).title, "Manifest idle")
+            host.sync(page, "preview", PREVIEWS[0])
+            self.assertEqual({key[0] for key in host.slots}, {"keys", "dials", "multi", "gestures"})
+            self.assertTrue(host.tap("dials", "0:press"))
+            self.assertTrue(host.multi_step(step, "preview", False))
+            self.assertTrue(host.tap("gestures", "2,0:0"))
+            slot = host.slots["keys", "0,0"]
+            face = host.display("keys", "0,0", binding)
+            self.assertEqual((face.title, face.show_title, face.title_style.family, face.image),
+                             ("Manifest idle", True, "Verdana", "saved-image.png"))
+
+            def receive(event, **payload):
+                message = {"event": event, "context": slot.context, "payload": payload}
+                host._message(plugin.socket, Soup.WebsocketDataType.TEXT, GLib.Bytes.new(json.dumps(message).encode()))
+
+            receive("setTitle", title="Plugin idle", state=0)
+            calls = plugin.socket.send_text.call_count
+            host.notify_title_changed(binding, text_changed=True)
+            self.assertEqual(plugin.socket.send_text.call_count, calls)
+            self.assertEqual(host.display("keys", "0,0", binding).title, "Plugin idle")
+            self.assertTrue(host.tap("keys", "0,0"))
+            face = host.display("keys", "0,0", binding)
+            self.assertEqual((face.title, face.show_title), ("Manifest live", False))
+            self.assertEqual((binding.title, binding.title_style.family, binding.plugin_alternate.title),
+                             ("Saved idle", "Arial", "Saved live"))
+
     def test_keypad_state_switches_once_on_press_and_survives_page_changes_per_deck(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -427,7 +485,7 @@ class PluginTest(unittest.TestCase):
             (plugin / "ui").mkdir(parents=True)
             (plugin / "manifest.json").write_text(json.dumps({
                 "Actions": [{"Name": "Inspector", "UUID": "sample.inspector.key",
-                             "PropertyInspectorPath": "ui/settings.html"}],
+                             "PropertyInspectorPath": "ui/settings.html", "VisibleInActionsList": False}],
                 "CodePath": "plugin.mjs"
             }))
             (plugin / "ui/settings.html").write_text('<html><body><script src="panel.js"></script></body></html>')
@@ -458,6 +516,7 @@ class PluginTest(unittest.TestCase):
                               lambda message, error: errors.append(message) if error else None)
             self.addCleanup(host.close)
             page = workspace.profile.page
+            self.assertEqual(host.choices("keys"), [])
             host.sync(page, "preview", PREVIEWS[0])
             self.wait_for(lambda: host.actions["sample.inspector.key"].socket is not None)
 
