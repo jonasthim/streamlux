@@ -9,7 +9,13 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
 
 from .action_sharing import copy_control, copy_folders
-from .actions import ACTIONS, ELGATO_BRIGHTNESS, ELGATO_OPEN, switch_next
+from .actions import (
+    ACTIONS,
+    ELGATO_BRIGHTNESS,
+    ELGATO_OPEN,
+    ELGATO_PANEL_TOGGLE,
+    switch_next,
+)
 from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, check_image
 from .clocks import ELGATO_CLOCK, LOCAL, clock_format, export_elgato_clock
 from .countdowns import ELGATO_TIMER, alarm_mode, duration_seconds
@@ -58,7 +64,7 @@ EXPORT_TARGETS = {layout.name: layout for layout in PREVIEWS if layout.name in D
 
 PRESET_ACTIONS = {
     "back": PROFILE + "backtoparent", "next": PAGE + "next", "previous": PAGE + "previous",
-    "sleep_deck": SYSTEM + "sleep", "stop_sound": SOUNDBOARD + "stopaudioplay",
+    "sleep_deck": SYSTEM + "sleep", "stop_sound": SOUNDBOARD + "stopaudioplay", "toggle_panel": ELGATO_PANEL_TOGGLE,
 }
 ACTION_OWNERS = {
     prefix + name: owner for prefix, owner, names in (
@@ -72,6 +78,7 @@ WINDOW_MOVER = "com.elgato.window-mover"
 CLOCKS = "com.elgato.clocks"
 VOLUME_PLUGIN = "com.elgato.volume-controller"
 ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROOT + "timer", ELGATO_CLOCK: CLOCKS,
+                      ELGATO_PANEL_TOGGLE: PLUGIN_ROOT + "vsdtoggle",
                       WINDOW_LAYOUT: WINDOW_MOVER, WINDOW_MAXIMIZE: WINDOW_MOVER,
                       **{action: VOLUME_PLUGIN for action in VOLUME_CONTROLLER}})
 PLUGIN_METADATA = {WINDOW_MOVER: ("Window Mover", "1.1.1.80"), CLOCKS: ("Clocks", "1.2.0.44"),

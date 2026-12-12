@@ -15,6 +15,8 @@ from .actions import (
     ELGATO_BRIGHTNESS,
     ELGATO_BRIGHTNESS_PRESETS,
     ELGATO_OPEN,
+    ELGATO_PANEL_TOGGLE,
+    elgato_default_panel,
     elgato_open_target,
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
@@ -254,6 +256,12 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.kind = "unavailable"
     elif action == SYSTEM + "sleep" and not settings.get("DeviceUUID"):
         binding.kind, binding.value = "sleep_deck", ""
+    elif action == ELGATO_PANEL_TOGGLE:
+        if elgato_default_panel(settings):
+            binding.kind, binding.value = "toggle_panel", ""
+            binding.title = str(state.get("Title") or "")
+        else:
+            binding.kind = "unavailable"
     elif action == ELGATO_SWITCH_PROFILE:
         binding.kind, binding.value = "switch_profile", ""
         if binding.title == action:

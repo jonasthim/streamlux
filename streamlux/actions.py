@@ -27,6 +27,7 @@ ACTIONS = {
     "audio_device": ("Control audio device", "audio-volume-high-symbolic", "mint", ""),
     "audio_app": ("Control application audio", "audio-volume-high-symbolic", "mint", ""),
     "audio_mixer": ("Open application mixer", "audio-volume-high-symbolic", "mint", ""),
+    "toggle_panel": ("Toggle on-screen controls", "input-dialpad-symbolic", "iris", ""),
     "brightness": ("Adjust brightness", "display-brightness-symbolic", "amber", "Percent per step"),
     "set_brightness": ("Set deck brightness", "display-brightness-symbolic", "amber", "Brightness (0–100%)"),
     "clock": ("World clock", "preferences-system-time-symbolic", "mint", "Time zones (comma-separated)"),
@@ -70,6 +71,7 @@ COLORS = {
 ELGATO_BRIGHTNESS = "com.elgato.streamdeck.system.keybrightness"
 ELGATO_BRIGHTNESS_PRESETS = {2: "100", 3: "75", 4: "50", 5: "25", 6: "0"}
 ELGATO_OPEN = "com.elgato.streamdeck.system.open"
+ELGATO_PANEL_TOGGLE = "com.elgato.streamdeck.system.vsdtoggle"
 OPEN_APPLICATION_SUFFIXES = {".app", ".appimage", ".bat", ".cmd", ".com", ".desktop", ".exe", ".lnk"}
 OPEN_APPLICATION_HINTS = {
     "calc": "Calculator",
@@ -80,6 +82,10 @@ OPEN_APPLICATION_HINTS = {
     "streamdeck": "Stream Deck",
     "wavelink": "Wave Link",
 }
+
+
+def elgato_default_panel(settings):
+    return all(settings.get(field, "") == "" for field in ("DeviceID", "ProfileID"))
 
 
 def elgato_open_target(settings):

@@ -263,6 +263,25 @@ def exercise_multi_actions(win, store, transport, wait_until, events):
     assert (edited.value, edited.multi_state, edited.settings) == ("fixture.dial.automation", 0, {"trigger": "authored"})
 
 
+def exercise_panel_toggle(win, transport, wait_until):
+    from streamlux.model import Binding
+
+    page = win.deck_page
+    binding = page.keys["0,0"]
+    page.keys["0,0"] = Binding("toggle_panel")
+    session = win.hardware.session
+    win.sync_deck_controls()
+    transport.key(0)
+    wait_until(lambda: win.panel_visible and win.panel.get_mapped())
+    panel = win.panel
+    transport.key(0)
+    wait_until(lambda: not win.panel_visible)
+    assert win.panel is panel and win.hardware.owns_input(session) and win.deck_page is page
+    panel.close()
+    page.keys["0,0"] = binding
+    win.sync_deck_controls()
+
+
 def exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left):
     win.show_view("activity")
     assert win.check_start.get_sensitive()
@@ -540,6 +559,8 @@ def exercise(path, desktop, compact, xl):
         assert assigned and assigned.dial_keypad and assigned.value == "fixture.dial.automation"
         exercise_gestures(win, store, transport, wait_until, events)
         exercise_multi_actions(win, store, transport, wait_until, events)
+        exercise_panel_toggle(win, transport, wait_until)
+        print(f"{desktop}: toggled on-screen controls from USB without changing the active page or connection")
         exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left)
         print(f"{desktop}: {deck.deck_type()} routed dial triggers, keypad gestures and Multi Action plugin steps")
         print(f"{desktop}: guided check captured USB input, reconnect, display confirmation and brightness restoration")

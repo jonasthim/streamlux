@@ -22,7 +22,7 @@ MULTI_ACTION_KINDS = {"sequence", "sequence_switch", "random_action"}
 SEQUENCE_KINDS = ("app", "window_layout", "command", "hotkey", "paste_text", "sound", "stop_sound", "url", "file", "delay",
                   "play", "prev_track", "next_track",
                   "media_stop", "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
-                  "sleep_deck",
+                  "sleep_deck", "toggle_panel",
                   "page", "next", "previous", "back", "switch_profile",
                   *OBS_ACTIONS)
 

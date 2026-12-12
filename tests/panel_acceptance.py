@@ -64,6 +64,7 @@ def main():
             "3,0": Binding("sequence", "Delayed change", steps=[
                 Binding("delay", value="500"), Binding("set_brightness", value="10"),
             ]),
+            "4,0": Binding("toggle_panel"),
             "0,1": Binding("key_gestures", "Hold to dim", steps=[
                 Binding(), Binding(), Binding("set_brightness", value="55"),
             ]),
@@ -73,7 +74,10 @@ def main():
         child.keys["8,3"] = Binding("set_brightness", "Wide layout", "45")
         child.dials["5:press"] = Binding("set_brightness", "Sixth dial", "50")
         Store(path).save(workspace)
-        app = Application(SimpleNamespace(config=path, preview=True, background=False))
+        app = Application(SimpleNamespace(config=None, preview=False, background=False))
+        # A unique app receives real remote CLI invocations on the fixture's private session bus.
+        app.args.preview = True
+        app.store = Store(path)
         app.register(None)
         app.activate()
         editor = app.window
@@ -90,8 +94,19 @@ def main():
                 time.sleep(.01)
             raise AssertionError(f"Control window did not settle. {editor.activity}")
 
+        def remote_option(option):
+            entry = "import sys; sys.path.insert(0,sys.argv.pop(1)); from streamlux.__main__ import main; sys.exit(main())"
+            command = [sys.executable, "-I", "-c", entry, str(args.payload.resolve()), option]
+            with subprocess.Popen(command) as sender:
+                try:
+                    wait_until(lambda: sender.poll() is not None)
+                finally:
+                    if sender.poll() is None:
+                        sender.kill()
+                assert sender.returncode == 0
+
         try:
-            editor.open_control_panel()
+            remote_option("--panel")
             panel = editor.panel
             wait_until(lambda: panel.get_mapped() and panel.buttons[("keys", 0)].get_mapped())
             assert editor.hardware.session is None
@@ -128,12 +143,33 @@ def main():
             before = editor.workspace.brightness
             panel.buttons[("keys", 3)].emit("clicked")
             assert editor.sequences.active
+            panel.buttons[("keys", 4)].emit("clicked")
+            assert editor.panel is panel and not editor.panel_visible and not editor.sequences.active
+            panel.buttons[("keys", 0)].emit("clicked")
+            assert editor.workspace.brightness == before
+            remote_option("--toggle-panel")
+            wait_until(panel.get_mapped)
+            assert editor.panel is panel and panel.title_text.get_label().endswith(" · Home")
+            remote_option("--panel")
+            assert editor.panel_visible
+            editor.set_visible(False)
+            remote_option("--toggle-panel")
+            assert not editor.panel_visible and not editor.get_visible()
+            remote_option("--toggle-panel")
+            wait_until(panel.get_mapped)
+            assert editor.panel is panel and not editor.get_visible()
+            editor.present()
+            editor.lookup_action("panel").activate(None)
+            assert not editor.panel_visible
+            editor.lookup_action("panel").activate(None)
+            wait_until(panel.get_mapped)
             panel.close()
             assert editor.panel is None and not editor.sequences.active and editor.get_visible()
             assert editor.workspace.brightness == before
             print(f"{args.desktop}: fitted all pages to the Plus XL layout without USB, ran keys and dials, "
                   "navigated a folder, "
-                  "checked the shortcut focus and canceled a delayed control-window action")
+                  "checked shortcut focus, toggled the same panel using an action and the CLI, "
+                  "and canceled a delayed control-window action")
         finally:
             app.close_application()
 

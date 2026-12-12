@@ -36,6 +36,7 @@ With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` 
 - `streamlux --background` starts with the editor hidden. Launch Streamlux again to open the editor.
 - `streamlux --list-devices` lists compatible detected devices.
 - `streamlux --panel` opens the on-screen controls.
+- `streamlux --toggle-panel` shows or hides the on-screen controls. Use this command for a shortcut in your desktop settings.
 - `streamlux --mixer` opens the application mixer in the control window.
 - `streamlux --config /path/to/workspace.json` opens a separate workspace.
 - The first launch opens the first available deck. Later launches wait for the last selected deck or reopen **Virtual preview**, according to your toolbar selection. Choose **Auto-connect** from the preview to accept the first available deck again. If the USB connection drops, pending gestures and sequences started from that deck are canceled. Streamlux repaints the deck and restores its brightness on reconnect. Linux must grant your desktop session access to the USB device. See the [HIDAPI setup in the Stream Deck library documentation](https://python-elgato-streamdeck.readthedocs.io/en/stable/pages/installation.html#hid-backend-setup).
@@ -55,6 +56,8 @@ Select **Pin to profile** on a key or folder on a top-level page. The binding fi
 Select a key or dial, assign an action, and choose **Save binding**. Select an empty key to create a folder. Dials support independent press, clockwise, and counterclockwise bindings for native actions. On Stream Deck +, the touch strip shows dial labels, taps activate the underlying dial binding, and swipes switch pages. Choose **Load sample profile** for a working layout.
 
 Drag keys to rearrange them, or copy a binding and paste it onto another control. Use **Ctrl Z** and **Ctrl Shift Z** to undo and redo profile edits, including after restarting the app. **Ctrl K** searches profiles and pages. On **Activity**, enable **Monitor deck input** to see key, dial and touch events. The monitor lasts for the current session.
+
+Use **Toggle on-screen controls** on a key, dial, gesture, or sequence step to show or hide the floating panel. In the editor, **Ctrl Shift K** does the same. The panel follows the active deck. Hiding it stops pending sequences launched from that panel and keeps the USB deck running.
 
 To use a keypad plugin on a dial, select **Press or tap**, **Turn clockwise**, or **Turn counterclockwise**, then pick an action marked **Keypad**. Each turn detent sends a key press and release for that direction. Pressing the dial or briefly tapping its strip runs the press assignment. On a dial stack, press selects the layer and a short tap runs the layer's press assignment. Reimport an older Elgato Action Trigger to recover its keypad plugin assignments.
 

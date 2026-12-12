@@ -179,13 +179,21 @@ class ControlPanel(Gtk.ApplicationWindow):
                 self.x11 = None
 
     def show_controls(self):
-        if not self.get_visible() and self.update_source is not None:
-            GLib.source_remove(self.update_source)
+        if not self.get_visible():
+            if self.update_source is not None:
+                GLib.source_remove(self.update_source)
             self.sync()
         if self.x11 is not None or self.layered:
             self.set_visible(True)
         else:
             self.present()
+
+    def hide_controls(self):
+        self.cancel_inputs()
+        if self.update_source is not None:
+            GLib.source_remove(self.update_source)
+            self.update_source = None
+        self.set_visible(False)
 
     def target_focused(self):
         if not self.get_visible() or any(window.is_active() for window in Gtk.Window.list_toplevels()):

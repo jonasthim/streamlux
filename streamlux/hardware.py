@@ -29,7 +29,7 @@ SYMBOLS = {
     "empty": "+", "url": "↗", "app": "↗", "window_layout": "◧", "command": "›_", "obs_scene": "▦", "obs_record": "●",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
-    "audio_app": "♪", "audio_mixer": "≋",
+    "audio_app": "♪", "audio_mixer": "≋", "toggle_panel": "▦",
     "brightness": "☀", "set_brightness": "☀", "sleep_deck": "☾", "page": "▣", "switch_profile": "▣",
     "next": "→", "previous": "←",
     "back": "↑", "sequence": "≡", "random_action": "⚄", "key_gestures": "◇", "delay": "◷", "clock": "◷",

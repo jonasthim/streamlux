@@ -161,6 +161,7 @@ class Application(Gtk.Application):
         super().__init__(application_id="dev.streamlux.Streamlux",
                          flags=flags)
         self.add_main_option("panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open on-screen controls", None)
+        self.add_main_option("toggle-panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Toggle on-screen controls", None)
         self.add_main_option("mixer", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open application mixer", None)
         self.args = args
         self.store = Store(args.config)
@@ -193,11 +194,13 @@ class Application(Gtk.Application):
 
     def do_command_line(self, command_line):
         options = command_line.get_options_dict()
-        if options.contains("panel") or options.contains("mixer"):
+        if any(options.contains(name) for name in ("panel", "toggle-panel", "mixer")):
             if self.window is None:
                 self.create_editor()
             if options.contains("mixer"):
                 self.window.set_application_mixer(True, show_panel=True)
+            elif options.contains("toggle-panel"):
+                self.window.toggle_control_panel()
             else:
                 self.window.open_control_panel()
         else:
@@ -404,7 +407,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_handler = self.device_picker.connect("notify::selected", self.select_device)
         header.set_title_widget(self.device_picker)
         header.pack_end(button("Search  Ctrl K", lambda _: self.quick_search(), "quiet"))
-        header.pack_end(button("Open on-screen controls (Ctrl+Shift+K)", lambda _: self.open_control_panel(),
+        header.pack_end(button("Toggle on-screen controls (Ctrl+Shift+K)", lambda _: self.toggle_control_panel(),
                                "quiet", "input-dialpad-symbolic"))
         self.mixer_button = button("Open application mixer", lambda _: self.set_application_mixer(
             self.mixer is None, show_panel=True), "quiet", "audio-volume-high-symbolic")
@@ -557,7 +560,7 @@ class MainWindow(Gtk.ApplicationWindow):
             "undo": (["<Control>z"], lambda: self.change_history(True)),
             "redo": (["<Control><Shift>z", "<Control>y"], lambda: self.change_history(False)),
             "search": (["<Control>k"], self.quick_search),
-            "panel": (["<Control><Shift>k"], self.open_control_panel),
+            "panel": (["<Control><Shift>k"], self.toggle_control_panel),
         }
         for name, (keys, callback) in shortcuts.items():
             action = Gio.SimpleAction.new(name, None)
@@ -588,12 +591,24 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 item.remove_css_class("rail-current")
 
+    @property
+    def panel_visible(self):
+        return self.panel is not None and self.panel.get_visible()
+
     def open_control_panel(self):
         if self.panel is None:
             self.panel = ControlPanel(self)
             self.panel.report(self.status.get_text(), bool(self.app.load_error))
-            self.sync_deck_controls()
         self.panel.show_controls()
+        self.sync_deck_controls()
+
+    def toggle_control_panel(self):
+        if self.panel_visible:
+            self.panel.hide_controls()
+            self.sequences.stop(panel=self.panel)
+            self.sync_deck_controls()
+        else:
+            self.open_control_panel()
 
     def close_control_panel(self, panel):
         if self.panel is not panel:
@@ -877,7 +892,7 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             self.plugins.sync(plugin_page, sdk_device, fitted, additional=additional)
         self.refresh_dial_feedback()
-        deck_visible = self.hardware.deck is not None or self.panel is not None
+        deck_visible = self.hardware.deck is not None or self.panel_visible
         clock_pages = [(sdk_device, page, fitted)] if deck_visible else []
         self.deck_has_clock = any(
             (grid.infobar and shown.infobar is not None and shown.infobar.kind == "clock")
@@ -901,7 +916,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self.app.exiting:
             if self.get_visible() and self.views.get_visible_child_name() == "deck":
                 targets.update(self.displayed_audio_targets(self.profile, self.page, self.editor_layout))
-            if self.panel is not None:
+            if self.panel_visible:
                 targets.update(self.displayed_audio_targets(*self.deck_position(self.deck_view), self.panel_context[2]))
                 discover = self.mixer is not None
             for view in self.active_deck_views():
@@ -4308,6 +4323,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "audio_mixer":
             self.set_application_mixer(True, device=view)
             return None
+        if binding.kind == "toggle_panel":
+            self.toggle_control_panel()
+            return None
         if binding.kind == "switch_profile":
             self.run_profile_switch(binding, view, sequence_key=sequence_key)
             return None
@@ -4524,7 +4542,7 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def schedule_sync(self):
-        if self.panel is not None:
+        if self.panel_visible:
             self.panel.queue_sync()
         if self.sync_source is None and any(view.hardware.deck for view in self.active_deck_views()):
             self.sync_source = GLib.idle_add(self.sync_deck)
@@ -4595,7 +4613,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.cancel_device_check("The window closed before the check finished.")
             self.sync_usb_view(self.deck_view)
         background = self.workspace.keep_running or getattr(self.app.args, "background", False)
-        if (background or self.panel is not None) and not self.app.exiting:
+        if (background or self.panel_visible) and not self.app.exiting:
             self.set_visible(False)
             return True
         if self.text_paste.finish_before(self.close):

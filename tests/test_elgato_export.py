@@ -8,6 +8,7 @@ from pathlib import Path
 from PIL import Image
 
 from streamlux.action_sharing import prepare_action
+from streamlux.actions import ELGATO_PANEL_TOGGLE
 from streamlux.backup import store_media
 from streamlux.countdowns import write_chime
 from streamlux.elgato_export import (
@@ -29,6 +30,31 @@ from streamlux.shortcuts import elgato_shortcut
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_virtual_deck_toggle_round_trip_and_target_reassignment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            profile = Profile("Panel shortcuts", pages=[Page("Home", keys={
+                "0,0": Binding("toggle_panel", "Panel visibility"),
+                "1,0": Binding("sequence", steps=[Binding("toggle_panel")]),
+            })])
+            output = base / "panel.streamDeckProfile"
+            prepare_elgato_profile(store, profile, "Stream Deck Mini").save(output)
+            with zipfile.ZipFile(output) as archive:
+                required = json.loads(archive.read("package.json"))["RequiredPlugins"]
+            self.assertIn("com.elgato.streamdeck.vsdtoggle", required)
+            loaded, = read_profiles(output)
+            self.assertEqual(loaded.page.keys["0,0"].kind, "toggle_panel")
+            self.assertEqual(loaded.page.keys["0,0"].title, "Panel visibility")
+            self.assertEqual(loaded.page.keys["1,0"].steps[0].kind, "toggle_panel")
+            saved = {"kind": "plugin", "value": ELGATO_PANEL_TOGGLE, "title": "Toggle Virtual Stream Deck"}
+            self.assertEqual(Binding.from_data(saved).kind, "toggle_panel")
+            for field in ("DeviceID", "ProfileID"):
+                with self.subTest(field=field):
+                    foreign = Binding.from_data({**saved, "settings": {field: "foreign-target"}})
+                    self.assertEqual(foreign.kind, "unavailable")
+                    self.assertEqual(foreign.settings[field], "foreign-target")
+
     def test_profile_preserves_pages_folders_pins_dials_and_current_page(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
