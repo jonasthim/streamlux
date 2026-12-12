@@ -894,7 +894,8 @@ class PluginHost:
         address = str(id(binding))
         slot = self._slot("multi", address, view)
         if slot is None:
-            raise ValueError(f"{binding.title or binding.value} requires a plugin that supports Multi Actions")
+            raise ValueError(f"{binding.title or binding.value} is unavailable in this sequence. "
+                             "Install a keypad plugin that supports Multi Actions.")
         if not slot.plugin.process and not retry:
             self._start(slot.plugin)
         if not slot.plugin.process:
