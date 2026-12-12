@@ -73,6 +73,15 @@ from .model import (
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
+from .resource_assets import (
+    ACTION_RESOURCE_LIMIT,
+    MAX_ACTION_RESOURCES,
+    RESOURCE_LIMIT,
+    read_resource,
+    resource_path,
+    store_resource,
+    valid_key,
+)
 from .sequence import Sequences, random_action_index
 from .sequence_editor import SequenceEditor
 from .sound_assets import EXTENSIONS
@@ -1742,6 +1751,8 @@ class MainWindow(Gtk.ApplicationWindow):
         inspector_button = button("Open plugin settings",
                                   lambda _: self.launch_inspector(group, address), "quiet")
         self.editor.append(inspector_button)
+        files_button = button("Plugin files", lambda _: self.edit_plugin_files(binding), "quiet")
+        self.editor.append(files_button)
         destinations = self.profile.pages
         page_ids = [page.id for page in destinations]
         target = Gtk.DropDown.new_from_strings([p.name for p in destinations])
@@ -1928,6 +1939,7 @@ class MainWindow(Gtk.ApplicationWindow):
             gestures_button.set_visible(kind == "key_gestures")
             settings_caption.set_visible(kind == "plugin")
             plugin_settings.set_visible(kind == "plugin")
+            files_button.set_visible(kind == "plugin" and binding.kind == kind and action == binding.value)
             inspector_button.set_visible(kind == "plugin" and action == binding.value
                                          and self.page is self.deck_page
                                          and (stack is None or self.editing_layer(stack) == stack.selected)
@@ -2091,8 +2103,9 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0],
                          "random_action": draft_choices[0]}.get(kind, [])
+                resources = dict(binding.resources) if (kind, argument) == (binding.kind, binding.value) else {}
                 source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
-                                                  settings, show_title.get_active(), steps)
+                                                  settings, show_title.get_active(), steps, resources=resources)
             self.commit_edit("edit binding", before, f"{name} saved")
 
         kind_picker.connect("notify::selected", visibility)
@@ -2130,6 +2143,8 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.add_button("Save Infobar", Gtk.ResponseType.OK).add_css_class("accent")
         if page is self.deck_page and self.plugins.has_inspector("infobar", INFOBAR_ADDRESS):
             dialog.add_button("Open plugin settings", Gtk.ResponseType.APPLY)
+        saved_files = (dialog.add_button("Plugin files", Gtk.ResponseType.HELP)
+                       if existing and existing.kind == "plugin" else None)
         content = box(True, 8, "dialog-body")
         dialog.get_content_area().append(content)
         displays = [("default", "", "Profile and page"), ("clock", "", "World clock"),
@@ -2169,6 +2184,8 @@ class MainWindow(Gtk.ApplicationWindow):
             kind, action, _ = displays[picker.get_selected()]
             fields.set_visible(kind == "clock")
             plugin_fields.set_visible(kind == "plugin")
+            if saved_files:
+                saved_files.set_visible(kind == "plugin" and existing.value == action)
             if kind == "plugin":
                 settings = existing.settings if existing and existing.kind == kind and existing.value == action else {}
                 settings_entry.set_text(json.dumps(settings))
@@ -2196,15 +2213,127 @@ class MainWindow(Gtk.ApplicationWindow):
                     error_text.set_visible(True)
                     return
                 before = self.workspace.snapshot()
+                files = (dict(existing.resources) if existing and (existing.kind, existing.value) == (kind, action)
+                         else {})
                 page.infobar = (None if kind == "default" else
-                                Binding(kind, title if kind == "plugin" else "", action, settings=settings))
+                                Binding(kind, title if kind == "plugin" else "", action, settings=settings,
+                                        resources=files))
                 self.commit_edit("change Neo Infobar", before, "Infobar saved")
             elif response == Gtk.ResponseType.APPLY:
                 self.launch_inspector("infobar", INFOBAR_ADDRESS)
+            elif response == Gtk.ResponseType.HELP:
+                dialog.destroy()
+                self.edit_plugin_files(existing)
+                return
             dialog.destroy()
 
         mode.connect("notify::selected", display_changed)
         display_changed(mode)
+        dialog.connect("response", finish)
+        dialog.present()
+
+    def edit_plugin_files(self, binding):
+        original = dict(binding.resources)
+        draft = dict(original)
+        dialog = Gtk.Dialog(title="Plugin files", transient_for=self, modal=True, default_width=420)
+        dialog.add_css_class("streamlux")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        dialog.add_button("Save files", Gtk.ResponseType.OK).add_css_class("accent")
+        content = box(True, 8, "dialog-body")
+        dialog.get_content_area().append(content)
+        rows = Gtk.ListBox(css_classes=["plugin-files"])
+        scroll = Gtk.ScrolledWindow(max_content_height=220, propagate_natural_height=True)
+        scroll.set_child(rows)
+        content.append(scroll)
+        inputs = box(spacing=8)
+        name = Gtk.Entry(placeholder_text="Resource name", hexpand=True)
+        name.update_property([Gtk.AccessibleProperty.LABEL], ["Resource name expected by the plugin"])
+        inputs.append(name)
+        inputs.append(button("Choose file", lambda _: choose(), "quiet"))
+        content.append(inputs)
+        remove = button("Remove selected file", lambda _: remove_selected(), "quiet")
+        remove.set_halign(Gtk.Align.START)
+        content.append(remove)
+        error = Gtk.Label(xalign=0, wrap=True, visible=False, css_classes=["event-error"])
+        content.append(error)
+
+        def explain(message):
+            error.set_text(message)
+            error.set_visible(bool(message))
+
+        def fill():
+            while row := rows.get_first_child():
+                rows.remove(row)
+            for key, reference in sorted(draft.items()):
+                item = Gtk.ListBoxRow()
+                item.resource_key = key
+                description = f"{key} · {reference.split('/', 1)[1]}"
+                title = label(description, None)
+                title.set_ellipsize(3)
+                title.set_max_width_chars(44)
+                title.set_tooltip_text(description)
+                item.set_child(title)
+                rows.append(item)
+            scroll.set_visible(bool(draft))
+            remove.set_sensitive(False)
+
+        def select(_, row):
+            remove.set_sensitive(row is not None)
+            if row:
+                name.set_text(row.resource_key)
+
+        def remove_selected():
+            if row := rows.get_selected_row():
+                draft.pop(row.resource_key)
+                fill()
+                explain("")
+
+        def choose():
+            key = name.get_text().strip()
+            if not valid_key(key):
+                explain("Enter the resource name expected by the plugin")
+                return
+            if key not in draft and len(draft) >= MAX_ACTION_RESOURCES:
+                explain(f"Each plugin action can have up to {MAX_ACTION_RESOURCES} files")
+                return
+
+            def attach(path):
+                if not dialog.get_visible():
+                    return
+                try:
+                    used = sum(resource_path(self.store.resources, ref).stat().st_size
+                               for draft_key, ref in draft.items() if draft_key != key)
+                    data = read_resource(path, min(RESOURCE_LIMIT, ACTION_RESOURCE_LIMIT - used))
+                    draft[key] = store_resource(self.store.resources, path.name, data)
+                except (OSError, ValueError) as failure:
+                    explain(str(failure))
+                    return
+                fill()
+                explain("")
+
+            self.pick_file("Choose plugin file", (), attach, parent=dialog)
+
+        def finish(_, response):
+            if response == Gtk.ResponseType.OK and draft != original:
+                removed = original.keys() - draft.keys()
+                resources = {key: reference for key, reference in binding.resources.items() if key not in removed}
+                resources.update({key: reference for key, reference in draft.items() if original.get(key) != reference})
+                try:
+                    used = sum(resource_path(self.store.resources, ref).stat().st_size for ref in resources.values())
+                except (OSError, ValueError) as failure:
+                    explain(str(failure))
+                    return
+                if len(resources) > MAX_ACTION_RESOURCES or used > ACTION_RESOURCE_LIMIT:
+                    explain("The plugin files exceed the action’s size or file count limit")
+                    return
+                before = self.workspace.snapshot()
+                binding.resources = resources
+                self.commit_edit("change plugin files", before, "Plugin files saved")
+                self.plugins.notify_resources(binding)
+            dialog.destroy()
+
+        rows.connect("row-selected", select)
+        fill()
         dialog.connect("response", finish)
         dialog.present()
 
@@ -2440,7 +2569,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def import_file(self, path):
         try:
-            profiles = read_profiles(path, self.store.images, sound_dir=self.store.sounds)
+            profiles = read_profiles(path, self.store.images, sound_dir=self.store.sounds, resource_dir=self.store.resources)
         except (OSError, TypeError, KeyError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
             self.flash(f"Profile import failed. {error}", True)
             return

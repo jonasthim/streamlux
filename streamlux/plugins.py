@@ -25,6 +25,15 @@ from .feedback_layout import ENCODER_PRESETS, FeedbackLayout, encoder_preset
 from .importer import MAX_IMAGE, normalize_image, store_image
 from .infobar import INFOBAR_ADDRESS
 from .inspector import Inspector, inspector_entry
+from .resource_assets import (
+    ACTION_RESOURCE_LIMIT,
+    RESOURCE_DIRECTORY,
+    RESOURCE_LIMIT,
+    read_resource,
+    resource_map,
+    resource_path,
+    store_resource,
+)
 
 PLUGIN_SUFFIX = ".sdPlugin"
 CONTROLLERS = {"keys": "Keypad", "dials": "Encoder", "infobar": "Neo"}
@@ -163,6 +172,7 @@ class Slot:
 class PluginHost:
     def __init__(self, directory, workspace, save, redraw, report, *, redraw_feedback=None):
         self.directory = directory
+        self.resources = directory.with_name(RESOURCE_DIRECTORY)
         self.workspace = workspace
         self.save = save
         self.redraw = redraw
@@ -291,6 +301,11 @@ class PluginHost:
                 self._emit(slot, "didReceiveSettings")
             elif event == "getResources":
                 session.send(self._action_message(slot, "didReceiveResources", request_id=request_id))
+            elif event == "setResources" and isinstance(payload, dict):
+                try:
+                    self._set_resources(slot, payload, inspector=True)
+                except (OSError, ValueError) as error:
+                    self.report(f"Plugin files could not be saved. {error}", True)
             elif event == "sendToPlugin":
                 message = self._action_message(slot, "sendToPlugin")
                 message["payload"] = payload
@@ -302,6 +317,53 @@ class PluginHost:
         if request_id is not None:
             response["id"] = request_id
         return response
+
+    def resource_paths(self, binding):
+        names = {}
+        for key, reference in binding.resources.items():
+            try:
+                path = resource_path(self.resources, reference)
+                if path.is_file():
+                    names[key] = str(path)
+            except (OSError, ValueError):
+                continue
+        return names
+
+    def attached_path(self, binding, reference):
+        if not Path(reference).is_absolute():
+            return None
+        return Path(reference) if reference in self.resource_paths(binding).values() else None
+
+    def notify_resources(self, binding, *, notify_plugin=True):
+        for slot in self.slots.values():
+            if slot.binding is binding:
+                if notify_plugin:
+                    self._emit(slot, "didReceiveResources")
+                if self.inspector and self.inspector.slot is slot:
+                    self.inspector.send(self._action_message(slot, "didReceiveResources"))
+
+    def _set_resources(self, slot, payload, *, inspector):
+        paths = resource_map(payload, lambda value: isinstance(value, str) and bool(value))
+        managed = set(self.resource_paths(slot.binding).values()) if inspector else set()
+        remaining = ACTION_RESOURCE_LIMIT
+        files = {}
+        for key, reference in paths.items():
+            path = Path(reference)
+            name = path.name
+            if not path.is_absolute() or (inspector and str(path.resolve()) not in managed):
+                path = plugin_path(slot.plugin.root, reference)
+            data = read_resource(path, min(RESOURCE_LIMIT, remaining))
+            files[key] = name, data
+            remaining -= len(data)
+        updated = {key: store_resource(self.resources, name, data) for key, (name, data) in files.items()}
+        before = slot.binding.resources
+        if before == updated:
+            return
+        slot.binding.resources = updated
+        if self.save() is False:
+            slot.binding.resources = before
+            return
+        self.notify_resources(slot.binding, notify_plugin=inspector)
 
     @staticmethod
     def _device_info(device, layout):
@@ -398,6 +460,10 @@ class PluginHost:
                 return
             if event == "getSettings":
                 self._emit(slot, "didReceiveSettings", request_id=body.get("id"))
+            elif event == "getResources":
+                self._emit(slot, "didReceiveResources", request_id=body.get("id"))
+            elif event == "setResources" and isinstance(body.get("payload"), dict):
+                self._set_resources(slot, payload, inspector=False)
             elif event == "setSettings":
                 slot.binding.settings = payload
                 self.save()
@@ -409,7 +475,7 @@ class PluginHost:
                     self._show_feedback(slot, slot.layout.with_feedback({"title": self._dial_title(slot)}))
                 self.redraw()
             elif event == "setImage":
-                slot.image = self._image(plugin, payload.get("image"))
+                slot.image = self._image(slot, payload.get("image"))
                 self.redraw()
             elif event == "setState" and isinstance(payload.get("state"), int):
                 slot.state = payload["state"]
@@ -487,16 +553,23 @@ class PluginHost:
         background = self.encoder_options(slot).get("background")
         if not isinstance(background, str) or not background or not image_path(slot.plugin.root, background).is_file():
             background = None
-        frame = layout.render(lambda value, size: feedback_pixmap(slot.plugin, value, size), background=background)
+        def pixmap(value, size):
+            attached = self.attached_path(slot.binding, value)
+            if attached is not None:
+                return file_pixmap(self.resources, str(attached), size)
+            return feedback_pixmap(slot.plugin, value, size)
+
+        frame = layout.render(pixmap, background=background)
         slot.layout = layout
         if frame != slot.frame:
             slot.frame = frame
             self.redraw_feedback()
 
-    def _image(self, plugin, image):
+    def _image(self, slot, image):
         if not image or not isinstance(image, str):
             return None
-        data = self._image_data(plugin, image)
+        attached = self.attached_path(slot.binding, image)
+        data = read_resource(attached, MAX_IMAGE) if attached else self._image_data(slot.plugin, image)
         directory = Path(self.images.name)
         return str(directory / store_image(directory, data))
 
@@ -526,7 +599,7 @@ class PluginHost:
             x, y = int(address.split(":")[0]), 0
         payload = {"coordinates": {"column": x, "row": y},
                    "settings": slot.binding.settings, "controller": slot.controller,
-                   "isInMultiAction": False, "resources": {}, "state": slot.state, **extra}
+                   "isInMultiAction": False, "resources": self.resource_paths(slot.binding), "state": slot.state, **extra}
         body = {"event": event, "action": slot.binding.value, "context": slot.context,
                 "device": slot.device, "payload": payload}
         if request_id is not None:

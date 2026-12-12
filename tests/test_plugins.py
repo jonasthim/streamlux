@@ -254,12 +254,12 @@ class PluginTest(unittest.TestCase):
             self.assertEqual(messages, [])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
-    def test_browser_inspector_exchanges_plugin_settings_and_closes_with_its_binding(self):
+    def test_browser_inspector_exchanges_plugin_settings_and_files_and_closes_with_its_binding(self):
         workspace = Workspace()
         workspace.profile.page.keys["0,0"] = Binding("plugin", "", "sample.inspector.key",
                                                        settings={"initial": True})
         with tempfile.TemporaryDirectory() as temp:
-            directory = Path(temp)
+            directory = Path(temp) / "plugins"
             plugin = directory / "sample.inspector.sdPlugin"
             (plugin / "ui").mkdir(parents=True)
             (plugin / "manifest.json").write_text(json.dumps({
@@ -269,6 +269,9 @@ class PluginTest(unittest.TestCase):
             }))
             (plugin / "ui/settings.html").write_text('<html><body><script src="panel.js"></script></body></html>')
             (plugin / "ui/panel.js").write_text('window.connectElgatoStreamDeckSocket = () => {};')
+            (plugin / "sample.txt").write_text("bundled resource")
+            private = Path(temp) / "separate.txt"
+            private.write_text("outside inspector")
             (plugin / "plugin.mjs").write_text("""
                 const options = Object.fromEntries(Array.from(
                     {length: (process.argv.length - 2) / 2},
@@ -279,14 +282,17 @@ class PluginTest(unittest.TestCase):
                 }));
                 ws.onmessage = ({ data }) => {
                     const { context, event, payload } = JSON.parse(data);
-                    if (['propertyInspectorDidAppear', 'didReceiveSettings', 'sendToPlugin'].includes(event)) {
+                    if (['propertyInspectorDidAppear', 'didReceiveSettings', 'sendToPlugin',
+                            'didReceiveResources'].includes(event)) {
                         ws.send(JSON.stringify({context, event: 'sendToPropertyInspector', payload: {
-                            event, fromPlugin: payload?.settings ?? payload
+                            event, fromPlugin: event === 'didReceiveResources' ? payload.resources : payload?.settings ?? payload
                         }}));
                     }
                 };
             """)
-            host = PluginHost(directory, workspace, lambda: None, lambda: None, lambda *_: None)
+            errors = []
+            host = PluginHost(directory, workspace, lambda: None, lambda: None,
+                              lambda message, error: errors.append(message) if error else None)
             self.addCleanup(host.close)
             page = workspace.profile.page
             host.sync(page, "preview", PREVIEWS[0])
@@ -325,6 +331,20 @@ class PluginTest(unittest.TestCase):
             send("getGlobalSettings", id="read-global")
             self.wait_for(lambda: any(m.get("id") == "read-global" for m in received))
             self.assertEqual(workspace.plugin_settings["sample.inspector"], {"plugin-wide": 1})
+            send("setResources", {"sample": "sample.txt"})
+            self.wait_for(lambda: page.keys["0,0"].resources.get("sample") is not None)
+            send("getResources", id="read-files")
+            self.wait_for(lambda: any(m.get("id") == "read-files" for m in received))
+            result = next(m for m in received if m.get("id") == "read-files")["payload"]["resources"]
+            path = Path(result["sample"])
+            self.assertTrue(path.is_relative_to(Path(temp) / "plugin-resources"))
+            self.assertEqual(path.read_text(), "bundled resource")
+            self.wait_for(lambda: any(m.get("payload", {}).get("fromPlugin") == result for m in received))
+            send("setResources", {"outside": str(private)})
+            self.wait_for(lambda: errors)
+            self.assertEqual(host.resource_paths(page.keys["0,0"]), result)
+            send("setResources", {})
+            self.wait_for(lambda: not page.keys["0,0"].resources)
 
             host.sync(Page("Other page"), "preview", PREVIEWS[0])
             self.wait_for(lambda: client.get_state() != Soup.WebsocketState.OPEN)

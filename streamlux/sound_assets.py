@@ -4,7 +4,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from .model import atomic_file
+from .storage import atomic_file
 
 EXTENSIONS = (".wav", ".flac", ".mp3", ".m4a", ".ogg", ".opus", ".aiff", ".aif")
 SOUND_LIMIT = 32 * 1024 * 1024

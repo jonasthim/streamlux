@@ -1,8 +1,6 @@
 import json
 import os
 import re
-import tempfile
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from uuid import uuid4
@@ -17,12 +15,14 @@ from .actions import (
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
+from .resource_assets import RESOURCE_DIRECTORY, resource_map, valid_reference
 from .shortcuts import (
     ELGATO_HOTKEY,
     ELGATO_HOTKEY_SWITCH,
     elgato_shortcut,
     elgato_switch_shortcuts,
 )
+from .storage import atomic_file
 
 HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
@@ -46,6 +46,7 @@ class Binding:
     settings: dict = field(default_factory=dict)
     show_title: bool = True
     steps: list["Binding"] = field(default_factory=list)
+    resources: dict[str, str] = field(default_factory=dict)
 
     def walk(self):
         yield self
@@ -57,6 +58,7 @@ class Binding:
         if not isinstance(data, dict):
             raise TypeError("Invalid binding")
         fields = dict(data)
+        fields["resources"] = resource_map(fields.get("resources", {}), valid_reference)
         steps = fields.pop("steps", [])
         kind = fields.get("kind")
         if (not isinstance(steps, list) or len(steps) > MAX_STEPS
@@ -326,23 +328,6 @@ class Workspace:
                    data.get("keep_running") is True, data.get("follow_applications") is True, idle)
 
 
-@contextmanager
-def atomic_file(path, mode):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    options = {} if "b" in mode else {"encoding": "utf-8"}
-    with tempfile.NamedTemporaryFile(mode=mode, dir=path.parent, delete=False, **options) as handle:
-        temp = Path(handle.name)
-        try:
-            yield handle
-            handle.flush()
-            os.fsync(handle.fileno())
-            handle.close()
-            temp.replace(path)
-        finally:
-            temp.unlink(missing_ok=True)
-
-
 class Store:
     def __init__(self, path=None):
         config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -350,6 +335,7 @@ class Store:
         self.images = self.path.parent / "images"
         self.sounds = self.path.parent / "sounds"
         self.plugins = self.path.parent / "plugins"
+        self.resources = self.path.parent / RESOURCE_DIRECTORY
 
     def load(self):
         if not self.path.exists():

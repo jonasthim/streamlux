@@ -157,16 +157,18 @@ button.panel-key:hover { border-color: #9db83f; }
   box-shadow: none;
   border-radius: 7px;
 }
-.streamlux list.application-results {
+.streamlux list.application-results, .streamlux list.plugin-files {
   background: #111113;
   color: #f4f4f5;
   border: 1px solid #2c2c31;
   border-radius: 8px;
 }
-.streamlux list.application-results row:hover, .streamlux list.application-results row:selected {
+.streamlux list.application-results row:hover, .streamlux list.application-results row:selected,
+.streamlux list.plugin-files row:hover, .streamlux list.plugin-files row:selected {
   background: #222711;
   color: #e9ffd1;
 }
+.streamlux list.plugin-files row { padding: 7px 9px; }
 .streamlux scale highlight { background: #d2f65a; }
 .streamlux separator { background: #242427; }
 .streamlux button:focus-visible, .streamlux entry:focus-visible {

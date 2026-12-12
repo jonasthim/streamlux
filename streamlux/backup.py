@@ -11,8 +11,18 @@ from PIL import Image
 
 from .actions import ACTIONS
 from .importer import MAX_IMAGE
-from .model import Workspace, atomic_file
+from .model import Workspace
+from .resource_assets import (
+    RESOURCE_DIRECTORY,
+    RESOURCE_LIMIT,
+    read_resource,
+    resource_map,
+    resource_path,
+    valid_reference,
+    verify_resource,
+)
 from .sound_assets import SOUND_ID, SOUND_LIMIT, verify_sound
+from .storage import atomic_file
 
 FORMAT = "streamlux-workspace"
 MAX_WORKSPACE = 8 * 1024 * 1024
@@ -22,12 +32,13 @@ IMAGE_ID = re.compile(r"[0-9a-f]{64}\.png\Z")
 
 
 def assets(workspace):
-    names = {"images": set(), "sounds": set()}
+    names = {"images": set(), "sounds": set(), RESOURCE_DIRECTORY: set()}
     for profile in workspace.profiles:
         for page in profile.pages:
             for binding in page.bindings():
                 for item in binding.walk():
-                    if item.kind not in ACTIONS and item.kind != "delay":
+                    if (item.kind not in ACTIONS and item.kind != "delay"
+                            and not (item is page.infobar and item.kind == "page_indicator")):
                         raise ValueError(f"Unknown action kind {item.kind!r}")
                     if item.image:
                         if not IMAGE_ID.fullmatch(item.image):
@@ -37,6 +48,7 @@ def assets(workspace):
                         if not isinstance(sound, str) or not SOUND_ID.fullmatch(sound):
                             raise ValueError("Workspace contains an invalid sound reference")
                         names["sounds"].add(sound)
+                    names[RESOURCE_DIRECTORY].update(resource_map(item.resources, valid_reference).values())
     if sum(map(len, names.values())) > MAX_ASSETS:
         raise ValueError("Workspace contains too many media assets")
     return names
@@ -56,7 +68,8 @@ def check_image(name, data):
 
 
 def asset_checks(names):
-    for folder, limit, verify in (("images", MAX_IMAGE, check_image), ("sounds", SOUND_LIMIT, verify_sound)):
+    for folder, limit, verify in (("images", MAX_IMAGE, check_image), ("sounds", SOUND_LIMIT, verify_sound),
+                                  (RESOURCE_DIRECTORY, RESOURCE_LIMIT, verify_resource)):
         for name in sorted(names[folder]):
             yield folder, name, limit, verify
 
@@ -70,10 +83,13 @@ def export_backup(path, workspace, image_dir):
     size = len(manifest)
     with atomic_file(path, "w+b") as output, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("workspace.json", manifest)
-        directories = {"images": image_dir, "sounds": image_dir.with_name("sounds")}
         for folder, name, limit, verify in asset_checks(names):
-            with (directories[folder] / name).open("rb") as handle:
-                data = handle.read(limit + 1)
+            directory = image_dir.with_name(folder) if folder != "images" else image_dir
+            if folder == RESOURCE_DIRECTORY:
+                data = read_resource(resource_path(directory, name))
+            else:
+                with (directory / name).open("rb") as handle:
+                    data = handle.read(limit + 1)
             verify(name, data)
             size += len(data)
             if size > MAX_ARCHIVE_BYTES:
@@ -119,8 +135,11 @@ def restore_backup(path, store, current):
     recovery = store.path.parent / "backups" / f"before-restore-{timestamp}.streamlux"
     export_backup(recovery, current, store.images)
     for name, data in media.items():
-        directory = store.sounds if SOUND_ID.fullmatch(name) else store.images
-        with atomic_file(directory / name, "wb") as handle:
+        if valid_reference(name):
+            target = resource_path(store.resources, name)
+        else:
+            target = (store.sounds if SOUND_ID.fullmatch(name) else store.images) / name
+        with atomic_file(target, "wb") as handle:
             handle.write(data)
     store.save(workspace)
     return workspace, recovery

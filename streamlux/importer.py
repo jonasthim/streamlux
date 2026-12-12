@@ -29,6 +29,13 @@ from .model import (
     Page,
     Profile,
 )
+from .resource_assets import (
+    ACTION_RESOURCE_LIMIT,
+    MAX_ACTION_RESOURCES,
+    RESOURCE_LIMIT,
+    store_resource,
+    valid_key,
+)
 from .shortcuts import (
     ELGATO_HOTKEY,
     ELGATO_HOTKEY_SWITCH,
@@ -40,6 +47,7 @@ from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 MAX_MANIFEST = 4 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_IMPORTED_SOUND = 128 * 1024 * 1024
+MAX_IMPORTED_RESOURCES = 128 * 1024 * 1024
 SYSTEM = "com.elgato.streamdeck.system."
 PROFILE = "com.elgato.streamdeck.profile."
 PAGE = "com.elgato.streamdeck.page."
@@ -158,7 +166,7 @@ def _sequence_groups(raw, count):
     return (steps + [[] for _ in range(count - len(steps))])[:count]
 
 
-def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False):
+def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False, resources=None):
     action = str(raw.get("UUID", ""))
     settings = raw.get("Settings") or {}
     states = raw.get("States") or []
@@ -253,7 +261,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                 raw_child = children[index] if index < len(children) else None
                 slot = Binding()
                 if isinstance(raw_child, dict) and raw_child.get("UUID"):
-                    slot = _action(raw_child, parent, root, archive, image_dir, images, child=True)
+                    slot = _action(raw_child, parent, root, archive, image_dir, images, child=True, resources=resources)
                     if slot.kind in {"plugin", "delay"}:
                         slot.kind = "unavailable"
                 binding.steps.append(slot)
@@ -265,7 +273,8 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         if not groups:
             binding.kind = "unavailable"
         else:
-            branches = [[_action(item, parent, root, archive, image_dir, images, child=True) for item in branch]
+            branches = [[_action(item, parent, root, archive, image_dir, images, child=True, resources=resources)
+                         for item in branch]
                         for branch in groups]
             binding.kind, binding.value = ("random_action" if action == MULTI_RANDOM else "sequence"), ""
             if switch:
@@ -282,23 +291,25 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.kind, binding.value = "delay", str(settings["delay"])
     elif action.startswith("com.elgato.streamdeck."):
         binding.kind = "unavailable"
+    if binding.kind == "plugin" and resources is not None:
+        binding.resources = resources(raw.get("Resources"))
     binding.image = _state_image(state, parent, root, archive, image_dir, images)
     return binding
 
 
-def _dial_bindings(raw, parent, root, archive, image_dir, images):
+def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
     if raw.get("UUID") == ADAPTOR:
         for mode, action in zip(("ccw", "press", "cw"), raw.get("Actions") or []):
             if not action or not action.get("UUID"):
                 continue
-            binding = _action(action, parent, root, archive, image_dir, images)
+            binding = _action(action, parent, root, archive, image_dir, images, resources=resources)
             if binding.kind == "plugin":
                 binding.kind = "unavailable"
             elif mode == "ccw" and binding.kind in {"brightness", "volume"}:
                 binding.value = str(-int(binding.value))
             yield mode, binding
         return
-    binding = _action(raw, parent, root, archive, image_dir, images)
+    binding = _action(raw, parent, root, archive, image_dir, images, resources=resources)
     operation = binding.settings.get("actionIdx")
     if raw.get("UUID") == ELGATO_HOTKEY:
         slots = {"press": "press", "ccw": "rotate_left", "cw": "rotate_right"}
@@ -336,7 +347,7 @@ def _encoder_slots(actions, routes):
             yield dial, actions[address]
 
 
-def _dial_stack(raw, parent, root, archive, image_dir, images):
+def _dial_stack(raw, parent, root, archive, image_dir, images, resources):
     children = raw.get("Actions")
     if not isinstance(children, list) or not 1 <= len(children) <= MAX_DIAL_LAYERS:
         return None
@@ -354,9 +365,9 @@ def _dial_stack(raw, parent, root, archive, image_dir, images):
             layers.append({"press": _action(item, parent, root, archive, image_dir, images,
                                             child=item.get("UUID") not in {
                                                 ELGATO_HOTKEY_SWITCH, MULTI_SWITCH, MULTI_RANDOM,
-                                            })})
+                                            }, resources=resources)})
         else:
-            layers.append(dict(_dial_bindings(item, parent, root, archive, image_dir, images)))
+            layers.append(dict(_dial_bindings(item, parent, root, archive, image_dir, images, resources)))
     return DialStack(layers, selected, settings.get("ShowStackIcon") is not False,
                      wheel, settings.get("InvertRotation") is True)
 
@@ -400,7 +411,46 @@ def _resolve_sounds(pages, root, archive, directory, cache, catalog, remaining):
     return remaining
 
 
-def read_profiles(path, image_dir=None, *, sound_dir=None):
+class ProfileResources:
+    def __init__(self, archive, directory, catalog):
+        self.archive = archive
+        self.directory = directory
+        self.catalog = catalog
+        self.cache = {}
+        self.remaining = MAX_IMPORTED_RESOURCES
+
+    def __call__(self, mapping):
+        found = {}
+        if not isinstance(mapping, dict) or len(mapping) > MAX_ACTION_RESOURCES:
+            return found
+        remaining = ACTION_RESOURCE_LIMIT
+        for key, identity in mapping.items():
+            if not valid_key(key) or not isinstance(identity, str):
+                continue
+            entry = self.catalog.get(identity)
+            filename = entry.get("file") if isinstance(entry, dict) else None
+            if not isinstance(filename, str) or PureWindowsPath(filename).drive:
+                continue
+            local = PurePosixPath(filename.replace("\\", "/"))
+            if not local.name or local.is_absolute() or ".." in local.parts:
+                continue
+            member = PurePosixPath("Resources") / local
+            if member not in self.cache:
+                try:
+                    data = _read(self.archive, member, min(RESOURCE_LIMIT, self.remaining, remaining))
+                    target = store_resource(self.directory, local.name, data)
+                except (KeyError, OSError, ValueError):
+                    continue
+                self.remaining -= len(data)
+                self.cache[member] = target, len(data)
+            target, size = self.cache[member]
+            if size <= remaining:
+                found[key] = target
+                remaining -= size
+        return found
+
+
+def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
     """Import profile versions with Controllers or the legacy Actions map."""
     profiles = []
     with zipfile.ZipFile(path) as archive:
@@ -414,9 +464,10 @@ def read_profiles(path, image_dir=None, *, sound_dir=None):
         remaining_sound = MAX_IMPORTED_SOUND
         catalog = {}
         resource_manifest = PurePosixPath("Resources/manifest.json")
-        if sound_dir is not None and resource_manifest in members:
+        if (sound_dir is not None or resource_dir is not None) and resource_manifest in members:
             data = _manifest(archive, resource_manifest).get("resources")
             catalog = data if isinstance(data, dict) else {}
+        resources = ProfileResources(archive, resource_dir, catalog) if resource_dir is not None else None
         for root_member in roots:
             root = root_member.parent
             manifest = _manifest(archive, root_member)
@@ -441,21 +492,21 @@ def read_profiles(path, image_dir=None, *, sound_dir=None):
                     if kind == "Encoder":
                         for dial, action in _encoder_slots(actions, controller.get("Routers") or {}):
                             if action.get("UUID") in {DIAL_STACK, ACTION_WHEEL}:
-                                stack = _dial_stack(action, member.parent, root, archive, image_dir, images)
+                                stack = _dial_stack(action, member.parent, root, archive, image_dir, images, resources)
                                 if stack is not None:
                                     page.dial_stacks[str(dial)] = stack
                                     continue
                             for mode, binding in _dial_bindings(action, member.parent, root, archive, image_dir,
-                                                                images):
+                                                                images, resources):
                                 page.dials[f"{dial}:{mode}"] = binding
                     elif kind == "Keypad":
                         for coordinate, action in actions.items():
                             if re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
                                 x, y = map(int, coordinate.split(","))
                                 page.keys[f"{x},{y}"] = _action(action, member.parent, root, archive, image_dir,
-                                                                images, keypad=True)
+                                                                images, keypad=True, resources=resources)
                     elif ((kind in {"Neo", "Infobar"} or (neo and kind == "{Invalid}" and page.infobar is None))
-                          and (infobar := import_infobar(actions, legacy=kind == "{Invalid}"))):
+                          and (infobar := import_infobar(actions, legacy=kind == "{Invalid}", resources=resources))):
                         page.infobar = infobar
                 pages[page_id] = page
 

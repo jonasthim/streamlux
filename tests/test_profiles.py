@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from streamlux.actions import ELGATO_BRIGHTNESS, ELGATO_OPEN, command, switch_next
-from streamlux.backup import export_backup, read_backup
+from streamlux.backup import export_backup, read_backup, restore_backup
 from streamlux.clocks import ELGATO_CLOCK
 from streamlux.countdowns import ELGATO_TIMER
 from streamlux.hardware import paint_key
@@ -27,11 +27,58 @@ from streamlux.importer import (
     read_profiles,
 )
 from streamlux.infobar import NEO_CLOCK, NEO_PAGINATION
-from streamlux.model import Binding, Store, Workspace
+from streamlux.model import Binding, Page, Store, Workspace
 from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH
 
 
 class ProfilesTest(unittest.TestCase):
+    def test_imports_and_restores_plugin_files_and_the_neo_page_indicator(self):
+        plugin = {"UUID": "fixture.plugin.assets", "Settings": {"mode": "fixture"},
+                  "Resources": {"icon.primary": "asset", "escape": "escape", "foreign": "foreign"}}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "Resources.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("source.sdProfile/manifest.json", json.dumps({
+                    "Name": "Resource fixture", "Device": {"Model": "20GBJ9901"}, "Controllers": [
+                        {"Type": "Keypad", "Actions": {"0,0": plugin}},
+                        {"Type": "Encoder", "Actions": {"0,0": plugin}},
+                        {"Type": "Neo", "Actions": {"1,0": plugin}},
+                    ],
+                }))
+                archive.writestr("Resources/manifest.json", json.dumps({"resources": {
+                    "asset": {"file": "asset\\sample image.json"},
+                    "escape": {"file": "../escape.json"},
+                    "foreign": {"file": "C:\\foreign.json"},
+                }}))
+                archive.writestr("Resources/asset/sample image.json", b'{"ok":true}')
+                archive.writestr("escape.json", "{}")
+            store = Store(root / "before" / "workspace.json")
+            profile, = read_profiles(source, resource_dir=store.resources)
+            references = [profile.page.keys["0,0"].resources, profile.page.dials["0:press"].resources,
+                          profile.page.infobar.resources]
+            reference = references[0]["icon.primary"]
+            self.assertTrue(reference.endswith("/sample image.json"))
+            self.assertEqual(references, [{"icon.primary": reference}] * 3)
+            self.assertEqual((store.resources / reference).read_bytes(), b'{"ok":true}')
+            profile.pages.append(Page("Page number", infobar=Binding("page_indicator")))
+            backup = root / "export.streamlux"
+            export_backup(backup, Workspace(profiles=[profile]), store.images)
+            damaged = root / "damaged.streamlux"
+            with zipfile.ZipFile(backup) as archive:
+                member = f"plugin-resources/{reference}"
+                self.assertEqual(set(archive.namelist()), {"workspace.json", member})
+                with zipfile.ZipFile(damaged, "w") as modified:
+                    modified.writestr("workspace.json", archive.read("workspace.json"))
+                    modified.writestr(member, b'{"ok":false}')
+            with self.assertRaisesRegex(ValueError, "Plugin file is oversized or damaged"):
+                read_backup(damaged)
+            destination = Store(root / "restored" / "workspace.json")
+            restored, _ = restore_backup(backup, destination, Workspace())
+            self.assertEqual(restored.profile.pages[1].infobar.kind, "page_indicator")
+            self.assertEqual(restored.profile.page.infobar.resources["icon.primary"], reference)
+            self.assertEqual((destination.resources / reference).read_bytes(), b'{"ok":true}')
+
     def test_imports_and_persists_neo_infobar_actions(self):
         plugin = "fixture.neo.status"
         fixtures = (

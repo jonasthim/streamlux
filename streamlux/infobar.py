@@ -55,7 +55,7 @@ def read_infobar(profile, page, *, mixer=False, now=None, frame=None):
                    position_only, frame)
 
 
-def import_infobar(actions, *, legacy=False):
+def import_infobar(actions, *, legacy=False, resources=None):
     for action in actions.values():
         if not isinstance(action, dict):
             continue
@@ -71,5 +71,6 @@ def import_infobar(actions, *, legacy=False):
             return Binding("page_indicator", settings=settings)
         if not legacy:
             name = action.get("Name")
-            return Binding("plugin", name if isinstance(name, str) else "", identity, settings=settings)
+            files = resources(action.get("Resources")) if resources else {}
+            return Binding("plugin", name if isinstance(name, str) else "", identity, settings=settings, resources=files)
     return None
