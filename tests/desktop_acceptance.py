@@ -431,7 +431,8 @@ def main():
                     break
             else:
                 raise AssertionError("Keyboard shortcut switch is missing from the dial editor")
-            next(descendants(win.editor, Gtk.Expander)).set_expanded(True)
+            next(item for item in descendants(win.editor, Gtk.Expander)
+                 if item.get_label() == "Shortcut titles and images").set_expanded(True)
             entries = {item.get_placeholder_text(): item for item in descendants(win.editor, Gtk.Entry)
                        if item.get_visible()}
             entries["Ctrl+Shift+S"].set_text("F7")
