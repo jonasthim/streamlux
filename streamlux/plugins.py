@@ -88,6 +88,7 @@ class Slot:
     address: tuple
     binding: object
     plugin: Plugin
+    keypad: bool
     context: str = field(default_factory=lambda: str(uuid4()))
     title: str | None = None
     image: str | None = None
@@ -368,7 +369,7 @@ class PluginHost:
         else:
             x, y = int(address.split(":")[0]), 0
         payload = {"coordinates": {"column": x, "row": y},
-                   "settings": slot.binding.settings, "controller": "Keypad" if group == "keys" else "Encoder",
+                   "settings": slot.binding.settings, "controller": "Keypad" if slot.keypad else "Encoder",
                    "isInMultiAction": False, "resources": {}, "state": slot.state, **extra}
         body = {"event": event, "action": slot.binding.value, "context": slot.context,
                 "device": self.device, "payload": payload}
@@ -382,7 +383,7 @@ class PluginHost:
     def _retire(self, slot):
         if slot.pressed:
             slot.pressed = False
-            self._emit(slot, "keyUp" if slot.address[0] == "keys" else "dialUp")
+            self._emit(slot, "keyUp" if slot.keypad else "dialUp")
         self._emit(slot, "willDisappear")
 
     def sync(self, page, device, layout):
@@ -399,12 +400,13 @@ class PluginHost:
                 self._send(plugin, {"event": "deviceDidConnect", "device": device,
                                     "deviceInfo": self._device_info()})
         visible = {}
+        key_actions = {action for action, _ in self.choices("keys")}
+        dial_actions = {action for action, _ in self.choices("dials")}
         for group, bindings in (("keys", page.keys), ("dials", page.visible_dials())):
-            allowed = self.choices(group)
-            allowed_ids = {action for action, _ in allowed}
             for address, binding in bindings.items():
-                if binding.kind != "plugin" or binding.value not in allowed_ids:
+                if binding.kind != "plugin":
                     continue
+                keypad = group == "keys"
                 if group == "keys":
                     x, y = map(int, address.split(","))
                     if x >= layout.columns or y >= layout.rows:
@@ -413,19 +415,23 @@ class PluginHost:
                     index, mode = address.split(":")
                     if int(index) >= layout.dials or mode != "press":
                         continue
-                visible[group, address] = binding
+                    stack = page.dial_stacks.get(index)
+                    keypad = stack is not None and stack.wheel
+                if binding.value in (key_actions if keypad else dial_actions):
+                    visible[group, address] = (binding, keypad)
 
         for address, previous in list(self.slots.items()):
-            if visible.get(address) is not previous.binding:
+            binding, keypad = visible.get(address, (None, False))
+            if binding is not previous.binding or keypad != previous.keypad:
                 if self.inspector and self.inspector.slot is previous:
                     self.close_inspector()
                 self._retire(previous)
                 del self.slots[address]
-        for address, binding in visible.items():
+        for address, (binding, keypad) in visible.items():
             if address in self.slots:
                 continue
             plugin = self.actions[binding.value]
-            slot = Slot(address, binding, plugin)
+            slot = Slot(address, binding, plugin, keypad)
             self.slots[address] = slot
             if plugin.socket:
                 self._emit(slot, "willAppear")
@@ -458,6 +464,15 @@ class PluginHost:
             self._emit(slot, event, **data)
             return True
         return False
+
+    def tap(self, group, address):
+        if not (slot := self.slots.get((group, address))):
+            return False
+        if not slot.pressed:
+            prefix = "key" if slot.keypad else "dial"
+            self.event(group, address, prefix + "Down")
+            self.event(group, address, prefix + "Up")
+        return True
 
     def close(self):
         self.close_inspector()

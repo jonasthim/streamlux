@@ -63,14 +63,16 @@ class PluginTest(unittest.TestCase):
                     events = [packet["event"] for packet in packets if packet.get("context") == context]
                     self.assertEqual(events, ["willAppear", control + "Down", control + "Up"] + tail)
 
-    def test_dial_stack_retires_old_sdk_context_and_uses_active_settings(self):
+    def test_encoder_containers_use_active_sdk_settings_and_controller(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             plugin_dir = directory / "sample.stack.sdPlugin"
             plugin_dir.mkdir()
             action = "sample.stack.dial"
+            key_action = "sample.stack.key"
             (plugin_dir / "manifest.json").write_text(json.dumps({
-                "Actions": [{"Name": "Stackable dial", "UUID": action, "Controllers": ["Encoder"]}],
+                "Actions": [{"Name": "Stackable dial", "UUID": action, "Controllers": ["Encoder"]},
+                            {"Name": "Wheel action", "UUID": key_action, "Controllers": ["Keypad"]}],
                 "CodePath": "plugin.mjs",
             }))
             (plugin_dir / "plugin.mjs").touch()
@@ -99,6 +101,28 @@ class PluginTest(unittest.TestCase):
             tap = packets[-1]["payload"]
             self.assertEqual(tap["settings"], {"channel": 1})
             self.assertEqual(tap["tapPos"], [42, 30])
+
+            wheel = page.dial_stacks["0"] = DialStack([
+                {"press": Binding("plugin", value=key_action, settings={"choice": "one"})},
+                {"press": Binding("plugin", value=key_action, settings={"choice": "two"})},
+            ], wheel=True)
+            host.sync(page, "preview", PREVIEWS[0])
+            first = host.slots["dials", "0:press"].context
+            host.tap("dials", "0:press")
+            host.event("dials", "0:press", "keyDown")
+            host.tap("dials", "0:press")
+            wheel.selected = 1
+            host.sync(page, "preview", PREVIEWS[0])
+            host.event("dials", "0:press", "keyUp")
+            second = host.slots["dials", "0:press"].context
+            host.tap("dials", "0:press")
+            packets = [json.loads(call.args[0]) for call in plugin.socket.send_text.call_args_list]
+            events = [p for p in packets if p.get("context") in {first, second}]
+            self.assertEqual([p["event"] for p in events],
+                             ["willAppear", "keyDown", "keyUp", "keyDown", "keyUp", "willDisappear",
+                              "willAppear", "keyDown", "keyUp"])
+            self.assertTrue(all(p["payload"]["controller"] == "Keypad" for p in events))
+            self.assertEqual(events[-1]["payload"]["settings"], {"choice": "two"})
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_node_plugin_registers_renders_and_receives_key_events(self):

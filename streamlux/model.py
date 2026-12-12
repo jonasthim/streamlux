@@ -58,6 +58,8 @@ class DialStack:
     layers: list[dict[str, Binding]]
     selected: int = 0
     show_indicator: bool = True
+    wheel: bool = False
+    inverted: bool = False
 
     @property
     def active(self):
@@ -77,16 +79,19 @@ class DialStack:
         layers = data.get("layers")
         selected = data.get("selected", 0)
         indicator = data.get("show_indicator", True)
+        wheel = data.get("wheel", False)
+        inverted = data.get("inverted", False)
         if (not isinstance(layers, list) or not 1 <= len(layers) <= MAX_DIAL_LAYERS
                 or type(selected) is not int or not 0 <= selected < len(layers)
-                or not isinstance(indicator, bool)):
+                or not all(isinstance(value, bool) for value in (indicator, wheel, inverted))):
             raise ValueError("Invalid dial stack")
         parsed = []
+        modes = {"press"} if wheel else set(DIAL_MODES)
         for layer in layers:
-            if not isinstance(layer, dict) or set(layer) - set(DIAL_MODES):
+            if not isinstance(layer, dict) or set(layer) - modes:
                 raise ValueError("Invalid dial layer")
             parsed.append({mode: Binding.from_data(binding) for mode, binding in layer.items()})
-        return cls(parsed, selected, indicator)
+        return cls(parsed, selected, indicator, wheel, inverted)
 
 
 @dataclass

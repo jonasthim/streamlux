@@ -297,8 +297,56 @@ def exercise(directory, desktop, compact):
     editor_button("Add layer").emit("clicked")
     assert win.deck_page.dial_stacks["1"].layers == [{}, {}]
     print(f"{desktop}: created, edited, cycled and reordered dial layers, tapped the active layer and restored the stack")
+
+    win.choose_dial(2)
+    editor_button("Create action wheel").emit("clicked")
+    wheel = win.deck_page.dial_stacks["2"]
+    assert wheel.wheel and win.selection == ("dials", "2:press")
+    for index, value in enumerate(("42", "60", "90")):
+        if index:
+            editor_button("Add action").emit("clicked")
+        _, action, *_ = editor_fields(Gtk.DropDown)
+        select_action(action, "Set deck brightness")
+        title, amount, *_ = editor_fields(Gtk.Entry)
+        title.set_text(f"Deck {value}%")
+        amount.set_text(value)
+        editor_button("Save binding").emit("clicked")
+
+    turn = SimpleNamespace(name="TURN")
+    short = SimpleNamespace(name="SHORT")
+    assert wheel.selected == 0
+    before_wheel = win.workspace.brightness
+    first_strip = other.strip
+    other.dial_callback(other, 2, turn, 2)
+    wait_until(lambda: wheel.selected == 2 and other.strip != first_strip)
+    assert win.workspace.brightness == before_wheel
+    other.dial_callback(other, 2, push, True)
+    other.dial_callback(other, 2, push, False)
+    wait_until(lambda: win.hardware.last_brightness == 90)
+    other.touch_callback(other, short, {"x": 410, "y": 45})
+    wait_until(lambda: wheel.selected == 1)
+    assert win.workspace.brightness == 90
+    other.touch_callback(other, short, {"x": 499, "y": 45})
+    wait_until(lambda: win.hardware.last_brightness == 60)
+    other.touch_callback(other, short, {"x": 590, "y": 45})
+    wait_until(lambda: wheel.selected == 2)
+    other.dial_callback(other, 2, turn, -2)
+    wait_until(lambda: wheel.selected == 0)
+    reverse = next(check for check in editor_fields(Gtk.CheckButton) if check.get_label() == "Reverse dial rotation")
+    reverse.set_active(True)
+    other.dial_callback(other, 2, turn, -1)
+    wait_until(lambda: wheel.selected == 1)
+    wait_until(lambda: Store(win.store.path).load().profile.page.dial_stacks["2"] == wheel)
+    export_backup(backup, win.workspace, win.store.images)
+    restored, _ = read_backup(backup)
+    assert restored.profile.page.dial_stacks["2"] == wheel
+    print(f"{desktop}: edited an action wheel, selected by turn and side tap, ran by press and center tap, and restored it")
+
     print(f"{desktop}: canceled disconnected deck actions, kept editor runs, switched devices and recovered touch and display")
+    win.on_hardware("dials", 2, "turn", -1)
+    assert win.dial_selection_save is not None and wheel.selected == 2
     app.close_application()
+    assert Store(win.store.path).load().profile.page.dial_stacks["2"].selected == 2
 
 
 if __name__ == "__main__":

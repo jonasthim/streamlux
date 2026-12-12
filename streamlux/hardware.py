@@ -1,5 +1,5 @@
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 
@@ -10,6 +10,8 @@ from StreamDeck.Transport.Transport import TransportError
 
 from .actions import ACTIONS, COLORS
 from .model import DIAL_MODES
+
+WHEEL_SIDE_FRACTION = .22
 
 IDLE = "preview"
 AUTO = "auto"
@@ -237,14 +239,14 @@ class Hardware:
         if deck.is_touch() and self.layout.dials:
             width, height = deck.touchscreen_image_format()["size"]
             strip = (Image.new("RGB", (width, height)) if self.sleeping
-                     else paint_strip(width, height, self.layout.dials, page, display_dials))
+                     else paint_strip(width, height, self.layout.dials, page, display_dials, image_dir))
             payload = PILHelper.to_native_touchscreen_format(deck, strip)
             if self.last_strip != payload:
                 deck.set_touchscreen_image(payload, width=width, height=height)
                 self.last_strip = payload
 
 
-def paint_strip(width, height, dials, page, display_dials=None):
+def paint_strip(width, height, dials, page, display_dials=None, image_dir=None):
     strip = Image.new("RGB", (width, height), "#111113")
     draw = ImageDraw.Draw(strip)
     section = width / dials
@@ -261,8 +263,22 @@ def paint_strip(width, height, dials, page, display_dials=None):
         if i:
             draw.line((i * section, 16, i * section, height - 16), fill="#323238", width=2)
         center = (i + .5) * section
-        draw.text((center, height * .38), fit(draw, label, section - 12, title_font),
+        title_width = section - 12
+        title_y, subtitle_y = height * .38, height * .73
+        if stack and stack.wheel:
+            subtitle = f"{stack.selected + 1}/{len(stack.layers)}"
+            if len(stack.layers) > 1:
+                rail = section * WHEEL_SIDE_FRACTION
+                title_width = section - 2 * rail - 8
+                for x, arrow in ((i * section + rail / 2, "‹"), ((i + 1) * section - rail / 2, "›")):
+                    draw.text((x, height / 2), arrow, fill="#a1a1aa", font=title_font, anchor="mm")
+            if binding and binding.image and image_dir is not None:
+                size = max(1, int(min(title_width, height * .38)))
+                image = paint_key((size, size), replace(binding, show_title=False), image_dir)
+                strip.paste(image, (int(center - size / 2), int(height * .07)))
+                title_y, subtitle_y = height * .57, height * .82
+        draw.text((center, title_y), fit(draw, label, max(title_width, 1), title_font),
                   fill="#d2f65a", font=title_font, anchor="mm")
-        draw.text((center, height * .73), subtitle, fill="#a1a1aa",
+        draw.text((center, subtitle_y), subtitle, fill="#a1a1aa",
                   font=name_font, anchor="mm")
     return strip

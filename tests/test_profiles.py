@@ -7,6 +7,7 @@ from pathlib import Path
 
 from streamlux.actions import ELGATO_BRIGHTNESS, command
 from streamlux.importer import (
+    ACTION_WHEEL,
     ADAPTOR,
     DIAL_STACK,
     KEY_LOGIC,
@@ -137,6 +138,30 @@ class ProfilesTest(unittest.TestCase):
         self.assertIs(page.visible_dials()["0:press"], stack.layers[1]["press"])
         self.assertNotIn("0:cw", page.visible_dials())
         self.assertEqual(page.dial_stacks["1"].selected, 0)
+
+    def test_imports_action_wheel_order_selection_and_rotation(self):
+        lights = {"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": 3}}
+        plugin = {"UUID": "local.signal.key", "States": [{"Title": "Clock"}], "Settings": {"zone": "Europe/Stockholm"}}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Wheel.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Controllers": [{"Type": "Encoder", "Actions": {
+                        "0,0": {"UUID": ACTION_WHEEL, "Settings": {"CurrentIdx": 1, "InvertRotation": True},
+                                "Actions": [lights, plugin, {}]},
+                    }}],
+                }))
+            profile, = read_profiles(path)
+            store = Store(Path(temp) / "workspace.json")
+            store.save(Workspace(profiles=[profile]))
+            page = store.load().profile.page
+        wheel = page.dial_stacks["0"]
+        self.assertTrue(wheel.wheel and wheel.inverted)
+        self.assertEqual(wheel.selected, 1)
+        self.assertEqual(wheel.layers[0]["press"].value, "75")
+        self.assertEqual(wheel.layers[2], {})
+        self.assertEqual(page.visible_dials()["0:press"],
+                         Binding("plugin", "Clock", "local.signal.key", settings={"zone": "Europe/Stockholm"}))
 
     def test_imports_volume_controller_device_and_dial_slots(self):
         plugin = "com.elgato.volume-controller."

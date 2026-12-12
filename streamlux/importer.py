@@ -39,6 +39,7 @@ VOLUME_CONTROLLER = {
 ADAPTOR = "com.elgato.streamdeck.keys.adaptor"
 KEY_LOGIC = "com.elgato.streamdeck.keys.logic"
 DIAL_STACK = "com.elgato.streamdeck.dial.stack"
+ACTION_WHEEL = "com.elgato.streamdeck.keys.stack"
 MEDIA = {
     0: ("prev_track", ""),
     1: ("play", ""),
@@ -275,9 +276,17 @@ def _dial_stack(raw, parent, root, archive, image_dir, images):
     selected = settings.get("CurrentIdx", 0)
     if type(selected) is not int or not 0 <= selected < len(children):
         selected = 0
-    layers = [dict(_dial_bindings(item, parent, root, archive, image_dir, images))
-              if isinstance(item, dict) and item.get("UUID") else {} for item in children]
-    return DialStack(layers, selected, settings.get("ShowStackIcon") is not False)
+    wheel = raw.get("UUID") == ACTION_WHEEL
+    layers = []
+    for item in children:
+        if not isinstance(item, dict) or not item.get("UUID"):
+            layers.append({})
+        elif wheel:
+            layers.append({"press": _action(item, parent, root, archive, image_dir, images, child=True)})
+        else:
+            layers.append(dict(_dial_bindings(item, parent, root, archive, image_dir, images)))
+    return DialStack(layers, selected, settings.get("ShowStackIcon") is not False,
+                     wheel, settings.get("InvertRotation") is True)
 
 
 def _resolve_page_jumps(pages, order):
@@ -357,7 +366,7 @@ def read_profiles(path, image_dir=None, *, sound_dir=None):
                     actions = controller.get("Actions") or {}
                     if kind == "Encoder":
                         for dial, action in _encoder_slots(actions, controller.get("Routers") or {}):
-                            if action.get("UUID") == DIAL_STACK:
+                            if action.get("UUID") in {DIAL_STACK, ACTION_WHEEL}:
                                 stack = _dial_stack(action, member.parent, root, archive, image_dir, images)
                                 if stack is not None:
                                     page.dial_stacks[str(dial)] = stack
