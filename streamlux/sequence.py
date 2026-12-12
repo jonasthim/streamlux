@@ -36,6 +36,7 @@ class Run:
     direction: int
     deck: bool
     available: Callable[[], bool] | None = None
+    on_complete: Callable[[], None] | None = None
     position: int = 0
     source: int | None = None
     process: Gio.Subprocess | None = None
@@ -49,7 +50,7 @@ class Sequences:
         self.changed = changed
         self.active = {}
 
-    def start(self, key, binding, direction, *, deck=False, available=None):
+    def start(self, key, binding, direction, *, deck=False, available=None, on_complete=None):
         if key in self.active:
             self.report(f"{self.active[key].name} is already running", True)
             return
@@ -57,7 +58,7 @@ class Sequences:
             self.report("Add at least one step to this sequence", True)
             return
         name = binding.title or "Sequence"
-        run = Run(name, deepcopy(binding.steps), direction, deck, available)
+        run = Run(name, deepcopy(binding.steps), direction, deck, available, on_complete)
         self.active[key] = run
         self.changed()
         self.report(f"{name} started", False)
@@ -69,6 +70,8 @@ class Sequences:
         run.source = None
         if run.position == len(run.steps):
             self.finish(key, run, f"{run.name} completed")
+            if run.on_complete is not None:
+                run.on_complete()
             return False
         if run.available is not None and not run.available():
             self.finish(key, run, f"{run.name} canceled because the deck disconnected", True)

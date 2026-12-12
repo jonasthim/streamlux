@@ -76,6 +76,16 @@ def import_profile(window, path):
                 "2,1": {"UUID": "com.elgato.streamdeck.system.hotkey", "Settings": {"Hotkeys": [
                     {"QTKeyCode": 47, "NativeCode": 111, "VKeyCode": -1, "KeyModifiers": 0x24000},
                 ]}},
+                "3,1": {"UUID": "com.elgato.streamdeck.multiactions.routine2", "State": 0,
+                        "States": [{"Title": "Bright room"}, {"Title": "Dim room"}], "Actions": [
+                            {"Actions": [
+                                {"UUID": "com.elgato.streamdeck.multiactions.delay", "Settings": {"delay": 30}},
+                                {"UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 3}},
+                            ]},
+                            {"Actions": [
+                                {"UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 5}},
+                            ]},
+                        ]},
             },
         }))
         archive.writestr(f"{root}/Profiles/mix/manifest.json", json.dumps({
@@ -105,11 +115,11 @@ def main():
         local_file.write_text("A file chosen for an imported Stream Deck binding.")
         from gi.repository import GLib
 
+        from streamlux.actions import switch_next
         from streamlux.applications import ApplicationChooser, ApplicationField
         from streamlux.backup import export_backup
         from streamlux.gestures import HOLD_MS
         from streamlux.model import Binding, Store
-        from streamlux.shortcuts import switch_next
         from streamlux.ui import Application, Gdk, Gtk
 
         app = Application(SimpleNamespace(config=path, preview=True, background=False))
@@ -481,11 +491,61 @@ def main():
                 assert any(error and "Acceptance Browser is unavailable" in message
                            for message, error in win.activity)
                 complete.add("search, save and launch desktop applications")
-                finish_shortcut()
+                verify_sequence_switch(win)
             except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
                 errors.append(error)
                 app.close_application()
             return False
+
+        def verify_sequence_switch(win):
+            win.pick("keys", "3,1")
+            editor_button(win.editor, "First sequence · 2 steps").emit("clicked")
+            dialog = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Edit first sequence")
+            brightness = next(entry for entry in descendants(dialog.get_content_area(), Gtk.Entry)
+                              if entry.get_text() == "75")
+            brightness.set_text("80")
+            dialog.response(Gtk.ResponseType.OK)
+            editor_button(win.editor, "Save binding").emit("clicked")
+            stored = Store(path).load().profile.page.keys["3,1"]
+            assert stored.kind == "sequence_switch"
+            assert [[step.value for step in branch.steps] for branch in stored.steps] == [["30", "80"], ["25"]]
+            assert switch_next(stored) == 0
+
+            def press():
+                win.on_hardware("keys", 7, "press", True)
+                win.on_hardware("keys", 7, "press", False)
+
+            def second_finished():
+                try:
+                    assert not win.sequences.active and win.workspace.brightness == 25
+                    assert switch_next(Store(path).load().profile.page.keys["3,1"]) == 0
+                    complete.add("edit, alternate and safely cancel two independent sequences")
+                    finish_shortcut()
+                except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
+                    errors.append(error)
+                    app.close_application()
+                return False
+
+            def first_finished():
+                try:
+                    assert not win.sequences.active and win.workspace.brightness == 80
+                    assert switch_next(Store(path).load().profile.page.keys["3,1"]) == 1
+                    press()
+                    GLib.timeout_add(200, second_finished)
+                except AssertionError as error:
+                    errors.append(error)
+                    app.close_application()
+                return False
+
+            press()
+            assert win.sequences.active
+            press()
+            assert ("Bright room is already running", True) in win.activity
+            win.sequences.stop()
+            assert switch_next(win.page.keys["3,1"]) == 0 and win.workspace.brightness == 50
+            press()
+            GLib.timeout_add(200, first_finished)
 
         def set_size():
             if args.compact:
@@ -511,8 +571,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 11:
-            raise RuntimeError(f"Expected 11 desktop workflows, completed {len(complete)}")
+        if len(complete) != 12:
+            raise RuntimeError(f"Expected 12 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

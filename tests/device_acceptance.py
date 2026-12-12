@@ -27,10 +27,10 @@ def exercise(directory, desktop, compact):
     from StreamDeck.Transport.Transport import TransportError
     from test_hardware import Deck
 
+    from streamlux.actions import switch_next
     from streamlux.backup import export_backup, read_backup
     from streamlux.hardware import IDLE, Hardware
     from streamlux.model import Binding, Page, Store
-    from streamlux.shortcuts import switch_next
     from streamlux.ui import Application, GLib, Gtk
 
     original = Deck("usb-1", "fixture-A")

@@ -113,12 +113,3 @@ def elgato_shortcut(settings, mode, *, dial=False):
 
 def elgato_switch_shortcuts(settings):
     return elgato_shortcut(settings, "state1"), elgato_shortcut(settings, "state2")
-
-
-def switch_next(binding):
-    state = binding.settings.get("shortcut_next")
-    return int(type(state) is int and state == 1)
-
-
-def switch_face_title(face):
-    return face.title or face.value or "Unassigned shortcut"

@@ -35,11 +35,26 @@ ACTIONS = {
     "previous": ("Previous page", "go-previous-symbolic", "amber", ""),
     "back": ("Parent page", "go-up-symbolic", "amber", ""),
     "sequence": ("Action sequence", "view-list-symbolic", "amber", ""),
+    "sequence_switch": ("Action sequence switch", "view-list-symbolic", "amber", ""),
     "key_gestures": ("Key gestures", "input-keyboard-symbolic", "mint", ""),
     "delay": ("Wait", "alarm-symbolic", "neutral", "Milliseconds"),
     "plugin": ("SDK action", "application-x-addon-symbolic", "iris", ""),
     "unavailable": ("Imported action", "dialog-warning-symbolic", "neutral", ""),
 }
+
+SWITCH_FACE_KINDS = {"hotkey_switch": "hotkey", "sequence_switch": "sequence"}
+
+
+def switch_next(binding):
+    setting = "sequence_next" if binding.kind == "sequence_switch" else "shortcut_next"
+    state = binding.settings.get(setting)
+    return int(type(state) is int and state == 1)
+
+
+def switch_face_title(face):
+    fallback = "Action sequence" if face.kind == "sequence" else "Unassigned shortcut"
+    return face.title or face.value or fallback
+
 
 COLORS = {
     "neutral": ("#19191c", "#a1a1aa"),

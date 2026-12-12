@@ -26,7 +26,7 @@ def assets(workspace):
     for profile in workspace.profiles:
         for page in profile.pages:
             for binding in page.bindings():
-                for item in (binding, *binding.steps):
+                for item in binding.walk():
                     if item.kind not in ACTIONS and item.kind != "delay":
                         raise ValueError(f"Unknown action kind {item.kind!r}")
                     if item.image:

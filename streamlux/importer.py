@@ -43,6 +43,7 @@ SYSTEM = "com.elgato.streamdeck.system."
 PROFILE = "com.elgato.streamdeck.profile."
 PAGE = "com.elgato.streamdeck.page."
 MULTI = "com.elgato.streamdeck.multiactions."
+MULTI_SWITCH = MULTI + "routine2"
 SOUNDBOARD = "com.elgato.streamdeck.soundboard."
 VOLUME_CONTROLLER = {
     "com.elgato.volume-controller.output-device-control": "output",
@@ -138,14 +139,30 @@ def _state_image(state, parent, root, archive, image_dir, images):
     return ""
 
 
+def _state_at(states, index):
+    state = states[index] if type(index) is int and 0 <= index < len(states) else {}
+    return state if isinstance(state, dict) else {}
+
+
+def _sequence_groups(raw, count):
+    groups = raw.get("Actions")
+    if not isinstance(groups, list) or not all(isinstance(group, dict) for group in groups):
+        return []
+    steps = [group.get("Actions", []) for group in groups]
+    if (any(steps[count:]) or not any(steps[:count])
+            or not all(isinstance(branch, list) and len(branch) <= MAX_STEPS
+                       and all(isinstance(item, dict) for item in branch) for branch in steps)):
+        return []
+    return (steps + [[] for _ in range(count - len(steps))])[:count]
+
+
 def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False):
     action = str(raw.get("UUID", ""))
     settings = raw.get("Settings") or {}
     states = raw.get("States") or []
     states = states if isinstance(states, list) else []
     index = raw.get("State", 0)
-    state = states[index] if isinstance(index, int) and 0 <= index < len(states) else {}
-    state = state if isinstance(state, dict) else {}
+    state = _state_at(states, index)
     title = state.get("Title") or raw.get("Name") or action
     binding = Binding("plugin", str(title), action, settings=settings,
                       show_title=state.get("ShowTitle", True))
@@ -175,7 +192,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.kind, binding.value, binding.title = "hotkey_switch", "", ""
         binding.settings = {**settings, "shortcut_next": int(type(index) is int and index == 1)}
         for i, shortcut in enumerate(shortcuts):
-            face = states[i] if i < len(states) and isinstance(states[i], dict) else {}
+            face = _state_at(states, i)
             binding.steps.append(Binding("hotkey", str(face.get("Title") or ""), shortcut,
                                          _state_image(face, parent, root, archive, image_dir, images),
                                          show_title=face.get("ShowTitle") is not False))
@@ -240,15 +257,25 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                 binding.steps.append(slot)
         else:
             binding.kind = "unavailable"
-    elif action == MULTI + "routine" and not child:
-        groups = raw.get("Actions") or []
-        steps = groups[0].get("Actions") if groups and not any(g.get("Actions") for g in groups[1:]) else []
-        if isinstance(steps, list) and 0 < len(steps) <= MAX_STEPS:
-            binding.kind, binding.value = "sequence", ""
-            binding.steps = [_action(item, parent, root, archive, image_dir, images, child=True)
-                             for item in steps]
-        if not binding.steps:
+    elif action in {MULTI + "routine", MULTI_SWITCH} and not child:
+        switch = action == MULTI_SWITCH
+        groups = _sequence_groups(raw, 2 if switch else 1)
+        if not groups:
             binding.kind = "unavailable"
+        else:
+            branches = [[_action(item, parent, root, archive, image_dir, images, child=True) for item in branch]
+                        for branch in groups]
+            binding.kind, binding.value = "sequence", ""
+            if switch:
+                binding.kind, binding.title = "sequence_switch", ""
+                binding.settings = {**settings, "sequence_next": int(type(index) is int and index == 1)}
+                for i, steps in enumerate(branches):
+                    face = _state_at(states, i)
+                    binding.steps.append(Binding("sequence", str(face.get("Title") or ""), "",
+                                                 _state_image(face, parent, root, archive, image_dir, images),
+                                                 show_title=face.get("ShowTitle") is not False, steps=steps))
+                return binding
+            binding.steps = branches[0]
     elif action == MULTI + "delay" and child and type(settings.get("delay")) is int:
         binding.kind, binding.value = "delay", str(settings["delay"])
     elif action.startswith("com.elgato.streamdeck."):
@@ -323,7 +350,7 @@ def _dial_stack(raw, parent, root, archive, image_dir, images):
             layers.append({})
         elif wheel:
             layers.append({"press": _action(item, parent, root, archive, image_dir, images,
-                                            child=item.get("UUID") != ELGATO_HOTKEY_SWITCH)})
+                                            child=item.get("UUID") not in {ELGATO_HOTKEY_SWITCH, MULTI_SWITCH})})
         else:
             layers.append(dict(_dial_bindings(item, parent, root, archive, image_dir, images)))
     return DialStack(layers, selected, settings.get("ShowStackIcon") is not False,
@@ -333,7 +360,7 @@ def _dial_stack(raw, parent, root, archive, image_dir, images):
 def _resolve_page_jumps(pages, order):
     for page in pages.values():
         for binding in page.bindings():
-            for step in (binding, *binding.steps):
+            for step in binding.walk():
                 if step.kind == "unavailable" and step.value == PAGE + "goto":
                     index = step.settings.get("PageIndex")
                     if type(index) is int and 1 <= index <= len(order) and order[index - 1] in pages:
@@ -343,7 +370,7 @@ def _resolve_page_jumps(pages, order):
 def _resolve_sounds(pages, root, archive, directory, cache, catalog, remaining):
     for page in pages.values():
         for binding in page.bindings():
-            for step in (binding, *binding.steps):
+            for step in binding.walk():
                 if step.kind != "sound":
                     continue
                 identifier = step.settings.get("elgato_resource")
@@ -427,7 +454,7 @@ def read_profiles(path, image_dir=None, *, sound_dir=None):
             root_pages = [pages[i] for i in dict.fromkeys(order) if i in pages]
             for page in pages.values():
                 for binding in page.bindings():
-                    for target in (binding, *binding.steps):
+                    for target in binding.walk():
                         if target.kind == "page" and (child := pages.get(target.value)):
                             child.parent = page.id
                             child.name = child.name or target.title

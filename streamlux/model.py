@@ -11,6 +11,7 @@ from .actions import (
     ACTIONS,
     ELGATO_BRIGHTNESS,
     ELGATO_OPEN,
+    SWITCH_FACE_KINDS,
     elgato_brightness_preset,
     elgato_open_target,
 )
@@ -46,17 +47,27 @@ class Binding:
     show_title: bool = True
     steps: list["Binding"] = field(default_factory=list)
 
+    def walk(self):
+        yield self
+        for step in self.steps:
+            yield from step.walk()
+
     @classmethod
-    def from_data(cls, data, *, child=False, dial=False):
+    def from_data(cls, data, *, child=False, sequence_face=False, dial=False):
         if not isinstance(data, dict):
             raise TypeError("Invalid binding")
         fields = dict(data)
         steps = fields.pop("steps", [])
-        if not isinstance(steps, list) or len(steps) > MAX_STEPS or (child and steps):
+        kind = fields.get("kind")
+        if (not isinstance(steps, list) or len(steps) > MAX_STEPS
+                or child and steps and not (sequence_face and kind == "sequence")):
             raise ValueError("Invalid action sequence")
-        if fields.get("kind") == "key_gestures" and (child or len(steps) != len(KEY_GESTURES)):
+        if kind == "key_gestures" and (child or len(steps) != len(KEY_GESTURES)):
             raise ValueError("Key gestures require three action slots")
-        binding = cls(**fields, steps=[cls.from_data(item, child=True) for item in steps])
+        allow_sequence_faces = not child and kind == "sequence_switch"
+        binding = cls(**fields, steps=[
+            cls.from_data(item, child=True, sequence_face=allow_sequence_faces) for item in steps
+        ])
         if (not all(isinstance(s, str) for s in (binding.kind, binding.title, binding.value, binding.image))
                 or not isinstance(binding.settings, dict) or not isinstance(binding.show_title, bool)):
             raise ValueError("Invalid binding fields")
@@ -91,9 +102,9 @@ class Binding:
                     cls("hotkey", title, second, binding.image, show_title=binding.show_title),
                 ]
                 binding.kind, binding.value, binding.title, binding.image = "hotkey_switch", "", "", ""
-        if binding.kind == "hotkey_switch" and (child or len(binding.steps) != 2 or
-                                                 any(step.kind != "hotkey" for step in binding.steps)):
-            raise ValueError("A keyboard shortcut switch requires two shortcut slots")
+        if (face_kind := SWITCH_FACE_KINDS.get(binding.kind)) and (
+                child or len(binding.steps) != 2 or any(step.kind != face_kind for step in binding.steps)):
+            raise ValueError(f"{ACTIONS[binding.kind][0]} requires two {face_kind} slots")
         return binding
 
 

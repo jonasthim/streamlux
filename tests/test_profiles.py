@@ -2,13 +2,14 @@ import io
 import json
 import tempfile
 import unittest
+import wave
 import zipfile
 from dataclasses import asdict
 from pathlib import Path
 
 from PIL import Image
 
-from streamlux.actions import ELGATO_BRIGHTNESS, ELGATO_OPEN, command
+from streamlux.actions import ELGATO_BRIGHTNESS, ELGATO_OPEN, command, switch_next
 from streamlux.backup import export_backup, read_backup
 from streamlux.clocks import ELGATO_CLOCK
 from streamlux.countdowns import ELGATO_TIMER
@@ -19,12 +20,13 @@ from streamlux.importer import (
     DIAL_STACK,
     KEY_LOGIC,
     MULTI,
+    MULTI_SWITCH,
     PAGE,
     SYSTEM,
     read_profiles,
 )
 from streamlux.model import Binding, Store, Workspace
-from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH, switch_next
+from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH
 
 
 class ProfilesTest(unittest.TestCase):
@@ -481,6 +483,55 @@ class ProfilesTest(unittest.TestCase):
             migrated = restored.profile.page.keys["3,0"]
             self.assertEqual((migrated.kind, switch_next(migrated)), ("hotkey_switch", 0))
             self.assertEqual([step.image for step in migrated.steps], [old.image, old.image])
+
+    def test_multi_action_switch_imports_both_branches_and_backs_up_nested_assets(self):
+        delay = {"UUID": MULTI + "delay", "Settings": {"delay": 125}}
+        sound = {"UUID": "com.elgato.streamdeck.soundboard.playaudio", "Resources": {"file": "ding"}}
+        jump = {"UUID": PAGE + "goto", "Settings": {"PageIndex": 2}}
+        switch = {"UUID": MULTI_SWITCH, "State": 1,
+                  "States": [{"Title": "Start", "Image": "start.png"}, {"Title": "Stop", "ShowTitle": False}],
+                  "Actions": [{"Actions": [delay, sound]}, {"Actions": [jump]}]}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Sequence Switch.streamDeckProfile"
+            store = Store(Path(temp) / "workspace.json")
+            audio, image = io.BytesIO(), io.BytesIO()
+            with wave.open(audio, "wb") as clip:
+                clip.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                clip.writeframes(b"\x00\x00" * 800)
+            Image.new("RGB", (72, 72), "green").save(image, format="PNG")
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Pages": {"Pages": ["start", "finish"], "Current": "start"},
+                }))
+                archive.writestr("profile.sdProfile/Profiles/start/manifest.json", json.dumps({"Actions": {
+                    "0,0": switch,
+                    "1,0": {**switch, "Actions": [{"Actions": [delay]}]},
+                    "2,0": {**switch, "Actions": [42]},
+                }}))
+                archive.writestr("profile.sdProfile/Profiles/finish/manifest.json", '{"Name":"Finish"}')
+                archive.writestr("profile.sdProfile/start.png", image.getvalue())
+                archive.writestr("Resources/manifest.json", '{"resources":{"ding":{"file":"ding.wav"}}}')
+                archive.writestr("Resources/ding.wav", audio.getvalue())
+            profile, = read_profiles(path, image_dir=store.images, sound_dir=store.sounds)
+            workspace = Workspace(profiles=[profile], profile_id=profile.id)
+            binding = profile.page.keys["0,0"]
+            self.assertEqual((binding.kind, switch_next(binding)), ("sequence_switch", 1))
+            first, second = binding.steps
+            self.assertEqual((first.title, second.title, second.show_title), ("Start", "Stop", False))
+            self.assertEqual([(item.kind, item.value) for item in first.steps], [("delay", "125"), ("sound", "")])
+            self.assertEqual((second.steps[0].kind, second.steps[0].value), ("page", profile.pages[1].id))
+            self.assertFalse(profile.page.keys["1,0"].steps[1].steps)
+            self.assertEqual(profile.page.keys["2,0"].kind, "unavailable")
+
+            backup = Path(temp) / "sequences.streamlux"
+            export_backup(backup, workspace, store.images)
+            restored, media = read_backup(backup)
+            self.assertEqual(restored.profile.page.keys["0,0"], binding)
+            self.assertEqual(set(media), {first.image, first.steps[1].settings["sound_asset"]})
+
+            nested = Binding("sequence", steps=[binding])
+            with self.assertRaises(ValueError):
+                Binding.from_data(asdict(nested))
 
     def test_store_preserves_action_settings_and_navigation(self):
         with tempfile.TemporaryDirectory() as temp:

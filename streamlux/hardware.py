@@ -10,9 +10,8 @@ from StreamDeck.ImageHelpers import PILHelper
 from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
-from .actions import ACTIONS, COLORS
+from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, switch_next
 from .model import DIAL_MODES
-from .shortcuts import switch_face_title, switch_next
 
 WHEEL_SIDE_FRACTION = .22
 
@@ -115,7 +114,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None):
         return paint_countdown(size, binding, timer or countdowns.idle_reading(binding))
     width, height = size
     label, _, color, _ = ACTIONS[binding.kind]
-    if binding.kind == "hotkey_switch":
+    if binding.kind in SWITCH_FACE_KINDS:
         state = switch_next(binding)
         face = binding.steps[state]
         symbol = str(state + 1)
@@ -348,11 +347,12 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
             timer = timer_frames.get(id(binding)) or countdowns.idle_reading(binding)
             label, subtitle = timer.text, timer.caption(binding)
             foreground = COLORS["mint" if timer.status == "finished" else "amber"][1]
-        switch = binding and binding.kind == "hotkey_switch"
+        switch = binding and binding.kind in SWITCH_FACE_KINDS
         if switch:
             state = switch_next(binding)
             face = binding.steps[state]
-            status = f"Shortcut {state + 1}/2"
+            action = "Sequence" if binding.kind == "sequence_switch" else "Shortcut"
+            status = f"{action} {state + 1}/2"
             subtitle = f"{status} · {subtitle}" if stack and stack.wheel else status
             label = switch_face_title(face) if face.show_title else ""
             binding = face

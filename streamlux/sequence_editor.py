@@ -15,8 +15,8 @@ from .text_editor import TextField
 
 
 class SequenceEditor(Gtk.Dialog):
-    def __init__(self, owner, steps, update, *, gestures=False):
-        title = "Edit key gestures" if gestures else "Edit action sequence"
+    def __init__(self, owner, steps, update, *, gestures=False, title=None):
+        title = title or ("Edit key gestures" if gestures else "Edit action sequence")
         super().__init__(transient_for=owner, title=title, modal=True,
                          default_width=630, default_height=460)
         self.add_css_class("streamlux")
