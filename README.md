@@ -64,7 +64,7 @@ Use **Share action → Export for Elgato on Windows** for the `.streamDeckAction
 
 Use **Export profiles → Export Streamlux profiles** to bundle selected profiles, including their artwork, individual sounds, plugin resources, and preview settings. Select **Include destinations linked by Switch profile** to collect linked profiles automatically. Use **Import profile** to add the bundle to an existing workspace in one undoable edit. Switches between bundled profiles follow the new copies. The review lists destinations and application links that need reassignment.
 
-Use **Export profiles → Export Elgato profile** for a complete `.streamDeckProfile` preview. Choose a target deck to preserve the layout, page order, internal jumps, folders, pinned controls, and compatible actions. If items need reassignment, review their locations before choosing **Export compatible controls**.
+Use **Export profiles → Export Elgato profile** for a complete `.streamDeckProfile` preview. Choose a target deck to preserve the layout, page order, internal jumps, folders, pinned controls, and compatible actions. Windows puts Back at the top-left of each folder. The export review shows any moves needed to keep the action from that key and lists omissions when a folder is full. Review the changes before saving, then select a compatible deck in Elgato before opening the file.
 
 The Windows preview includes left-half, right-half, and maximize window actions, local or named-zone clocks, and default input or output mute controls. A portable default-device volume dial uses the same step in both directions and toggles mute when pressed.
 

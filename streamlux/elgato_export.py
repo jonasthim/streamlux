@@ -175,6 +175,7 @@ class ActionPackage:
         self.page_indices = {page.id: index for index, page in enumerate(self.root_pages, 1)}
         self.folder_targets = []
         self.omissions = []
+        self.adjustments = []
         self.exclude_pins = exclude_pins
         self.conflicting_pins = set()
         self.files = {}
@@ -473,17 +474,50 @@ class ActionPackage:
             return self.record(NEO_PAGINATION, binding, binding.settings)
         return self.plugin_record(binding, "Neo")
 
+    def folder_keys(self, page):
+        first = "0,0"
+        top = page.keys.get(first)
+        if self.target is None or not page.parent or (top and top.kind == "back"):
+            return page.keys
+
+        # Elgato replaces the top-left folder key with Back during profile installation.
+        keys = page.keys.copy()
+        slots = [f"{x},{y}" for y in range(self.target.rows) for x in range(self.target.columns)
+                 if x or y]
+        original_back = next((slot for slot in slots if slot in keys and keys[slot].kind == "back"), None)
+        if original_back:
+            keys[first] = keys.pop(original_back)
+            self.adjustments.append(f"{page.name} · Back moves from key {original_back} to key {first}.")
+        else:
+            keys[first] = Binding("back")
+            self.adjustments.append(f"{page.name} · Windows uses key {first} for Back.")
+
+        if top and top.kind != "empty":
+            destination = original_back or next((slot for slot in slots if slot not in keys
+                                                  and self.profile.inherited_key(page, slot) is None), None)
+            if destination:
+                keys[destination] = top
+                self.adjustments.append(f"{page.name} · The action at key {first} moves to key {destination}.")
+            else:
+                self.omissions.append(f"{page.name} · Key {first}. The folder has no free key for this action after adding Back.")
+        elif top is None and self.profile.inherited_key(page, first) is not None and ("key", first) not in self.exclude_pins:
+            self.adjustments.append(f"{page.name} · Back covers the pinned action at key {first} in this folder.")
+        if original_back and original_back not in keys and self.profile.inherited_key(page, original_back) is not None:
+            keys[original_back] = Binding()
+        return keys
+
     def write_page(self, page):
         self.page_path = self.root / "Profiles" / self.page_ids[page.id].upper()
+        source_keys = self.folder_keys(page)
         keys = {}
-        for address, binding in page.keys.items():
+        for address, binding in source_keys.items():
             pin = ("key", address) if self.profile.inherited_key(page, address) is not None else None
             action = self.profile_control(page, f"Key {address}", self.key, page, address, binding, pin=pin)
             if action is not None:
                 keys[address] = action
         if page.folder_exit_ms is not None:
             def write_exit():
-                back = next((keys[address] for address in keys if page.keys[address].kind == "back"), None)
+                back = next((keys[address] for address in keys if source_keys[address].kind == "back"), None)
                 if back is None:
                     raise ValueError("A folder with auto-exit needs a Back action")
                 back["AutoExit"] = auto_exit(page.folder_exit_ms)

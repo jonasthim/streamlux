@@ -119,6 +119,40 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(copy.pinned.keys, {})
             self.assertEqual(entry.keys["0,1"].steps[1].value, str(sound))
 
+    def test_profile_export_reserves_the_windows_folder_back_key(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home = Page("Home", keys={"0,0": Binding("paste_text", value="Root action")})
+            folder = Page("Editing", parent=home.id, folder_exit_ms=4000, keys={
+                "0,0": Binding("paste_text", value="Folder action"),
+                "1,0": Binding("back", "Return to home"),
+            })
+            full = Page("Full", parent=home.id, keys={
+                f"{x},{y}": Binding("paste_text", value=f"Action {x},{y}") for x in range(3) for y in range(2)
+            })
+            spare = Page("Spare", parent=home.id, keys={"0,0": Binding("paste_text", value="Move one key")})
+            for index, child in enumerate((folder, full, spare), 1):
+                home.keys[f"{index % 3},{index // 3}"] = Binding("page", child.name, child.id)
+            profile = Profile("Test", pages=[home, folder, full, spare])
+            profile.pinned.keys["1,0"] = Binding("paste_text", value="Pinned slot")
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini")
+            self.assertTrue(any("Editing" in item and "moves to key 1,0" in item for item in plan.adjustments))
+            self.assertTrue(any("Full" in item and "no free key" in item for item in plan.omissions))
+            archive = base / "folders.streamDeckProfile"
+            plan.save(archive, compatible_only=True)
+            imported, = read_profiles(archive)
+            pages = {page.name: page for page in imported.pages}
+            self.assertEqual(pages["Home"].keys["0,0"].value, "Root action")
+            self.assertEqual(pages["Editing"].keys["0,0"].title, "Return to home")
+            self.assertEqual(pages["Editing"].keys["1,0"].value, "Folder action")
+            self.assertEqual(pages["Editing"].folder_exit_ms, 4000)
+            self.assertEqual(pages["Full"].keys["0,0"].kind, "back")
+            self.assertEqual(pages["Spare"].keys["2,0"].value, "Move one key")
+            self.assertEqual(imported.pinned.keys["1,0"].value, "Pinned slot")
+            self.assertEqual(folder.keys["0,0"].value, "Folder action")
+            self.assertEqual(folder.keys["1,0"].kind, "back")
+
     def test_profile_round_trips_neo_infobar_and_plugin_resources(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

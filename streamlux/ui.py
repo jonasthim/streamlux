@@ -3317,7 +3317,7 @@ class MainWindow(Gtk.ApplicationWindow):
             except (OSError, ValueError, TypeError) as error:
                 self.flash(f"Profile export failed. {error}", True)
                 return
-            if archive.omissions:
+            if archive.omissions or archive.adjustments:
                 self.review_profile_export(archive)
             else:
                 self.save_profile_export(archive)
@@ -3331,15 +3331,16 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.add_css_class("streamlux")
         content = dialog.get_content_area()
         content.add_css_class("dialog-body")
-        content.append(label("These items require reassignment for this Windows profile", "field-label"))
+        content.append(label("Review the changes for this Windows profile", "field-label"))
         scroll = Gtk.ScrolledWindow(vexpand=True)
         details = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
                                top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
-        details.get_buffer().set_text("\n\n".join(archive.omissions))
+        details.get_buffer().set_text("\n\n".join([*archive.adjustments, *archive.omissions]))
         scroll.set_child(details)
         content.append(scroll)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
-        dialog.add_button("Export compatible controls", Gtk.ResponseType.OK).add_css_class("accent")
+        caption = "Export compatible controls" if archive.omissions else "Save profile"
+        dialog.add_button(caption, Gtk.ResponseType.OK).add_css_class("accent")
 
         def confirm(_, response):
             dialog.destroy()

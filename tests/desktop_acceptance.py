@@ -149,7 +149,8 @@ def main():
             home.keys["1,0"] = Binding("command", value="notify-send x")
             mixing.keys["0,0"] = Binding("page", value=home.id)
             mixing.keys["1,0"] = Binding("page", value=folder.id)
-            folder.keys["0,0"] = Binding("back")
+            folder.keys["0,0"] = Binding("paste_text", value="Keep this folder action")
+            folder.keys["1,0"] = Binding("back")
             profile.pinned.keys["2,0"] = Binding("mute")
             win.workspace.profiles.append(profile)
             win.choose_profile(profile)
@@ -172,7 +173,8 @@ def main():
 
             review = open_review()
             buffer = next(descendants(review, Gtk.TextView)).get_buffer()
-            assert "Key 1,0" in buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            details = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            assert "Key 1,0" in details and "The action at key 0,0 moves to key 1,0." in details
             review.response(Gtk.ResponseType.CANCEL)
             assert not output.exists()
             review = open_review()
@@ -185,6 +187,8 @@ def main():
             assert exported.page.keys["0,0"].value == exported.pages[1].id
             assert exported.pages[1].keys["1,0"].value == exported.pages[2].id
             assert exported.pages[2].parent == exported.pages[1].id
+            assert exported.pages[2].keys["0,0"].kind == "back"
+            assert exported.pages[2].keys["1,0"].value == "Keep this folder action"
             assert exported.pinned.keys["2,0"].kind == "mute"
             assert "1,0" not in exported.page.keys
             assert exported.source_model == "20GAI9901" and win.editor_layout.name == "Stream Deck Mini"
