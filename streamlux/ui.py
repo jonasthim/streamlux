@@ -2454,6 +2454,38 @@ class MainWindow(Gtk.ApplicationWindow):
         row.append(remove)
         return row
 
+    def plugin_faces_editor(self, state_names, appearances, initial):
+        fields = box(True, 7)
+        fields.append(label("Starting state", "field-label"))
+        start = Gtk.DropDown.new_from_strings(state_names)
+        start.set_selected(initial)
+        start.update_property([Gtk.AccessibleProperty.LABEL], ["Starting state"])
+        fields.append(start)
+        drafts = []
+        for state_name, appearance in zip(state_names, appearances, strict=True):
+            expander = Gtk.Expander(label=f"{state_name} appearance")
+            controls = box(True, 7)
+            title = Gtk.Entry(text=appearance.title, placeholder_text="Use plugin title")
+            title.update_property([Gtk.AccessibleProperty.LABEL], [f"{state_name} title"])
+            shown = Gtk.CheckButton(label="Show title", active=appearance.show_title)
+            style = TitleStyleField(appearance.title_style)
+            image = [appearance.image]
+            controls.append(title)
+            controls.append(shown)
+            controls.append(style)
+            controls.append(self.binding_image_row(image))
+            expander.set_child(controls)
+            fields.append(expander)
+            drafts.append((title, image, shown, style))
+
+        def read():
+            return start.get_selected(), tuple(
+                KeyAppearance(title.get_text().strip(), image[0], shown.get_active(), style.read())
+                for title, image, shown, style in drafts
+            )
+
+        return fields, read
+
     def build_editor(self):
         clear(self.editor)
         group, address = self.selection
@@ -2529,7 +2561,6 @@ class MainWindow(Gtk.ApplicationWindow):
         kind_picker.set_selected([item[:3] for item in actions].index(current))
         self.editor.append(kind_picker)
         first_face, second_face = binding.steps if binding.kind in SWITCH_FACE_KINDS else (binding, Binding())
-        alternate_face = binding.plugin_alternate or second_face
         title_caption = label("Key title" if group == "keys" else "Action title", "field-label")
         self.editor.append(title_caption)
         title = Gtk.Entry(text=first_face.title, placeholder_text="Use action name")
@@ -2630,6 +2661,30 @@ class MainWindow(Gtk.ApplicationWindow):
         draft_image = [first_face.image]
         image_row = self.binding_image_row(draft_image)
         self.editor.append(image_row)
+        plugin_faces = Gtk.Stack(vhomogeneous=False)
+        self.editor.append(plugin_faces)
+        plugin_face_drafts = {}
+
+        def show_plugin_faces(action, keypad):
+            names = self.plugins.state_names(action)
+            same_action = binding.kind == "plugin" and binding.value == action
+            saved_faces = same_action and binding.plugin_alternate is not None
+            if not (saved_faces or keypad and len(names) == 2):
+                return False
+            if action not in plugin_face_drafts:
+                if len(names) != 2 or names[0] == names[1]:
+                    names = ["State 1", "State 2"]
+                appearances = (binding.plugin_face(0), binding.plugin_face(1)) if same_action else (
+                    KeyAppearance(title.get_text(), draft_image[0], show_title.get_active(), title_appearance.read()),
+                    KeyAppearance(),
+                )
+                fields, read = self.plugin_faces_editor(names, appearances,
+                                                        binding.plugin_initial_state if same_action else 0)
+                plugin_faces.add_named(fields, action)
+                plugin_face_drafts[action] = read
+            plugin_faces.set_visible_child_name(action)
+            return True
+
         switch_fields = box(True, 7)
         shortcut_fields = box(True, 7)
         shortcut_fields.append(label("Second shortcut", "field-label"))
@@ -2661,25 +2716,22 @@ class MainWindow(Gtk.ApplicationWindow):
         switch_fields.append(branch_fields)
         faces = Gtk.Expander(label="Shortcut titles and images")
         appearance = box(True, 7)
-        primary_appearance = box(True, 7)
-        primary_appearance.append(label("First title", "field-label"))
+        appearance.append(label("First title", "field-label"))
         first_title = Gtk.Entry(text=first_face.title, placeholder_text="Use first shortcut as title")
-        primary_appearance.append(first_title)
+        appearance.append(first_title)
         show_first_title = Gtk.CheckButton(label="Show first title", active=first_face.show_title)
-        primary_appearance.append(show_first_title)
+        appearance.append(show_first_title)
         first_appearance = TitleStyleField(first_face.title_style)
-        primary_appearance.append(first_appearance)
-        primary_appearance.append(self.binding_image_row(draft_image))
-        appearance.append(primary_appearance)
-        second_caption = label("Second title", "field-label")
-        appearance.append(second_caption)
-        second_title = Gtk.Entry(text=alternate_face.title, placeholder_text="Use shortcut as title")
+        appearance.append(first_appearance)
+        appearance.append(self.binding_image_row(draft_image))
+        appearance.append(label("Second title", "field-label"))
+        second_title = Gtk.Entry(text=second_face.title, placeholder_text="Use shortcut as title")
         appearance.append(second_title)
-        show_second_title = Gtk.CheckButton(label="Show second title", active=alternate_face.show_title)
+        show_second_title = Gtk.CheckButton(label="Show second title", active=second_face.show_title)
         appearance.append(show_second_title)
-        second_appearance = TitleStyleField(alternate_face.title_style)
+        second_appearance = TitleStyleField(second_face.title_style)
         appearance.append(second_appearance)
-        second_image = [alternate_face.image]
+        second_image = [second_face.image]
         appearance.append(self.binding_image_row(second_image, second=True))
         faces.set_child(appearance)
         switch_fields.append(faces)
@@ -2771,7 +2823,9 @@ class MainWindow(Gtk.ApplicationWindow):
             kind, action, dial_keypad, _ = actions[kind_picker.get_selected()]
             switch = kind in SWITCH_FACE_KINDS
             shortcut_switch = kind == "hotkey_switch"
-            plugin_faces = kind == "plugin" and action == binding.value and binding.plugin_alternate is not None
+            key_face = group == "keys" or dial_keypad
+            editing_plugin_faces = show_plugin_faces(action, key_face or wheel) if kind == "plugin" else False
+            plugin_faces.set_visible(editing_plugin_faces)
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
             value_caption.set_wrap(False)
@@ -2802,17 +2856,10 @@ class MainWindow(Gtk.ApplicationWindow):
             choose_scene.set_visible(kind == "obs_scene")
             record_shortcut.set_visible(kind in {"hotkey", "hotkey_switch"})
             record_shortcut.set_label("Record first shortcut" if shortcut_switch else "Record shortcut")
-            switch_fields.set_visible(switch or plugin_faces)
+            switch_fields.set_visible(switch)
             shortcut_fields.set_visible(shortcut_switch)
             branch_fields.set_visible(kind == "sequence_switch")
-            primary_appearance.set_visible(switch)
             switch_status.set_visible(binding.kind == kind and switch)
-            second_caption.set_text("Title" if plugin_faces else "Second title")
-            show_second_title.set_label("Show title" if plugin_faces else "Show second title")
-            title_caption.set_text("Starting state title" if plugin_faces else ("Key title" if group == "keys" else "Action title"))
-            if plugin_faces:
-                faces.set_label("Other state appearance")
-                second_title.set_placeholder_text("Use action name")
             if switch:
                 action_label = "shortcut" if shortcut_switch else "sequence"
                 switch_status.set_text(f"Next {action_label} {switch_next(binding) + 1} of 2")
@@ -2834,12 +2881,12 @@ class MainWindow(Gtk.ApplicationWindow):
             show_folder_exit = self.page.parent and can_exit_folder(kind)
             folder_exit_caption.set_visible(bool(show_folder_exit))
             folder_exit_field.set_visible(bool(show_folder_exit))
-            title_caption.set_visible(not switch and kind != "empty")
-            title.set_visible(not switch and kind != "empty")
-            key_face = group == "keys" or dial_keypad
-            image_row.set_visible(not switch and key_face and kind not in {"clock", "countdown", "empty"})
-            show_title.set_visible(not switch and key_face and kind != "empty")
-            title_appearance.set_visible(not switch and key_face and kind != "empty")
+            simple_appearance = not switch and not editing_plugin_faces and kind != "empty"
+            title_caption.set_visible(simple_appearance)
+            title.set_visible(simple_appearance)
+            image_row.set_visible(simple_appearance and key_face and kind not in {"clock", "countdown"})
+            show_title.set_visible(simple_appearance and key_face)
+            title_appearance.set_visible(simple_appearance and key_face)
             sequence_button.set_visible(kind in {"sequence", "random_action"})
             avoid_repeat.set_visible(kind == "random_action")
             show_step_count()
@@ -3055,15 +3102,20 @@ class MainWindow(Gtk.ApplicationWindow):
                 same_action = (kind, argument) == (binding.kind, binding.value)
                 resources = dict(binding.resources) if same_action else {}
                 origin = dict(binding.plugin_source) if same_action else {}
+                appearance = KeyAppearance(display_title, draft_image[0], show_title.get_active(), title_appearance.read())
+                initial = 0
                 alternate = None
-                if same_action and binding.plugin_alternate is not None:
-                    alternate = KeyAppearance(second_title.get_text().strip(), second_image[0],
-                                              show_second_title.get_active(), second_appearance.read())
-                updated = Binding(kind, display_title, argument, draft_image[0], settings, show_title.get_active(),
+                if plugin_faces.get_visible():
+                    initial, appearances = plugin_face_drafts[action]()
+                    appearance, alternate = appearances[initial], appearances[1 - initial]
+                    if same_action and binding.plugin_alternate is None and initial == 0 and appearance == alternate:
+                        previous = KeyAppearance(binding.title, binding.image, binding.show_title, binding.title_style)
+                        if appearance == previous:
+                            alternate = None
+                updated = Binding(kind, appearance.title, argument, appearance.image, settings, appearance.show_title,
                                   steps, resources=resources, folder_exit_ms=exit_delay, plugin_source=origin,
-                                  dial_keypad=dial_keypad, title_style=title_appearance.read(),
-                                  plugin_alternate=alternate,
-                                  plugin_initial_state=binding.plugin_initial_state if same_action else 0)
+                                  dial_keypad=dial_keypad, title_style=appearance.title_style,
+                                  plugin_alternate=alternate, plugin_initial_state=initial)
                 if updated == binding:
                     return
                 if same_action and kind == "plugin":
@@ -3072,9 +3124,10 @@ class MainWindow(Gtk.ApplicationWindow):
                         if (old.title, old.show_title, old.title_style) != (new.title, new.show_title, new.title_style):
                             changed_titles[state] = old.title != new.title
                     names = ("title", "show_title", "title_style", "plugin_alternate")
+                    if alternate is not None and (group == "keys" or dial_keypad or wheel):
+                        names += ("image",)
                     edits = {name: getattr(updated, name) for name in names}
-                    same_alt_image = alternate is None or alternate.image == binding.plugin_alternate.image
-                    appearance_only = same_alt_image and replace(binding, **edits) == updated
+                    appearance_only = replace(binding, **edits) == updated
                     if appearance_only:
                         for attribute, appearance in edits.items():
                             setattr(binding, attribute, appearance)

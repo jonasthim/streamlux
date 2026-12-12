@@ -33,7 +33,8 @@ def install_fixture(store, target):
                         {"Name": "Face", "UUID": FACE, "DisableAutomaticStates": True, "States": [
                             {"Title": "Idle", "Image": "inactive"}, {"Title": "Ready", "Image": "fallback"},
                         ]}, {"Name": "Toggle", "UUID": TOGGLE, "States": [
-                            {"Title": "Off", "Image": "inactive"}, {"Title": "On", "Image": "fallback"},
+                            {"Name": "Off", "Title": "Off", "Image": "inactive"},
+                            {"Name": "On", "Title": "On", "Image": "fallback"},
                         ]}],
             "Profiles": [{"Name": "Extra", "DeviceType": 7, "AutoInstall": False}],
         }))
@@ -75,7 +76,13 @@ def install_fixture(store, target):
                     history.push({event, action, context, device, payload});
                     send({event: 'setGlobalSettings', payload: {history}});
                 }
-                if (action?.endsWith('.toggle')) return;
+                if (action?.endsWith('.toggle')) {
+                    if (event === 'willAppear') {
+                        send({event: 'setTitle', context, payload: {title: 'Plugin active', state: 1}});
+                        send({event: 'setImage', context, payload: {image: 'hardware.png', state: 1}});
+                    }
+                    return;
+                }
                 if (event === 'willAppear') {
                     send({event: 'setTitle', context, payload: {title: payload.settings.title || 'Return'}});
                 } else if (event === 'titleParametersDidChange' && payload.title === 'Named Studio') {
@@ -95,6 +102,8 @@ def exercise(folder, desktop, compact):
     from PIL import Image
     from test_hardware import Deck
 
+    from streamlux.action_sharing import prepare_action
+    from streamlux.elgato_export import export_elgato_action
     from streamlux.hardware import IDLE, Hardware
     from streamlux.importer import read_profiles
     from streamlux.model import Binding, Layout, Page, Profile, Store, Workspace
@@ -195,7 +204,8 @@ def exercise(folder, desktop, compact):
             child = child.get_next_sibling()
 
     def click(root, label):
-        next(widget for widget in descendants(root, Gtk.Button) if widget.get_label() == label).emit("clicked")
+        next(widget for widget in descendants(root, Gtk.Button)
+             if label in (widget.get_label(), widget.get_tooltip_text())).emit("clicked")
 
     def select(device):
         win.device_picker.set_selected(win.picker_ids.index(device.id()))
@@ -290,14 +300,26 @@ def exercise(folder, desktop, compact):
         def toggle_events(context):
             return [(p["event"], p["payload"]["state"]) for p in packet_history() if p.get("context") == context]
 
+        def editor_face(name):
+            field = next(widget for widget in descendants(win.editor, Gtk.Expander)
+                         if widget.get_label() == f"{name} appearance")
+            field.set_expanded(True)
+            return field
+
+        def select_option(picker, name):
+            picker.set_selected(next(i for i, item in enumerate(picker.get_model()) if item.get_string() == name))
+
+        def start_picker():
+            return next(picker for picker in descendants(win.editor, Gtk.DropDown)
+                        if picker.get_model() is not None
+                        and [item.get_string() for item in picker.get_model()] == ["Off", "On"])
+
         wait_until(lambda: toggle_events(toggle.context) == [("willAppear", 1)]
                    and win.panel.rendered[4][0] == "Archived on" and usb_color(4)[1] > 130)
         assert toggle.state == 1
         win.pick("keys", "0,1")
-        face_editor = next(widget for widget in descendants(win.editor, Gtk.Expander)
-                           if widget.get_label() == "Other state appearance")
-        face_editor.set_expanded(True)
-        alternate_title = next(entry for entry in descendants(face_editor, Gtk.Entry) if entry.get_text() == "Archived off")
+        alternate_title = next(descendants(editor_face("Off"), Gtk.Entry))
+        assert alternate_title.get_text() == "Archived off" and start_picker().get_selected() == 1
         alternate_title.set_text("Edited off")
         click(win.editor, "Save binding")
         wait_until(lambda: toggle_events(toggle.context)[-1:] == [("titleParametersDidChange", 0)])
@@ -317,6 +339,53 @@ def exercise(folder, desktop, compact):
                    and win.panel.rendered[4][0] == "Archived on" and usb_color(4)[1] > 130)
         win.panel.tap("keys", 4)
         wait_until(lambda: toggle_events(toggle.context)[-2:] == [("keyDown", 0), ("keyUp", 0)])
+
+        win.pick("keys", "1,1")
+        action_picker = next(descendants(win.editor, Gtk.DropDown))
+        select_option(action_picker, "Toggle")
+        select_option(start_picker(), "On")
+        for state_name, color in (("Off", "#e83412"), ("On", "#3217ed")):
+            field = editor_face(state_name)
+            next(descendants(field, Gtk.Entry)).set_text(f"Custom {state_name}")
+            image_path = folder / f"custom-{state_name}.png"
+            Image.new("RGB", (72, 72), color).save(image_path)
+            with patch.object(win, "pick_file", side_effect=lambda _title, _filters, use, path=image_path: use(path)):
+                click(field, "Choose image")
+        click(win.editor, "Save binding")
+        authored = win.plugins.slots["keys", "1,1"]
+        wait_until(lambda: toggle_events(authored.context) == [("willAppear", 1)]
+                   and authored.title == "Plugin active" and bool(authored.face(hardware=True).image)
+                   and win.panel.rendered[5][0] == "Custom On" and usb_color(5)[2] > 200)
+        saved = store.load().profile.page.keys["1,1"]
+        assert saved.plugin_initial_state == 1 and saved.plugin_face(0).title == "Custom Off"
+        assert saved.plugin_face(0).image != saved.plugin_face(1).image
+        share = folder / "New toggle.streamDeckAction"
+        export_elgato_action(share, store, win.profile, win.page, "keys", "1,1", plugins=win.plugins.actions)
+        imported_action, _, media = prepare_action(share, Page("New deck"), "keys", "0,0")
+        shared = imported_action.keys["0,0"]
+        assert shared.plugin_initial_state == 1
+        assert [shared.plugin_face(i).title for i in (0, 1)] == ["Custom Off", "Custom On"]
+        assert set(media) == {saved.plugin_face(i).image for i in (0, 1)}
+        key(first, 5)
+        wait_until(lambda: toggle_events(authored.context)[-1:] == [("keyUp", 0)]
+                   and win.panel.rendered[5][0] == "Custom Off" and usb_color(5)[0] > 190)
+        field = editor_face("On")
+        click(field, "Remove image")
+        next(descendants(field, Gtk.Entry)).set_text("")
+        click(win.editor, "Save binding")
+        wait_until(lambda: toggle_events(authored.context)[-1:] == [("titleParametersDidChange", 1)])
+        assert win.plugins.slots["keys", "1,1"] is authored and authored.state == 0
+        win.panel.tap("keys", 5)
+        wait_until(lambda: win.panel.rendered[5][0] == "Plugin active" and usb_color(5)[1] > 140)
+        select_option(start_picker(), "Off")
+        click(win.editor, "Save binding")
+        new_context = win.plugins.slots["keys", "1,1"].context
+        assert new_context != authored.context
+        wait_until(lambda: toggle_events(new_context) == [("willAppear", 0)]
+                   and win.panel.rendered[5][0] == "Custom Off" and usb_color(5)[0] > 190)
+        saved = store.load().profile.page.keys["1,1"]
+        assert saved.plugin_initial_state == 0 and saved.title == "Custom Off" and not saved.plugin_face(1).image
+        print(f"{desktop}: authored both SDK faces, changed the starting state and restored live plugin feedback")
         win.close_control_panel(win.panel)
 
         second.dial_callback(second, 0, SimpleNamespace(name="TURN"), 2)

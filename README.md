@@ -159,7 +159,7 @@ SDK plugins can set separate titles and images for each action state, and target
 
 Two-state SDK keys switch faces on press. Plugins can manage the state themselves with `DisableAutomaticStates`. Each deck keeps its current key state when you leave a page and return during the same session.
 
-Imported two-state SDK keys keep the profile’s starting state and the title, image, visibility, and supported title styling for both faces. Open **Other state appearance** to edit the face that appears after switching. Backups and Windows exports carry both faces. Reimport the original profile to recover artwork or a starting state missed by earlier versions.
+For a two-state SDK key, choose its **Starting state** and expand either state to edit its title, image, visibility, and title appearance. Saving a different starting state activates it. On a key with separate faces, custom titles and images take priority over live plugin feedback. Clear a custom title or image to show plugin feedback again. Backups and Windows exports carry both faces. Reimport an older Elgato profile to recover artwork or a starting state missed by earlier versions.
 
 Streamlux installs bundled plugin profiles according to the plugin manifest. A plugin can open its own profile for the active deck model and jump to a specific page. The editor keeps its selected profile while the deck and on-screen controls show the plugin layout. Use **Return to previous profile** in the footer or on-screen controls to leave that layout. Profiles marked read-only remain available for navigation.
 

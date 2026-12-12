@@ -237,6 +237,10 @@ class Slot:
             state = self.binding.plugin_initial_state
         return self.binding.plugin_face(self.state if state is None else state)
 
+    @property
+    def prefers_saved_face(self):
+        return self.controller == "Keypad" and self.binding.plugin_alternate is not None
+
 
 class PluginHost:
     def __init__(self, directory, workspace, save, redraw, report, *, redraw_feedback=None, switch_profile=None,
@@ -482,7 +486,7 @@ class PluginHost:
             if len(slot.defaults) == 1 and state not in (None, binding.plugin_initial_state):
                 continue
             target = state if len(slot.defaults) == 2 else None
-            if text_changed:
+            if text_changed and not slot.prefers_saved_face:
                 for (face_state, _), face in slot.faces.items():
                     if target in (None, face_state):
                         redraw |= face.title is not None
@@ -499,7 +503,7 @@ class PluginHost:
         style = saved.title_style or TitleStyle()
         override = slot.faces.get((index, False))
         title = saved.title or slot.defaults[index].title or ""
-        if override is not None and override.title is not None:
+        if override is not None and override.title is not None and not (slot.prefers_saved_face and saved.title):
             title = override.title
         packet = self._action_message(
             slot, "titleParametersDidChange", title=title, state=index,
@@ -1015,9 +1019,12 @@ class PluginHost:
             return binding
         face, default = slot.face(hardware), slot.defaults[slot.state]
         saved = slot.saved_face()
-        return replace(binding, title=face.title if face.title is not None else saved.title or default.title or "",
-                       image=face.image or saved.image or default.image or "", title_style=saved.title_style,
-                       show_title=saved.show_title and face.title != "")
+        title, image = face.title, face.image or saved.image
+        if slot.prefers_saved_face:
+            title, image = saved.title or title, saved.image or image
+        return replace(binding, title=title if title is not None else saved.title or default.title or "",
+                       image=image or default.image or "", title_style=saved.title_style,
+                       show_title=saved.show_title and title != "")
 
     def feedback_frame(self, group, address, binding, *, view=None, hardware=False):
         slot = self._slot(group, address, view)
