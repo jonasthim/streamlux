@@ -37,6 +37,11 @@ class XcbClientMessage(ctypes.Structure):
                 ("window", ctypes.c_uint32), ("type", ctypes.c_uint32), ("data", ctypes.c_uint32 * 5)]
 
 
+class XcbFocusReply(ctypes.Structure):
+    _fields_ = [("response", ctypes.c_uint8), ("revert_to", ctypes.c_uint8), ("sequence", ctypes.c_uint16),
+                ("length", ctypes.c_uint32), ("focus", ctypes.c_uint32)]
+
+
 class X11Session:
     def __init__(self, display):
         xcb = self.xcb = ctypes.CDLL("libxcb.so.1")
@@ -62,6 +67,10 @@ class X11Session:
             ("translate_coordinates", XcbCookie, (pointer, integer, integer, ctypes.c_int16, ctypes.c_int16)),
             ("translate_coordinates_reply", ctypes.POINTER(XcbTranslateReply), (pointer, XcbCookie, pointer)),
             ("send_event", XcbCookie, (pointer, ctypes.c_uint8, integer, integer, pointer)),
+            ("change_property", XcbCookie, (pointer, ctypes.c_uint8, integer, integer, integer,
+                                            ctypes.c_uint8, integer, pointer)),
+            ("get_input_focus", XcbCookie, (pointer,)),
+            ("get_input_focus_reply", ctypes.POINTER(XcbFocusReply), (pointer, XcbCookie, pointer)),
         ):
             function = getattr(xcb, "xcb_" + name)
             function.restype = result
@@ -111,6 +120,30 @@ class X11Session:
     def values(self, window, name):
         return tuple(memoryview(self.property(window, name, 32)).cast("I"))
 
+    def set_values(self, window, name, kind, values):
+        data = (ctypes.c_uint32 * len(values))(*values)
+        self.xcb.xcb_change_property(self.connection, 0, window, self.atom(name), self.atom(kind), 32,
+                                     len(values), data)
+
+    def input_focus(self):
+        cookie = self.xcb.xcb_get_input_focus(self.connection)
+        reply = self.xcb.xcb_get_input_focus_reply(self.connection, cookie, None)
+        try:
+            return reply.contents.focus if reply else 0
+        finally:
+            self.free(reply)
+
+    def prevent_input_focus(self, window):
+        # ICCCM No Input. Keep the existing group and other window hints.
+        hints = list(self.values(window, "WM_HINTS"))
+        hints.extend([0] * max(0, 9 - len(hints)))
+        hints[0] |= 1  # InputHint
+        hints[1] = 0
+        self.set_values(window, "WM_HINTS", "WM_HINTS", hints)
+        take_focus = self.atom("WM_TAKE_FOCUS")
+        others = [atom for atom in self.values(window, "WM_PROTOCOLS") if atom != take_focus]
+        self.set_values(window, "WM_PROTOCOLS", "ATOM", others)
+        self.flush()
     def window_center(self, window):
         xcb, connection = self.xcb, self.connection
         cookie = xcb.xcb_get_geometry(connection, window)

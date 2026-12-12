@@ -33,4 +33,4 @@ if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
     exit 1
 fi
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR GDK_BACKEND
-"$1" -I "$2" --payload "$3" --desktop wayland --compact
+"$1" -I "$2" --payload "$3" --desktop wayland --compact "${@:4}"

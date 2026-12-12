@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 
 import gi
 
+from .control_panel import ControlPanel
+
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
@@ -103,9 +105,12 @@ def clear(container):
 
 class Application(Gtk.Application):
     def __init__(self, args):
+        flags = Gio.ApplicationFlags.HANDLES_COMMAND_LINE
+        if args.config or args.preview:
+            flags |= Gio.ApplicationFlags.NON_UNIQUE
         super().__init__(application_id="dev.streamlux.Streamlux",
-                         flags=Gio.ApplicationFlags.NON_UNIQUE if args.config or args.preview
-                         else Gio.ApplicationFlags.DEFAULT_FLAGS)
+                         flags=flags)
+        self.add_main_option("panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open on-screen controls", None)
         self.args = args
         self.store = Store(args.config)
         self.load_error = None
@@ -131,14 +136,26 @@ class Application(Gtk.Application):
         if self.window:
             self.window.present()
             return
+        self.create_editor()
+        if not getattr(self.args, "background", False) or self.load_error:
+            self.window.present()
+
+    def do_command_line(self, command_line):
+        if command_line.get_options_dict().contains("panel"):
+            if self.window is None:
+                self.create_editor()
+            self.window.open_control_panel()
+        else:
+            self.activate()
+        return 0
+
+    def create_editor(self):
         try:
             workspace = self.store.load()
         except (OSError, KeyError, TypeError, ValueError) as error:
             workspace = Workspace()
             self.load_error = f"Workspace could not be opened. {error}"
         self.window = MainWindow(self, workspace)
-        if not getattr(self.args, "background", False) or self.load_error:
-            self.window.present()
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -147,6 +164,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.app = app
         self.workspace = workspace
         self.store = app.store
+        self.panel = None
         self.hardware = Hardware(GLib.idle_add, self.on_hardware)
         self.device = IDLE
         self.device_options = {}
@@ -260,6 +278,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_handler = self.device_picker.connect("notify::selected", self.select_device)
         header.set_title_widget(self.device_picker)
         header.pack_end(button("Search  Ctrl K", lambda _: self.quick_search(), "quiet"))
+        header.pack_end(button("Open on-screen controls (Ctrl+Shift+K)", lambda _: self.open_control_panel(),
+                               "quiet", "input-dialpad-symbolic"))
         header.pack_end(button("Rescan devices", lambda _: self.scan(now=True), "quiet", "view-refresh-symbolic"))
 
         shell = box()
@@ -398,6 +418,7 @@ class MainWindow(Gtk.ApplicationWindow):
             "undo": (["<Control>z"], lambda: self.change_history(True)),
             "redo": (["<Control><Shift>z", "<Control>y"], lambda: self.change_history(False)),
             "search": (["<Control>k"], self.quick_search),
+            "panel": (["<Control><Shift>k"], self.open_control_panel),
         }
         for name, (keys, callback) in shortcuts.items():
             action = Gio.SimpleAction.new(name, None)
@@ -423,6 +444,24 @@ class MainWindow(Gtk.ApplicationWindow):
                 item.add_css_class("rail-current")
             else:
                 item.remove_css_class("rail-current")
+
+    def open_control_panel(self):
+        if self.panel is None:
+            self.panel = ControlPanel(self)
+            self.panel.report(self.status.get_text(), bool(self.app.load_error))
+            self.sync_deck_controls()
+        self.panel.show_controls()
+
+    def close_control_panel(self, panel):
+        if self.panel is not panel:
+            return
+        self.panel = None
+        self.sequences.stop(panel=panel)
+        panel.dispose_controls()
+        panel.destroy()
+        self.sync_deck_controls()
+        if not self.get_visible() and not (self.workspace.keep_running or getattr(self.app.args, "background", False)):
+            self.app.close_application()
 
     def build_settings(self):
         content = box(True, 16, "workspace-view")
@@ -572,6 +611,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.arm_deck_idle()
         if profile_changed or device_changed:
             self.key_gestures.cancel()
+            if profile_changed and self.panel is not None:
+                self.panel.cancel_inputs()
+                self.sequences.stop(panel=self.panel)
             self.countdown_presses.clear()
             self.sequences.stop(deck_only=True)
             if self.text_paste.active is not None and (profile_changed or self.paste_from_deck):
@@ -607,7 +649,7 @@ class MainWindow(Gtk.ApplicationWindow):
         sdk_device = self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
         page = self.deck_page
         self.plugins.sync(page, sdk_device, self.layout)
-        self.deck_has_clock = self.hardware.deck is not None and any(
+        self.deck_has_clock = (self.hardware.deck is not None or self.panel is not None) and any(
             binding.kind == "clock" for binding in (*page.keys.values(), *page.visible_dials().values())
         )
         self.update_clock_timer()
@@ -651,7 +693,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if minute != self.clock_minute:
             self.clock_minute = minute
             self.refresh_clock_widgets(now)
-            if self.deck_has_clock and not self.hardware.sleeping:
+            if self.deck_has_clock and (not self.hardware.sleeping or self.panel is not None):
                 self.schedule_sync()
         return GLib.SOURCE_CONTINUE
 
@@ -680,7 +722,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.soundboard.stop(("countdown", identity))
             self.countdown_frames = frames
             self.refresh_countdown_widgets()
-            if not self.hardware.sleeping:
+            if not self.hardware.sleeping or self.panel is not None:
                 self.schedule_sync()
         if self.countdown_source is None and self.countdowns.running:
             self.countdown_source = GLib.timeout_add(200, self.tick_countdowns)
@@ -2300,6 +2342,17 @@ class MainWindow(Gtk.ApplicationWindow):
             elif index == "DRAG" and abs(value["x"] - value["x_out"]) > 70:
                 self.navigate("next" if value["x_out"] < value["x"] else "previous", deck=True)
             return
+        self.route_control(group, index, mode, value, held)
+
+    def on_panel_input(self, panel, group, index, mode, value):
+        if self.panel is not panel or not panel.get_visible():
+            return
+        if index >= (self.layout.rows * self.layout.columns if group == "keys" else self.layout.dials):
+            return
+        held = panel.countdown_presses.pop((group, index), None) if mode == "press" and not value else None
+        self.route_control(group, index, mode, value, held, panel=panel)
+
+    def route_control(self, group, index, mode, value, held, *, panel=None):
         if group == "keys":
             y, x = divmod(index, self.layout.columns)
             address = f"{x},{y}"
@@ -2307,7 +2360,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             binding = self.deck_page.keys.get(address)
             if binding and binding.kind == "key_gestures":
-                self.key_gestures.event(address, binding, bool(value), available=self.deck_input_guard())
+                gestures = self.key_gestures if panel is None else panel.gestures
+                available = self.deck_input_guard() if panel is None else panel.get_visible
+                gestures.event(address, binding, bool(value), available=available)
                 return
         elif (stack := self.deck_page.dial_stacks.get(str(index))) and stack.wheel:
             address = f"{index}:press"
@@ -2338,17 +2393,18 @@ class MainWindow(Gtk.ApplicationWindow):
         if mode == "press" and binding and binding.kind == "countdown":
             now = self.countdowns.clock()
             if value:
-                self.countdown_presses.setdefault(physical_address, (binding, now))
+                presses = self.countdown_presses if panel is None else panel.countdown_presses
+                presses.setdefault((group, index), (binding, now))
             elif held and held[0] is binding:
                 if now - held[1] >= HOLD_MS / 1000:
                     self.reset_countdown(binding)
                 else:
-                    self.trigger(binding, 1, (group, address), deck=True)
+                    self.trigger(binding, 1, (group, address), deck=True, panel=panel)
             return
         if mode == "press" and not value:
             return
         if binding:
-            self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True)
+            self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True, panel=panel)
 
     def tap_action_wheel(self, dial, stack, position, *, hold=False):
         if len(stack.layers) > 1:
@@ -2439,6 +2495,8 @@ class MainWindow(Gtk.ApplicationWindow):
             if deck and self.linked_profile_id:
                 self.linked_pages[profile.id] = page.id
                 self.key_gestures.cancel()
+                if self.panel is not None:
+                    self.panel.cancel_inputs()
                 self.refresh_deck()
                 if self.refresh_binding_controls is not None:
                     self.refresh_binding_controls()
@@ -2447,11 +2505,11 @@ class MainWindow(Gtk.ApplicationWindow):
         elif kind == "page":
             raise ValueError("The destination page is unavailable. Edit the action to choose a page.")
 
-    def trigger(self, binding, direction, location=None, *, deck=False):
+    def trigger(self, binding, direction, location=None, *, deck=False, panel=None):
         profile, page = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
         key = (profile.id, page.id, location or self.selection)
         if binding.kind in {"sequence", "sequence_switch", "random_action"}:
-            available = self.deck_input_guard() if deck else None
+            available = panel.get_visible if panel is not None else (self.deck_input_guard() if deck else None)
             run_binding = binding
             completed = None
             if binding.kind == "sequence_switch":
@@ -2471,10 +2529,11 @@ class MainWindow(Gtk.ApplicationWindow):
                         if self.has_binding(binding):
                             binding.settings["random_last"] = index
                             self.save()
-            self.sequences.start(key, run_binding, direction, deck=deck, available=available, on_complete=completed)
+            self.sequences.start(key, run_binding, direction, deck=deck, available=available,
+                                 on_complete=completed, panel=panel)
             return
         try:
-            self.dispatch_action(binding, direction, deck=deck, slot=key)
+            self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel)
         except (OSError, ValueError, GLib.Error) as error:
             self.flash(str(error), True)
 
@@ -2499,8 +2558,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_binding_controls()
         return saved
 
-    def run_shortcut_switch(self, binding, *, deck):
-        guard = self.deck_input_guard() if deck else None
+    def run_shortcut_switch(self, binding, *, deck, panel=None):
+        guard = panel.target_focused if panel is not None else (self.deck_input_guard() if deck else None)
         identity = id(binding)
         if (pending := self.pending_switches.get(identity)) is not None:
             if len(pending) >= 16:
@@ -2544,7 +2603,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
         send_next()
 
-    def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None):
+    def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None):
+        if panel is not None and binding.kind in {"hotkey", "hotkey_switch", "paste_text", "window_layout"}:
+            panel.require_target()
         if binding.kind == "countdown":
             self.update_countdowns()
             prior = self.countdown_frames.get(id(binding))
@@ -2584,7 +2645,7 @@ class MainWindow(Gtk.ApplicationWindow):
             request = self.run_obs(binding)
             return request if wait else None
         if binding.kind == "hotkey_switch":
-            self.run_shortcut_switch(binding, deck=deck)
+            self.run_shortcut_switch(binding, deck=deck, panel=panel)
             return None
         if binding.kind == "hotkey":
             if self.text_paste.active is not None:
@@ -2598,10 +2659,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.shortcut_finished(None)
             return None
         if binding.kind == "paste_text":
-            available = self.deck_input_guard() if deck else None
+            available = panel.target_focused if panel is not None else (self.deck_input_guard() if deck else None)
             delivery = self.text_paste.start(binding.value, binding.settings.get("paste_shortcut", DEFAULT_PASTE),
                                              binding.settings.get("send_enter") is True, available=available)
-            self.paste_from_deck = deck
+            self.paste_from_deck = deck and panel is None
             if wait:
                 return delivery
             delivery.callback = lambda error: self.flash(error or "Text pasted", error is not None)
@@ -2695,6 +2756,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.update_activity()
         self.status.set_text(message)
         self.status.set_tooltip_text(message)
+        if self.panel is not None:
+            self.panel.report(message, error)
         if error:
             self.status.add_css_class("error")
         else:
@@ -2708,6 +2771,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.status.remove_css_class("error")
         text = self.device_status()
         self.status.set_text(text)
+        if self.panel is not None:
+            self.panel.report(text, False)
         self.status.set_tooltip_text(text)
         return False
 
@@ -2756,6 +2821,8 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def schedule_sync(self):
+        if self.panel is not None:
+            self.panel.queue_sync()
         if self.hardware.deck and self.sync_source is None:
             self.sync_source = GLib.idle_add(self.sync_deck)
 
@@ -2782,11 +2849,15 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def close_window(self, _):
         background = self.workspace.keep_running or getattr(self.app.args, "background", False)
-        if background and not self.app.exiting:
+        if (background or self.panel is not None) and not self.app.exiting:
             self.set_visible(False)
             return True
         if self.text_paste.finish_before(self.close):
             return True
+        if self.panel is not None:
+            panel, self.panel = self.panel, None
+            panel.dispose_controls()
+            panel.destroy()
         if self.dial_selection_save is not None:
             self.save()
         self.sequences.stop()

@@ -1,0 +1,299 @@
+"""Mouse and touch controls for the active deck page."""
+
+import ctypes
+from io import BytesIO
+
+import gi
+
+# The optional Wayland shim needs to load before GTK opens a display.
+try:
+    ctypes.CDLL("libgtk4-layer-shell.so.0", mode=ctypes.RTLD_GLOBAL)
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gtk4LayerShell as LayerShell
+except (ImportError, OSError, ValueError):
+    LayerShell = None
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, Gtk
+
+from . import clocks
+from .actions import ACTIONS, SWITCH_FACE_KINDS, switch_face_title, switch_next
+from .gestures import KeyGestures
+from .hardware import paint_key
+from .model import DIAL_MODES
+from .x11 import X11Session
+
+
+class ControlPanel(Gtk.ApplicationWindow):
+    def __init__(self, owner):
+        super().__init__(application=owner.app, title="Streamlux Controls")
+        self.add_css_class("streamlux")
+        self.add_css_class("control-panel")
+        self.owner = owner
+        self.context = None
+        self.layout = None
+        self.update_source = None
+        self.x11 = None
+        self.layered = False
+        self.buttons = {}
+        self.rendered = {}
+        self.held = set()
+        self.countdown_presses = {}
+        self.gestures = KeyGestures(lambda *args: owner.trigger(*args, deck=True, panel=self))
+        self.connect("close-request", self.close_panel)
+
+        header = Gtk.HeaderBar()
+        header.add_css_class("topbar")
+        self.title_text = Gtk.Label(ellipsize=3, max_width_chars=32)
+        header.set_title_widget(self.title_text)
+        header.pack_start(self.button("Open editor", owner.present, "document-edit-symbolic"))
+        self.set_titlebar(header)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["panel-body"])
+        self.set_child(body)
+        self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        body.append(self.controls)
+        footer = Gtk.Box(spacing=5)
+        body.append(footer)
+        self.pages = {}
+        for action, text, icon in (("previous", "Previous page", "go-previous-symbolic"),
+                                   ("back", "Parent page", "go-up-symbolic"),
+                                   ("next", "Next page", "go-next-symbolic")):
+            control = self.button(text, lambda action=action: owner.navigate(action, deck=True), icon)
+            self.pages[action] = control
+            footer.append(control)
+        self.status = Gtk.Label(xalign=0, ellipsize=3, hexpand=True, max_width_chars=32, css_classes=["subtle"])
+        footer.append(self.status)
+        # A layer surface is not a normal decorated window.
+        self.configure_focus()
+        if self.layered:
+            header.set_show_title_buttons(False)
+            header.pack_end(self.button("Close controls", self.close, "window-close-symbolic"))
+
+    @staticmethod
+    def button(text, activate, icon=None):
+        control = Gtk.Button(icon_name=icon) if icon else Gtk.Button(label=text)
+        control.add_css_class("quiet")
+        control.set_tooltip_text(text)
+        control.update_property([Gtk.AccessibleProperty.LABEL], [text])
+        control.connect("clicked", lambda _: activate())
+        return control
+
+    def configure_focus(self):
+        backend = type(self.get_display()).__name__.casefold()
+        if "x11" in backend:
+            try:
+                gi.require_version("GdkX11", "4.0")
+                from gi.repository import GdkX11
+
+                self.realize()
+                self.get_display().sync()
+                GdkX11.X11Surface.set_user_time(self.get_surface(), 0)
+                self.xid = GdkX11.X11Surface.get_xid(self.get_surface())
+                if not self.xid:
+                    return
+                session = X11Session(self.get_display().get_name())
+                try:
+                    session.prevent_input_focus(self.xid)
+                except (OSError, AttributeError):
+                    session.close()
+                    raise
+                self.x11 = session
+                self.connect_after("map", self.apply_focus_hints)
+            except (OSError, ImportError, ValueError, AttributeError):
+                pass
+        elif "wayland" in backend and LayerShell is not None and LayerShell.is_supported():
+            LayerShell.init_for_window(self)
+            LayerShell.set_layer(self, LayerShell.Layer.TOP)
+            LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.NONE)
+            LayerShell.set_anchor(self, LayerShell.Edge.BOTTOM, True)
+            LayerShell.set_margin(self, LayerShell.Edge.BOTTOM, 24)
+            self.layered = True
+
+    def apply_focus_hints(self, _window):
+        # GTK writes its own WM hints while mapping a toplevel.
+        if self.x11 is not None:
+            try:
+                self.get_display().sync()
+                self.x11.prevent_input_focus(self.xid)
+                self.x11.send(self.xid, "_NET_WM_STATE", 1, self.x11.atom("_NET_WM_STATE_ABOVE"), 0, 1, 0)
+                self.x11.flush()
+            except OSError:
+                self.x11.close()
+                self.x11 = None
+
+    def show_controls(self):
+        if self.x11 is not None or self.layered:
+            self.set_visible(True)
+        else:
+            self.present()
+
+    def target_focused(self):
+        if not self.get_visible() or any(window.is_active() for window in Gtk.Window.list_toplevels()):
+            return False
+        return self.layered or (self.x11 is not None and self.x11.input_focus() not in {0, 1, self.x11.root})
+
+    def require_target(self):
+        if self.x11 is None and not self.layered:
+            raise ValueError("This desktop cannot keep another app focused while you use the control window")
+        if not self.target_focused():
+            raise ValueError("Focus the destination app before using this control")
+
+    def report(self, message, error):
+        self.status.set_text(message)
+        self.status.set_tooltip_text(message)
+        if error:
+            self.status.add_css_class("error")
+        else:
+            self.status.remove_css_class("error")
+
+    def tap(self, group, index, mode="press", value=1):
+        self.owner.on_panel_input(self, group, index, mode, value)
+        if mode == "press":
+            self.owner.on_panel_input(self, group, index, mode, False)
+
+    def build_controls(self, layout):
+        while child := self.controls.get_first_child():
+            self.controls.remove(child)
+        self.buttons.clear()
+        self.rendered.clear()
+        grid = Gtk.Grid(row_spacing=6, column_spacing=6, row_homogeneous=True, column_homogeneous=True)
+        self.controls.append(grid)
+        for row in range(layout.rows):
+            for col in range(layout.columns):
+                index = row * layout.columns + col
+                control = self.button(f"Key {index + 1}", lambda index=index: self.tap("keys", index))
+                control.add_css_class("panel-key")
+                control.set_child(Gtk.Image(pixel_size=54 if layout.columns > 5 else 66))
+                gesture = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+                gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                gesture.connect("pressed", self.key_pressed, index)
+                gesture.connect("released", self.key_released, index)
+                gesture.connect("cancel", lambda *_: self.cancel_inputs())
+                control.add_controller(gesture)
+                self.buttons[("keys", index)] = control
+                grid.attach(control, col, row, 1, 1)
+        if layout.dials:
+            strip = Gtk.Box(spacing=8, homogeneous=True, css_classes=["panel-dials"])
+            self.controls.append(strip)
+            for i in range(layout.dials):
+                dial = Gtk.Box(spacing=3, hexpand=True)
+                left = self.button(f"Turn dial {i + 1} left",
+                                   lambda i=i: self.tap("dials", i, "turn", -1), "go-previous-symbolic")
+                middle = self.button(f"Press dial {i + 1}", lambda i=i: self.tap("dials", i))
+                middle.set_hexpand(True)
+                middle.get_child().set_ellipsize(3)
+                middle.get_child().set_max_width_chars(10)
+                right = self.button(f"Turn dial {i + 1} right",
+                                    lambda i=i: self.tap("dials", i, "turn", 1), "go-next-symbolic")
+                for control in (left, middle, right):
+                    dial.append(control)
+                strip.append(dial)
+                self.buttons[("dials", i)] = middle
+                self.buttons[("ccw", i)] = left
+                self.buttons[("cw", i)] = right
+
+    def key_pressed(self, gesture, _count, _x, _y, index):
+        layout = self.owner.layout
+        row, col = divmod(index, layout.columns)
+        binding = self.owner.deck_page.keys.get(f"{col},{row}")
+        if binding and binding.kind in {"key_gestures", "countdown"}:
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            self.held.add(index)
+            self.owner.on_panel_input(self, "keys", index, "press", True)
+
+    def key_released(self, _gesture, _count, _x, _y, index):
+        if index in self.held:
+            self.held.remove(index)
+            self.owner.on_panel_input(self, "keys", index, "press", False)
+
+    def cancel_inputs(self):
+        self.gestures.cancel()
+        self.countdown_presses.clear()
+        self.held.clear()
+
+    def queue_sync(self):
+        if self.update_source is None:
+            self.update_source = GLib.idle_add(self.sync)
+
+    def sync(self):
+        self.update_source = None
+        owner = self.owner
+        page = owner.deck_page
+        layout = owner.layout
+        context = (owner.deck_profile.id, page.id, layout)
+        if context != self.context:
+            self.cancel_inputs()
+            self.context = context
+        if layout != self.layout:
+            self.layout = layout
+            self.build_controls(layout)
+        self.title_text.set_text(f"{owner.deck_profile.name} · {page.name}")
+        siblings = [p for p in owner.deck_profile.pages if p.parent == page.parent]
+        position = siblings.index(page)
+        self.pages["previous"].set_sensitive(position > 0)
+        self.pages["next"].set_sensitive(position + 1 < len(siblings))
+        self.pages["back"].set_sensitive(bool(page.parent))
+        now = clocks.clock_now()
+        for row in range(layout.rows):
+            for col in range(layout.columns):
+                address = f"{col},{row}"
+                index = row * layout.columns + col
+                binding = page.keys.get(address)
+                display = owner.plugins.display("keys", address, binding) if binding else None
+                self.paint_button(index, display, now)
+        for index in range(layout.dials):
+            self.update_dial(index, page)
+        return GLib.SOURCE_REMOVE
+
+    def paint_button(self, index, binding, now):
+        control = self.buttons[("keys", index)]
+        timer = self.owner.countdown_frames.get(id(binding))
+        face = binding.steps[switch_next(binding)] if binding and binding.kind in SWITCH_FACE_KINDS else binding
+        title = (switch_face_title(face) if face is not binding else
+                 (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned")
+        enabled = binding is not None and binding.kind != "empty"
+        image = paint_key((96, 96), binding, self.owner.store.images, now, timer=timer)
+        signature = (title, enabled, image.tobytes())
+        if self.rendered.get(index) == signature:
+            return
+        self.rendered[index] = signature
+        control.set_sensitive(enabled)
+        name = f"Key {index + 1} · {title}"
+        control.set_tooltip_text(name)
+        control.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        control.get_child().set_from_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(buffer.getvalue())))
+
+    def update_dial(self, index, page):
+        stack = page.dial_stacks.get(str(index))
+        bindings = {mode: page.dial_binding(index, mode) for mode in DIAL_MODES}
+        press = bindings["press"]
+        binding = next((b for b in bindings.values() if b and b.kind != "empty"), None)
+        if binding:
+            mode = next(mode for mode, value in bindings.items() if value is binding)
+            binding = self.owner.plugins.display("dials", f"{index}:{mode}", binding)
+        name = binding.title or ACTIONS[binding.kind][0] if binding else f"Dial {index + 1}"
+        middle = self.buttons[("dials", index)]
+        middle.set_label(name)
+        middle.set_sensitive(bool(press and press.kind != "empty") or bool(stack and not stack.wheel))
+        middle.set_tooltip_text(f"Press dial {index + 1} · {name}")
+        for mode in ("ccw", "cw"):
+            self.buttons[(mode, index)].set_sensitive(
+                bool(bindings[mode] and bindings[mode].kind != "empty") or bool(stack and stack.wheel)
+                or bool(press and press.kind in {"plugin", "clock"}))
+
+    def dispose_controls(self):
+        self.cancel_inputs()
+        if self.update_source is not None:
+            GLib.source_remove(self.update_source)
+            self.update_source = None
+        if self.x11 is not None:
+            self.x11.close()
+            self.x11 = None
+
+    def close_panel(self, _window):
+        self.owner.close_control_panel(self)
+        return True

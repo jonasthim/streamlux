@@ -1,0 +1,194 @@
+"""Exercise the controls without attaching a USB deck."""
+
+import argparse
+import ctypes
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+RECIPIENT = """
+import sys
+from pathlib import Path
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("GdkX11", "4.0")
+from gi.repository import Gdk, GdkX11, GLib, Gtk
+window = Gtk.Window(title="Streamlux test recipient", default_width=180, default_height=80)
+keys = Gtk.EventControllerKey()
+def record(_, keyval, __, state):
+    if keyval == Gdk.KEY_F7 and state & Gdk.ModifierType.CONTROL_MASK:
+        Path(sys.argv[2]).write_text("Ctrl+F7")
+    return True
+keys.connect("key-pressed", record)
+window.add_controller(keys)
+window.present()
+Path(sys.argv[1]).write_text(str(GdkX11.X11Surface.get_xid(window.get_surface())))
+GLib.MainLoop().run()
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--payload", type=Path, required=True)
+    parser.add_argument("--desktop", choices=["x11", "wayland"], required=True)
+    parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--layer", action="store_true")
+    args = parser.parse_args()
+    sys.path.insert(0, str(args.payload.resolve()))
+
+    import gi
+
+    gi.require_version("Graphene", "1.0")
+    from streamlux.model import Binding, Page, Store, Workspace
+    from streamlux.ui import Application, GLib
+
+    with tempfile.TemporaryDirectory(prefix="streamlux-controls-") as directory:
+        work = Path(directory)
+        path = work / "workspace.json"
+        workspace = Workspace()
+        home, child = workspace.profile.page, Page("Scenes", parent=workspace.profile.page.id)
+        workspace.profile.pages.append(child)
+        home.keys.update({
+            "0,0": Binding("set_brightness", "Desk", "65"),
+            "1,0": Binding("page", child.name, child.id),
+            "2,0": Binding("hotkey", "Test shortcut", "Ctrl+F7"),
+            "3,0": Binding("sequence", "Delayed change", steps=[
+                Binding("delay", value="500"), Binding("set_brightness", value="10"),
+            ]),
+            "0,1": Binding("key_gestures", "Hold to dim", steps=[
+                Binding(), Binding(), Binding("set_brightness", value="55"),
+            ]),
+        })
+        home.dials["0:cw"] = Binding("brightness", value="5")
+        child.keys["0,0"] = Binding("set_brightness", "Stage", "35")
+        Store(path).save(workspace)
+        app = Application(SimpleNamespace(config=path, preview=True, background=False))
+        app.register(None)
+        app.activate()
+        editor = app.window
+        panel = None
+
+        def wait_until(predicate):
+            context = GLib.MainContext.default()
+            deadline = time.monotonic() + 4
+            while time.monotonic() < deadline:
+                while context.pending():
+                    context.iteration(False)
+                if predicate():
+                    return
+                time.sleep(.01)
+            raise AssertionError(f"Control window did not settle. {editor.activity}")
+
+        try:
+            editor.open_control_panel()
+            panel = editor.panel
+            wait_until(lambda: panel.get_mapped() and panel.buttons[("keys", 0)].get_mapped())
+            assert editor.hardware.session is None
+            assert panel.layered == args.layer
+            panel.buttons[("keys", 0)].emit("clicked")
+            assert workspace.brightness != editor.workspace.brightness and editor.workspace.brightness == 65
+            panel.buttons[("cw", 0)].emit("clicked")
+            assert editor.workspace.brightness == 70
+            panel.buttons[("keys", 1)].emit("clicked")
+            wait_until(lambda: panel.pages["back"].get_sensitive())
+            assert panel.title_text.get_label().endswith(" · Scenes")
+            panel.buttons[("keys", 0)].emit("clicked")
+            assert editor.workspace.brightness == 35
+            panel.pages["back"].emit("clicked")
+            wait_until(lambda: not panel.pages["back"].get_sensitive())
+
+            if args.desktop == "x11":
+                check_x11_focus(panel, work, wait_until)
+            elif not args.layer:
+                panel.buttons[("keys", 2)].emit("clicked")
+                assert "cannot keep another app focused" in panel.status.get_text()
+
+            before = editor.workspace.brightness
+            panel.buttons[("keys", 3)].emit("clicked")
+            assert editor.sequences.active
+            panel.close()
+            assert editor.panel is None and not editor.sequences.active and editor.get_visible()
+            assert editor.workspace.brightness == before
+            print(f"{args.desktop}: opened controls without USB, ran keys and dials, navigated a folder, "
+                  "checked the shortcut focus and canceled a delayed control-window action")
+        finally:
+            app.close_application()
+
+
+def check_x11_focus(panel, work, wait_until):
+    from gi.repository import Graphene
+
+    assert panel.x11 is not None
+    session = panel.x11
+    from gi.repository import GdkX11
+
+    window = GdkX11.X11Surface.get_xid(panel.get_surface())
+    hints = session.values(window, "WM_HINTS")
+    assert hints[0] & 1 and hints[1] == 0
+    assert session.atom("WM_TAKE_FOCUS") not in session.values(window, "WM_PROTOCOLS")
+    if session.values(session.root, "_NET_SUPPORTED"):
+        above = session.atom("_NET_WM_STATE_ABOVE")
+        wait_until(lambda: above in session.values(window, "_NET_WM_STATE"))
+    recipient_id, receipt = work / "recipient.txt", work / "keyboard.txt"
+    receiver = subprocess.Popen([sys.executable, "-c", RECIPIENT, str(recipient_id), str(receipt)])
+    lib = ctypes.CDLL("libX11.so.6")
+    xtest = ctypes.CDLL("libXtst.so.6")
+    pointer = ctypes.c_void_p
+    lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    lib.XOpenDisplay.restype = pointer
+    lib.XCloseDisplay.argtypes = [pointer]
+    lib.XMoveWindow.argtypes = [pointer, ctypes.c_ulong, ctypes.c_int, ctypes.c_int]
+    lib.XSetInputFocus.argtypes = [pointer, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    lib.XTranslateCoordinates.argtypes = [pointer, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+                                         ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                                         ctypes.POINTER(ctypes.c_ulong)]
+    lib.XSync.argtypes = [pointer, ctypes.c_int]
+    xtest.XTestFakeMotionEvent.argtypes = [pointer, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+    xtest.XTestFakeButtonEvent.argtypes = [pointer, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    display = lib.XOpenDisplay(None)
+
+    def aim(index):
+        key = panel.buttons[("keys", index)]
+        valid, position = key.compute_point(panel, Graphene.Point().init(key.get_width() / 2, key.get_height() / 2))
+        assert valid
+        x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+        lib.XTranslateCoordinates(display, window, session.root, int(position.x), int(position.y),
+                                  ctypes.byref(x), ctypes.byref(y), ctypes.byref(child))
+        assert xtest.XTestFakeMotionEvent(display, -1, x, y, 0)
+
+    try:
+        wait_until(recipient_id.exists)
+        target = int(recipient_id.read_text())
+        lib.XMoveWindow(display, target, 925, 600)
+        lib.XSync(display, 0)
+        lib.XSetInputFocus(display, target, 1, 0)
+        lib.XSync(display, 0)
+        wait_until(panel.target_focused)
+        aim(2)
+        assert xtest.XTestFakeButtonEvent(display, 1, 1, 0)
+        assert xtest.XTestFakeButtonEvent(display, 1, 0, 0)
+        lib.XSync(display, 0)
+        wait_until(receipt.exists)
+        assert receipt.read_text() == "Ctrl+F7" and session.input_focus() == target
+        aim(panel.layout.columns)
+        assert xtest.XTestFakeButtonEvent(display, 1, 1, 0)
+        lib.XSync(display, 0)
+        try:
+            wait_until(lambda: panel.owner.workspace.brightness == 55)
+        finally:
+            assert xtest.XTestFakeButtonEvent(display, 1, 0, 0)
+            lib.XSync(display, 0)
+    finally:
+        if display:
+            lib.XCloseDisplay(display)
+        if receiver.poll() is None:
+            receiver.terminate()
+        receiver.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    main()

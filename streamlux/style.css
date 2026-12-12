@@ -127,6 +127,16 @@ button.dial {
 }
 button.dial:hover, button.dial.selected { border-color: #889a3c; background: #242817; }
 .dial-mark { color: #d2f65a; font-size: 18px; }
+.panel-body { padding: 11px; }
+button.panel-key {
+  background: #17171a;
+  border: 1px solid #323238;
+  border-radius: 9px;
+  padding: 3px;
+}
+button.panel-key:hover { border-color: #9db83f; }
+.panel-dials button.quiet { padding: 4px 5px; }
+.control-panel .error { color: #ff9a88; }
 .pages-bar { border-top: 1px solid #242427; padding-top: 13px; }
 .status {
   background: #111113;

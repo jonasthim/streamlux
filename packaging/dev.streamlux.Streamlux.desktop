@@ -8,3 +8,8 @@ Terminal=false
 Categories=Settings;HardwareSettings;
 Keywords=Stream Deck;Elgato;Keypad;Macros;
 StartupWMClass=dev.streamlux.Streamlux
+Actions=Controls;
+
+[Desktop Action Controls]
+Name=Open on-screen controls
+Exec=streamlux --panel

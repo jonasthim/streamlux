@@ -35,6 +35,7 @@ With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` 
 - `streamlux --preview` opens the virtual editor without accessing USB.
 - `streamlux --background` starts with the editor hidden. Launch Streamlux again to open the editor.
 - `streamlux --list-devices` lists compatible detected devices.
+- `streamlux --panel` opens the on-screen controls.
 - `streamlux --config /path/to/workspace.json` opens a separate workspace.
 - Running without flags opens the first detected deck. If the USB connection drops, pending gestures and sequences started from that deck are canceled. Streamlux keeps trying the selected deck and restores its images and brightness when it returns. Use the toolbar picker to choose another deck or switch to **Virtual preview**. Choose **Auto-connect** after selecting **Virtual preview** to accept the first available deck. Close other deck apps if the device is already in use. Linux must grant your desktop session access to the USB device. See the [HIDAPI setup in the Stream Deck library documentation](https://python-elgato-streamdeck.readthedocs.io/en/stable/pages/installation.html#hid-backend-setup).
 
@@ -49,6 +50,10 @@ The deck can follow the focused application on X11, KDE Plasma Wayland, and GNOM
 On GNOME Wayland, use **Settings → Application profiles → Install GNOME integration**. Sign out and back in, then enable **Streamlux App Profiles** in GNOME Extensions or use `gnome-extensions enable streamlux-app-profiles@jonasthim.github.io`. The extension is installed for your user and reports the focused application's desktop ID and window class. The selected profile is used in the GNOME overview and when the extension is disabled.
 
 An **Action sequence** runs ordered actions and waits. Choose whether a launched program should exit before proceeding. The activity panel records each step. The dock offers a stop control while a sequence runs. A failed awaited step stops the sequence.
+
+Open **On-screen controls** from the editor toolbar, press **Ctrl+Shift+K**, or use the Streamlux launcher’s **Open on-screen controls** action. The window follows the active deck profile and page and runs your keys and dials with or without a USB deck. The editor can stay hidden while the controls are open.
+
+Focus the destination app before using an on-screen keyboard shortcut, paste, or window placement. X11 can keep that focus when you click the controls. On Wayland those actions require a compositor that supports Layer Shell and the optional GTK4 Layer Shell library, available as `gtk4-layer-shell` on Arch. [GTK4 Layer Shell](https://github.com/wmww/gtk4-layer-shell#supported-wayland-compositors)
 
 An **Action sequence switch** alternates between two sequences on a key or a dial's press or tap binding. Edit the two sequences independently and give each its own title and image. The switch saves the next sequence after the current one completes. A failure or cancellation keeps the current sequence selected. Steps that already ran still take effect.
 

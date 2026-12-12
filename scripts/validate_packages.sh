@@ -65,6 +65,11 @@ assert info is not None and info.should_show()
 assert shlex.split(info.get_commandline()) == [sys.argv[1]]
 assert info.get_string("TryExec") == sys.argv[1]
 assert (Path(GLib.get_user_data_dir()) / "icons/hicolor/scalable/apps/dev.streamlux.Streamlux.svg").is_file()
+keyfile = GLib.KeyFile.new()
+entry = Path(GLib.get_user_data_dir()) / "applications/dev.streamlux.Streamlux.desktop"
+keyfile.load_from_file(str(entry), GLib.KeyFileFlags.NONE)
+assert "Controls" in info.list_actions()
+assert shlex.split(keyfile.get_string("Desktop Action Controls", "Exec")) == [sys.argv[1], "--panel"]
 PY
 done
 python_for_desktop=${STREAMLUX_TEST_PYTHON:-/usr/bin/python3}
@@ -91,8 +96,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
         openbox --sm-disable >"$1/openbox.log" 2>&1 &
         manager=$!
         trap "kill $manager 2>/dev/null || true" EXIT
-        "$2" -I "$3" --payload "$1/deb/usr/lib/streamlux" --desktop x11
-    ' bash "$scratch" "$python_for_desktop" "$repo/tests/window_layout_acceptance.py"
+        "$2" -I "$3" --payload "$1/deb/usr/lib/streamlux" --desktop x11 &&
+        "$2" -I "$4" --payload "$1/deb/usr/lib/streamlux" --desktop x11
+    ' bash "$scratch" "$python_for_desktop" "$repo/tests/window_layout_acceptance.py" "$repo/tests/panel_acceptance.py"
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$repo/tests/panel_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 dbus-run-session -- env XDG_CURRENT_DESKTOP=GNOME bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
@@ -112,6 +120,7 @@ output, source, tag = sys.argv[1:]
 receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch", "rpm", "appimage"],
            "desktops": ["x11", "wayland"], "platform": platform.platform(),
            "desktop_workflows": ["editing and history", "key and dial routing", "backup and recovery",
+                                 "operate an on-screen deck without USB and keep X11 shortcut focus in the target app",
                                  "hide and reopen", "ordered sequences", "imported page jumps and controls",
                                  "edit and trigger key gestures", "search, save and launch desktop applications",
                                  "record and save modifier-only chords and import legacy keypad Divide",

@@ -25,6 +25,7 @@ USB_SHA = "c1b9acee34c186eeb3a954cf873bbaac4b1ffda26dac12d9f7c475d89f70ef0c"
 DESKTOP = "dev.streamlux.Streamlux"
 ARCH_DEPS = ("python", "python-gobject", "python-pillow", "gtk4", "libsoup3", "hidapi", "libxtst", "xdg-utils",
              "gst-plugins-good", "gst-libav", "gst-plugin-pipewire", "wireplumber", "tzdata")
+ARCH_LAYER_SHELL = "gtk4-layer-shell: keep keyboard focus on supported Wayland desktops"
 DEB_DEPS = ("python3 (>= 3.11)", "python3-gi", "python3-pil", "gir1.2-gtk-4.0", "gir1.2-soup-3.0",
             "libhidapi-libusb0", "libxtst6", "xdg-utils", "gir1.2-gstreamer-1.0", "gstreamer1.0-plugins-base",
             "gstreamer1.0-plugins-good", "gstreamer1.0-libav", "gstreamer1.0-pipewire", "pipewire-bin", "wireplumber",
@@ -111,7 +112,8 @@ def arch(out, payload, epoch):
         "pkgdesc = Native Linux workspace for Elgato Stream Deck\n"
         "url = https://github.com/jonasthim/streamlux\n"
         "packager = Streamlux maintainers\nlicense = MIT\nlicense = OFL-1.1\n"
-        + "".join(f"depend = {item}\n" for item in ARCH_DEPS))
+        + "".join(f"depend = {item}\n" for item in ARCH_DEPS)
+        + f"optdepend = {ARCH_LAYER_SHELL}\n")
     archive(out / ARCH_PACKAGE, payload, [".PKGINFO", "usr"], epoch, "zstd")
     info.unlink()
 
@@ -127,6 +129,7 @@ def aur(out, build, epoch):
         "pkgdesc='Native Linux workspace for Elgato Stream Deck'\narch=('any')\n"
         "url='https://github.com/jonasthim/streamlux'\nlicense=('MIT' 'OFL-1.1')\n"
         f"depends=({' '.join(ARCH_DEPS)})\n"
+        f"optdepends=('{ARCH_LAYER_SHELL}')\n"
         "provides=('streamlux')\nconflicts=('streamlux')\n"
         f"source=('{source}')\nsha256sums=('{digest}')\n\n"
         'package() {\n  cp -a "$srcdir/usr" "$pkgdir/"\n}\n')
@@ -136,6 +139,7 @@ def aur(out, build, epoch):
         "\turl = https://github.com/jonasthim/streamlux\n\tarch = any\n"
         "\tlicense = MIT\n\tlicense = OFL-1.1\n"
         + "".join(f"\tdepends = {item}\n" for item in ARCH_DEPS)
+        + f"\toptdepends = {ARCH_LAYER_SHELL}\n"
         + "\tprovides = streamlux\n\tconflicts = streamlux\n"
         + f"\tsource = {source}\n\tsha256sums = {digest}\n\npkgname = streamlux-bin\n")
     archive(out / f"streamlux-bin-{RELEASE}-aur.tar.gz", contents, ["PKGBUILD", ".SRCINFO"], epoch, "gzip")

@@ -10,6 +10,7 @@ def main():
     parser.add_argument("--version", action="version", version=f"Streamlux {__version__}")
     parser.add_argument("--preview", action="store_true", help="Run without opening USB devices")
     parser.add_argument("--background", action="store_true", help="Keep the deck active with the editor hidden")
+    parser.add_argument("--panel", action="store_true", help="Open the on-screen deck controls")
     parser.add_argument("--config", type=Path, help="Use a separate workspace JSON file")
     parser.add_argument("--list-devices", action="store_true", help="List supported connected decks")
     parser.add_argument("--install-desktop", action="store_true", help="Add a per-user launcher for this package")
@@ -28,7 +29,7 @@ def main():
             print(f"{deck.deck_type()}  {deck.vendor_id():04x}:{deck.product_id():04x}")
         return 0
     from .ui import Application
-    return Application(args).run([sys.argv[0]])
+    return Application(args).run([sys.argv[0], *(["--panel"] if args.panel else [])])
 
 
 if __name__ == "__main__":
