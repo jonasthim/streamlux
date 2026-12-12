@@ -27,7 +27,7 @@ ARCH_DEPS = ("python", "python-gobject", "python-pillow", "gtk4", "libsoup3", "h
              "gst-plugins-good", "gst-libav", "gst-plugin-pipewire", "wireplumber", "tzdata")
 ARCH_LAYER_SHELL = "gtk4-layer-shell: keep keyboard focus on supported Wayland desktops"
 DEB_DEPS = ("python3 (>= 3.11)", "python3-gi", "python3-pil", "gir1.2-gtk-4.0", "gir1.2-soup-3.0",
-            "libhidapi-libusb0", "libxtst6", "xdg-utils", "gir1.2-gstreamer-1.0", "gstreamer1.0-plugins-base",
+            "libhidapi-libusb0", "libxtst6", "xdg-utils", "librsvg2-common", "gir1.2-gstreamer-1.0", "gstreamer1.0-plugins-base",
             "gstreamer1.0-plugins-good", "gstreamer1.0-libav", "gstreamer1.0-pipewire", "pipewire-bin", "wireplumber",
             "tzdata")
 

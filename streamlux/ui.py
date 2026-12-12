@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 import gi
 
-from .control_panel import ControlPanel, InfobarPicture
+from .control_panel import ControlPanel, DialFeedbackPicture, InfobarPicture
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
@@ -45,6 +45,7 @@ from .gestures import HOLD_MS, KeyGestures
 from .gnome_extension import install_extension
 from .hardware import (
     AUTO,
+    DIAL_LAYOUT_SIZE,
     IDLE,
     PREVIEWS,
     WHEEL_SIDE_FRACTION,
@@ -211,6 +212,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.dial_selection_save = None
         self.clock_widgets = []
         self.editor_infobar = None
+        self.editor_dial_feedback = {}
         self.deck_has_clock = False
         self.clock_source = None
         self.clock_minute = None
@@ -249,7 +251,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.key_gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True))
         self.register_shortcuts()
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
-                                  self.redraw_plugin, self.flash, redraw_infobar=self.redraw_infobar)
+                                  self.redraw_plugin, self.flash, redraw_feedback=self.redraw_feedback)
         self.plugin_redraw = None
         self.connect("notify::visible", self.update_audio_monitor)
         self.views.connect("notify::visible-child-name", self.update_audio_monitor)
@@ -713,6 +715,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.plugins.sync(page, sdk_device, layout, controls=fitted if fitted != layout else None)
         else:
             self.plugins.sync(page, sdk_device, fitted)
+        self.refresh_dial_feedback()
         deck_visible = self.hardware.deck is not None or self.panel is not None
         self.deck_has_clock = deck_visible and (
             (fitted.infobar and page.infobar is not None and page.infobar.kind == "clock")
@@ -1288,6 +1291,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def build_console(self):
         self.clock_widgets.clear()
         self.editor_infobar = None
+        self.editor_dial_feedback.clear()
         self.countdown_widgets.clear()
         self.audio_widgets.clear()
         clear(self.console)
@@ -1350,7 +1354,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 else:
                     dial_text.append(label("◉", "dial-mark", .5))
                 dial_text.append(text)
-                dial.set_child(dial_text)
+                if binding.kind == "plugin" and not (stack and stack.wheel):
+                    picture = DialFeedbackPicture()
+                    face = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+                    face.add_named(dial_text, "caption")
+                    face.add_named(picture, "feedback")
+                    self.editor_dial_feedback[i] = (face, picture)
+                    dial.set_child(face)
+                else:
+                    dial.set_child(dial_text)
                 details = f"Dial {i + 1}"
                 if stack:
                     item_name = "Action" if stack.wheel else "Layer"
@@ -1362,6 +1374,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 strip.append(dial)
         if self.clock_widgets or self.editor_infobar is not None:
             self.refresh_clock_widgets()
+        self.refresh_dial_feedback()
         if self.countdown_widgets:
             self.refresh_countdown_widgets()
         self.refresh_audio_widgets()
@@ -2561,7 +2574,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         if group == "touch":
             if index in {"SHORT", "LONG"} and self.layout.dials:
-                width = self.hardware.deck.touchscreen_image_format()["size"][0]
+                width, height = self.hardware.deck.touchscreen_image_format()["size"]
                 section = width / self.layout.dials
                 x = max(0, min(width - 1, value["x"]))
                 dial = int(x / section)
@@ -2570,8 +2583,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 if stack and stack.wheel:
                     self.tap_action_wheel(dial, stack, offset / section, hold=index == "LONG")
                     return
-                if self.plugins.event("dials", f"{dial}:press", "touchTap",
-                                      tapPos=[int(offset), value["y"]], hold=index == "LONG"):
+                canvas_width, canvas_height = DIAL_LAYOUT_SIZE
+                position = (int(offset * canvas_width / section),
+                            max(0, min(canvas_height - 1, int(value["y"] * canvas_height / height))))
+                if self.plugin_dial_touch(dial, position, hold=index == "LONG"):
                     return
                 if index == "SHORT" and (binding := self.deck_page.dial_binding(dial, "press")):
                     self.trigger(binding, 1, ("dials", f"{dial}:press"), deck=True)
@@ -2587,7 +2602,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def page_infobar(self, profile, page, now=None):
         binding = page.infobar
         reading = read_infobar(profile, page, mixer=self.mixer is not None and profile is self.mixer.profile,
-                               now=now, frame=self.plugins.infobar_frame(binding))
+                               now=now, frame=self.plugins.feedback_frame("infobar", INFOBAR_ADDRESS, binding))
         if binding and binding.kind == "plugin" and not self.plugins.supports("infobar", binding.value):
             return replace(reading, caption="Neo plugin action unavailable")
         return reading
@@ -2611,6 +2626,17 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         held = panel.countdown_presses.pop((group, index), None) if mode == "press" and not value else None
         self.route_control(group, index, mode, value, held, panel=panel)
+
+    def dial_feedback(self, page, index):
+        return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"))
+
+    def panel_dial_touch(self, panel, index, position, *, hold):
+        if (self.panel is panel and panel.get_visible() and panel.context == self.panel_context
+                and self.dial_feedback(self.deck_page, index) is not None):
+            self.plugin_dial_touch(index, position, hold=hold)
+
+    def plugin_dial_touch(self, index, position, *, hold):
+        return self.plugins.event("dials", f"{index}:press", "touchTap", tapPos=list(position), hold=hold)
 
     def route_control(self, group, index, mode, value, held, *, panel=None):
         if group == "keys":
@@ -3086,9 +3112,16 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.plugin_redraw is None:
             self.plugin_redraw = GLib.idle_add(self.flush_plugin_redraw)
 
-    def redraw_infobar(self):
+    def refresh_dial_feedback(self):
+        for index, (face, picture) in self.editor_dial_feedback.items():
+            frame = self.dial_feedback(self.page, index)
+            picture.sync(frame)
+            face.set_visible_child_name("feedback" if frame is not None else "caption")
+
+    def redraw_feedback(self):
         if self.editor_infobar is not None:
             self.editor_infobar.sync(self.page_infobar(self.profile, self.page))
+        self.refresh_dial_feedback()
         self.schedule_sync()
 
     def flush_plugin_redraw(self):
@@ -3113,7 +3146,8 @@ class MainWindow(Gtk.ApplicationWindow):
             display_dials = {k: self.plugins.display("dials", k, b) for k, b in page.visible_dials().items()}
             self.hardware.sync(display, self.workspace.brightness, self.store.images, display_dials=display_dials,
                                timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
-                               infobar=self.deck_infobar() if self.layout.infobar else None)
+                               infobar=self.deck_infobar() if self.layout.infobar else None,
+                               dial_frames={index: self.dial_feedback(page, index) for index in range(self.layout.dials)})
         except TransportError as error:
             self.hardware.close()
             self.hardware.delay_reconnect()

@@ -9,62 +9,8 @@ import time
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
-from queue import Empty, Queue
 from types import SimpleNamespace
 from unittest.mock import patch
-
-
-class NeoTransport:
-    def __init__(self, path):
-        self.uri = path
-        self.opened = False
-        self.reports = Queue()
-        self.screen = None
-        self.screen_chunks = bytearray()
-        self.colors = {}
-        self.screen_writes = 0
-
-    def path(self):
-        return self.uri
-
-    def open(self):
-        self.opened = True
-
-    def close(self):
-        self.opened = False
-
-    def is_open(self):
-        return self.opened
-
-    def read(self, length):
-        from StreamDeck.Transport.Transport import TransportError
-
-        if not self.opened:
-            raise TransportError("Test device disconnected")
-        try:
-            report = self.reports.get(timeout=.01)
-        except Empty:
-            return None
-        assert len(report) == length
-        return report
-
-    def write(self, report):
-        if report[:2] == b"\x02\x0b":
-            if report[6:8] == b"\0\0":
-                self.screen_chunks.clear()
-            length = int.from_bytes(report[4:6], "little")
-            self.screen_chunks.extend(report[8:8 + length])
-            if report[3] == 1:
-                self.screen = bytes(self.screen_chunks)
-                self.screen_writes += 1
-
-    def write_feature(self, report):
-        if report[:2] == b"\x03\x06":
-            self.colors[report[2]] = tuple(report[3:6])
-
-    def tap(self, index):
-        self.reports.put(bytes(4) + bytes(int(key == index) for key in range(10)))
-        self.reports.put(bytes(14))
 
 
 def install_fixture(store):
@@ -124,11 +70,38 @@ def install_fixture(store):
 def exercise(path, desktop, compact):
     from PIL import Image
     from StreamDeck.Devices.StreamDeckNeo import StreamDeckNeo
+    from usb_fixture import ReportTransport
 
     from streamlux.hardware import DeviceIdentity, Hardware
     from streamlux.infobar import INFOBAR_ADDRESS, INFOBAR_LAYOUT_SIZE
     from streamlux.model import Binding, Page, Store, Workspace
     from streamlux.ui import Application, GLib, Gtk
+
+    class NeoTransport(ReportTransport):
+        def __init__(self, path):
+            super().__init__(path)
+            self.screen = None
+            self.screen_chunks = bytearray()
+            self.colors = {}
+            self.screen_writes = 0
+
+        def write(self, report):
+            if report[:2] == b"\x02\x0b":
+                if report[6:8] == b"\0\0":
+                    self.screen_chunks.clear()
+                length = int.from_bytes(report[4:6], "little")
+                self.screen_chunks.extend(report[8:8 + length])
+                if report[3] == 1:
+                    self.screen = bytes(self.screen_chunks)
+                    self.screen_writes += 1
+
+        def write_feature(self, report):
+            if report[:2] == b"\x03\x06":
+                self.colors[report[2]] = tuple(report[3:6])
+
+        def tap(self, index):
+            self.reports.put(bytes(4) + bytes(int(key == index) for key in range(10)))
+            self.reports.put(bytes(14))
 
     first, moved = NeoTransport("neo-port-1"), NeoTransport("neo-port-2")
     original, reconnected = StreamDeckNeo(first), StreamDeckNeo(moved)
@@ -295,7 +268,7 @@ def main():
     parser.add_argument("--desktop", choices=("x11", "wayland"), default="x11")
     parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
-    sys.path.insert(0, str(args.payload.resolve()))
+    sys.path[:0] = [str(args.payload.resolve()), str(Path(__file__).parent)]
     with tempfile.TemporaryDirectory(prefix="streamlux-neo-") as temp:
         exercise(Path(temp) / "workspace.json", args.desktop, args.compact)
 

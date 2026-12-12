@@ -7,12 +7,31 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock
 
+from streamlux.feedback_layout import FeedbackLayout, encoder_preset
 from streamlux.hardware import PREVIEWS, fit_profile
 from streamlux.model import Binding, DialStack, Page, Workspace
 from streamlux.plugins import GLib, PluginHost, Soup, install
 
 
 class PluginTest(unittest.TestCase):
+    def test_public_dial_presets_keep_their_feedback_keys(self):
+        preset_keys = {
+            "$X1": {"title", "icon"},
+            "$A0": {"title", "canvas", "full-canvas"},
+            "$A1": {"title", "icon", "value"},
+            "$B1": {"title", "icon", "value", "indicator"},
+            "$B2": {"title", "icon", "value", "indicator"},
+            "$C1": {"title", "icon1", "icon2", "indicator1", "indicator2"},
+        }
+        for name, keys in preset_keys.items():
+            with self.subTest(preset=name):
+                layout = FeedbackLayout(encoder_preset(name), "Encoder")
+                self.assertEqual(set(layout.items), keys)
+                updated = layout.with_feedback({"title": {"rect": [0, 0, 1, 1], "value": "Live"}})
+                self.assertEqual(updated.items["title"]["rect"], layout.items["title"]["rect"])
+                self.assertEqual(updated.items["title"]["value"], "Live")
+                self.assertEqual(len(updated.render(lambda *_: None)), 200 * 100 * 3)
+
     def test_archive_cannot_extract_outside_plugin_folder(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

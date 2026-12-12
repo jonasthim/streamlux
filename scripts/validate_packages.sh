@@ -89,6 +89,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$neo_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$neo_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+dial_feedback="$repo/tests/dial_feedback_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$dial_feedback" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$dial_feedback" "$scratch/image/squashfs-root/usr/lib/streamlux" --xl
 focus_acceptance="$repo/tests/focus_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     bash -c '
@@ -148,6 +153,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "exercise Neo Touch Points, USB Infobar reports, clock, sleep and reconnect with a simulated transport",
                                  "save the Neo Page Indicator and render SDK text, image, progress and gauge feedback on X11 and Wayland",
                                  "retire the Neo SDK context on page changes and reject its late display updates",
+                                 "render Plus and Plus XL SDK dial feedback with SVG assets and route live turn, press, touch and sleep reports",
                                  "blank deck displays and restore brightness on wake without triggering a binding",
                                  "persist the deck idle interval and verify sleep while the editor is hidden",
                                  "save and validate fixed brightness and exercise it on simulated keys and dials",

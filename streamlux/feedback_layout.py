@@ -1,18 +1,48 @@
-"""Render display-only Stream Deck SDK layouts on the Neo Infobar."""
+"""Render the SDK canvases for dial touchscreens and the Neo Infobar."""
 
 import math
 from copy import copy
-from io import BytesIO
 
 from PIL import Image, ImageColor, ImageDraw
 
-from .hardware import fit, font
-from .importer import normalize_image
+from .hardware import DIAL_LAYOUT_SIZE, fit, font
 from .infobar import INFOBAR_LAYOUT_SIZE
 
 ITEM_TYPES = {"text", "pixmap", "bar", "gbar"}
 ITEM_GEOMETRY = {"rect", "key", "type"}
 BACKGROUND = "#0d0d0f"
+LAYOUT_SIZES = {"Encoder": DIAL_LAYOUT_SIZE, "Neo": INFOBAR_LAYOUT_SIZE}
+ENCODER_PRESETS = {"$A0", "$A1", "$B1", "$B2", "$C1", "$X1"}
+
+
+def encoder_preset(name):
+    """Keep the SDK item keys and give the built-in layouts Streamlux faces."""
+    header = {"key": "title", "type": "text", "rect": [12, 6, 176, 25], "alignment": "left",
+              "font": {"size": 17, "weight": 700}, "zOrder": 1}
+    if name == "$A0":
+        items = [header, {"key": "full-canvas", "type": "pixmap", "rect": [0, 0, *DIAL_LAYOUT_SIZE]},
+                 {"key": "canvas", "type": "pixmap", "rect": [12, 34, 176, 60], "zOrder": 1}]
+    elif name == "$C1":
+        items = [header]
+        for index, y in enumerate((36, 67), 1):
+            items.extend([
+                {"key": f"icon{index}", "type": "pixmap", "rect": [13, y, 23, 23]},
+                {"key": f"indicator{index}", "type": "bar", "rect": [46, y + 6, 140, 11],
+                 "bar_fill_c": "#75d7b6"},
+            ])
+    else:
+        rect = [72, 35, 56, 56] if name == "$X1" else [12, 39, 43, 43]
+        items = [header, {"key": "icon", "type": "pixmap", "rect": rect}]
+        if name != "$X1":
+            items.append({"key": "value", "type": "text", "rect": [66, 34, 122, 34], "alignment": "right",
+                          "font": {"size": 24, "weight": 700}})
+        if name in {"$B1", "$B2"}:
+            indicator = {"key": "indicator", "type": "bar", "rect": [65, 75, 121, 12], "bar_fill_c": "#75d7b6"}
+            if name == "$B2":
+                indicator.update(type="gbar", rect=[65, 72, 121, 22], bar_h=11, bar_fill_c="#f4f4f5",
+                                 bar_bg_c="0:#6a65b9,0.5:#76c7ae,1:#f6cb70")
+            items.append(indicator)
+    return {"controller": "Encoder", "items": items}
 
 
 def number(value, default):
@@ -68,31 +98,32 @@ def overlaps(first, second):
     return x < left + width and x + w > left and y < top + height and y + h > top
 
 
-class InfobarLayout:
-    def __init__(self, source):
-        if not isinstance(source, dict) or source.get("controller", "Neo") != "Neo":
-            raise ValueError("Expected a Neo Infobar layout")
+class FeedbackLayout:
+    def __init__(self, source, controller):
+        if not isinstance(source, dict) or source.get("controller", controller) != controller:
+            raise ValueError(f"Expected a {controller} feedback layout")
         items = source.get("items")
         if not isinstance(items, list) or not 1 <= len(items) <= 64:
-            raise ValueError("Infobar layouts require 1 to 64 items")
+            raise ValueError("Feedback layouts require 1 to 64 items")
         self.items = {}
-        limit_x, limit_y = INFOBAR_LAYOUT_SIZE
+        self.size = LAYOUT_SIZES[controller]
+        limit_x, limit_y = self.size
         for item in items:
             if not isinstance(item, dict):
-                raise TypeError("Invalid Infobar item")
+                raise TypeError("Invalid feedback item")
             key, kind, rect = (item.get(field) for field in ("key", "type", "rect"))
             if (not isinstance(key, str) or not key or key in self.items
                     or not isinstance(kind, str) or kind not in ITEM_TYPES
                     or not isinstance(rect, list) or len(rect) != 4 or any(type(n) is not int for n in rect)):
-                raise ValueError("Invalid Infobar item")
+                raise ValueError("Invalid feedback item")
             x, y, width, height = rect
             if not (x >= 0 and y >= 0 and width > 0 and height > 0
                     and x + width <= limit_x and y + height <= limit_y):
-                raise ValueError("Infobar item is outside the layout")
+                raise ValueError("Feedback item is outside the layout")
             order = number(item.get("zOrder"), 0)
             if any(order == number(other.get("zOrder"), 0) and overlaps(rect, other["rect"])
                    for other in self.items.values()):
-                raise ValueError("Infobar items on the same layer overlap")
+                raise ValueError("Feedback items on the same layer overlap")
             self.items[key] = dict(item)
 
     def with_feedback(self, feedback):
@@ -113,8 +144,10 @@ class InfobarLayout:
         layout.items = updated
         return layout
 
-    def render(self, load_pixmap):
-        canvas = Image.new("RGBA", INFOBAR_LAYOUT_SIZE, BACKGROUND)
+    def render(self, load_pixmap, *, background=None):
+        canvas = Image.new("RGBA", self.size, BACKGROUND)
+        if background:
+            paste_pixmap(canvas, load_pixmap(background, self.size))
         for item in sorted(self.items.values(), key=lambda item: number(item.get("zOrder"), 0)):
             if item.get("enabled") is False:
                 continue
@@ -125,10 +158,7 @@ class InfobarLayout:
                 paint_text(tile, item)
             elif kind == "pixmap":
                 if isinstance(item.get("value"), str) and item["value"]:
-                    data = load_pixmap(item["value"])
-                    with Image.open(BytesIO(normalize_image(data))) as pixels:
-                        pixels.thumbnail(tile.size, Image.Resampling.LANCZOS)
-                        tile.alpha_composite(pixels, ((width - pixels.width) // 2, (height - pixels.height) // 2))
+                    paste_pixmap(tile, load_pixmap(item["value"], tile.size))
             else:
                 paint_bar(tile, item)
             opacity = min(1, max(0, number(item.get("opacity"), 1)))
@@ -136,6 +166,11 @@ class InfobarLayout:
                 tile.putalpha(tile.getchannel("A").point(lambda value, opacity=opacity: round(value * opacity)))
             canvas.alpha_composite(tile, (x, y))
         return canvas.convert("RGB").tobytes()
+
+
+def paste_pixmap(tile, pixels):
+    if pixels is not None:
+        tile.alpha_composite(pixels, ((tile.width - pixels.width) // 2, (tile.height - pixels.height) // 2))
 
 
 def paint_text(tile, item):

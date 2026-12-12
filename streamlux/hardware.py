@@ -17,6 +17,7 @@ from .infobar import INFOBAR_LAYOUT_SIZE
 from .model import DIAL_MODES
 
 WHEEL_SIDE_FRACTION = .22
+DIAL_LAYOUT_SIZE = (200, 100)
 
 IDLE = "preview"
 AUTO = "auto"
@@ -372,7 +373,7 @@ class Hardware:
             deck.close()
 
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
-             infobar=None):
+             infobar=None, dial_frames=None):
         deck = self.deck
         if not deck:
             return
@@ -402,7 +403,7 @@ class Hardware:
             width, height = deck.touchscreen_image_format()["size"]
             strip = (Image.new("RGB", (width, height)) if self.sleeping
                      else paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now,
-                                      timer_frames=timer_frames, audio_frames=audio_frames))
+                                      timer_frames=timer_frames, audio_frames=audio_frames, dial_frames=dial_frames))
             payload = PILHelper.to_native_touchscreen_format(deck, strip)
             if self.last_strip != payload:
                 deck.set_touchscreen_image(payload, width=width, height=height)
@@ -427,7 +428,7 @@ class Hardware:
 
 
 def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None, *, timer_frames=None,
-                audio_frames=None):
+                audio_frames=None, dial_frames=None):
     strip = Image.new("RGB", (width, height), "#111113")
     draw = ImageDraw.Draw(strip)
     section = width / dials
@@ -436,7 +437,15 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
     display_dials = page.visible_dials() if display_dials is None else display_dials
     timer_frames = timer_frames or {}
     audio_frames = audio_frames or {}
+    dial_frames = dial_frames or {}
     for i in range(dials):
+        if frame := dial_frames.get(i):
+            tile = Image.frombytes("RGB", DIAL_LAYOUT_SIZE, frame)
+            left, right = round(i * section), round((i + 1) * section)
+            if tile.size != (right - left, height):
+                tile = tile.resize((right - left, height), Image.Resampling.LANCZOS)
+            strip.paste(tile, (left, 0))
+            continue
         bindings = [display_dials.get(f"{i}:{mode}") for mode in DIAL_MODES]
         binding = next((b for b in bindings if b and b.kind != "empty"), None)
         label = (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned"

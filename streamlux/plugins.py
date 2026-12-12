@@ -9,18 +9,21 @@ import stat
 import tempfile
 import zipfile
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 import gi
-from PIL import Image
+from PIL import Image, ImageOps
 
 gi.require_version("Soup", "3.0")
-from gi.repository import Gio, GLib, Soup
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio, GLib, Soup
 
-from .importer import MAX_IMAGE, store_image
+from .feedback_layout import ENCODER_PRESETS, FeedbackLayout, encoder_preset
+from .importer import MAX_IMAGE, normalize_image, store_image
 from .infobar import INFOBAR_ADDRESS
-from .infobar_layout import InfobarLayout
 from .inspector import Inspector, inspector_entry
 
 PLUGIN_SUFFIX = ".sdPlugin"
@@ -33,6 +36,58 @@ def plugin_path(root, filename):
     if not target.is_relative_to(root.resolve()):
         raise ValueError("A plugin path points outside its package")
     return target
+
+
+def image_path(root, reference):
+    path = plugin_path(root, reference)
+    if path.suffix.casefold() not in {".png", ".svg", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}:
+        for extension in (".png", ".svg"):
+            candidate = plugin_path(root, reference + extension)
+            if candidate.is_file():
+                return candidate
+    return path
+
+
+def decode_image(data, size, *, svg=False):
+    if len(data) > MAX_IMAGE:
+        raise ValueError("Images must be at most 8 MB")
+    if svg:
+        loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+
+        def resize(target, width, height):
+            ratio = min(size[0] / max(1, width), size[1] / max(1, height))
+            target.set_size(max(1, round(width * ratio)), max(1, round(height * ratio)))
+
+        loader.connect("size-prepared", resize)
+        try:
+            loader.write(data)
+        finally:
+            loader.close()
+        pixels = loader.get_pixbuf()
+        mode = "RGBA" if pixels.get_has_alpha() else "RGB"
+        dimensions = pixels.get_width(), pixels.get_height()
+        return Image.frombytes(mode, dimensions, pixels.get_pixels(), "raw", mode, pixels.get_rowstride()).convert("RGBA")
+    with Image.open(BytesIO(normalize_image(data))) as pixels:
+        return ImageOps.contain(pixels, size, Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=32)
+def file_pixmap(root, reference, size):
+    path = image_path(root, reference)
+    with path.open("rb") as handle:
+        data = handle.read(MAX_IMAGE + 1)
+    return decode_image(data, size, svg=path.suffix.casefold() == ".svg")
+
+
+def feedback_pixmap(plugin, reference, size):
+    if reference.lstrip().startswith("<svg"):
+        return decode_image(reference.encode(), size, svg=True)
+    if reference.startswith("data:"):
+        header, _, data = reference.partition(",")
+        if not re.fullmatch(r"data:image/(?:png|jpeg|webp|gif|bmp|svg\+xml);base64", header):
+            raise ValueError("Unsupported feedback image")
+        return decode_image(base64.b64decode(data, validate=True), size, svg=header == "data:image/svg+xml;base64")
+    return file_pixmap(plugin.root, reference, size)
 
 
 @dataclass
@@ -101,17 +156,17 @@ class Slot:
     image: str | None = None
     pressed_by: set = field(default_factory=set)
     state: int = 0
-    layout: InfobarLayout | None = None
+    layout: FeedbackLayout | None = None
     frame: bytes | None = None
 
 
 class PluginHost:
-    def __init__(self, directory, workspace, save, redraw, report, *, redraw_infobar=None):
+    def __init__(self, directory, workspace, save, redraw, report, *, redraw_feedback=None):
         self.directory = directory
         self.workspace = workspace
         self.save = save
         self.redraw = redraw
-        self.redraw_infobar = redraw_infobar or redraw
+        self.redraw_feedback = redraw_feedback or redraw
         self.report = report
         self.actions = {}
         self.slots = {}
@@ -283,9 +338,9 @@ class PluginHost:
                 for slot in self.slots.values():
                     if slot.plugin is plugin:
                         slot.pressed_by.clear()
-                        if slot.controller == "Neo":
+                        if slot.layout is not None:
                             slot.layout = slot.frame = None
-                            self.redraw_infobar()
+                            self.redraw_feedback()
 
     def _message(self, connection, encoding, data):
         if encoding != Soup.WebsocketDataType.TEXT:
@@ -304,6 +359,7 @@ class PluginHost:
                     self._sync_devices(plugin)
                     for slot in self.slots.values():
                         if slot.plugin is plugin:
+                            self._initialize_feedback(slot)
                             self._emit(slot, "willAppear")
                     if self.inspector and self.inspector.slot.plugin is plugin and self.inspector.socket:
                         self._emit(self.inspector.slot, "propertyInspectorDidAppear")
@@ -349,41 +405,93 @@ class PluginHost:
                     inspector.send(self._action_message(slot, "didReceiveSettings"))
             elif event == "setTitle":
                 slot.title = str(payload["title"])[:120] if "title" in payload else None
+                if slot.controller == "Encoder" and slot.layout is not None:
+                    self._show_feedback(slot, slot.layout.with_feedback({"title": self._dial_title(slot)}))
                 self.redraw()
             elif event == "setImage":
                 slot.image = self._image(plugin, payload.get("image"))
                 self.redraw()
             elif event == "setState" and isinstance(payload.get("state"), int):
                 slot.state = payload["state"]
-            elif slot.controller == "Neo" and event in {"setFeedbackLayout", "setFeedback"}:
-                self._infobar_feedback(slot, event, payload)
+            elif slot.controller in {"Encoder", "Neo"} and event in {"setFeedbackLayout", "setFeedback"}:
+                self._feedback(slot, event, payload)
             elif event in {"showAlert", "showOk"}:
                 self.report(f"{slot.binding.title or slot.binding.value} "
                             f"{'reported an error' if event == 'showAlert' else 'completed'}",
                             event == "showAlert")
-        except (KeyError, OSError, TypeError, ValueError, binascii.Error,
+        except (GLib.Error, KeyError, OSError, TypeError, ValueError, binascii.Error,
                 Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
             self.report(f"Plugin message could not be applied. {error}", True)
 
-    def _infobar_feedback(self, slot, event, payload):
-        if event == "setFeedbackLayout":
-            path = plugin_path(slot.plugin.root, payload["layout"])
+    def encoder_options(self, slot):
+        options = slot.plugin.actions[slot.binding.value].get("Encoder")
+        return options if slot.controller == "Encoder" and isinstance(options, dict) else {}
+
+    @staticmethod
+    def _dial_title(slot):
+        if not slot.binding.show_title:
+            return ""
+        if slot.title is not None:
+            return slot.title
+        return slot.binding.title or slot.plugin.actions[slot.binding.value].get("Name") or ""
+
+    def _load_feedback(self, slot, reference):
+        options = self.encoder_options(slot)
+        if slot.controller == "Encoder" and reference in ENCODER_PRESETS:
+            source = encoder_preset(reference)
+        else:
+            path = plugin_path(slot.plugin.root, reference)
             with path.open("rb") as handle:
                 data = handle.read(MAX_LAYOUT_SIZE + 1)
             if len(data) > MAX_LAYOUT_SIZE:
-                raise ValueError("Infobar layout exceeds the size limit")
-            layout = InfobarLayout(json.loads(data))
+                raise ValueError("Feedback layout exceeds the size limit")
+            source = json.loads(data)
+        layout = FeedbackLayout(source, slot.controller)
+        if slot.controller == "Encoder":
+            defaults = {}
+            if layout.items.get("title", {}).get("type") == "text" and "value" not in layout.items["title"]:
+                defaults["title"] = self._dial_title(slot)
+            icon = options.get("Icon")
+            if (isinstance(icon, str) and icon and layout.items.get("icon", {}).get("type") == "pixmap"
+                    and "value" not in layout.items["icon"] and image_path(slot.plugin.root, icon).is_file()):
+                defaults["icon"] = icon
+            layout = layout.with_feedback(defaults)
+        return layout
+
+    def _initialize_feedback(self, slot):
+        reference = self.encoder_options(slot).get("layout")
+        if isinstance(reference, str) and reference and slot.layout is None:
+            try:
+                self._show_feedback(slot, self._load_feedback(slot, reference))
+            except (GLib.Error, OSError, TypeError, ValueError, binascii.Error,
+                    Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+                self.report(f"Plugin layout could not be loaded. {error}", True)
+
+    def _feedback(self, slot, event, payload):
+        if event == "setFeedbackLayout":
+            reference = payload.get("layout")
+            if not isinstance(reference, str) or not reference:
+                raise ValueError("Expected a feedback layout ID or file")
+            layout = self._load_feedback(slot, reference)
         elif slot.layout is not None:
             layout = slot.layout.with_feedback(payload)
+        elif slot.controller == "Encoder":
+            layout = self._load_feedback(slot, "$X1").with_feedback(payload)
         else:
             return
+        self._show_feedback(slot, layout)
+
+    def _show_feedback(self, slot, layout):
         if layout is slot.layout:
             return
-        frame = layout.render(lambda value: self._image_data(slot.plugin, value))
+        background = self.encoder_options(slot).get("background")
+        if not isinstance(background, str) or not background or not image_path(slot.plugin.root, background).is_file():
+            background = None
+        frame = layout.render(lambda value, size: feedback_pixmap(slot.plugin, value, size), background=background)
         slot.layout = layout
         if frame != slot.frame:
             slot.frame = frame
-            self.redraw_infobar()
+            self.redraw_feedback()
 
     def _image(self, plugin, image):
         if not image or not isinstance(image, str):
@@ -498,6 +606,7 @@ class PluginHost:
             slot = Slot(address, binding, plugin, controller, target)
             self.slots[address] = slot
             if plugin.socket:
+                self._initialize_feedback(slot)
                 self._emit(slot, "willAppear")
             elif not plugin.process:
                 self._start(plugin)
@@ -509,8 +618,8 @@ class PluginHost:
         return replace(binding, title=slot.title if slot.title is not None else binding.title,
                        image=slot.image if slot.image is not None else binding.image)
 
-    def infobar_frame(self, binding):
-        slot = self.slots.get(("infobar", INFOBAR_ADDRESS))
+    def feedback_frame(self, group, address, binding):
+        slot = self.slots.get((group, address))
         return slot.frame if slot and slot.binding is binding else None
 
     def event(self, group, address, event, *, source=None, **data):

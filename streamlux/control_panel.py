@@ -4,6 +4,7 @@ import ctypes
 from io import BytesIO
 
 import gi
+from PIL import Image
 
 # The optional Wayland shim needs to load before GTK opens a display.
 try:
@@ -21,8 +22,8 @@ from . import clocks
 from .actions import ACTIONS, SWITCH_FACE_KINDS, switch_face_title, switch_next
 from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_reading, audio_title
-from .gestures import KeyGestures
-from .hardware import paint_infobar, paint_key
+from .gestures import HOLD_MS, KeyGestures
+from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
 from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES
 from .x11 import X11Session
@@ -43,6 +44,35 @@ class InfobarPicture(Gtk.Picture):
         self.update_property([Gtk.AccessibleProperty.LABEL], [reading.description])
 
 
+class DialFeedbackPicture(Gtk.Picture):
+    preview_size = (144, 72)
+
+    def __init__(self):
+        super().__init__(width_request=104, height_request=52, can_shrink=True)
+        self.frame = None
+
+    def sync(self, frame):
+        if self.frame == frame:
+            return
+        self.frame = frame
+        texture = None
+        if frame is not None:
+            width, height = self.preview_size
+            image = Image.frombytes("RGB", DIAL_LAYOUT_SIZE, frame).resize(self.preview_size, Image.Resampling.LANCZOS)
+            texture = Gdk.MemoryTexture.new(width, height, Gdk.MemoryFormat.R8G8B8,
+                                            GLib.Bytes.new(image.tobytes()), width * 3)
+        self.set_paintable(texture)
+
+    def position(self, x, y):
+        width, height = DIAL_LAYOUT_SIZE
+        scale = min(self.get_width() / width, self.get_height() / height)
+        if scale <= 0:
+            return None
+        left, top = (self.get_width() - width * scale) / 2, (self.get_height() - height * scale) / 2
+        x, y = (x - left) / scale, (y - top) / scale
+        return (int(x), int(y)) if 0 <= x < width and 0 <= y < height else None
+
+
 class ControlPanel(Gtk.ApplicationWindow):
     def __init__(self, owner):
         super().__init__(application=owner.app, title="Streamlux Controls")
@@ -56,6 +86,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.layered = False
         self.buttons = {}
         self.infobar = None
+        self.dial_feedback = {}
+        self.feedback_presses = {}
         self.rendered = {}
         self.held = set()
         self.countdown_presses = {}
@@ -184,6 +216,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.buttons.clear()
         self.rendered.clear()
         self.infobar = None
+        self.dial_feedback.clear()
         grid = Gtk.Grid(row_spacing=6, column_spacing=6, row_homogeneous=True, column_homogeneous=True)
         self.controls.append(grid)
         for row in range(layout.rows):
@@ -214,6 +247,21 @@ class ControlPanel(Gtk.ApplicationWindow):
             strip = Gtk.Box(spacing=8, homogeneous=True, css_classes=["panel-dials"])
             self.controls.append(strip)
             for i in range(layout.dials):
+                column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.END)
+                strip.append(column)
+                picture = DialFeedbackPicture()
+                feedback = self.button(f"Tap touch strip above dial {i + 1}",
+                                       lambda i=i: self.dial_touch(i, (100, 50)))
+                feedback.set_child(picture)
+                feedback.set_visible(False)
+                gesture = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+                gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                gesture.connect("pressed", self.feedback_pressed, i)
+                gesture.connect("released", self.feedback_released, i)
+                gesture.connect("cancel", lambda *_args, i=i: self.feedback_presses.pop(i, None))
+                picture.add_controller(gesture)
+                column.append(feedback)
+                self.dial_feedback[i] = (feedback, picture)
                 dial = Gtk.Box(spacing=3, hexpand=True)
                 left = self.button(f"Turn dial {i + 1} left",
                                    lambda i=i: self.tap("dials", i, "turn", -1), "go-previous-symbolic")
@@ -225,7 +273,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                                     lambda i=i: self.tap("dials", i, "turn", 1), "go-next-symbolic")
                 for control in (left, middle, right):
                     dial.append(control)
-                strip.append(dial)
+                column.append(dial)
                 self.buttons[("dials", i)] = middle
                 self.buttons[("ccw", i)] = left
                 self.buttons[("cw", i)] = right
@@ -233,6 +281,24 @@ class ControlPanel(Gtk.ApplicationWindow):
     def touch_point(self, index):
         if self.get_visible() and self.context == self.owner.panel_context:
             self.owner.activate_touch_point(index)
+
+    def dial_touch(self, index, position, *, hold=False):
+        if self.get_visible() and self.context == self.owner.panel_context:
+            self.owner.panel_dial_touch(self, index, position, hold=hold)
+
+    def feedback_pressed(self, gesture, _count, _x, _y, index):
+        if self.context != self.owner.panel_context:
+            return
+        binding = self.owner.deck_page.dial_binding(index, "press")
+        self.feedback_presses[index] = (self.context, binding, self.owner.countdowns.clock())
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+
+    def feedback_released(self, _gesture, _count, x, y, index):
+        press = self.feedback_presses.pop(index, None)
+        if press and press[0] == self.context and press[1] is self.owner.deck_page.dial_binding(index, "press"):
+            _, picture = self.dial_feedback[index]
+            if position := picture.position(x, y):
+                self.dial_touch(index, position, hold=self.owner.countdowns.clock() - press[2] >= HOLD_MS / 1000)
 
     def key_pressed(self, gesture, _count, _x, _y, index):
         if self.context != self.owner.panel_context:
@@ -250,6 +316,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.owner.on_panel_input(self, "keys", index, "press", False)
 
     def cancel_inputs(self):
+        self.feedback_presses.clear()
         self.gestures.cancel()
         self.countdown_presses.clear()
         self.held.clear()
@@ -302,6 +369,10 @@ class ControlPanel(Gtk.ApplicationWindow):
                 self.paint_button(index, display, now)
         for index in range(layout.dials):
             self.update_dial(index, page)
+            feedback, picture = self.dial_feedback[index]
+            frame = owner.dial_feedback(page, index)
+            picture.sync(frame)
+            feedback.set_visible(frame is not None)
         return GLib.SOURCE_REMOVE
 
     def paint_button(self, index, binding, now):

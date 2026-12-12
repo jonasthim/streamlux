@@ -23,7 +23,7 @@ jobs:
             gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-pipewire \
             pipewire-bin wireplumber \
             xvfb xauth libxtst6 openbox xdg-desktop-portal weston dbus-x11 desktop-file-utils rpm \
-            binutils libarchive-tools zstd libfuse2t64 fuse3 librsvg2-bin curl makepkg fakeroot pacman-package-manager
+            binutils libarchive-tools zstd libfuse2t64 fuse3 librsvg2-bin librsvg2-common curl makepkg fakeroot pacman-package-manager
       - name: Fetch and verify packaging tools
         run: python3 scripts/fetch_release_tools.py "$RUNNER_TEMP/streamlux-tools"
       - name: Run source and plugin tests
