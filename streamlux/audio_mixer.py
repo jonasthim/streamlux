@@ -20,7 +20,7 @@ def mixer_step_key(binding):
 
 def key_groups(layout):
     count = layout.rows * layout.columns
-    usable = max(0, count - 3)
+    usable = count if layout.infobar else max(0, count - 3)
     if layout.dials:
         return [(index,) for index in range(min(layout.dials, usable))]
     return [(index, index + 1, index + 2)
@@ -97,9 +97,10 @@ class ApplicationMixer:
                             binding.settings["mixer_step_key"] = True
                             self.set_key(page, key, binding)
                         self.set_key(page, keys[1], mute)
-                for key, binding in zip(range(max(0, count - 3), count), (previous, back, following)):
-                    if binding.kind != "empty":
-                        self.set_key(page, key, binding)
+                if not layout.infobar:
+                    for key, binding in zip(range(max(0, count - 3), count), (previous, back, following)):
+                        if binding.kind != "empty":
+                            self.set_key(page, key, binding)
                 if not apps and count >= 3:
                     message = self.status or "Play audio"
                     key = 0 if count > 3 else 2

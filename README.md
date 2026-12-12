@@ -56,6 +56,8 @@ Open **On-screen controls** from the editor toolbar, press **Ctrl+Shift+K**, or 
 
 The editor and on-screen controls expand to fit assignments across every page of the profile. You can edit and run the extra controls from a larger imported profile while using a smaller USB deck. **Settings → Device preview** includes Plus XL and Studio layouts for starting a new profile.
 
+On **Stream Deck Neo**, the two Touch Points change pages. The left Touch Point returns to the parent from the first page in a folder and exits the application mixer from its first page. The Infobar shows the active profile and page number. Select the Infobar below the editor grid to show a world clock for that page instead. The Neo device preview and on-screen controls show the same Infobar.
+
 Focus the destination app before using an on-screen keyboard shortcut, paste, or window placement. X11 can keep that focus when you click the controls. On Wayland those actions require a compositor that supports Layer Shell and the optional GTK4 Layer Shell library, available as `gtk4-layer-shell` on Arch. [GTK4 Layer Shell](https://github.com/wmww/gtk4-layer-shell#supported-wayland-compositors)
 
 An **Action sequence switch** alternates between two sequences on a key or a dial's press or tap binding. Edit the two sequences independently and give each its own title and image. The switch saves the next sequence after the current one completes. A failure or cancellation keeps the current sequence selected. Steps that already ran still take effect.

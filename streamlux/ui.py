@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 import gi
 
-from .control_panel import ControlPanel
+from .control_panel import ControlPanel, InfobarPicture
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
@@ -53,6 +53,7 @@ from .hardware import (
     paint_clock,
 )
 from .importer import MAX_IMAGE, read_profiles, store_image
+from .infobar import read_infobar, sibling_pages
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
@@ -209,6 +210,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.dial_layer_selection = None
         self.dial_selection_save = None
         self.clock_widgets = []
+        self.editor_infobar = None
         self.deck_has_clock = False
         self.clock_source = None
         self.clock_minute = None
@@ -711,9 +713,10 @@ class MainWindow(Gtk.ApplicationWindow):
             self.plugins.sync(page, sdk_device, layout, controls=fitted if fitted != layout else None)
         else:
             self.plugins.sync(page, sdk_device, fitted)
-        self.deck_has_clock = (self.hardware.deck is not None or self.panel is not None) and any(
-            binding.kind == "clock" for binding in (*page.keys.values(), *page.visible_dials().values())
-        )
+        deck_visible = self.hardware.deck is not None or self.panel is not None
+        self.deck_has_clock = deck_visible and (
+            (fitted.infobar and page.infobar is not None)
+            or any(binding.kind == "clock" for binding in (*page.keys.values(), *page.visible_dials().values())))
         self.update_clock_timer()
         self.update_audio_monitor()
         self.schedule_sync()
@@ -771,7 +774,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.schedule_sync()
 
     def update_clock_timer(self):
-        if self.clock_widgets or self.deck_has_clock:
+        if self.clock_widgets or self.deck_has_clock or (self.editor_infobar is not None and self.page.infobar):
             if self.clock_source is None:
                 self.clock_source = GLib.timeout_add_seconds(1, self.tick_clocks)
         elif self.clock_source is not None:
@@ -780,6 +783,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_clock_widgets(self, now=None):
         now = now or clocks.clock_now()
+        if self.editor_infobar is not None:
+            self.editor_infobar.sync(read_infobar(self.profile, self.page, now=now))
         for binding, face, caption, size in self.clock_widgets:
             reading = clocks.clock_reading(binding, now)
             if isinstance(face, Gtk.Picture):
@@ -1281,6 +1286,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def build_console(self):
         self.clock_widgets.clear()
+        self.editor_infobar = None
         self.countdown_widgets.clear()
         self.audio_widgets.clear()
         clear(self.console)
@@ -1295,6 +1301,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 item = self.make_key(binding, "keys", coordinate, row * layout.columns + col + 1,
                                      compact=layout.columns > 5)
                 grid.attach(item, col, row, 1, 1)
+        if layout.infobar:
+            self.editor_infobar = InfobarPicture()
+            edit = button("Edit Neo Infobar", lambda _: self.edit_infobar(), "quiet")
+            edit.set_halign(Gtk.Align.CENTER)
+            edit.set_tooltip_text("Edit Neo Infobar")
+            edit.update_property([Gtk.AccessibleProperty.LABEL], ["Edit Neo Infobar"])
+            edit.set_child(self.editor_infobar)
+            self.console.append(edit)
         if layout.dials:
             strip = box(spacing=4, css="dial-strip")
             self.console.append(strip)
@@ -1345,7 +1359,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 if self.selection[0] == "dials" and self.dial_index == i:
                     dial.add_css_class("selected")
                 strip.append(dial)
-        if self.clock_widgets:
+        if self.clock_widgets or self.editor_infobar is not None:
             self.refresh_clock_widgets()
         if self.countdown_widgets:
             self.refresh_countdown_widgets()
@@ -2093,6 +2107,58 @@ class MainWindow(Gtk.ApplicationWindow):
     def choose_dial(self, index):
         self.pick("dials", f"{index}:{self.dial_mode}")
 
+    def edit_infobar(self):
+        page = self.page
+        existing = page.infobar
+        dialog = Gtk.Dialog(title="Neo Infobar", transient_for=self, modal=True, default_width=360)
+        dialog.add_css_class("streamlux")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Save Infobar", Gtk.ResponseType.OK).add_css_class("accent")
+        content = box(True, 8, "dialog-body")
+        dialog.get_content_area().append(content)
+        mode = Gtk.DropDown.new_from_strings(["Profile and page", "World clock"])
+        mode.set_selected(int(existing is not None))
+        mode.update_property([Gtk.AccessibleProperty.LABEL], ["Infobar display"])
+        content.append(mode)
+        fields = box(True, 7)
+        content.append(fields)
+        fields.append(label("Time zone", "field-label"))
+        zone = Gtk.Entry(text=existing.value if existing else clocks.LOCAL,
+                         placeholder_text="Local or Europe/Stockholm")
+        zone.update_property([Gtk.AccessibleProperty.LABEL], ["Time zone"])
+        fields.append(zone)
+        format_picker = Gtk.DropDown.new_from_strings(["24-hour", "12-hour"])
+        format_picker.set_selected(int(existing is not None and clocks.clock_format(existing.settings) == "12h"))
+        format_picker.update_property([Gtk.AccessibleProperty.LABEL], ["Clock format"])
+        fields.append(format_picker)
+        fields.set_visible(mode.get_selected() == 1)
+        mode.connect("notify::selected", lambda picker, _: fields.set_visible(picker.get_selected() == 1))
+        error_text = Gtk.Label(xalign=0, wrap=True, visible=False, css_classes=["event-error"])
+        content.append(error_text)
+
+        def finish(_, response):
+            if response == Gtk.ResponseType.OK:
+                clock = None
+                if mode.get_selected() == 1:
+                    try:
+                        zones = clocks.parse_zones(zone.get_text())
+                        if len(zones) != 1:
+                            raise ValueError("Choose one time zone for the Infobar")
+                    except ValueError as error:
+                        error_text.set_text(str(error))
+                        error_text.set_visible(True)
+                        return
+                    settings = dict(existing.settings) if existing else {}
+                    settings["clock_format"] = ("24h", "12h")[format_picker.get_selected()]
+                    clock = Binding("clock", value=zones[0], settings=settings)
+                before = self.workspace.snapshot()
+                page.infobar = clock
+                self.commit_edit("change Neo Infobar", before, "Infobar saved")
+            dialog.destroy()
+
+        dialog.connect("response", finish)
+        dialog.present()
+
     def clear_binding(self):
         before = self.workspace.snapshot()
         source, address = self.binding_target()
@@ -2446,11 +2512,17 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.monitor_input:
             if group == "touch":
                 message = f"Touch strip · {str(index).lower()}"
+            elif group == "touch_point":
+                message = f"{'Left' if index == 0 else 'Right'} Touch Point · {'down' if value else 'up'}"
             elif mode == "turn":
                 message = f"Dial {index + 1} · {value:+d}"
             else:
                 message = f"{'Key' if group == 'keys' else 'Dial'} {index + 1} · {'down' if value else 'up'}"
             self.flash(message)
+        if group == "touch_point":
+            if value:
+                self.activate_touch_point(index)
+            return
         if group == "touch":
             if index in {"SHORT", "LONG"} and self.layout.dials:
                 width = self.hardware.deck.touchscreen_image_format()["size"][0]
@@ -2475,6 +2547,16 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.navigate("next" if value["x_out"] < value["x"] else "previous", deck=True)
             return
         self.route_control(group, index, mode, value, held)
+
+    def deck_infobar(self, now=None):
+        return read_infobar(self.deck_profile, self.deck_page, mixer=self.mixer is not None, now=now)
+
+    def activate_touch_point(self, index):
+        if not self.layout.infobar or index not in (0, 1):
+            return
+        reading = self.deck_infobar()
+        if direction := (reading.left, reading.right)[index]:
+            self.navigate(direction, deck=True)
 
     def on_panel_input(self, panel, group, index, mode, value):
         if self.panel is not panel or not panel.get_visible() or panel.context != self.panel_context:
@@ -2626,7 +2708,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if kind == "back":
             target = current.parent
         elif kind in {"next", "previous"}:
-            siblings = [p for p in pages if p.parent == current.parent]
+            siblings = sibling_pages(profile, current)
             index = siblings.index(current) + (1 if kind == "next" else -1)
             if 0 <= index < len(siblings):
                 target = siblings[index].id
@@ -2981,7 +3063,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                     for k, b in page.keys.items()})
             display_dials = {k: self.plugins.display("dials", k, b) for k, b in page.visible_dials().items()}
             self.hardware.sync(display, self.workspace.brightness, self.store.images, display_dials=display_dials,
-                               timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings)
+                               timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
+                               infobar=self.deck_infobar() if self.layout.infobar else None)
         except TransportError as error:
             self.hardware.close()
             self.hardware.delay_reconnect()

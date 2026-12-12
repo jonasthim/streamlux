@@ -26,11 +26,36 @@ from streamlux.importer import (
     SYSTEM,
     read_profiles,
 )
+from streamlux.infobar import NEO_CLOCK
 from streamlux.model import Binding, Store, Workspace
 from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH
 
 
 class ProfilesTest(unittest.TestCase):
+    def test_imports_neo_clocks_and_round_trips_the_optional_infobar(self):
+        fixtures = (("Neo", {"24HourFormat": False}, "12h"),
+                    ("{Invalid}", {"standardTime": False}, "24h"))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Neo.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                for index, (controller, settings, _) in enumerate(fixtures):
+                    archive.writestr(f"{index}.sdProfile/manifest.json", json.dumps({
+                        "Name": str(index), "Device": {"Model": "20GBJ9901"}, "Controllers": [
+                            {"Type": controller, "Actions": {"1,0": {"UUID": NEO_CLOCK, "Settings": settings}}},
+                            {"Type": "Keypad", "Actions": {"0,0": {"UUID": PAGE + "next"}}}],
+                    }))
+            profiles = read_profiles(path)
+            for profile, (_, settings, mode) in zip(profiles, fixtures, strict=True):
+                self.assertEqual(list(profile.page.keys), ["0,0"])
+                self.assertEqual(profile.page.infobar, Binding(
+                    "clock", value="Local", settings={**settings, "clock_format": mode}))
+            store = Store(Path(temp) / "workspace.json")
+            store.save(Workspace(profiles=profiles))
+            self.assertEqual([p.page.infobar for p in store.load().profiles], [p.page.infobar for p in profiles])
+            legacy = Workspace().to_data()
+            del legacy["profiles"][0]["pages"][0]["infobar"]
+            self.assertIsNone(Workspace.from_data(legacy).profile.page.infobar)
+
     def test_import_retains_order_coordinates_and_folder_links(self):
         main = "fca9bcac-ff0f-4ccd-8811-9af6dc361030"
         second = "4a73fdce-5d0b-41c0-9af6-cd04c9d60295"

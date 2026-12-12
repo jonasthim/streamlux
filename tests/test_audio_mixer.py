@@ -2,6 +2,7 @@ import unittest
 
 from streamlux.audio_mixer import ApplicationMixer, mixer_step_key
 from streamlux.hardware import PREVIEWS, Layout
+from streamlux.infobar import read_infobar
 
 
 class ApplicationMixerTest(unittest.TestCase):
@@ -34,3 +35,18 @@ class ApplicationMixerTest(unittest.TestCase):
                           (right.steps[0].value, right.steps[2].kind)], [("-5", "back"), ("5", "back")])
         self.assertEqual(right.steps[1].kind, "next")
         self.assertEqual(mixer.profile.pages[1].keys["0,0"].steps[1].kind, "previous")
+
+    def test_neo_mixer_uses_touch_points_for_navigation(self):
+        mixer = ApplicationMixer()
+        neo = next(layout for layout in PREVIEWS if layout.infobar)
+        applications = {name: (name, f"app.{name}") for name in ("Browser", "Calls", "Music")}
+        mixer.update(neo, applications, None)
+        first, second = mixer.profile.pages
+        self.assertEqual(len(first.keys), 6)
+        self.assertEqual({binding.kind for binding in first.keys.values()}, {"audio_app"})
+        self.assertEqual(first.keys["1,1"].settings["audio_target"], "Calls")
+        self.assertEqual(second.keys["1,0"].settings["audio_target"], "Music")
+        first_bar = read_infobar(mixer.profile, first, mixer=True)
+        second_bar = read_infobar(mixer.profile, second, mixer=True)
+        self.assertEqual((first_bar.left, first_bar.right), ("back", "next"))
+        self.assertEqual((second_bar.left, second_bar.right), ("previous", ""))

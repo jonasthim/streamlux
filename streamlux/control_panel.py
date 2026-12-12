@@ -22,9 +22,25 @@ from .actions import ACTIONS, SWITCH_FACE_KINDS, switch_face_title, switch_next
 from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_reading, audio_title
 from .gestures import KeyGestures
-from .hardware import paint_key
+from .hardware import paint_infobar, paint_key
+from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES
 from .x11 import X11Session
+
+
+class InfobarPicture(Gtk.Picture):
+    def __init__(self):
+        super().__init__(width_request=INFOBAR_SIZE[0], height_request=INFOBAR_SIZE[1], can_shrink=False)
+        self.reading = None
+
+    def sync(self, reading):
+        if self.reading == reading:
+            return
+        self.reading = reading
+        buffer = BytesIO()
+        paint_infobar(INFOBAR_SIZE, reading).save(buffer, format="PNG")
+        self.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(buffer.getvalue())))
+        self.update_property([Gtk.AccessibleProperty.LABEL], [reading.description])
 
 
 class ControlPanel(Gtk.ApplicationWindow):
@@ -39,6 +55,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.x11 = None
         self.layered = False
         self.buttons = {}
+        self.infobar = None
         self.rendered = {}
         self.held = set()
         self.countdown_presses = {}
@@ -166,6 +183,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.controls.remove(child)
         self.buttons.clear()
         self.rendered.clear()
+        self.infobar = None
         grid = Gtk.Grid(row_spacing=6, column_spacing=6, row_homogeneous=True, column_homogeneous=True)
         self.controls.append(grid)
         for row in range(layout.rows):
@@ -182,6 +200,16 @@ class ControlPanel(Gtk.ApplicationWindow):
                 control.add_controller(gesture)
                 self.buttons[("keys", index)] = control
                 grid.attach(control, col, row, 1, 1)
+        if layout.infobar:
+            row = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+            self.controls.append(row)
+            self.infobar = InfobarPicture()
+            for index, icon in enumerate(("go-previous-symbolic", "go-next-symbolic")):
+                touch = self.button("Touch Point", lambda index=index: self.touch_point(index), icon)
+                self.buttons[("touch_point", index)] = touch
+                row.append(touch)
+                if index == 0:
+                    row.append(self.infobar)
         if layout.dials:
             strip = Gtk.Box(spacing=8, homogeneous=True, css_classes=["panel-dials"])
             self.controls.append(strip)
@@ -201,6 +229,10 @@ class ControlPanel(Gtk.ApplicationWindow):
                 self.buttons[("dials", i)] = middle
                 self.buttons[("ccw", i)] = left
                 self.buttons[("cw", i)] = right
+
+    def touch_point(self, index):
+        if self.get_visible() and self.context == self.owner.panel_context:
+            self.owner.activate_touch_point(index)
 
     def key_pressed(self, gesture, _count, _x, _y, index):
         if self.context != self.owner.panel_context:
@@ -239,7 +271,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.layout = layout
             self.build_controls(layout)
         self.title_text.set_text(f"{owner.deck_profile.name} · {page.name}")
-        siblings = [p for p in owner.deck_profile.pages if p.parent == page.parent]
+        siblings = sibling_pages(owner.deck_profile, page)
         position = siblings.index(page)
         self.pages["previous"].set_sensitive(position > 0)
         self.pages["next"].set_sensitive(position + 1 < len(siblings))
@@ -247,7 +279,20 @@ class ControlPanel(Gtk.ApplicationWindow):
         back_label = "Exit application mixer" if owner.mixer is not None else "Parent page"
         self.pages["back"].set_tooltip_text(back_label)
         self.pages["back"].update_property([Gtk.AccessibleProperty.LABEL], [back_label])
+        for control in self.pages.values():
+            control.set_visible(self.infobar is None)
         now = clocks.clock_now()
+        if self.infobar is not None:
+            reading = owner.deck_infobar(now)
+            self.infobar.sync(reading)
+            for index, action in enumerate((reading.left, reading.right)):
+                touch = self.buttons[("touch_point", index)]
+                label_text = (back_label if action == "back" else "Previous page" if index == 0 else "Next page")
+                touch.set_icon_name("go-up-symbolic" if action == "back" else
+                                    "go-previous-symbolic" if index == 0 else "go-next-symbolic")
+                touch.set_tooltip_text(label_text)
+                touch.update_property([Gtk.AccessibleProperty.LABEL], [label_text])
+                touch.set_sensitive(bool(action))
         for row in range(layout.rows):
             for col in range(layout.columns):
                 address = f"{col},{row}"

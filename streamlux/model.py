@@ -159,6 +159,7 @@ class Page:
     dials: dict[str, Binding] = field(default_factory=dict)
     parent: str = ""
     dial_stacks: dict[str, DialStack] = field(default_factory=dict)
+    infobar: Binding | None = None
 
     def binding_maps(self):
         yield self.keys
@@ -169,6 +170,8 @@ class Page:
     def bindings(self):
         for mapping in self.binding_maps():
             yield from mapping.values()
+        if self.infobar is not None:
+            yield self.infobar
 
     def dial_binding(self, index, mode):
         if stack := self.dial_stacks.get(str(index)):
@@ -220,7 +223,12 @@ def read_profiles(data, *, strict=False):
             ):
                 raise ValueError("Invalid dial stack positions")
             dial_stacks = {index: DialStack.from_data(stack) for index, stack in stacks.items()}
-            pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks))
+            infobar = page.get("infobar")
+            if infobar is not None:
+                infobar = Binding.from_data(infobar, child=True)
+                if infobar.kind != "clock":
+                    raise ValueError("Invalid Infobar clock")
+            pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks, infobar))
         if strict and (not pages or len({page.id for page in pages}) != len(pages)):
             raise ValueError("Each profile must contain pages with unique identifiers")
         application_id = profile.get("application_id", "")

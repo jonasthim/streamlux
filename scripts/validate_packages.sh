@@ -84,6 +84,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$device_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$device_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+neo_acceptance="$repo/tests/neo_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$neo_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$neo_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 focus_acceptance="$repo/tests/focus_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     bash -c '
@@ -140,6 +145,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "paste multiline Unicode and preserve clipboard formats on X11",
                                  "cancel delayed deck input and clipboard submission after losing a USB session",
                                  "switch and reconnect simulated USB devices on X11 and Wayland",
+                                 "exercise Neo Touch Points, USB Infobar reports, clock, sleep and reconnect with a simulated transport",
                                  "blank deck displays and restore brightness on wake without triggering a binding",
                                  "persist the deck idle interval and verify sleep while the editor is hidden",
                                  "save and validate fixed brightness and exercise it on simulated keys and dials",

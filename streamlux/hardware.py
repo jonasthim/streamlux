@@ -36,6 +36,7 @@ class Layout:
     rows: int
     columns: int
     dials: int = 0
+    infobar: bool = False
 
 
 PREVIEWS = [
@@ -43,7 +44,7 @@ PREVIEWS = [
     Layout("Stream Deck MK.2", 3, 5),
     Layout("Stream Deck Mini", 2, 3),
     Layout("Stream Deck XL", 4, 8),
-    Layout("Stream Deck Neo", 2, 4),
+    Layout("Stream Deck Neo", 2, 4, infobar=True),
     Layout("Stream Deck + XL", 4, 9, 6),
     Layout("Stream Deck Studio", 2, 16, 2),
 ]
@@ -67,7 +68,7 @@ def fit_profile(base, profile):
                 dials = max(dials, int(index) + 1)
     if (rows, columns, dials) == (base.rows, base.columns, base.dials):
         return base
-    return Layout("Expanded profile", rows, columns, dials)
+    return Layout("Expanded profile", rows, columns, dials, base.infobar)
 
 
 def font(size):
@@ -194,6 +195,30 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None):
     return image
 
 
+def paint_infobar(size, reading):
+    image = Image.new("RGB", size, "#0d0d0f")
+    if reading is None:
+        return image
+    width, height = size
+    draw = ImageDraw.Draw(image)
+    title_font, caption_font = font(min(23, height // 2)), font(min(13, height // 4))
+    position = f"{reading.position}/{reading.count}"
+    badge_width = draw.textlength(position, font=caption_font) + 10
+    content_width = width - badge_width - 64
+    draw.text((30, height * .32), fit(draw, reading.title, content_width, title_font),
+              fill="#f4f4f5", font=title_font, anchor="lm")
+    draw.text((31, height * .76), fit(draw, reading.caption, content_width, caption_font),
+              fill="#a1a1aa", font=caption_font, anchor="lm")
+    draw.rounded_rectangle((width - 30 - badge_width, height * .29, width - 27, height * .71),
+                           radius=6, fill="#23332c")
+    draw.text((width - 29 - badge_width / 2, height / 2), position, fill="#8fe0be",
+              font=caption_font, anchor="mm")
+    for x, symbol, action in ((13, "↑" if reading.left == "back" else "‹", reading.left),
+                               (width - 13, "›", reading.right)):
+        draw.text((x, height / 2), symbol, fill="#d5ee85" if action else "#36363b", font=title_font, anchor="mm")
+    return image
+
+
 @dataclass(frozen=True)
 class DeviceIdentity:
     path: str
@@ -246,6 +271,8 @@ class Hardware:
         self.sleeping = False
         self.last = {}
         self.last_strip = None
+        self.last_screen = None
+        self.last_touch_colors = {}
         self.last_brightness = None
 
     def scan(self):
@@ -283,14 +310,22 @@ class Hardware:
         deck = self.options[identifier]
         self.preference = self.identities[identifier]
         self.preferred_name = deck.deck_type()
-        self.layout = Layout(self.preferred_name, *deck.key_layout(), deck.dial_count())
+        infobar = getattr(deck, "TOUCH_KEY_COUNT", 0) == 2 and getattr(deck, "SCREEN_PIXEL_WIDTH", 0) > 0
+        self.layout = Layout(self.preferred_name, *deck.key_layout(), deck.dial_count(), infobar)
+        key_count = deck.key_count()
         session = object()
 
         def emit(group, index, mode, value):
             self.dispatch(self.deliver, session, group, index, mode, value)
 
+        def key_event(_, index, down):
+            if 0 <= index < key_count:
+                emit("keys", index, "press", down)
+            elif infobar and key_count <= index < key_count + 2:
+                emit("touch_point", index - key_count, "press", down)
+
         try:
-            deck.set_key_callback(lambda _, i, down: emit("keys", i, "press", down))
+            deck.set_key_callback(key_event)
             deck.set_dial_callback(lambda _, i, event, value: emit(
                 "dials", i, "press" if event.name == "PUSH" else "turn", value))
             if deck.is_touch():
@@ -323,11 +358,14 @@ class Hardware:
         self.sleeping = False
         self.last.clear()
         self.last_strip = None
+        self.last_screen = None
+        self.last_touch_colors.clear()
         self.last_brightness = None
         if deck and deck.is_open():
             deck.close()
 
-    def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None):
+    def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
+             infobar=None):
         deck = self.deck
         if not deck:
             return
@@ -362,6 +400,23 @@ class Hardware:
             if self.last_strip != payload:
                 deck.set_touchscreen_image(payload, width=width, height=height)
                 self.last_strip = payload
+        if self.layout.infobar:
+            self.sync_infobar(deck, brightness, infobar)
+
+    def sync_infobar(self, deck, brightness, reading):
+        size = deck.screen_image_format()["size"]
+        image = (paint_infobar(size, reading) if brightness else Image.new("RGB", size))
+        payload = PILHelper.to_native_screen_format(deck, image)
+        if self.last_screen != payload:
+            deck.set_screen_image(payload)
+            self.last_screen = payload
+        actions = (reading.left, reading.right) if reading else ("", "")
+        for index, action in enumerate(actions, deck.key_count()):
+            base = (160, 96, 46) if action == "back" else (83, 164, 135) if action else (0, 0, 0)
+            color = tuple(round(component * brightness / 100) for component in base)
+            if self.last_touch_colors.get(index) != color:
+                deck.set_key_color(index, *color)
+                self.last_touch_colors[index] = color
 
 
 def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None, *, timer_frames=None,
