@@ -9,11 +9,32 @@ from PIL import Image
 
 from streamlux.backup import export_backup, read_backup, restore_backup
 from streamlux.importer import store_image
-from streamlux.model import Binding, Store, Workspace
+from streamlux.model import Binding, Page, Profile, Store, Workspace
 from streamlux.sound_assets import store_sound
 
 
 class HistoryTests(unittest.TestCase):
+    def test_edit_history_keeps_the_other_decks_current_profile_and_page(self):
+        studio, travel = Profile("Studio"), Profile("Travel")
+        controls = Page("During playback")
+        travel.pages.append(controls)
+        workspace = Workspace(profiles=[studio, travel], preferred_deck="streamlux-" + "0" * 32)
+        before = workspace.snapshot()
+        studio.page.keys["0,0"] = Binding("mute")
+        workspace.record("configure studio", before)
+
+        workspace.preferred_deck = "streamlux-" + "1" * 32
+        workspace.profile_id = travel.id
+        travel.page_id = controls.id
+        self.assertEqual(workspace.move_history(revert=True), "configure studio")
+        self.assertEqual(workspace.profile.id, travel.id)
+        self.assertEqual(workspace.profile.page.id, controls.id)
+        self.assertEqual(workspace.profiles[0].page.keys, {})
+        self.assertEqual(workspace.move_history(revert=False), "configure studio")
+        self.assertEqual(workspace.profile.id, travel.id)
+        self.assertEqual(workspace.profile.page.id, controls.id)
+        self.assertEqual(workspace.profiles[0].page.keys["0,0"].kind, "mute")
+
     def test_undo_redo_survive_reload_and_new_edit_replaces_redo(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "workspace.json")

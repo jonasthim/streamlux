@@ -358,7 +358,7 @@ class Workspace:
         after = self.snapshot()
         if before == after:
             return False
-        entry = {"label": description, "state": before}
+        entry = {"label": description, "state": before, "deck": self.preferred_deck}
         self.push_history(self.undo, entry)
         self.redo.clear()
         return True
@@ -374,8 +374,16 @@ class Workspace:
         if not source:
             return None
         entry = source[-1]
-        earlier = {"label": entry["label"], "state": self.snapshot()}
+        earlier = {"label": entry["label"], "state": self.snapshot(), "deck": self.preferred_deck}
+        keep_position = "deck" in entry and entry["deck"] != self.preferred_deck
+        profile_id, page_id = self.profile.id, self.profile.page.id
         self.apply_snapshot(entry["state"])
+        if keep_position:
+            profile = next((item for item in self.profiles if item.id == profile_id), None)
+            if profile is not None:
+                self.profile_id = profile.id
+                if any(page.id == page_id for page in profile.pages):
+                    profile.page_id = page_id
         source.pop()
         self.push_history(target, earlier)
         return entry["label"]
