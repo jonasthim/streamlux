@@ -25,6 +25,7 @@ from .sound_assets import SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
 
 FORMAT = "streamlux-workspace"
+PROFILE_FORMAT = "streamlux-profiles"
 MAX_WORKSPACE = 8 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 MAX_ASSETS = 2048
@@ -111,7 +112,7 @@ def read_backup(path, *, format_name=FORMAT):
             raise ValueError("Workspace backup manifest is too large")
         manifest = json.loads(archive.read(member))
         if not isinstance(manifest, dict) or manifest.get("format") != format_name:
-            expected = "workspace backup" if format_name == FORMAT else "shared action"
+            expected = {FORMAT: "workspace backup", PROFILE_FORMAT: "profile bundle"}.get(format_name, "shared action")
             raise ValueError(f"Expected a Streamlux {expected}")
         workspace = Workspace.from_data(manifest["workspace"], backup=True)
         expected = list(asset_checks(assets(workspace)))

@@ -4,6 +4,7 @@ import hashlib
 import json
 import zipfile
 from copy import deepcopy
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -75,10 +76,10 @@ def export_action(path, store, profile, page, group, address):
     export_backup(path, Workspace(profiles=[collection]), store.images, format_name=ACTION_FORMAT, media=media)
 
 
-def embed_audio(profile):
+def embed_audio(*profiles):
     media, cache = {}, {}
     size = 0
-    for binding in profile.bindings():
+    for binding in chain.from_iterable(profile.bindings() for profile in profiles):
         for item in binding.walk():
             if item.kind == "sound":
                 value = item.value

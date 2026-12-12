@@ -156,7 +156,10 @@ def main():
             output = directory / "shared.streamDeckProfile"
 
             def open_review():
-                next(item for item in descendants(win.sidebar, Gtk.Button)
+                menu = next(item for item in descendants(win.sidebar, Gtk.MenuButton)
+                            if item.get_label() == "Export profiles")
+                menu.popup()
+                next(item for item in descendants(menu.get_popover(), Gtk.Button)
                      if item.get_label() == "Export Elgato profile").emit("clicked")
                 settings = next(window for window in Gtk.Window.list_toplevels()
                                 if window.get_title() == "Export Elgato profile")
@@ -218,6 +221,51 @@ def main():
             win.workspace.profiles.remove(profile)
             win.workspace.profiles.remove(exported)
             win.workspace.profiles.remove(neo)
+            win.save()
+            win.refresh()
+
+        def check_profile_bundle(win):
+            original = win.profile
+            studio, live = Profile("Bundle studio"), Profile("Bundle live")
+            show = Page("Running order")
+            live.pages.append(show)
+            studio.page.keys["0,0"] = Binding("switch_profile", "Start show", live.id,
+                                               settings={"target_page": show.id})
+            win.workspace.profiles.extend([studio, live])
+            win.choose_profile(studio)
+            output = directory / "shared.streamlux-profiles"
+
+            menu = next(item for item in descendants(win.sidebar, Gtk.MenuButton)
+                        if item.get_label() == "Export profiles")
+            menu.popup()
+            next(item for item in descendants(menu.get_popover(), Gtk.Button)
+                 if item.get_label() == "Export Streamlux profiles").emit("clicked")
+            selections = next(window for window in Gtk.Window.list_toplevels()
+                              if window.get_title() == "Export Streamlux profiles")
+            next(item for item in descendants(selections, Gtk.CheckButton)
+                 if item.get_label() == "Include destinations linked by Switch profile").set_active(True)
+            selections.response(Gtk.ResponseType.OK)
+            review = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Review Streamlux export")
+            buffer = next(descendants(review, Gtk.TextView)).get_buffer()
+            assert "Bundle live" in buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
+                review.response(Gtk.ResponseType.OK)
+            win.choose_profile(original)
+            win.import_file(output)
+            review = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Review Streamlux import")
+            review.response(Gtk.ResponseType.OK)
+            assert win.profile is original
+            copies = win.workspace.profiles[-2:]
+            assert [profile.name for profile in copies] == ["Bundle studio (2)", "Bundle live (2)"]
+            win.choose_profile(copies[0])
+            win.test_action("keys", "0,0", win.page.keys["0,0"])
+            assert win.profile is copies[1] and win.page.name == "Running order"
+            win.choose_profile(original)
+            win.change_history(True)
+            assert all(profile.id not in {copy.id for copy in copies} for profile in win.workspace.profiles)
+            win.workspace.profiles[:] = [profile for profile in win.workspace.profiles if profile.id not in {studio.id, live.id}]
             win.save()
             win.refresh()
 
@@ -550,6 +598,8 @@ def main():
                 check_profile_export(win)
                 complete.add("review, export and reimport a complete Elgato profile")
                 complete.add("match imported device previews and save profile-specific overrides")
+                check_profile_bundle(win)
+                complete.add("export, merge and undo linked Streamlux profiles")
 
                 win.on_hardware("keys", 6, "press", True)
                 assert win.page.name == "Web"
@@ -810,8 +860,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 16:
-            raise RuntimeError(f"Expected 16 desktop workflows, completed {len(complete)}")
+        if len(complete) != 17:
+            raise RuntimeError(f"Expected 17 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

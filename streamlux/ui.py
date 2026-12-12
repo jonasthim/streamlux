@@ -91,6 +91,13 @@ from .model import (
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
+from .profile_sharing import (
+    PROFILE_EXTENSION,
+    add_profile_bundle,
+    prepare_profile_export,
+    prepare_profile_import,
+    save_profile_bundle,
+)
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 from .profile_switch_editor import ProfileSwitchField
 from .resource_assets import (
@@ -440,8 +447,8 @@ class MainWindow(Gtk.ApplicationWindow):
         profile_scroll.set_vexpand(True)
         self.sidebar.append(profile_scroll)
         self.sidebar.append(button("New profile", lambda _: self.new_profile(), "quiet"))
-        self.sidebar.append(button("Import Elgato profile", lambda _: self.import_profiles(), "quiet"))
-        self.sidebar.append(button("Export Elgato profile", lambda _: self.export_profile(), "quiet"))
+        self.sidebar.append(button("Import profile", lambda _: self.import_profiles(), "quiet"))
+        self.sidebar.append(self.profile_export_menu())
         self.sidebar.append(Gtk.Separator())
         brightbar = box(spacing=10)
         brightbar.append(label("Brightness", "field-label"))
@@ -3066,6 +3073,101 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pick_file("Export Streamlux workspace", ["*.streamlux"], write,
                        save_name="streamlux-workspace.streamlux")
 
+    def profile_export_menu(self):
+        menu = Gtk.MenuButton(label="Export profiles")
+        menu.add_css_class("quiet")
+        popover = Gtk.Popover()
+        options = box(True, 4)
+        popover.set_child(options)
+        menu.set_popover(popover)
+        for title, export in (("Export Streamlux profiles", self.choose_profile_export),
+                              ("Export Elgato profile", self.export_profile)):
+            def open_export(_, action=export):
+                popover.popdown()
+                action()
+            options.append(button(title, open_export, "quiet"))
+        return menu
+
+    def choose_profile_export(self):
+        dialog = Gtk.Dialog(title="Export Streamlux profiles", transient_for=self, modal=True, default_width=440)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(label("Profiles to include", "field-label"))
+        choices = box(True, 5)
+        scroll = Gtk.ScrolledWindow(max_content_height=275, propagate_natural_height=True)
+        scroll.set_child(choices)
+        content.append(scroll)
+        checks = {}
+        for profile in self.workspace.profiles:
+            check = Gtk.CheckButton(label=profile.name, active=profile is self.profile)
+            choices.append(check)
+            checks[profile.id] = check
+        linked = Gtk.CheckButton(label="Include destinations linked by Switch profile")
+        content.append(linked)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        review_button = dialog.add_button("Review export", Gtk.ResponseType.OK)
+        review_button.add_css_class("accent")
+
+        def update_review(_):
+            review_button.set_sensitive(any(check.get_active() for check in checks.values()))
+
+        def review(_, response):
+            identities = [identity for identity, check in checks.items() if check.get_active()]
+            include_linked = linked.get_active()
+            dialog.destroy()
+            if response != Gtk.ResponseType.OK:
+                return
+            try:
+                bundle = prepare_profile_export(self.workspace, identities, include_linked=include_linked)
+            except (OSError, ValueError, TypeError) as error:
+                self.flash(f"Profile export failed. {error}", True)
+                return
+            self.review_profile_bundle("Review Streamlux export", bundle, "Save bundle",
+                                       lambda: self.save_streamlux_profiles(bundle))
+
+        for check in checks.values():
+            check.connect("toggled", update_review)
+        dialog.connect("response", review)
+        dialog.present()
+
+    def review_profile_bundle(self, title, bundle, confirm_label, finish):
+        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True, default_width=580, default_height=320)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        details = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                               top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
+        lines = ["Profiles in this bundle", "", *(profile.name for profile in bundle.profiles)]
+        if bundle.notes:
+            lines.extend(("", "Items to reassign", "", *dict.fromkeys(bundle.notes)))
+        details.get_buffer().set_text("\n".join(lines))
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        scroll.set_child(details)
+        content.append(scroll)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        dialog.add_button(confirm_label, Gtk.ResponseType.OK).add_css_class("accent")
+
+        def confirm(_, response):
+            dialog.destroy()
+            if response == Gtk.ResponseType.OK:
+                finish()
+
+        dialog.connect("response", confirm)
+        dialog.present()
+
+    def save_streamlux_profiles(self, bundle):
+        def write(path):
+            try:
+                save_profile_bundle(path, self.store, bundle)
+            except (OSError, ValueError, TypeError) as error:
+                self.flash(f"Profile export failed. {error}", True)
+            else:
+                self.flash(f"Profile bundle saved to {path}")
+
+        self.pick_file("Save Streamlux profiles", [f"*{PROFILE_EXTENSION}"], write,
+                       save_name=f"streamlux{PROFILE_EXTENSION}")
+
     def export_profile(self):
         profile = self.profile
         targets = list(EXPORT_TARGETS)
@@ -3268,10 +3370,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.flash(f"Workspace restored. Previous workspace saved to {recovery}", timeout=0)
 
     def import_profiles(self):
-        self.pick_file("Import Elgato profile", ["*.streamDeckProfile", "*.streamDeckProfilesBackup",
-                                                "*.streamdeckprofile", "*.zip"], self.import_file)
+        self.pick_file("Import profile", [f"*{PROFILE_EXTENSION}", "*.streamDeckProfile", "*.streamDeckProfilesBackup",
+                                         "*.streamdeckprofile", "*.zip"], self.import_file)
 
     def import_file(self, path):
+        if path.suffix.casefold() == PROFILE_EXTENSION:
+            self.import_streamlux_profiles(path)
+            return
         try:
             profiles = read_profiles(path, self.store.images, sound_dir=self.store.sounds, resource_dir=self.store.resources)
         except (OSError, TypeError, KeyError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
@@ -3282,6 +3387,27 @@ class MainWindow(Gtk.ApplicationWindow):
         self.workspace.profile_id = profiles[0].id
         self.commit_edit("import profiles", before,
                          f"Imported {len(profiles)} profile{'s' if len(profiles) != 1 else ''}")
+
+    def import_streamlux_profiles(self, path):
+        if self.app.load_error:
+            self.flash(self.app.load_error, True, timeout=0)
+            return
+        try:
+            bundle = prepare_profile_import(path, self.workspace)
+        except (OSError, TypeError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+            self.flash(f"Profile import failed. {error}", True)
+            return
+
+        def add():
+            try:
+                add_profile_bundle(self.store, self.workspace, bundle)
+            except (OSError, TypeError, ValueError) as error:
+                self.flash(f"Profile import failed. {error}", True)
+                return
+            self.refresh()
+            self.flash(f"Imported {len(bundle.profiles)} profile{'s' if len(bundle.profiles) != 1 else ''}")
+
+        self.review_profile_bundle("Review Streamlux import", bundle, "Add profiles", add)
 
     def launch_inspector(self, group, address):
         if self.page is not self.deck_page:
