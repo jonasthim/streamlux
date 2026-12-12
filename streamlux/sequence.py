@@ -11,7 +11,7 @@ from gi.repository import Gio, GLib
 from .actions import ACTIONS
 from .audio_devices import MIXER_ACTIONS, AudioRequest
 from .obs import OBS_ACTIONS, ObsRequest
-from .portal_keyboard import ShortcutDelivery
+from .portal_keyboard import InputDelivery
 from .soundboard import SoundDelivery
 from .text_paste import PasteDelivery
 from .window_layout import WindowRequest
@@ -19,7 +19,8 @@ from .window_layout import WindowRequest
 STEP_LIMIT_MS = 30_000
 PLUGIN_CONNECT_TIMEOUT = 5
 MULTI_ACTION_KINDS = {"sequence", "sequence_switch", "random_action"}
-SEQUENCE_KINDS = ("app", "window_layout", "command", "hotkey", "paste_text", "sound", "stop_sound", "url", "file", "delay",
+SEQUENCE_KINDS = ("app", "window_layout", "command", "hotkey", "paste_text", "scroll", "sound", "stop_sound",
+                  "url", "file", "delay",
                   "play", "prev_track", "next_track",
                   "media_stop", "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
                   "sleep_deck", "toggle_panel",
@@ -55,7 +56,7 @@ class Run:
     position: int = 0
     source: int | None = None
     process: Gio.Subprocess | None = None
-    pending: ObsRequest | ShortcutDelivery | PasteDelivery | SoundDelivery | AudioRequest | WindowRequest | None = None
+    pending: ObsRequest | InputDelivery | PasteDelivery | SoundDelivery | AudioRequest | WindowRequest | None = None
 
 
 class Sequences:
@@ -119,7 +120,7 @@ class Sequences:
                 if isinstance(result, ObsRequest):
                     run.pending = result
                     result.callback = lambda _, error: self.action_done(key, run, error)
-                elif isinstance(result, (ShortcutDelivery, PasteDelivery, SoundDelivery, AudioRequest, WindowRequest)):
+                elif isinstance(result, (InputDelivery, PasteDelivery, SoundDelivery, AudioRequest, WindowRequest)):
                     run.pending = result
                     result.callback = lambda error: self.action_done(key, run, error)
                 elif result:

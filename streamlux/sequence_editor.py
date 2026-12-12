@@ -12,6 +12,7 @@ from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .profile_switch_editor import ProfileSwitchField
+from .scroll_editor import ScrollField
 from .sequence import SEQUENCE_KINDS, delay_ms
 from .sound_editor import SoundField
 from .text_editor import TextField
@@ -96,6 +97,8 @@ class SequenceEditor(Gtk.Dialog):
             row.append(path_buttons)
             text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
             row.append(text)
+            scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {})
+            row.append(scroll)
             sound = SoundField(self.owner.store.sounds, binding.value if binding.kind == "sound" else "",
                                binding.settings if binding.kind == "sound" else None, sequence=not self.gestures)
             row.append(sound)
@@ -145,7 +148,7 @@ class SequenceEditor(Gtk.Dialog):
 
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
                            app=application, destination=target, checkbox=wait, available=actions, text_field=text,
-                           sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
+                           scroll_field=scroll, sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
                            source_caption=original_caption, source=original, switch=profile_switch,
                            plugin_box=plugin_fields, plugin_input=plugin_settings, previous=binding,
                            state_title=state_caption, state_control=state_picker):
@@ -158,6 +161,7 @@ class SequenceEditor(Gtk.Dialog):
                 source_caption.set_visible(show_original)
                 source.set_visible(show_original)
                 text_field.set_visible(kind == "paste_text")
+                scroll_field.set_visible(kind == "scroll")
                 sound_field.set_visible(kind == "sound")
                 audio_field.set_visible(kind in AUDIO_KINDS)
                 if kind in AUDIO_KINDS:
@@ -182,12 +186,12 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                layout, profile_switch, state_picker, plugin_settings))
+                                scroll, layout, profile_switch, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, layout,
+        for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
              profile_switch, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
@@ -205,6 +209,8 @@ class SequenceEditor(Gtk.Dialog):
                 continue
             if kind == "paste_text":
                 argument, action_settings = text.read(validate=validate)
+            elif kind == "scroll":
+                argument, action_settings = scroll.read()
             elif kind == "sound":
                 argument, action_settings = sound.read(validate=validate)
             elif kind in AUDIO_KINDS:

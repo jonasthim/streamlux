@@ -1,4 +1,4 @@
-"""Use the desktop portal's consented keyboard session on Wayland."""
+"""Use the desktop portal's consented input session on Wayland."""
 
 from collections import deque
 from collections.abc import Callable
@@ -15,12 +15,14 @@ REMOTE = "org.freedesktop.portal.RemoteDesktop"
 REQUEST = "org.freedesktop.portal.Request"
 SESSION = "org.freedesktop.portal.Session"
 KEYBOARD = 1
+POINTER = 2
 CALL_TIMEOUT = 5000
 
 
 @dataclass
-class ShortcutDelivery:
+class InputDelivery:
     events: deque[tuple[int, int]]
+    scroll: bool = False
     callback: Callable[[str | None], None] | None = None
     started: bool = False
 
@@ -42,18 +44,22 @@ class PortalKeyboard:
         self.enabled = False
         self.deliveries = deque()
         self.allow_clipboard = False
+        self.allow_pointer = False
+        self.pointer_enabled = False
         self.clipboard = None
 
-    def enable(self, *, clipboard=False):
+    def enable(self, *, clipboard=False, pointer=False):
         if (self.request_watch is not None or (self.session is not None and not self.enabled)
-                or (self.enabled and (not clipboard or self.clipboard is not None))):
+                or (self.enabled and pointer == self.pointer_enabled and (not clipboard or self.clipboard is not None))):
             return
         if self.enabled:
             self.disable()
         if self.bus is None:
             self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         self.allow_clipboard = clipboard
-        self.status("Waiting for the desktop to allow keyboard control")
+        self.allow_pointer = pointer
+        self.status("Waiting for the desktop to allow input control" if pointer
+                    else "Waiting for the desktop to allow keyboard control")
         self._request("CreateSession", "()", (),
                       {"session_handle_token": GLib.Variant("s", "streamlux_" + uuid4().hex)}, self._created)
 
@@ -106,7 +112,8 @@ class PortalKeyboard:
         self.session = session
         self.session_watch = self.bus.signal_subscribe(
             DESTINATION, SESSION, "Closed", self.session, None, Gio.DBusSignalFlags.NONE, self._closed)
-        self._request("SelectDevices", "(o)", (self.session,), {"types": GLib.Variant("u", KEYBOARD)},
+        types = KEYBOARD | POINTER if self.allow_pointer else KEYBOARD
+        self._request("SelectDevices", "(o)", (self.session,), {"types": GLib.Variant("u", types)},
                       self._selected)
 
     def _selected(self, _result):
@@ -128,18 +135,25 @@ class PortalKeyboard:
         self._request("Start", "(os)", (self.session, ""), {}, self._started)
 
     def _started(self, result):
-        if not result.get("devices", 0) & KEYBOARD:
+        devices = result.get("devices", 0)
+        if not devices & KEYBOARD:
             self.disable("The session did not grant keyboard control")
             return
         self.enabled = True
+        self.pointer_enabled = self.allow_pointer and bool(devices & POINTER)
         if not result.get("clipboard_enabled", False):
             self._close_clipboard()
         if self.clipboard is not None:
-            self.status("Keyboard and clipboard control allowed for this session")
+            message = "Keyboard and clipboard control allowed for this session"
         elif self.allow_clipboard:
-            self.status("Keyboard control allowed. Clipboard control is unavailable")
+            message = "Keyboard control allowed. Clipboard control is unavailable"
         else:
-            self.status("Keyboard control allowed for this session")
+            message = "Keyboard control allowed for this session"
+        if self.allow_pointer:
+            pointer_status = ("Mouse wheel control also allowed" if self.pointer_enabled
+                              else "Mouse wheel control is unavailable")
+            message = f"{message}. {pointer_status}"
+        self.status(message)
 
     def _close_clipboard(self):
         if self.clipboard is not None:
@@ -161,8 +175,9 @@ class PortalKeyboard:
             self.bus.call(DESTINATION, path, interface, "Close", None, None, Gio.DBusCallFlags.NONE,
                           CALL_TIMEOUT, None, None)
 
-    def disable(self, message="Desktop keyboard control is off"):
+    def disable(self, message="Desktop input control is off"):
         self.enabled = False
+        self.pointer_enabled = False
         self._close_clipboard()
         self._close(self.request_path, REQUEST)
         self._forget_request()
@@ -181,7 +196,14 @@ class PortalKeyboard:
         if not self.enabled:
             raise ValueError("Allow keyboard control in Streamlux Settings before running a shortcut")
         events = ([(key, 1) for key in keys] + [(key, 0) for key in reversed(keys)]) * repeat
-        delivery = ShortcutDelivery(deque(events))
+        return self._deliver(InputDelivery(deque(events)))
+
+    def scroll(self, axis, steps):
+        if not self.pointer_enabled:
+            raise ValueError("Include mouse wheel control when allowing keyboard control in Streamlux Settings")
+        return self._deliver(InputDelivery(deque([(axis, steps)]), scroll=True))
+
+    def _deliver(self, delivery):
         self.deliveries.append(delivery)
         if len(self.deliveries) == 1:
             self._send_event()
@@ -195,14 +217,15 @@ class PortalKeyboard:
         session = self.session
         delivery = self.deliveries[0]
         delivery.started = True
-        key, state = delivery.events.popleft()
+        first, second = delivery.events.popleft()
 
         def sent(bus, result):
             try:
                 bus.call_finish(result)
             except GLib.Error as error:
                 if self.session == session:
-                    self.disable(f"Could not send shortcut. {error.message}")
+                    action = "mouse wheel event" if delivery.scroll else "shortcut"
+                    self.disable(f"Could not send {action}. {error.message}")
                 return
             if self.session != session:
                 return
@@ -216,6 +239,8 @@ class PortalKeyboard:
             if delivery.callback is not None:
                 delivery.callback(None)
 
-        self.bus.call(DESTINATION, DESKTOP, REMOTE, "NotifyKeyboardKeysym",
-                      GLib.Variant("(oa{sv}iu)", (session, {}, key, state)), None,
+        method, signature = (("NotifyPointerAxisDiscrete", "(oa{sv}ui)") if delivery.scroll
+                             else ("NotifyKeyboardKeysym", "(oa{sv}iu)"))
+        self.bus.call(DESTINATION, DESKTOP, REMOTE, method,
+                      GLib.Variant(signature, (session, {}, first, second)), None,
                       Gio.DBusCallFlags.NONE, CALL_TIMEOUT, None, sent)

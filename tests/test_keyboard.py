@@ -1,6 +1,7 @@
 import unittest
 
 from streamlux.keyboard import Gdk, captured_shortcut, parse
+from streamlux.model import Binding
 from streamlux.portal_keyboard import (
     DESKTOP,
     DESTINATION,
@@ -11,6 +12,7 @@ from streamlux.portal_keyboard import (
     GLib,
     PortalKeyboard,
 )
+from streamlux.scroll import wheel_event
 
 INTERFACES = Gio.DBusNodeInfo.new_for_xml(f"""<node>
   <interface name="{REMOTE}">
@@ -26,11 +28,22 @@ INTERFACES = Gio.DBusNodeInfo.new_for_xml(f"""<node>
       <arg type="o" direction="in"/><arg type="a{{sv}}" direction="in"/>
       <arg type="i" direction="in"/><arg type="u" direction="in"/>
     </method>
+    <method name="NotifyPointerAxisDiscrete">
+      <arg type="o" direction="in"/><arg type="a{{sv}}" direction="in"/>
+      <arg type="u" direction="in"/><arg type="i" direction="in"/>
+    </method>
   </interface>
 </node>""")
 
 
 class KeyboardTest(unittest.TestCase):
+    def test_mouse_wheel_counts_detents_and_validates_settings(self):
+        self.assertEqual(wheel_event(Binding("scroll", value="up"), -3), (0, -3))
+        self.assertEqual(wheel_event(Binding("scroll", value="right", settings={"wheel_steps": 2}), 3), (1, 6))
+        for value in (0, 21, True, "2"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "wheel steps"):
+                wheel_event(Binding("scroll", value="right", settings={"wheel_steps": value}), 1)
+
     def test_validate_and_capture_shortcut(self):
         state = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
         self.assertEqual(captured_shortcut(Gdk.KEY_S, state), "Ctrl+Shift+s")
@@ -60,12 +73,12 @@ class KeyboardTest(unittest.TestCase):
         statuses, received, errors = [], [], []
         loop = GLib.MainLoop()
         portal = PortalKeyboard(statuses.append, connection=client)
-        grant = False
+        grant = 0
 
         def call(bus, sender, _path, _interface, name, parameters, invocation):
             arguments = parameters.unpack()
             received.append((name, arguments))
-            if name == "NotifyKeyboardKeysym":
+            if name in {"NotifyKeyboardKeysym", "NotifyPointerAxisDiscrete"}:
                 invocation.return_value(GLib.Variant("()", ()))
                 return
             token = arguments[-1]["handle_token"]
@@ -74,7 +87,7 @@ class KeyboardTest(unittest.TestCase):
             if name == "CreateSession":
                 data["session_handle"] = GLib.Variant("s", session)
             if name == "Start" and grant:
-                data["devices"] = GLib.Variant("u", 1)
+                data["devices"] = GLib.Variant("u", grant)
             response = 1 if name == "Start" and not grant else 0
             invocation.return_value(GLib.Variant("(o)", (path,)))
             bus.emit_signal(sender, path, REQUEST, "Response", GLib.Variant("(ua{sv})", (response, data)))
@@ -100,7 +113,7 @@ class KeyboardTest(unittest.TestCase):
         portal.enable()
         wait_until(lambda: statuses[-1] == "The desktop did not grant keyboard control")
         self.assertFalse(portal.enabled)
-        grant = True
+        grant = 1
         portal.enable()
         wait_until(lambda: portal.enabled)
         self.assertEqual([name for name, _ in received], ["CreateSession", "SelectDevices", "Start"] * 2)
@@ -117,6 +130,23 @@ class KeyboardTest(unittest.TestCase):
         modifiers = [(session, {}, Gdk.KEY_Control_R, 1), (session, {}, Gdk.KEY_Shift_R, 1),
                      (session, {}, Gdk.KEY_Shift_R, 0), (session, {}, Gdk.KEY_Control_R, 0)]
         self.assertEqual(events, shortcut * 2 + modifiers)
+        with self.assertRaisesRegex(ValueError, "Include mouse wheel"):
+            portal.scroll(0, -1)
+        portal.enable(pointer=True)
+        wait_until(lambda: portal.enabled and "Mouse wheel control is unavailable" in statuses[-1])
+        self.assertEqual(received[-2][1][-1]["types"], 3)
+        with self.assertRaisesRegex(ValueError, "Include mouse wheel"):
+            portal.scroll(0, -1)
+        grant = 3
+        portal.enable(pointer=True)
+        wait_until(lambda: portal.pointer_enabled)
+        offset = len(received)
+        portal.send(keys, 1)
+        portal.scroll(1, -3).callback = errors.append
+        wait_until(lambda: len(errors) == 3)
+        self.assertEqual(received[offset:], [("NotifyKeyboardKeysym", event) for event in shortcut]
+                         + [("NotifyPointerAxisDiscrete", (session, {}, 1, -3))])
         service.emit_signal(client.get_unique_name(), session, SESSION, "Closed", GLib.Variant("(a{sv})", ({},)))
         wait_until(lambda: statuses[-1] == "Desktop keyboard control ended")
         self.assertFalse(portal.enabled)
+        self.assertFalse(portal.pointer_enabled)

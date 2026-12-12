@@ -110,6 +110,8 @@ from .resource_assets import (
     store_resource,
     valid_key,
 )
+from .scroll import wheel_event
+from .scroll_editor import ScrollField
 from .sequence import Sequences, random_action_index
 from .sequence_editor import SequenceEditor
 from .sound_assets import EXTENSIONS
@@ -1067,19 +1069,21 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def keyboard_settings_card(self):
         card = box(True, 12, "settings-card")
-        card.append(label("Keyboard control", "section-title"))
-        instructions = label("Allow Streamlux to send shortcuts to the focused app. Your desktop will ask for access.",
+        card.append(label("Desktop input", "section-title"))
+        instructions = label("Your desktop will ask for permission to send shortcuts and mouse wheel events.",
                              "subtle")
         instructions.set_wrap(True)
         card.append(instructions)
         controls = box(True, 8)
         controls.set_halign(Gtk.Align.START)
+        self.allow_mouse_wheel = Gtk.CheckButton(label="Include mouse wheel control")
+        controls.append(self.allow_mouse_wheel)
         controls.append(button("Allow keyboard control", self.allow_shortcuts, "quiet"))
         controls.append(button("Allow keyboard and clipboard control",
                                lambda _: self.allow_shortcuts(None, clipboard=True), "quiet"))
-        controls.append(button("Disable keyboard control", self.disable_shortcuts, "quiet"))
+        controls.append(button("Disable desktop input", self.disable_shortcuts, "quiet"))
         card.append(controls)
-        self.shortcut_access = label("Desktop keyboard control is off", "subtle")
+        self.shortcut_access = label("Desktop input control is off", "subtle")
         self.shortcut_access.set_wrap(True)
         card.append(self.shortcut_access)
         return card
@@ -1092,7 +1096,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.report_shortcut_access("Wait for the text paste to finish")
             return
         try:
-            self.keyboard.portal.enable(clipboard=clipboard)
+            self.keyboard.portal.enable(clipboard=clipboard, pointer=self.allow_mouse_wheel.get_active())
         except GLib.Error as error:
             self.report_shortcut_access(f"Keyboard portal unavailable. {error.message}")
 
@@ -2322,6 +2326,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(timer_reset)
         text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
         self.editor.append(text)
+        scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {})
+        self.editor.append(scroll)
         sound = SoundField(self.store.sounds, binding.value if binding.kind == "sound" else "",
                            binding.settings if binding.kind == "sound" else None)
         self.editor.append(sound)
@@ -2509,6 +2515,7 @@ class MainWindow(Gtk.ApplicationWindow):
             value_caption.set_visible(bool(value_label))
             value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text", "sound", "window_layout"})
             text.set_visible(kind == "paste_text")
+            scroll.set_visible(kind == "scroll")
             sound.set_visible(kind == "sound")
             audio.set_visible(kind in AUDIO_KINDS)
             if kind in AUDIO_KINDS:
@@ -2601,6 +2608,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
+            elif kind == "scroll":
+                argument, action_settings = scroll.read()
             elif kind == "sound":
                 try:
                     argument, action_settings = sound.read(validate=True)
@@ -4157,7 +4166,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                  panel=panel, device=view)
             return
         try:
-            wait = return_to_parent is not None and binding.kind in {"hotkey", "paste_text", "window_layout"}
+            wait = return_to_parent is not None and binding.kind in {"hotkey", "paste_text", "window_layout", "scroll"}
             delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
                                             wait=wait, after_shortcut=return_to_parent)
         except (OSError, ValueError, GLib.Error) as error:
@@ -4174,6 +4183,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.shortcut_finished(error)
         elif kind == "window_layout":
             self.window_placed(error)
+        elif kind == "scroll":
+            self.scroll_finished(error)
         else:
             self.flash(error or "Text pasted", error is not None)
         if error is None:
@@ -4365,6 +4376,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 return delivery
             delivery.callback = lambda error: self.flash(error or "Text pasted", error is not None)
             return None
+        if binding.kind == "scroll":
+            delivery = self.keyboard.scroll(*wheel_event(binding, direction))
+            if wait:
+                return delivery
+            if delivery is not None:
+                delivery.callback = self.scroll_finished
+            else:
+                self.scroll_finished(None)
+            return None
         if binding.kind == "sound":
             delivery = self.soundboard.play(binding, slot, wait=wait)
             if wait:
@@ -4412,6 +4432,10 @@ class MainWindow(Gtk.ApplicationWindow):
         name = binding.title or ACTIONS[binding.kind][0]
         process.wait_async(None, self.action_finished, name)
         return None
+
+    def scroll_finished(self, error):
+        if error is not None:
+            self.flash(error, True)
 
     def shortcut_finished(self, error):
         self.flash(error or "Keyboard shortcut sent", error is not None)

@@ -153,6 +153,8 @@ dbus-run-session -- env XDG_CURRENT_DESKTOP=GNOME bash "$repo/scripts/wayland_ac
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/paste_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$repo/tests/scroll_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/sound_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$repo/tests/sound_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
@@ -188,6 +190,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "place focused windows on both halves and maximize from X11",
                                  "install GNOME integration from the GTK editor",
                                  "paste multiline Unicode and preserve clipboard formats on X11",
+                                 "save key and dial mouse wheel actions and deliver four scroll directions on X11",
                                  "cancel delayed deck input and clipboard submission after losing a USB session",
                                  "switch and reconnect simulated USB devices on X11 and Wayland",
                                  "recall each USB deck's profile, page and brightness after restart, port change and backup restore",

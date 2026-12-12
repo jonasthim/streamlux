@@ -1,6 +1,7 @@
-"""Resolve shortcuts against the desktop keymap and send them to the focused app."""
+"""Send shortcuts and mouse wheel events through the desktop input session."""
 
 import ctypes
+from contextlib import contextmanager
 
 import gi
 
@@ -73,21 +74,19 @@ class XkbState(ctypes.Structure):
     ]
 
 
-def send_x11(display, symbols, repeat):
+@contextmanager
+def x11_input(display):
     try:
         x11 = ctypes.CDLL("libX11.so.6")
         xtest = ctypes.CDLL("libXtst.so.6")
     except OSError as error:
-        raise ValueError("X11 shortcuts require the XTest library") from error
+        raise ValueError("X11 input control requires the XTest library") from error
     pointer = ctypes.c_void_p
     x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
     x11.XOpenDisplay.restype = pointer
     x11.XCloseDisplay.argtypes = [pointer]
     x11.XSync.argtypes = [pointer, ctypes.c_int]
-    x11.XQueryKeymap.argtypes = [pointer, ctypes.POINTER(ctypes.c_char)]
-    x11.XkbGetState.argtypes = [pointer, ctypes.c_uint, ctypes.POINTER(XkbState)]
     xtest.XTestQueryExtension.argtypes = [pointer, *([ctypes.POINTER(ctypes.c_int)] * 4)]
-    xtest.XTestFakeKeyEvent.argtypes = [pointer, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
     connection = x11.XOpenDisplay(display.get_name().encode())
     if not connection:
         raise ValueError("Could not open the X11 display")
@@ -95,6 +94,18 @@ def send_x11(display, symbols, repeat):
         version = [ctypes.c_int() for _ in range(4)]
         if not xtest.XTestQueryExtension(connection, *(ctypes.byref(value) for value in version)):
             raise ValueError("This X11 display does not provide XTest")
+        yield x11, xtest, connection
+    finally:
+        x11.XSync(connection, 0)
+        x11.XCloseDisplay(connection)
+
+
+def send_x11(display, symbols, repeat):
+    with x11_input(display) as (x11, xtest, connection):
+        pointer = ctypes.c_void_p
+        x11.XQueryKeymap.argtypes = [pointer, ctypes.POINTER(ctypes.c_char)]
+        x11.XkbGetState.argtypes = [pointer, ctypes.c_uint, ctypes.POINTER(XkbState)]
+        xtest.XTestFakeKeyEvent.argtypes = [pointer, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
         state = XkbState()
         if x11.XkbGetState(connection, 0x0100, ctypes.byref(state)):
             raise ValueError("Could not read the active X11 keyboard layout")
@@ -114,9 +125,16 @@ def send_x11(display, symbols, repeat):
             finally:
                 for code in reversed(pressed):
                     xtest.XTestFakeKeyEvent(connection, code, 0, 0)
-        x11.XSync(connection, 0)
-    finally:
-        x11.XCloseDisplay(connection)
+
+
+def scroll_x11(display, axis, steps):
+    with x11_input(display) as (_x11, xtest, connection):
+        send_button = xtest.XTestFakeButtonEvent
+        send_button.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        button = 4 + 2 * axis + (steps > 0)
+        for _ in range(abs(steps)):
+            if not send_button(connection, button, 1, 0) or not send_button(connection, button, 0, 0):
+                raise ValueError("X11 could not send the mouse wheel event")
 
 
 def x11_keycodes(display, symbols, group, locked):
@@ -158,3 +176,11 @@ class Keyboard:
     def close(self):
         if self.portal is not None:
             self.portal.disable()
+
+    def scroll(self, axis, steps):
+        if self.portal is not None:
+            return self.portal.scroll(axis, steps)
+        if "x11" not in type(self.display).__name__.casefold():
+            raise ValueError("Mouse wheel control requires an X11 or Wayland display")
+        scroll_x11(self.display, axis, steps)
+        return None

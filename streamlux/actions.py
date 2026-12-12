@@ -13,6 +13,7 @@ ACTIONS = {
     "hotkey": ("Keyboard shortcut", "input-keyboard-symbolic", "mint", "Shortcut"),
     "hotkey_switch": ("Keyboard shortcut switch", "input-keyboard-symbolic", "mint", "First shortcut"),
     "paste_text": ("Paste text", "edit-paste-symbolic", "mint", "Text"),
+    "scroll": ("Mouse wheel", "input-mouse-symbolic", "mint", ""),
     "sound": ("Play sound", "audio-x-generic-symbolic", "iris", "Audio"),
     "stop_sound": ("Stop soundboard", "media-playback-stop-symbolic", "iris", ""),
     "obs_scene": ("OBS switch scene", "view-grid-symbolic", "iris", "OBS scene name"),
