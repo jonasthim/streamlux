@@ -98,14 +98,7 @@ class X11Focus(X11Session):
             self.changed(None, "X11 focus detection is unavailable")
             return True
         window = self.active_window()
-        identity = Identity()
-        if window:
-            desktop = (self.property(window, "_GTK_APPLICATION_ID", 8)
-                       or self.property(window, "_KDE_NET_WM_DESKTOP_FILE", 8))
-            classes = self.property(window, "WM_CLASS", 8).split(b"\0")
-            window_class = classes[1] if len(classes) > 1 else classes[0]
-            identity = Identity(desktop.rstrip(b"\0").decode(errors="replace"),
-                                window_class.decode(errors="replace"))
+        identity = Identity(*self.window_identity(window)) if window else Identity()
         self.changed(identity, "")
         return True
 

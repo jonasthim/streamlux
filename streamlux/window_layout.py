@@ -9,7 +9,15 @@ from uuid import uuid4
 
 from gi.repository import Gio, GLib
 
-from .foreground import GNOME_FOCUS, GNOME_SHELL, KWIN, SCRIPTING, is_gnome_wayland
+from .applications import desktop_application
+from .foreground import (
+    GNOME_FOCUS,
+    GNOME_SHELL,
+    KWIN,
+    SCRIPTING,
+    desktop_key,
+    is_gnome_wayland,
+)
 from .x11 import X11Session
 
 LAYOUTS = {"left": "Left half", "right": "Right half", "maximize": "Maximize"}
@@ -59,6 +67,28 @@ function place(ready) {
 }
 callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", place);
 """
+KWIN_CLOSE = """
+function complete(message) {
+    callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Result", message);
+}
+function closeWindows(ready) {
+    if (!ready) return;
+    try {
+        const [target, aliases] = @TARGET@;
+        const matches = workspace.windowList().filter(w => {
+            if (!w.normalWindow || !w.closeable) return false;
+            const desktop = String(w.desktopFileName || "").split("/").pop()
+                .replace(/\\.desktop$/, "").toLowerCase();
+            return desktop ? desktop === target : aliases.includes(String(w.resourceClass || "").toLowerCase());
+        });
+        for (const window of matches) window.closeWindow();
+        complete(matches.length ? "" : "No closable windows were found for the selected application");
+    } catch (error) {
+        complete("KDE could not close the selected application's windows. " + String(error));
+    }
+}
+callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", closeWindows);
+"""
 
 
 def workarea(display, center):
@@ -106,6 +136,42 @@ def place_x11(display, operation):
         session.close()
 
 
+def application_aliases(app):
+    def aliases(info):
+        return {desktop_key(info.get_id()), (info.get_startup_wm_class() or "").casefold()} - {""}
+
+    unique = aliases(app)
+    for other in Gio.AppInfo.get_all():
+        if other.get_id() and other.get_id() != app.get_id() and hasattr(other, "get_startup_wm_class"):
+            unique -= aliases(other)
+    return unique
+
+
+def close_x11(display, target, aliases):
+    session = X11Session(display.get_name())
+    try:
+        if session.atom("_NET_CLOSE_WINDOW") not in session.values(session.root, "_NET_SUPPORTED"):
+            raise ValueError("The X11 window manager cannot close application windows")
+        normal = session.atom("_NET_WM_WINDOW_TYPE_NORMAL")
+        graceful_close = session.atom("WM_DELETE_WINDOW")
+        matched = False
+        for window in session.values(session.root, "_NET_CLIENT_LIST", length=4096):
+            desktop, window_class = session.window_identity(window)
+            matches = desktop_key(desktop) == target if desktop else window_class.casefold() in aliases
+            if not matches:
+                continue
+            types = session.values(window, "_NET_WM_WINDOW_TYPE")
+            if (types and normal not in types) or graceful_close not in session.values(window, "WM_PROTOCOLS"):
+                continue
+            session.send(window, "_NET_CLOSE_WINDOW", 0, 1)
+            matched = True
+        if not matched:
+            raise ValueError("No closable windows were found for the selected application")
+        session.flush()
+    finally:
+        session.close()
+
+
 class WindowRequest:
     def __init__(self, released):
         self.callback = None
@@ -116,7 +182,7 @@ class WindowRequest:
 
     def timed_out(self):
         self.timeout = None
-        self.finish("The window placement request timed out")
+        self.finish("The window request timed out")
         return GLib.SOURCE_REMOVE
 
     def finish(self, error):
@@ -136,16 +202,26 @@ class WindowRequest:
         self.finish(None)
 
 
-def place_gnome(bus, display, operation, request):
+def request_gnome(bus, display, method, argument, request):
+    display_name = display.get_name()
+    parameters = GLib.Variant("(ss)", (display_name, argument))
+    if method == "CloseWindows":
+        control = Path(GLib.get_user_runtime_dir()) / f"streamlux-window-{Path(display_name).name}.token"
+        try:
+            token = control.read_text(encoding="ascii")
+        except (OSError, UnicodeError) as error:
+            raise ValueError("Install or reload the Streamlux GNOME integration to close windows") from error
+        parameters = GLib.Variant("(sss)", (display_name, argument, token))
+
     def received(connection, result):
         try:
             error, = connection.call_finish(result).unpack()
         except GLib.Error:
-            error = "Install or reload the Streamlux GNOME integration to place windows"
+            error = "Install or reload the Streamlux GNOME integration for window controls"
         request.finish(error or None)
 
-    bus.call(GNOME_SHELL, "/dev/streamlux/GnomeFocus", GNOME_FOCUS, "PlaceWindow",
-             GLib.Variant("(ss)", (display.get_name(), operation)), GLib.VariantType.new("(s)"),
+    bus.call(GNOME_SHELL, "/dev/streamlux/GnomeFocus", GNOME_FOCUS, method,
+             parameters, GLib.VariantType.new("(s)"),
              Gio.DBusCallFlags.NO_AUTO_START, 3000, None, received)
 
 
@@ -160,6 +236,10 @@ def compositor_pid(display):
 
 
 def place_kwin(bus, display, operation, request):
+    request_kwin(bus, display, KWIN_PLACEMENT.replace("@LAYOUT@", json.dumps(operation)), request)
+
+
+def request_kwin(bus, display, script, request):
     dbus = "org.freedesktop.DBus"
     expected_pid = compositor_pid(display)
 
@@ -172,7 +252,7 @@ def place_kwin(bus, display, operation, request):
                             GLib.Variant("(s)", (owner,)), GLib.VariantType.new("(u)"),
                             Gio.DBusCallFlags.NO_AUTO_START, 1000, None, lambda conn, res: identified(owner, conn, res))
         except GLib.Error:
-            request.finish("Window placement needs KDE Plasma or the Streamlux GNOME integration on Wayland")
+            request.finish("Window controls need KDE Plasma or the Streamlux GNOME integration on Wayland")
 
     def identified(owner, connection, result):
         if request.done:
@@ -180,8 +260,8 @@ def place_kwin(bus, display, operation, request):
         try:
             actual_pid, = connection.call_finish(result).unpack()
             if expected_pid != actual_pid:
-                raise ValueError("KDE window placement belongs to a different display")
-            run_kwin(connection, owner, operation, request)
+                raise ValueError("KDE window control belongs to a different display")
+            run_kwin(connection, owner, script, request)
         except (OSError, ValueError, GLib.Error) as error:
             request.finish(str(error))
 
@@ -189,7 +269,7 @@ def place_kwin(bus, display, operation, request):
              GLib.VariantType.new("(s)"), Gio.DBusCallFlags.NO_AUTO_START, 1000, None, owner_received)
 
 
-def run_kwin(bus, owner, operation, request):
+def run_kwin(bus, owner, script, request):
     token = uuid4().hex
     path = f"/dev/streamlux/WindowPlacement/{token}"
     name = f"streamlux-window-{token}"
@@ -199,15 +279,14 @@ def run_kwin(bus, owner, operation, request):
 
     def receive(_bus, sender, _path, _interface, method, parameters, invocation):
         if sender != owner:
-            invocation.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "Only KWin can place the window")
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "Only KWin can report the window result")
         elif method == "Ready":
             invocation.return_value(GLib.Variant("(b)", (not request.done,)))
         else:
             invocation.return_value(None)
             request.finish(parameters.unpack()[0] or None)
 
-    source = KWIN_PLACEMENT.replace("@BUS@", json.dumps(bus.get_unique_name()))
-    source = source.replace("@PATH@", json.dumps(path)).replace("@LAYOUT@", json.dumps(operation))
+    source = script.replace("@BUS@", json.dumps(bus.get_unique_name())).replace("@PATH@", json.dumps(path))
     with tempfile.NamedTemporaryFile(mode="w", prefix="streamlux-window-", suffix=".js", delete=False) as file:
         source_path = Path(file.name)
         file.write(source)
@@ -226,7 +305,7 @@ def run_kwin(bus, owner, operation, request):
         try:
             connection.call_finish(result)
         except GLib.Error:
-            request.finish("KDE could not start the window placement script")
+            request.finish("KDE could not start the window control script")
 
     def loaded(connection, result):
         if request.done:
@@ -234,10 +313,10 @@ def run_kwin(bus, owner, operation, request):
         try:
             index, = connection.call_finish(result).unpack()
             if index < 0:
-                raise ValueError("KDE declined the window placement script")
+                raise ValueError("KDE declined the window control script")
             call(f"/Scripting/Script{index}", "org.kde.kwin.Script", "run", None, started)
         except (GLib.Error, ValueError):
-            request.finish("KDE could not load the window placement script")
+            request.finish("KDE could not load the window control script")
 
     request.cleanup = cleanup
     call("/Scripting", SCRIPTING, "loadScript", GLib.Variant("(ss)", (str(source_path), name)), loaded)
@@ -255,17 +334,34 @@ class WindowActions:
         if "x11" in backend:
             place_x11(self.display, operation)
             return None
+        return self._wayland("PlaceWindow", operation, KWIN_PLACEMENT.replace("@LAYOUT@", json.dumps(operation)))
+
+    def close_windows(self, application_id):
+        app = desktop_application(application_id)
+        if app is None:
+            raise ValueError("Choose an installed application to close")
+        target = desktop_key(app.get_id())
+        aliases = application_aliases(app)
+        if "x11" in type(self.display).__name__.casefold():
+            close_x11(self.display, target, aliases)
+            return None
+        data = json.dumps([target, sorted(aliases)]).replace("@", "\\u0040")
+        script = KWIN_CLOSE.replace("@TARGET@", data)
+        return self._wayland("CloseWindows", app.get_id(), script)
+
+    def _wayland(self, method, argument, script):
+        backend = type(self.display).__name__.casefold()
         if "wayland" not in backend:
-            raise ValueError("Window placement needs X11, KDE Wayland or GNOME Wayland")
+            raise ValueError("Window controls need X11, KDE Wayland or GNOME Wayland")
         bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         request = WindowRequest(self.active.discard)
         self.active.add(request)
         try:
             if is_gnome_wayland(self.display):
-                place_gnome(bus, self.display, operation, request)
+                request_gnome(bus, self.display, method, argument, request)
             else:
-                place_kwin(bus, self.display, operation, request)
-        except (OSError, GLib.Error):
+                request_kwin(bus, self.display, script, request)
+        except (OSError, ValueError, GLib.Error):
             request.cancel()
             raise
         return request

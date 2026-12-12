@@ -10,7 +10,10 @@ from .model import atomic_file
 
 EXTENSION_UUID = "streamlux-app-profiles@jonasthim.github.io"
 EXTENSION_FILES = ("metadata.json", "extension.js")
-FOCUS_ONLY_SCRIPT = "b5a78bc0f85cd76a7830f67dbfc4d68d079c3924f97a698e8579f51e1421a038"
+PREVIOUS_SCRIPTS = {
+    "b5a78bc0f85cd76a7830f67dbfc4d68d079c3924f97a698e8579f51e1421a038",
+    "3f1f7924c4eac0aedbcff6b7f99b59520ae2a1bc3b5c67d7b83b7e4c7c48063f",
+}
 
 
 def install_extension(data_home=None):
@@ -28,7 +31,7 @@ def install_extension(data_home=None):
             if current == bundle:
                 return destination
             if (current["metadata.json"] == bundle["metadata.json"]
-                    and hashlib.sha256(current["extension.js"]).hexdigest() == FOCUS_ONLY_SCRIPT):
+                    and hashlib.sha256(current["extension.js"]).hexdigest() in PREVIOUS_SCRIPTS):
                 with atomic_file(destination / "extension.js", "wb") as file:
                     file.write(bundle["extension.js"])
                 return destination

@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from gi.repository import Gtk
 
-from .actions import ACTIONS, brightness_percent, signed_step
+from .actions import ACTIONS, APPLICATION_ACTIONS, brightness_percent, signed_step
 from .applications import ApplicationField
 from .audio_devices import AUDIO_KINDS
 from .audio_editor import AudioField
@@ -115,10 +115,11 @@ class SequenceEditor(Gtk.Dialog):
             record.add_css_class("quiet")
             record.connect("clicked", lambda _, entry=value: self.owner.record_shortcut(entry))
             row.append(record)
-            application = ApplicationField(self, binding.value if binding.kind == "app" else "",
+            application = ApplicationField(self, binding.value if binding.kind in APPLICATION_ACTIONS else "",
                                            suggested_name=binding.settings.get("app_name", ""))
             row.append(application)
-            original_target = binding.settings.get("path") if binding.settings.get("elgato_open") is True else ""
+            original_target = (binding.settings.get("path") if binding.settings.get("elgato_open") is True
+                               or binding.settings.get("elgato_close") is True else "")
             original_caption = Gtk.Label(label="Imported target", xalign=0)
             original_caption.add_css_class("field-label")
             original = Gtk.Entry(text=original_target if isinstance(original_target, str) else "", editable=False)
@@ -155,9 +156,10 @@ class SequenceEditor(Gtk.Dialog):
                 kind, action, _ = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
-                entry.set_visible(bool(caption) and kind not in {"app", "page", "paste_text", "sound", "window_layout"})
+                entry.set_visible(bool(caption)
+                                  and kind not in APPLICATION_ACTIONS | {"page", "paste_text", "sound", "window_layout"})
                 files.set_visible(kind == "file")
-                show_original = kind in {"file", "app"} and bool(source.get_text())
+                show_original = kind in APPLICATION_ACTIONS | {"file"} and bool(source.get_text())
                 source_caption.set_visible(show_original)
                 source.set_visible(show_original)
                 text_field.set_visible(kind == "paste_text")
@@ -169,7 +171,7 @@ class SequenceEditor(Gtk.Dialog):
                 layout_field.set_visible(kind == "window_layout")
                 scene_picker.set_visible(kind == "obs_scene")
                 recorder.set_visible(kind == "hotkey")
-                app.set_visible(kind == "app")
+                app.set_visible(kind in APPLICATION_ACTIONS)
                 destination.set_visible(kind == "page")
                 switch.set_visible(kind == "switch_profile")
                 checkbox.set_visible(kind == "command" and not self.gestures)
@@ -217,7 +219,7 @@ class SequenceEditor(Gtk.Dialog):
                 argument, action_settings = audio.read(validate=validate)
             elif kind == "window_layout":
                 argument = layout.read(validate=validate)
-            elif kind == "app":
+            elif kind in APPLICATION_ACTIONS:
                 argument = application.application_id
                 if validate and not argument:
                     raise ValueError("Choose an installed application")
@@ -249,10 +251,12 @@ class SequenceEditor(Gtk.Dialog):
                 settings = {**base.settings, **action_settings}
                 if kind in {"file", "app"} and binding.settings.get("elgato_open") is True:
                     settings = {**binding.settings, **settings}
+                if kind == "close_app" and binding.settings.get("elgato_close") is True:
+                    settings = {**binding.settings, **settings}
                 if kind == "command" and not self.gestures:
                     settings["wait"] = wait.get_active()
                 title = base.title
-                if not title and kind == "app":
+                if not title and kind in APPLICATION_ACTIONS:
                     title = application.application_name
                 if not title and kind == "audio_app":
                     title = action_settings["audio_label"]

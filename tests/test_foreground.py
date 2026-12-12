@@ -4,9 +4,18 @@ from unittest.mock import patch
 
 from streamlux.foreground import Identity, match_profile
 from streamlux.model import Profile, Workspace
+from streamlux.window_layout import application_aliases
 
 
 class ForegroundTest(unittest.TestCase):
+    def test_close_only_uses_window_classes_unique_to_the_selected_application(self):
+        target = SimpleNamespace(get_id=lambda: "org.example.Target.desktop", get_startup_wm_class=lambda: "Shared")
+        other = SimpleNamespace(get_id=lambda: "org.example.Other.desktop", get_startup_wm_class=lambda: "Shared")
+        with patch("streamlux.window_layout.Gio.AppInfo.get_all", return_value=[target]):
+            self.assertEqual(application_aliases(target), {"org.example.target", "shared"})
+        with patch("streamlux.window_layout.Gio.AppInfo.get_all", return_value=[target, other]):
+            self.assertEqual(application_aliases(target), {"org.example.target"})
+
     def test_exact_desktop_id_precedes_window_class(self):
         editor = Profile("Editor", application_id="org.example.Editor.desktop")
         terminal = Profile("Terminal", application_id="org.example.Terminal.desktop")

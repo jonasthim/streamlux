@@ -21,6 +21,7 @@ from . import clocks, countdowns
 from .action_sharing import ACTION_EXTENSION, export_action, prepare_action
 from .actions import (
     ACTIONS,
+    APPLICATION_ACTIONS,
     SWITCH_FACE_KINDS,
     brightness_percent,
     command,
@@ -2341,10 +2342,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(choose_scene)
         record_shortcut = button("Record shortcut", lambda _: self.record_shortcut(value), "quiet")
         self.editor.append(record_shortcut)
-        application = ApplicationField(self, binding.value if binding.kind == "app" else "",
+        application = ApplicationField(self, binding.value if binding.kind in APPLICATION_ACTIONS else "",
                                        suggested_name=binding.settings.get("app_name", ""))
         self.editor.append(application)
-        original_target = binding.settings.get("path") if binding.settings.get("elgato_open") is True else ""
+        original_target = (binding.settings.get("path") if binding.settings.get("elgato_open") is True
+                           or binding.settings.get("elgato_close") is True else "")
         original_caption = label("Imported target", "field-label")
         original = Gtk.Entry(text=original_target if isinstance(original_target, str) else "", editable=False)
         self.editor.append(original_caption)
@@ -2479,7 +2481,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
                 option = button(gesture_label, run_gesture, "quiet")
                 option.set_sensitive(action.kind not in {"empty", "unavailable"}
-                                     and (action.kind not in {"app", "file"} or bool(action.value)))
+                                     and (action.kind not in APPLICATION_ACTIONS | {"file"} or bool(action.value)))
                 options.append(option)
                 if (action.kind == "plugin" and self.page is self.deck_page
                         and self.plugins.has_inspector(*location)):
@@ -2514,7 +2516,8 @@ class MainWindow(Gtk.ApplicationWindow):
             value_caption.set_text(value_label)
             value_caption.set_wrap(False)
             value_caption.set_visible(bool(value_label))
-            value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text", "sound", "window_layout"})
+            value.set_visible(bool(value_label)
+                              and kind not in APPLICATION_ACTIONS | {"page", "paste_text", "sound", "window_layout"})
             text.set_visible(kind == "paste_text")
             scroll.set_visible(kind == "scroll")
             sound.set_visible(kind == "sound")
@@ -2547,8 +2550,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 faces.set_label("Shortcut titles and images" if shortcut_switch else "Sequence titles and images")
                 first_title.set_placeholder_text(f"Use first {action_label} as title")
                 second_title.set_placeholder_text(f"Use {action_label} as title")
-            application.set_visible(kind == "app")
-            show_original = kind in {"file", "app"} and bool(original.get_text())
+            application.set_visible(kind in APPLICATION_ACTIONS)
+            show_original = kind in APPLICATION_ACTIONS | {"file"} and bool(original.get_text())
             original_caption.set_visible(show_original)
             original.set_visible(show_original)
             target.set_visible(kind == "page")
@@ -2574,7 +2577,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                          and self.plugins.has_inspector(group, address))
             test.set_sensitive(binding.kind not in {"empty", "unavailable"}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
-                               and (binding.kind not in {"app", "file"} or bool(binding.value)))
+                               and (binding.kind not in APPLICATION_ACTIONS | {"file"} or bool(binding.value)))
             if kind in {"plugin", "unavailable"}:
                 value_caption.set_text(action)
                 value_caption.set_wrap(True)
@@ -2631,7 +2634,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
-            elif kind == "app":
+            elif kind in APPLICATION_ACTIONS:
                 argument = application.application_id
                 if not argument:
                     self.flash("Choose an installed application", True)
@@ -2708,6 +2711,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 argument = ""
             settings = binding.settings if (kind, argument) == (binding.kind, binding.value) else {}
             if kind in {"file", "app"} and binding.settings.get("elgato_open") is True:
+                settings = binding.settings.copy()
+            if kind == "close_app" and binding.settings.get("elgato_close") is True:
                 settings = binding.settings.copy()
             if action_settings is not None:
                 settings = {**(binding.settings if binding.kind == kind else {}), **action_settings}
@@ -4171,7 +4176,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                  panel=panel, device=view)
             return
         try:
-            wait = return_to_parent is not None and binding.kind in {"hotkey", "paste_text", "window_layout", "scroll"}
+            wait = return_to_parent is not None and binding.kind in {
+                "hotkey", "paste_text", "window_layout", "scroll", "close_app"}
             delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
                                             wait=wait, after_shortcut=return_to_parent)
         except (OSError, ValueError, GLib.Error) as error:
@@ -4188,6 +4194,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.shortcut_finished(error)
         elif kind == "window_layout":
             self.window_placed(error)
+        elif kind == "close_app":
+            self.window_closed(error)
         elif kind == "scroll":
             self.scroll_finished(error)
         else:
@@ -4400,14 +4408,19 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "stop_sound":
             self.soundboard.stop()
             return None
-        if binding.kind == "window_layout":
-            request = self.window_actions.place(binding.value)
+        if binding.kind in {"window_layout", "close_app"}:
+            if binding.kind == "window_layout":
+                request = self.window_actions.place(binding.value)
+                report = self.window_placed
+            else:
+                request = self.window_actions.close_windows(binding.value)
+                report = self.window_closed
             if wait:
                 return request
             if request is not None:
-                request.callback = self.window_placed
+                request.callback = report
             else:
-                self.window_placed(None)
+                report(None)
             return None
         if binding.kind in MIXER_ACTIONS:
             request = self.audio_devices.control(binding, direction)
@@ -4447,6 +4460,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def window_placed(self, error):
         self.flash(error or "Window placement requested", error is not None)
+
+    def window_closed(self, error):
+        self.flash(error or "Window close requested", error is not None)
 
     def run_obs(self, binding):
         scene = binding.value

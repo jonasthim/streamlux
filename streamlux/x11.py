@@ -99,12 +99,12 @@ class X11Session:
         finally:
             self.free(reply)
 
-    def property(self, window, name, size):
+    def property(self, window, name, size, *, length=256):
         atom = self.atom(name)
         if not atom:
             return b""
         xcb = self.xcb
-        cookie = xcb.xcb_get_property(self.connection, False, window, atom, 0, 0, 256)
+        cookie = xcb.xcb_get_property(self.connection, False, window, atom, 0, 0, length)
         reply = xcb.xcb_get_property_reply(self.connection, cookie, None)
         try:
             if not reply or reply.contents.format != size:
@@ -117,8 +117,15 @@ class X11Session:
         data = self.property(self.root, "_NET_ACTIVE_WINDOW", 32)
         return int.from_bytes(data[:4], byteorder=sys.byteorder)
 
-    def values(self, window, name):
-        return tuple(memoryview(self.property(window, name, 32)).cast("I"))
+    def values(self, window, name, *, length=256):
+        return tuple(memoryview(self.property(window, name, 32, length=length)).cast("I"))
+
+    def window_identity(self, window):
+        desktop = (self.property(window, "_GTK_APPLICATION_ID", 8)
+                   or self.property(window, "_KDE_NET_WM_DESKTOP_FILE", 8))
+        classes = self.property(window, "WM_CLASS", 8).split(b"\0")
+        window_class = classes[1] if len(classes) > 1 else classes[0]
+        return desktop.rstrip(b"\0").decode(errors="replace"), window_class.decode(errors="replace")
 
     def set_values(self, window, name, kind, values):
         data = (ctypes.c_uint32 * len(values))(*values)

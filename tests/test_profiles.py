@@ -9,7 +9,13 @@ from pathlib import Path
 
 from PIL import Image
 
-from streamlux.actions import ELGATO_BRIGHTNESS, ELGATO_OPEN, command, switch_next
+from streamlux.actions import (
+    ELGATO_BRIGHTNESS,
+    ELGATO_CLOSE,
+    ELGATO_OPEN,
+    command,
+    switch_next,
+)
 from streamlux.backup import export_backup, read_backup, restore_backup
 from streamlux.clocks import ELGATO_CLOCK
 from streamlux.countdowns import ELGATO_TIMER
@@ -225,6 +231,23 @@ class ProfilesTest(unittest.TestCase):
                                                   settings={"path": folder})))
         self.assertEqual((migrated.kind, migrated.title, migrated.value), ("file", "My documents", ""))
         self.assertEqual(migrated.settings["path"], folder)
+
+    def test_close_actions_keep_windows_settings_and_require_a_local_target(self):
+        settings = {"path": "C:/Tools/notepad.exe", "forceQuit": True}
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "Close.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Actions": {"0,0": {"UUID": ELGATO_CLOSE, "Settings": settings},
+                                "1,0": {"UUID": ELGATO_CLOSE, "Settings": {"path": ""}}},
+                }))
+            profile, = read_profiles(path)
+        current = profile.page.keys["0,0"]
+        self.assertEqual((current.kind, current.value), ("close_app", ""))
+        self.assertEqual(current.settings, {**settings, "elgato_close": True, "app_name": "Text Editor"})
+        self.assertEqual(profile.page.keys["1,0"].kind, "unavailable")
+        saved = Binding.from_data({"kind": "unavailable", "value": ELGATO_CLOSE, "settings": settings})
+        self.assertEqual(saved, current)
 
     def test_imports_fixed_brightness_presets_and_keeps_unknown_operations(self):
         def brightness(index):

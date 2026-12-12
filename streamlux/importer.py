@@ -14,8 +14,10 @@ from PIL import Image
 from .actions import (
     ELGATO_BRIGHTNESS,
     ELGATO_BRIGHTNESS_PRESETS,
+    ELGATO_CLOSE,
     ELGATO_OPEN,
     ELGATO_PANEL_TOGGLE,
+    elgato_close_settings,
     elgato_default_panel,
     elgato_open_target,
 )
@@ -204,6 +206,9 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     elif action == SYSTEM + "openapp":
         binding.kind, binding.value = "app", ""
         binding.title = str(state.get("Title") or settings.get("app_name") or title)
+    elif action == ELGATO_CLOSE and (config := elgato_close_settings(settings)):
+        binding.kind, binding.value, binding.settings = "close_app", "", config
+        binding.title = str(state.get("Title") or "")
     elif action == WINDOW_LAYOUT:
         bounds = settings.get("configuredBounds")
         binding.kind = "window_layout"

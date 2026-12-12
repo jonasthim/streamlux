@@ -8,6 +8,7 @@ ACTIONS = {
     "empty": ("Unassigned", "list-add-symbolic", "neutral", ""),
     "url": ("Open website", "web-browser-symbolic", "iris", "Website URL"),
     "app": ("Launch application", "application-x-executable-symbolic", "mint", "Application"),
+    "close_app": ("Close application windows", "window-close-symbolic", "mint", "Application"),
     "window_layout": ("Place focused window", "view-restore-symbolic", "mint", "Window placement"),
     "command": ("Run program", "utilities-terminal-symbolic", "mint", "Program and arguments"),
     "hotkey": ("Keyboard shortcut", "input-keyboard-symbolic", "mint", "Shortcut"),
@@ -49,6 +50,7 @@ ACTIONS = {
 }
 
 SWITCH_FACE_KINDS = {"hotkey_switch": "hotkey", "sequence_switch": "sequence"}
+APPLICATION_ACTIONS = {"app", "close_app"}
 
 
 def switch_next(binding):
@@ -72,6 +74,7 @@ COLORS = {
 ELGATO_BRIGHTNESS = "com.elgato.streamdeck.system.keybrightness"
 ELGATO_BRIGHTNESS_PRESETS = {2: "100", 3: "75", 4: "50", 5: "25", 6: "0"}
 ELGATO_OPEN = "com.elgato.streamdeck.system.open"
+ELGATO_CLOSE = "com.elgato.streamdeck.system.close"
 ELGATO_PANEL_TOGGLE = "com.elgato.streamdeck.system.vsdtoggle"
 OPEN_APPLICATION_SUFFIXES = {".app", ".appimage", ".bat", ".cmd", ".com", ".desktop", ".exe", ".lnk"}
 OPEN_APPLICATION_HINTS = {
@@ -89,7 +92,7 @@ def elgato_default_panel(settings):
     return all(settings.get(field, "") == "" for field in ("DeviceID", "ProfileID"))
 
 
-def elgato_open_target(settings):
+def elgato_path(settings):
     raw = settings.get("path")
     if not isinstance(raw, str) or not (target := raw.strip()) or "\x00" in target:
         return None
@@ -101,6 +104,23 @@ def elgato_open_target(settings):
     path = PureWindowsPath(target)
     app_bundle = next((part for part in path.parts if part.casefold().endswith(".app")), "")
     name = PureWindowsPath(app_bundle) if app_bundle else path
+    return target, name
+
+
+def elgato_close_settings(settings):
+    record = elgato_path(settings)
+    if record is None:
+        return None
+    _, name = record
+    suggestion = OPEN_APPLICATION_HINTS.get(name.stem.casefold(), name.stem)
+    return {**settings, "elgato_close": True, "app_name": suggestion}
+
+
+def elgato_open_target(settings):
+    record = elgato_path(settings)
+    if record is None:
+        return None
+    target, name = record
     imported = {**settings, "elgato_open": True}
     if name.suffix.casefold() in OPEN_APPLICATION_SUFFIXES or target.casefold() in OPEN_APPLICATION_HINTS:
         suggestion = OPEN_APPLICATION_HINTS.get(name.stem.casefold(), name.stem)

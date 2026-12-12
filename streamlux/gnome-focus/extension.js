@@ -20,12 +20,34 @@ const FOCUS_INTERFACE = `
       <arg type="s" name="operation" direction="in"/>
       <arg type="s" name="error" direction="out"/>
     </method>
+    <method name="CloseWindows">
+      <arg type="s" name="wayland_display" direction="in"/>
+      <arg type="s" name="desktop_id" direction="in"/>
+      <arg type="s" name="token" direction="in"/>
+      <arg type="s" name="error" direction="out"/>
+    </method>
   </interface>
 </node>`;
 
 export default class StreamluxAppProfiles extends Extension {
     enable() {
         this._tracker = Shell.WindowTracker.get_default();
+        this._closeToken = null;
+        this._closeFile = null;
+        const display = GLib.getenv('WAYLAND_DISPLAY');
+        if (display && display === GLib.path_get_basename(display)) {
+            const file = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_runtime_dir(),
+                `streamlux-window-${display}.token`]));
+            try {
+                const token = GLib.uuid_string_random();
+                file.replace_contents(new TextEncoder().encode(token), null, false,
+                    Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
+                this._closeToken = token;
+                this._closeFile = file;
+            } catch (error) {
+                console.warn(`Streamlux could not initialize GNOME close requests. ${error}`);
+            }
+        }
         this._focus = Gio.DBusExportedObject.wrapJSObject(FOCUS_INTERFACE, this);
         this._focus.export(Gio.DBus.session, OBJECT_PATH);
     }
@@ -34,6 +56,13 @@ export default class StreamluxAppProfiles extends Extension {
         this._focus?.unexport();
         this._focus = null;
         this._tracker = null;
+        this._closeToken = null;
+        try {
+            this._closeFile?.delete(null);
+        } catch (_error) {
+            // A new token will replace any stale file when the extension starts again.
+        }
+        this._closeFile = null;
     }
 
     GetFocus() {
@@ -45,6 +74,22 @@ export default class StreamluxAppProfiles extends Extension {
         const app = this._tracker.get_window_app(window);
         const desktop = app && !app.is_window_backed() ? app.get_id() : window.get_gtk_application_id();
         return [display, desktop ?? '', window.get_wm_class() ?? ''];
+    }
+
+    CloseWindows(display, desktopId, token) {
+        if (!display || display !== GLib.getenv('WAYLAND_DISPLAY')) {
+            return 'GNOME window control belongs to a different display';
+        }
+        if (token !== this._closeToken || Main.sessionMode.isLocked)
+            return 'GNOME did not allow the window close request';
+        const app = Shell.AppSystem.get_default().lookup_app(desktopId);
+        const windows = app?.get_windows().filter(w => w.get_window_type() === Meta.WindowType.NORMAL &&
+            w.can_close()) ?? [];
+        if (!windows.length)
+            return 'No closable windows were found for the selected application';
+        for (const window of windows)
+            window.delete(global.get_current_time());
+        return '';
     }
 
     PlaceWindowAsync([display, operation], invocation) {

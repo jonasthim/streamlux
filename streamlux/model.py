@@ -8,10 +8,12 @@ from uuid import uuid4
 from .actions import (
     ACTIONS,
     ELGATO_BRIGHTNESS,
+    ELGATO_CLOSE,
     ELGATO_OPEN,
     ELGATO_PANEL_TOGGLE,
     SWITCH_FACE_KINDS,
     elgato_brightness_preset,
+    elgato_close_settings,
     elgato_default_panel,
     elgato_open_target,
 )
@@ -117,6 +119,11 @@ class Binding:
             binding.kind, binding.settings = target
             binding.value = ""
             if binding.title in {"Open", ELGATO_OPEN}:
+                binding.title = ""
+        elif (binding.kind == "unavailable" and binding.value == ELGATO_CLOSE
+              and (config := elgato_close_settings(binding.settings))):
+            binding.kind, binding.value, binding.settings = "close_app", "", config
+            if binding.title in {"Close", ELGATO_CLOSE}:
                 binding.title = ""
         elif binding.kind in {"plugin", "unavailable"} and binding.value == ELGATO_PANEL_TOGGLE:
             binding.dial_keypad = False
