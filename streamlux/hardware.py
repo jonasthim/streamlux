@@ -20,6 +20,7 @@ from .layouts import (
 )
 from .model import DIAL_MODES, Layout
 from .screensaver import compose_artwork
+from .title_font import match_title_font
 
 WHEEL_SIDE_FRACTION = .22
 DIAL_LAYOUT_SIZE = (200, 100)
@@ -39,7 +40,15 @@ SYMBOLS = {
 }
 
 
-def font(size):
+def font(size, style=None):
+    if style and (style.family or style.font_style not in (None, "Regular")):
+        match = match_title_font(style.family, style.font_style)
+        if match is not None:
+            path, index = match
+            try:
+                return ImageFont.truetype(path, size, index=index)
+            except OSError:
+                pass
     try:
         return ImageFont.truetype("DejaVuSans.ttf", size)
     except OSError:
@@ -87,9 +96,21 @@ def paint_caption(draw, size, binding, text, default_y, default_font, *, caption
     face_size = default_font
     if style and style.size:
         face_size = max(4, min(round(height * .28), round(style.size * min(size) / 72)))
-    face = font(face_size)
+    face = font(face_size, style)
     color = style.color if style and style.color else "white"
-    draw.text((width / 2, y), fit(draw, text, width - 7, face), fill=color, font=face, anchor="mm")
+    outline = 0
+    if style and style.outline:
+        outline = max(1, min(face_size // 3, round(style.outline * min(size) / 72)))
+    text = fit(draw, text, max(1, width - 7 - 2 * outline), face)
+    anchor = (width / 2, y)
+    draw.text(anchor, text, fill=color, font=face, anchor="mm", stroke_width=outline, stroke_fill="black")
+    if style and style.underline and text.strip():
+        left, _, right, text_bottom = draw.textbbox(anchor, text, font=face, anchor="mm")
+        line_y = min(height - 1, max(round(y + face_size * .25), text_bottom + outline + 1))
+        thickness = max(1, face_size // 12)
+        if outline:
+            draw.line((left - outline, line_y, right + outline, line_y), fill="black", width=thickness + 2 * outline)
+        draw.line((left, line_y, right, line_y), fill=color, width=thickness)
 
 
 def paint_clock(size, binding, reading):

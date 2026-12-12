@@ -246,15 +246,23 @@ def exercise(folder, desktop, compact):
         style.custom_size.set_active(True)
         style.size.set_value(18)
         style.set_color("#ff5533")
+        style.family.set_text("Arial")
+        style.font_style.set_selected(4)
+        style.underline.set_selected(2)
+        style.custom_outline.set_active(True)
+        style.outline.set_value(2)
         click(win.editor, "Save binding")
         wait_until(lambda: len(title_events()) == 1)
         first_event = title_events()[0]
         assert first_event["payload"]["title"] == "Studio!"
         assert first_event["payload"]["titleParameters"] == {
-            "fontFamily": "DejaVu Sans", "fontSize": 18, "fontStyle": "Regular", "fontUnderline": False,
+            "fontFamily": "Arial", "fontSize": 18, "fontStyle": "Bold Italic", "fontUnderline": True,
             "showTitle": True, "titleAlignment": "top", "titleColor": "#ff5533",
         }
         assert studio_slot.pressed_by and win.plugins.slots["keys", "0,0"] is studio_slot
+        saved_style = store.load().profile.page.keys["0,0"].title_style
+        assert saved_style.family == "Arial" and saved_style.font_style == "Bold Italic"
+        assert saved_style.underline and saved_style.outline == 2
         title = next(item for item in descendants(win.editor, Gtk.Entry)
                      if item.get_placeholder_text() == "Use action name")
         title.set_text("Named Studio")
@@ -270,7 +278,7 @@ def exercise(folder, desktop, compact):
         assert len(title_events()) == 2
         assert win.plugins.slots["keys", "0,0"] is studio_slot and not studio_slot.pressed_by
         assert win.plugins._slot("keys", "0,0", second_id) is office_slot and slot_title(second_id, "Office!")
-        print(f"{desktop}: delivered title edits on the existing SDK device and held-input context")
+        print(f"{desktop}: applied title typography on the existing SDK device and held-input context")
 
         def usb_color(index=7):
             with Image.open(io.BytesIO(first.key_images[index])) as frame:

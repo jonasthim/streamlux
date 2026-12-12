@@ -52,7 +52,10 @@ class ElgatoExportTests(unittest.TestCase):
             root = Path(work)
             original = Store(root / "original" / "workspace.json")
             source = root / "Source.streamDeckProfile"
-            style = (TitleStyle("top", 17, "#ff6040"), TitleStyle("bottom", 12, "#66bb77"))
+            style = (
+                TitleStyle("top", 17, "#ff6040", "Arial", "Bold Italic", True, 2),
+                TitleStyle("bottom", 12, "#66bb77", "Verdana", "Regular", False, 0),
+            )
             artwork = {"idle.png": (220, 22, 36), "live.png": (36, 36, 220)}
             with zipfile.ZipFile(source, "w") as archive:
                 archive.writestr("profile.sdProfile/manifest.json", json.dumps({"Actions": {"0,0": {

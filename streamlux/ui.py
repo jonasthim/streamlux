@@ -2065,6 +2065,7 @@ class MainWindow(Gtk.ApplicationWindow):
                         dial_text.append(label(f"{state + 1}/2", "dial-mark", .5))
                     text.set_text(switch_face_title(face))
                     text.set_visible(face.show_title)
+                    style_preview_title(text, face.title_style)
                 elif binding.dial_keypad:
                     path = self.store.images / binding.image
                     if binding.image and path.is_file():
@@ -2074,6 +2075,7 @@ class MainWindow(Gtk.ApplicationWindow):
                         graphic = label("◉", "dial-mark", .5)
                     dial_text.append(graphic)
                     text.set_visible(binding.show_title)
+                    style_preview_title(text, binding.title_style)
                 else:
                     dial_text.append(label("◉", "dial-mark", .5))
                 dial_text.append(text)

@@ -205,6 +205,7 @@ def install(archive_path, destination, *, registered=()):
 class FeedbackFace:
     title: str | None = None
     image: str | None = None
+    title_style: TitleStyle | None = None
 
 
 @dataclass
@@ -236,6 +237,11 @@ class Slot:
         if len(self.defaults) == 1:
             state = self.binding.plugin_initial_state
         return self.binding.plugin_face(self.state if state is None else state)
+
+    def title_style(self, state):
+        saved = self.saved_face(state).title_style
+        default = self.defaults[state].title_style
+        return saved.over(default) if saved is not None else default
 
     @property
     def prefers_saved_face(self):
@@ -328,7 +334,7 @@ class PluginHost:
                     except (OSError, GLib.Error, ValueError, Image.DecompressionBombError,
                             Image.DecompressionBombWarning):
                         pass
-                faces.append(FeedbackFace(title if isinstance(title, str) else None, image))
+                faces.append(FeedbackFace(title if isinstance(title, str) else None, image, TitleStyle.from_elgato(state)))
         self._default_faces[action] = tuple(faces) or (FeedbackFace(),)
         return self._default_faces[action]
 
@@ -500,15 +506,16 @@ class PluginHost:
     def _send_title_parameters(self, slot, state=None):
         index = slot.state if state is None else state
         saved = slot.saved_face(index)
-        style = saved.title_style or TitleStyle()
+        style = slot.title_style(index) or TitleStyle()
         override = slot.faces.get((index, False))
         title = saved.title or slot.defaults[index].title or ""
         if override is not None and override.title is not None and not (slot.prefers_saved_face and saved.title):
             title = override.title
         packet = self._action_message(
             slot, "titleParametersDidChange", title=title, state=index,
-            titleParameters={"fontFamily": "DejaVu Sans", "fontSize": style.size or 12,
-                             "fontStyle": "Regular", "fontUnderline": False, "showTitle": saved.show_title,
+            titleParameters={"fontFamily": style.family or "DejaVu Sans", "fontSize": style.size or 12,
+                             "fontStyle": style.font_style or "Regular", "fontUnderline": bool(style.underline),
+                             "showTitle": saved.show_title,
                              "titleAlignment": style.position or "bottom", "titleColor": style.color or "#ffffff"},
         )
         packet["payload"].pop("isInMultiAction")
@@ -1023,7 +1030,7 @@ class PluginHost:
         if slot.prefers_saved_face:
             title, image = saved.title or title, saved.image or image
         return replace(binding, title=title if title is not None else saved.title or default.title or "",
-                       image=image or default.image or "", title_style=saved.title_style,
+                       image=image or default.image or "", title_style=slot.title_style(slot.state),
                        show_title=saved.show_title and title != "")
 
     def feedback_frame(self, group, address, binding, *, view=None, hardware=False):

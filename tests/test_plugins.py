@@ -119,7 +119,10 @@ class PluginTest(unittest.TestCase):
             plugin_dir.mkdir()
             action = "sample.titles.key"
             (plugin_dir / "manifest.json").write_text(json.dumps({
-                "Actions": [{"Name": "Titles", "UUID": action, "States": [{"Name": "Idle"}, {"Name": "Live"}]}],
+                "Actions": [{"Name": "Titles", "UUID": action, "States": [
+                    {"Name": "Idle", "FontFamily": "Verdana", "FontStyle": "Regular"},
+                    {"Name": "Live", "FontFamily": "Arial", "FontStyle": "Italic", "FontUnderline": True},
+                ]}],
                 "CodePath": "plugin.mjs",
             }))
             (plugin_dir / "plugin.mjs").touch()
@@ -135,7 +138,9 @@ class PluginTest(unittest.TestCase):
             slot.state = 1
             binding.title = "Updated"
             binding.show_title = False
-            binding.title_style = TitleStyle("top", 19, "#aabbcc")
+            binding.title_style = TitleStyle("top", 19, "#aabbcc", font_style="Bold", underline=False)
+            actual_style = host.display("keys", "1,0", binding).title_style
+            self.assertEqual(actual_style, TitleStyle("top", 19, "#aabbcc", "Arial", "Bold", False))
             host.notify_title_changed(binding, text_changed=True)
             self.assertTrue(slot.title_change_pending)
 
@@ -153,8 +158,8 @@ class PluginTest(unittest.TestCase):
                 "event": "titleParametersDidChange", "action": action, "context": slot.context, "device": "preview",
                 "payload": {"settings": {"slot": 4}, "resources": {}, "controller": "Keypad", "state": 1,
                             "coordinates": {"column": 1, "row": 0}, "title": "Updated",
-                            "titleParameters": {"fontFamily": "DejaVu Sans", "fontSize": 19,
-                                                "fontStyle": "Regular", "fontUnderline": False, "showTitle": False,
+                            "titleParameters": {"fontFamily": "Arial", "fontSize": 19,
+                                                "fontStyle": "Bold", "fontUnderline": False, "showTitle": False,
                                                 "titleAlignment": "top", "titleColor": "#aabbcc"}},
             })
             self.assertFalse(slot.title_change_pending)

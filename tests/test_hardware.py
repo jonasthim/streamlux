@@ -1,11 +1,14 @@
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+from PIL import ImageChops
 from StreamDeck.Transport.Transport import TransportError
 
-from streamlux.hardware import IDLE, DeviceIdentity, Hardware
-from streamlux.model import Page
+from streamlux.hardware import IDLE, DeviceIdentity, Hardware, paint_key
+from streamlux.model import Binding, Page
+from streamlux.title_style import TitleStyle
 
 
 class Deck:
@@ -79,6 +82,18 @@ class Deck:
 
 
 class HardwareTest(unittest.TestCase):
+    def test_title_font_style_underline_and_outline_change_only_the_caption(self):
+        style = TitleStyle("bottom", 16, "#ffffff", "DejaVu Sans", "Regular")
+        binding = Binding("play", "Play", title_style=style)
+        baseline = paint_key((72, 72), binding, Path("."))
+        for change in ({"font_style": "Bold Italic"}, {"underline": True}, {"outline": 2}):
+            with self.subTest(change=change):
+                binding.title_style = replace(style, **change)
+                styled = paint_key((72, 72), binding, Path("."))
+                difference = ImageChops.difference(baseline, styled).getbbox()
+                self.assertIsNotNone(difference)
+                self.assertGreaterEqual(difference[1], 48)
+
     def setUp(self):
         self.now = 10
         self.queued = []
