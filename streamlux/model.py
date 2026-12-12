@@ -53,6 +53,7 @@ class Binding:
     steps: list["Binding"] = field(default_factory=list)
     resources: dict[str, str] = field(default_factory=dict)
     folder_exit_ms: int | None = None
+    plugin_source: dict[str, str] = field(default_factory=dict)
 
     def walk(self):
         yield self
@@ -80,6 +81,9 @@ class Binding:
         ])
         if (not all(isinstance(s, str) for s in (binding.kind, binding.title, binding.value, binding.image))
                 or not isinstance(binding.settings, dict) or not isinstance(binding.show_title, bool)
+                or not isinstance(binding.plugin_source, dict)
+                or any(key not in {"UUID", "Name", "Version"} or not isinstance(value, str)
+                       for key, value in binding.plugin_source.items())
                 or not valid_exit_delay(binding.folder_exit_ms, override=True)):
             raise ValueError("Invalid binding fields")
         if binding.kind == "unavailable" and binding.value == ELGATO_BRIGHTNESS:

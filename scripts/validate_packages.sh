@@ -163,7 +163,7 @@ output, source, tag = sys.argv[1:]
 receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch", "rpm", "appimage"],
            "desktops": ["x11", "wayland"], "platform": platform.platform(),
            "desktop_workflows": ["editing and history", "key and dial routing", "backup and recovery",
-                                 "share actions with file import, drop and undo",
+                                 "share Streamlux and Elgato actions with export, import, drop and undo",
                                  "operate an on-screen deck without USB and keep X11 shortcut focus in the target app",
                                  "operate and edit larger profiles while preserving simulated USB mappings",
                                  "hide and reopen", "ordered sequences", "imported page jumps and controls",

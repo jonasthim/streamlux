@@ -35,6 +35,7 @@ from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
 from .backup import export_backup, restore_backup, store_media
 from .deck_runtime import DeckRuntime
+from .elgato_export import ELGATO_ACTION_EXTENSION, export_elgato_action
 from .folder_exit import can_exit_folder
 from .folder_exit_editor import FolderExitField
 from .foreground import (
@@ -2524,10 +2525,12 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0],
                          "random_action": draft_choices[0]}.get(kind, [])
-                resources = dict(binding.resources) if (kind, argument) == (binding.kind, binding.value) else {}
+                same_action = (kind, argument) == (binding.kind, binding.value)
+                resources = dict(binding.resources) if same_action else {}
+                origin = dict(binding.plugin_source) if same_action else {}
                 source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
                                                   settings, show_title.get_active(), steps, resources=resources,
-                                                  folder_exit_ms=exit_delay)
+                                                  folder_exit_ms=exit_delay, plugin_source=origin)
             self.commit_edit("edit binding", before, f"{name} saved")
 
         kind_picker.connect("notify::selected", visibility)
@@ -3000,21 +3003,21 @@ class MainWindow(Gtk.ApplicationWindow):
         popover.set_child(options)
         menu.set_popover(popover)
 
-        def choose_export(_):
+        def choose_export(extension, title, exporter):
             popover.popdown()
 
             def write(path):
-                if path.suffix.casefold() != ACTION_EXTENSION:
-                    self.flash(f"Use the {ACTION_EXTENSION} extension to save a shared action", True)
+                if path.suffix.casefold() != extension.casefold():
+                    self.flash(f"Use the {extension} extension to save a shared action", True)
                     return
                 try:
-                    export_action(path, self.store, profile, page, group, address)
+                    exporter(path, self.store, profile, page, group, address)
                 except (OSError, ValueError, TypeError) as error:
                     self.flash(f"Action export failed. {error}", True)
                 else:
                     self.flash(f"Action exported to {path}")
 
-            self.pick_file("Export action", [f"*{ACTION_EXTENSION}"], write, save_name=f"shared{ACTION_EXTENSION}")
+            self.pick_file(title, [f"*{extension}"], write, save_name=f"shared{extension}")
 
         def choose_import(_):
             popover.popdown()
@@ -3023,13 +3026,20 @@ class MainWindow(Gtk.ApplicationWindow):
 
         load = button("Import action", choose_import, "quiet")
         options.append(load)
-        export = button("Export action", choose_export, "quiet")
         if group == "keys":
             binding = profile.key_binding(page, address)
-            export.set_sensitive(binding is not None and binding.kind != "empty")
+            can_export = binding is not None and binding.kind != "empty"
         else:
-            export.set_sensitive(self.editor_dial_source().has_dial(self.dial_index))
+            can_export = self.editor_dial_source().has_dial(self.dial_index)
+        export = button("Export action", lambda _: choose_export(ACTION_EXTENSION, "Export action", export_action),
+                        "quiet")
+        export.set_sensitive(can_export)
         options.append(export)
+        windows = button("Export for Elgato on Windows", lambda _: choose_export(
+            ELGATO_ACTION_EXTENSION, "Export for Elgato on Windows",
+            lambda *args: export_elgato_action(*args, plugins=self.plugins.actions)), "quiet")
+        windows.set_sensitive(can_export)
+        options.append(windows)
         return menu
 
     def import_shared_action(self, path, profile, page, group, address):

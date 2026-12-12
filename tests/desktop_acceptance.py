@@ -181,6 +181,13 @@ def main():
                             if item.get_label() == "Share action")
                 editor_button(menu.get_popover(), label).emit("clicked")
 
+            def drop_share(file):
+                key = next(item for item in descendants(win.console, Gtk.Button)
+                           if (item.get_tooltip_text() or "").startswith("Key 6 ·"))
+                drop = next(controller for controller in key.observe_controllers()
+                            if isinstance(controller, Gtk.DropTarget) and Gdk.FileList.__gtype__ in controller.get_gtypes())
+                assert drop.emit("drop", Gdk.FileList.new_from_list([Gio.File.new_for_path(str(file))]), 0.0, 0.0)
+
             win.pick("keys", "0,0")
             with patch.object(win, "pick_file", side_effect=choose):
                 share_menu("Export action")
@@ -194,11 +201,23 @@ def main():
             win.change_history(True)
             assert win.page.keys["1,1"].title == "Elgato SDK"
 
-            key = next(item for item in descendants(win.console, Gtk.Button)
-                       if (item.get_tooltip_text() or "").startswith("Key 6 ·"))
-            drop = next(controller for controller in key.observe_controllers()
-                        if isinstance(controller, Gtk.DropTarget) and Gdk.FileList.__gtype__ in controller.get_gtypes())
-            assert drop.emit("drop", Gdk.FileList.new_from_list([Gio.File.new_for_path(str(share))]), 0.0, 0.0)
+            windows = directory / "playback.streamDeckAction"
+
+            def choose_windows(title, patterns, action, **_):
+                assert title == "Export for Elgato on Windows"
+                assert patterns == ["*.streamDeckAction"]
+                action(windows)
+
+            win.pick("keys", "0,0")
+            with patch.object(win, "pick_file", side_effect=choose_windows):
+                share_menu("Export for Elgato on Windows")
+            with zipfile.ZipFile(windows) as package:
+                assert json.loads(package.read("package.json"))["OSType"] == "Windows"
+            drop_share(windows)
+            assert Store(path).load().profile.page.keys["1,1"].kind == "play"
+            win.change_history(True)
+
+            drop_share(share)
             assert Store(path).load().profile.page.keys["1,1"].title == "Playback"
             win.change_history(True)
             assert win.page.keys["1,1"].title == "Elgato SDK"
