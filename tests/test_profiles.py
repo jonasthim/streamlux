@@ -2,9 +2,10 @@ import json
 import tempfile
 import unittest
 import zipfile
+from dataclasses import asdict
 from pathlib import Path
 
-from streamlux.actions import command
+from streamlux.actions import ELGATO_BRIGHTNESS, command
 from streamlux.importer import ADAPTOR, KEY_LOGIC, MULTI, PAGE, SYSTEM, read_profiles
 from streamlux.model import Binding, Store, Workspace
 
@@ -58,6 +59,44 @@ class ProfilesTest(unittest.TestCase):
         app = profile.page.keys["1,0"]
         self.assertEqual((app.kind, app.title, app.value), ("app", "Recorder", ""))
         self.assertEqual(app.settings["exec"], "record.exe")
+
+    def test_imports_fixed_brightness_presets_and_keeps_unknown_operations(self):
+        def brightness(index):
+            return {"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": index}}
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Brightness.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Controllers": [
+                        {"Type": "Keypad", "Actions": {f"{index},0": brightness(operation)
+                         for index, operation in enumerate((2, 3, 4, 5, 6, 8, "4", True))}},
+                        {"Type": "Encoder", "Actions": {
+                            "0,0": brightness(4),
+                            "1,0": {"UUID": ADAPTOR, "Actions": [brightness(5), {}, brightness(2)]},
+                        }},
+                    ],
+                }))
+            profile, = read_profiles(path)
+        keys = profile.page.keys
+        self.assertEqual([(keys[f"{index},0"].kind, keys[f"{index},0"].value) for index in range(5)],
+                         [("set_brightness", value) for value in ("100", "75", "50", "25", "0")])
+        for index, operation in enumerate((8, "4", True), 5):
+            binding = keys[f"{index},0"]
+            self.assertEqual((binding.kind, binding.value), ("unavailable", ELGATO_BRIGHTNESS))
+            self.assertEqual(binding.settings, {"actionIdx": operation})
+        dials = profile.page.dials
+        self.assertEqual({slot: (binding.kind, binding.value) for slot, binding in dials.items()},
+                         {"0:press": ("set_brightness", "50"),
+                          "1:ccw": ("set_brightness", "25"),
+                          "1:cw": ("set_brightness", "100")})
+
+    def test_saved_elgato_brightness_presets_upgrade_in_gesture_slots(self):
+        legacy = Binding("unavailable", "Night", ELGATO_BRIGHTNESS, settings={"actionIdx": 6})
+        unknown = Binding("unavailable", "Unknown", ELGATO_BRIGHTNESS, settings={"actionIdx": 999})
+        loaded = Binding.from_data(asdict(Binding("key_gestures", steps=[legacy, unknown, Binding()])))
+        self.assertEqual(loaded.steps[0], Binding("set_brightness", "Night", "0", settings={"actionIdx": 6}))
+        self.assertEqual(loaded.steps[1], unknown)
 
     def test_imports_volume_controller_device_and_dial_slots(self):
         plugin = "com.elgato.volume-controller."

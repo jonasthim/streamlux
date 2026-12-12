@@ -24,6 +24,7 @@ ACTIONS = {
     "volume": ("Adjust volume", "audio-volume-high-symbolic", "mint", "Percent per step"),
     "audio_device": ("Control audio device", "audio-volume-high-symbolic", "mint", ""),
     "brightness": ("Adjust brightness", "display-brightness-symbolic", "amber", "Percent per step"),
+    "set_brightness": ("Set deck brightness", "display-brightness-symbolic", "amber", "Brightness (0–100%)"),
     "sleep_deck": ("Sleep deck", "weather-clear-night-symbolic", "amber", ""),
     "page": ("Go to page", "folder-symbolic", "amber", "Destination"),
     "next": ("Next page", "go-next-symbolic", "amber", ""),
@@ -42,6 +43,23 @@ COLORS = {
     "amber": ("#342918", "#ffb547"),
     "mint": ("#1e372c", "#70dbb1"),
 }
+
+ELGATO_BRIGHTNESS = "com.elgato.streamdeck.system.keybrightness"
+ELGATO_BRIGHTNESS_PRESETS = {2: "100", 3: "75", 4: "50", 5: "25", 6: "0"}
+
+
+def elgato_brightness_preset(settings):
+    operation = settings.get("actionIdx")
+    return ELGATO_BRIGHTNESS_PRESETS.get(operation) if type(operation) is int else None
+
+
+def brightness_percent(value):
+    value = value.strip()
+    if value.isascii() and value.isdecimal() and len(value) <= 3:
+        percent = int(value)
+        if percent <= 100:
+            return percent
+    raise ValueError("Enter a whole brightness percentage from 0 to 100")
 
 
 def step(value):

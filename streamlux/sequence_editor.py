@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from gi.repository import Gtk
 
-from .actions import ACTIONS, signed_step
+from .actions import ACTIONS, brightness_percent, signed_step
 from .applications import ApplicationField
 from .audio_editor import AudioField
 from .keyboard import parse as parse_shortcut
@@ -164,6 +164,8 @@ class SequenceEditor(Gtk.Dialog):
                 parse_shortcut(argument)
             elif validate and kind in {"brightness", "volume"}:
                 argument = str(signed_step(argument))
+            elif validate and kind == "set_brightness":
+                argument = str(brightness_percent(argument))
             if kind == "empty":
                 steps.append(Binding())
             elif kind not in self.kinds:

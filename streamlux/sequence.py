@@ -17,7 +17,8 @@ from .window_layout import WindowRequest
 STEP_LIMIT_MS = 30_000
 SEQUENCE_KINDS = ("app", "window_layout", "command", "hotkey", "paste_text", "sound", "stop_sound", "url", "file", "delay",
                   "play", "prev_track", "next_track",
-                  "media_stop", "mute", "volume", "audio_device", "brightness", "sleep_deck", "page", "next", "previous", "back",
+                  "media_stop", "mute", "volume", "audio_device", "brightness", "set_brightness", "sleep_deck",
+                  "page", "next", "previous", "back",
                   *OBS_ACTIONS)
 
 

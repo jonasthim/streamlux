@@ -192,6 +192,38 @@ def exercise(directory, desktop, compact):
     wait_until(lambda: win.hardware.deck is None and not win.auto_connect)
     assert not win.wake_button.get_visible() and other.writes[-1] == ("strip", 800, 100)
     assert not black(other.strip) and ("brightness", 74) in other.writes
+    win.device_picker.set_selected(win.picker_ids.index(other.id()))
+    wait_until(lambda: win.hardware.deck is other)
+    win.pick("keys", "2,0")
+    widgets = []
+    widget = win.editor.get_first_child()
+    while widget is not None:
+        widgets.append(widget)
+        widget = widget.get_next_sibling()
+    picker = next(widget for widget in widgets if isinstance(widget, Gtk.DropDown))
+    kinds = picker.get_model()
+    picker.set_selected(next(i for i in range(kinds.get_n_items())
+                             if kinds.get_string(i) == "Set deck brightness"))
+    _, amount, *_ = [widget for widget in widgets if isinstance(widget, Gtk.Entry)]
+    save = next(widget for widget in widgets if isinstance(widget, Gtk.Button)
+                and widget.get_label() == "Save binding")
+    amount.set_text("101")
+    save.emit("clicked")
+    assert "2,0" not in win.deck_page.keys
+    assert any("whole brightness percentage" in message and error for message, error in win.activity[-3:])
+    amount.set_text("0")
+    save.emit("clicked")
+    assert Store(win.store.path).load().profile.page.keys["2,0"].value == "0"
+    other.key_callback(other, 2, True)
+    other.key_callback(other, 2, False)
+    wait_until(lambda: win.hardware.last_brightness == 0)
+    assert win.workspace.brightness == 0 and not win.hardware.sleeping and not black(other.strip)
+    win.deck_page.dials["3:ccw"] = Binding("sequence", steps=[Binding("set_brightness", value="25")])
+    other.dial_callback(other, 3, SimpleNamespace(name="TURN"), -2)
+    wait_until(lambda: win.hardware.last_brightness == 25)
+    assert win.workspace.brightness == 25
+    print(f"{desktop}: edited brightness presets, set zero on a key and applied a fixed level on dial turn")
+
     win.choose_dial(0)
     picker = win.editor.get_first_child()
     while not isinstance(picker, Gtk.DropDown):

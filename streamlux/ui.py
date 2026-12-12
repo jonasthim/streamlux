@@ -12,7 +12,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
-from .actions import ACTIONS, command, signed_step
+from .actions import ACTIONS, brightness_percent, command, signed_step
 from .applications import ApplicationChooser, ApplicationField, desktop_application
 from .audio_devices import AudioDevices
 from .audio_editor import AudioField
@@ -1320,6 +1320,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 except ValueError:
                     self.flash("Enter a whole number for the step", True)
                     return
+            elif kind == "set_brightness":
+                try:
+                    argument = str(brightness_percent(argument))
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
             elif kind == "hotkey":
                 try:
                     parse_shortcut(argument)
@@ -1860,6 +1866,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "brightness":
             value = self.workspace.brightness + signed_step(binding.value) * direction
             self.brightness.set_value(max(0, min(100, value)))
+            return None
+        if binding.kind == "set_brightness":
+            self.brightness.set_value(brightness_percent(binding.value))
             return None
         if binding.kind in OBS_ACTIONS:
             request = self.run_obs(binding)

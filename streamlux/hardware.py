@@ -16,7 +16,7 @@ SYMBOLS = {
     "empty": "+", "url": "↗", "app": "↗", "window_layout": "◧", "command": "›_", "obs_scene": "▦", "obs_record": "●",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
-    "brightness": "☀", "sleep_deck": "☾", "page": "▣", "next": "→", "previous": "←",
+    "brightness": "☀", "set_brightness": "☀", "sleep_deck": "☾", "page": "▣", "next": "→", "previous": "←",
     "back": "↑", "sequence": "≡", "key_gestures": "◇", "delay": "◷", "plugin": "◆", "unavailable": "!",
 }
 

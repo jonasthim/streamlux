@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
+from .actions import ELGATO_BRIGHTNESS, elgato_brightness_preset
+
 HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
 MAX_STEPS = 32
@@ -41,6 +43,10 @@ class Binding:
         if (not all(isinstance(s, str) for s in (binding.kind, binding.title, binding.value, binding.image))
                 or not isinstance(binding.settings, dict) or not isinstance(binding.show_title, bool)):
             raise ValueError("Invalid binding fields")
+        if binding.kind == "unavailable" and binding.value == ELGATO_BRIGHTNESS:
+            preset = elgato_brightness_preset(binding.settings)
+            if preset is not None:
+                binding.kind, binding.value = "set_brightness", preset
         return binding
 
 

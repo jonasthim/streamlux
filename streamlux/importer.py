@@ -11,6 +11,7 @@ from uuid import UUID
 
 from PIL import Image
 
+from .actions import ELGATO_BRIGHTNESS, ELGATO_BRIGHTNESS_PRESETS
 from .model import KEY_GESTURES, MAX_STEPS, Binding, Page, Profile
 from .shortcuts import elgato_shortcut
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
@@ -38,7 +39,11 @@ MEDIA = {
     5: ("volume", "5"),
     6: ("volume", "-5"),
 }
-BRIGHTNESS = {0: ("brightness", "5"), 1: ("brightness", "-5")}
+BRIGHTNESS = {
+    0: ("brightness", "5"),
+    1: ("brightness", "-5"),
+    **{operation: ("set_brightness", value) for operation, value in ELGATO_BRIGHTNESS_PRESETS.items()},
+}
 
 
 def profile_folder(identity):
@@ -152,7 +157,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.kind, binding.value = "back", ""
     elif action in (PAGE + "next", PAGE + "previous"):
         binding.kind, binding.value = action.removeprefix(PAGE), ""
-    elif action in (SYSTEM + "multimedia", SYSTEM + "keybrightness"):
+    elif action in (SYSTEM + "multimedia", ELGATO_BRIGHTNESS):
         options = MEDIA if action == SYSTEM + "multimedia" else BRIGHTNESS
         operation = settings.get("actionIdx")
         binding.kind, binding.value = (options.get(operation, ("unavailable", action))
