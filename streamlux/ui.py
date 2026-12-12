@@ -1433,6 +1433,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value_caption)
         value = Gtk.Entry(text=binding.value, activates_default=False)
         self.editor.append(value)
+        path_buttons = self.path_buttons(value)
+        self.editor.append(path_buttons)
         clock_caption = label("Clock face", "field-label")
         self.editor.append(clock_caption)
         clock_face = Gtk.DropDown.new_from_strings(["24-hour digital", "12-hour digital", "Analog"])
@@ -1467,6 +1469,11 @@ class MainWindow(Gtk.ApplicationWindow):
         application = ApplicationField(self, binding.value if binding.kind == "app" else "",
                                        suggested_name=binding.settings.get("app_name", ""))
         self.editor.append(application)
+        original_target = binding.settings.get("path") if binding.settings.get("elgato_open") is True else ""
+        original_caption = label("Imported target", "field-label")
+        original = Gtk.Entry(text=original_target if isinstance(original_target, str) else "", editable=False)
+        self.editor.append(original_caption)
+        self.editor.append(original)
         settings_caption = label("Plugin settings (JSON)", "field-label")
         self.editor.append(settings_caption)
         initial_settings = json.dumps(binding.settings)
@@ -1535,7 +1542,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
                 option = button(gesture_label, run_gesture, "quiet")
                 option.set_sensitive(action.kind not in {"empty", "unavailable"}
-                                     and (action.kind != "app" or bool(action.value)))
+                                     and (action.kind not in {"app", "file"} or bool(action.value)))
                 options.append(option)
             menu.set_popover(popover)
             toolbar.append(menu)
@@ -1558,13 +1565,16 @@ class MainWindow(Gtk.ApplicationWindow):
             kind, action, _ = actions[kind_picker.get_selected()]
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
+            value_caption.set_wrap(False)
             value_caption.set_visible(bool(value_label))
             value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text", "sound", "window_layout"})
             text.set_visible(kind == "paste_text")
             sound.set_visible(kind == "sound")
             audio.set_visible(kind == "audio_device")
             layout_picker.set_visible(kind == "window_layout")
-            value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "clock": "Local, Europe/Stockholm"}.get(kind))
+            value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "clock": "Local, Europe/Stockholm",
+                                        "file": "Choose a local file or folder"}.get(kind))
+            path_buttons.set_visible(kind == "file")
             clock_caption.set_visible(kind == "clock")
             clock_face.set_visible(kind == "clock")
             timer_caption.set_visible(kind == "countdown")
@@ -1576,6 +1586,9 @@ class MainWindow(Gtk.ApplicationWindow):
             choose_scene.set_visible(kind == "obs_scene")
             record_shortcut.set_visible(kind == "hotkey")
             application.set_visible(kind == "app")
+            show_original = kind in {"file", "app"} and bool(original.get_text())
+            original_caption.set_visible(show_original)
+            original.set_visible(show_original)
             target.set_visible(kind == "page")
             title_caption.set_visible(kind != "empty")
             title.set_visible(kind != "empty")
@@ -1591,7 +1604,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                          and self.plugins.has_inspector(group, address))
             test.set_sensitive(binding.kind not in {"empty", "unavailable"}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
-                               and (binding.kind != "app" or bool(binding.value)))
+                               and (binding.kind not in {"app", "file"} or bool(binding.value)))
             if kind in {"plugin", "unavailable"}:
                 value_caption.set_text(action)
                 value_caption.set_wrap(True)
@@ -1644,6 +1657,9 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.flash("Choose an installed application", True)
                     return
                 display_title = display_title or application.application_name
+            elif kind == "file" and not argument.strip():
+                self.flash("Choose a local file or folder", True)
+                return
             elif kind == "page":
                 if target.get_selected() >= len(destinations):
                     self.flash("Choose a destination page", True)
@@ -1694,6 +1710,8 @@ class MainWindow(Gtk.ApplicationWindow):
             elif not ACTIONS[kind][3]:
                 argument = ""
             settings = binding.settings if (kind, argument) == (binding.kind, binding.value) else {}
+            if kind in {"file", "app"} and binding.settings.get("elgato_open") is True:
+                settings = binding.settings.copy()
             if action_settings is not None:
                 settings = {**(binding.settings if binding.kind == kind else {}), **action_settings}
             if kind == "plugin":
@@ -1882,24 +1900,34 @@ class MainWindow(Gtk.ApplicationWindow):
         self.entry_dialog("Edit names", [("Profile name", self.profile.name),
                                          ("Page name", self.page.name)], update)
 
-    def pick_file(self, title, patterns, action, save_name=None):
-        mode = Gtk.FileChooserAction.SAVE if save_name else Gtk.FileChooserAction.OPEN
-        dialog = Gtk.FileChooserNative(title=title, transient_for=self, action=mode)
+    def path_buttons(self, field):
+        controls = box(spacing=8)
+        for title, folders in (("Choose file", False), ("Choose folder", True)):
+            controls.append(button(title, lambda _, title=title, folders=folders: self.pick_file(
+                title, (), lambda path: field.set_text(str(path)), folders=folders, parent=field.get_root()), "quiet"))
+        return controls
+
+    def pick_file(self, title, patterns, action, save_name=None, *, folders=False, parent=None):
+        mode = Gtk.FileChooserAction.SELECT_FOLDER if folders else Gtk.FileChooserAction.OPEN
+        if save_name:
+            mode = Gtk.FileChooserAction.SAVE
+        dialog = Gtk.FileChooserNative(title=title, transient_for=parent or self, action=mode)
         if save_name:
             dialog.set_current_name(save_name)
-        file_filter = Gtk.FileFilter()
-        file_filter.set_name(title)
-        for pattern in patterns:
-            file_filter.add_pattern(pattern)
-        dialog.add_filter(file_filter)
+        if patterns:
+            file_filter = Gtk.FileFilter()
+            file_filter.set_name(title)
+            for pattern in patterns:
+                file_filter.add_pattern(pattern)
+            dialog.add_filter(file_filter)
 
         def response(_, result):
-            if result == Gtk.ResponseType.ACCEPT:
-                path = dialog.get_file().get_path()
+            if result == Gtk.ResponseType.ACCEPT and (file := dialog.get_file()):
+                path = file.get_path()
                 if path:
                     action(Path(path))
                 else:
-                    self.flash("Choose a local file", True)
+                    self.flash("Choose a local file or folder", True)
             dialog.destroy()
 
         dialog.connect("response", response)

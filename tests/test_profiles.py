@@ -5,7 +5,7 @@ import zipfile
 from dataclasses import asdict
 from pathlib import Path
 
-from streamlux.actions import ELGATO_BRIGHTNESS, command
+from streamlux.actions import ELGATO_BRIGHTNESS, ELGATO_OPEN, command
 from streamlux.clocks import ELGATO_CLOCK
 from streamlux.countdowns import ELGATO_TIMER
 from streamlux.importer import (
@@ -65,11 +65,36 @@ class ProfilesTest(unittest.TestCase):
                                          "Settings": {"app_name": "Recorder", "exec": "record.exe"}}}}))
             profile, = read_profiles(path)
         binding = profile.page.keys["0,0"]
-        self.assertEqual(binding.kind, "unavailable")
+        self.assertEqual((binding.kind, binding.value), ("app", ""))
         self.assertEqual(binding.settings["path"], "winver.exe")
+        self.assertEqual(binding.settings["app_name"], "winver")
         app = profile.page.keys["1,0"]
         self.assertEqual((app.kind, app.title, app.value), ("app", "Recorder", ""))
         self.assertEqual(app.settings["exec"], "record.exe")
+
+    def test_imports_and_upgrades_open_targets_without_assigning_foreign_paths(self):
+        windows = r'"C:\Program Files\Mozilla Firefox\firefox.exe" --private-window'
+        mac = '"/Applications/Google Chrome.app"'
+        folder = r'"C:\Users"'
+        document = '"/Users/jen/Notes for meeting.txt"'
+        inputs = (windows, mac, folder, document, "notepad", "")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Open targets.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Actions": {f"{index},0": {"UUID": ELGATO_OPEN, "Settings": {"path": target}}
+                                for index, target in enumerate(inputs)},
+                }))
+            profile, = read_profiles(path)
+        bindings = list(profile.page.keys.values())
+        self.assertEqual([binding.kind for binding in bindings], ["app", "app", "file", "file", "app", "unavailable"])
+        self.assertTrue(all(not binding.value for binding in bindings[:-1]))
+        self.assertEqual([binding.settings["path"] for binding in bindings], list(inputs))
+        self.assertEqual([bindings[i].settings["app_name"] for i in (0, 1, 4)], ["Firefox", "Google Chrome", "Text Editor"])
+        migrated = Binding.from_data(asdict(Binding("unavailable", "My documents", ELGATO_OPEN,
+                                                  settings={"path": folder})))
+        self.assertEqual((migrated.kind, migrated.title, migrated.value), ("file", "My documents", ""))
+        self.assertEqual(migrated.settings["path"], folder)
 
     def test_imports_fixed_brightness_presets_and_keeps_unknown_operations(self):
         def brightness(index):

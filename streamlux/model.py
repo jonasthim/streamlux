@@ -7,7 +7,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
-from .actions import ACTIONS, ELGATO_BRIGHTNESS, elgato_brightness_preset
+from .actions import (
+    ACTIONS,
+    ELGATO_BRIGHTNESS,
+    ELGATO_OPEN,
+    elgato_brightness_preset,
+    elgato_open_target,
+)
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 
@@ -61,6 +67,12 @@ class Binding:
               and (config := elgato_timer(binding.settings))):
             binding.kind = "countdown"
             binding.value, binding.settings = config
+        elif (binding.kind == "unavailable" and binding.value == ELGATO_OPEN
+              and (target := elgato_open_target(binding.settings))):
+            binding.kind, binding.settings = target
+            binding.value = ""
+            if binding.title in {"Open", ELGATO_OPEN}:
+                binding.title = ""
         return binding
 
 

@@ -11,7 +11,12 @@ from uuid import UUID
 
 from PIL import Image
 
-from .actions import ELGATO_BRIGHTNESS, ELGATO_BRIGHTNESS_PRESETS
+from .actions import (
+    ELGATO_BRIGHTNESS,
+    ELGATO_BRIGHTNESS_PRESETS,
+    ELGATO_OPEN,
+    elgato_open_target,
+)
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 from .model import (
@@ -166,8 +171,13 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.value = step if operation == "adjust" else ""
         binding.settings = {**settings, "audio_kind": VOLUME_CONTROLLER[action], "audio_target": "",
                             "audio_operation": operation, "audio_reassign": settings.get("deviceId") != "default"}
-    elif action == SYSTEM + "open":
-        binding.kind = "unavailable"
+    elif action == ELGATO_OPEN:
+        if imported_target := elgato_open_target(settings):
+            binding.kind, binding.settings = imported_target
+            binding.value = ""
+            binding.title = str(state.get("Title") or "")
+        else:
+            binding.kind = "unavailable"
     elif action == SYSTEM + "sleep" and not settings.get("DeviceUUID"):
         binding.kind, binding.value = "sleep_deck", ""
     elif action == PROFILE + "openchild" and target:

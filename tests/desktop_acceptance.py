@@ -9,8 +9,12 @@ import tempfile
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 APP_ID = "dev.streamlux.QaApplication.desktop"
+FOREIGN_APP = r'"C:\Program Files\Acceptance Browser\Acceptance Browser.exe" --from-foreign-profile'
+FOREIGN_FOLDER = r'"C:\Users\Sample User\Documents"'
+FOREIGN_FILE = '"/Users/sample/Meeting Notes.txt"'
 
 
 def register_application(directory):
@@ -34,6 +38,22 @@ def register_application(directory):
     return entry, marker
 
 
+def register_file_handler(directory):
+    bin_dir = directory / "bin"
+    bin_dir.mkdir()
+    os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    receipt = directory / "file-targets.txt"
+    launcher = bin_dir / "xdg-open"
+    launcher.write_text("#!/usr/bin/python3\n"
+                        "from pathlib import Path\n"
+                        "import json\n"
+                        "import sys\n"
+                        f"with Path({str(receipt)!r}).open('a') as output:\n"
+                        "    print(json.dumps(sys.argv[1:]), file=output)\n")
+    launcher.chmod(0o755)
+    return receipt
+
+
 def import_profile(window, path):
     root = "test.sdProfile"
     with zipfile.ZipFile(path, "w") as archive:
@@ -47,6 +67,11 @@ def import_profile(window, path):
                     {"UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 1}},
                     {"UUID": "com.elgato.streamdeck.page.goto", "Settings": {"PageIndex": 2}},
                     {"UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 0}},
+                ]},
+                "3,0": {"UUID": "com.elgato.streamdeck.system.open", "Settings": {"path": FOREIGN_APP}},
+                "0,1": {"UUID": "com.elgato.streamdeck.system.open", "Settings": {"path": FOREIGN_FOLDER}},
+                "1,1": {"UUID": "com.elgato.streamdeck.multiactions.routine", "Actions": [
+                    {"Actions": [{"UUID": "com.elgato.streamdeck.system.open", "Settings": {"path": FOREIGN_FILE}}]},
                 ]},
             },
         }))
@@ -70,6 +95,11 @@ def main():
         directory = Path(directory)
         path = directory / "workspace.json"
         desktop_entry, marker = register_application(directory)
+        file_receipt = register_file_handler(directory)
+        local_folder = directory / "QA Documents"
+        local_folder.mkdir()
+        local_file = local_folder / "Local Meeting Notes.txt"
+        local_file.write_text("A file chosen for an imported Stream Deck binding.")
         from gi.repository import GLib
 
         from streamlux.applications import ApplicationChooser, ApplicationField
@@ -112,6 +142,61 @@ def main():
             saved = Store(path).load().profile.page.keys["3,1"]
             assert (saved.kind, saved.value, saved.title) == ("app", APP_ID, "Acceptance Browser")
             win.on_hardware("keys", 7, "press", True)
+
+        def editor_button(parent, title):
+            return next(item for item in descendants(parent, Gtk.Button) if item.get_label() == title)
+
+        def check_original(parent, target):
+            assert any(entry.get_visible() and not entry.get_editable() and entry.get_text() == target
+                       for entry in descendants(parent, Gtk.Entry))
+
+        def reassign_imported_targets(win):
+            win.pick("keys", "3,0")
+            check_original(win.editor, FOREIGN_APP)
+            assert not editor_button(win.editor, "Run action").get_sensitive()
+            app_field = next(descendants(win.editor, ApplicationField))
+            app_field.emit("clicked")
+            chooser = next(window for window in Gtk.Window.list_toplevels()
+                           if isinstance(window, ApplicationChooser))
+            assert chooser.search.get_text() == "Acceptance Browser"
+            chooser.search.emit("activate")
+            editor_button(win.editor, "Save binding").emit("clicked")
+            app_binding = Store(path).load().profile.page.keys["3,0"]
+            assert app_binding.value == APP_ID and app_binding.settings["path"] == FOREIGN_APP
+            win.on_hardware("keys", 3, "press", True)
+
+            win.pick("keys", "0,1")
+            check_original(win.editor, FOREIGN_FOLDER)
+            assert not editor_button(win.editor, "Run action").get_sensitive()
+
+            def choose_folder(_, patterns, selected, *, folders, parent):
+                assert folders and not patterns and parent is win
+                selected(local_folder)
+
+            with patch.object(win, "pick_file", side_effect=choose_folder):
+                editor_button(win.editor, "Choose folder").emit("clicked")
+            editor_button(win.editor, "Save binding").emit("clicked")
+            folder_binding = Store(path).load().profile.page.keys["0,1"]
+            assert folder_binding.value == str(local_folder) and folder_binding.settings["path"] == FOREIGN_FOLDER
+            win.on_hardware("keys", 4, "press", True)
+
+            win.pick("keys", "1,1")
+            editor_button(win.editor, "Edit 1 step").emit("clicked")
+            editor = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Edit action sequence")
+            check_original(editor.get_content_area(), FOREIGN_FILE)
+
+            def choose_file(_, patterns, selected, *, folders, parent):
+                assert not folders and not patterns and parent is editor
+                selected(local_file)
+
+            with patch.object(win, "pick_file", side_effect=choose_file):
+                editor_button(editor.get_content_area(), "Choose file").emit("clicked")
+            editor.response(Gtk.ResponseType.OK)
+            editor_button(win.editor, "Save binding").emit("clicked")
+            file_binding = Store(path).load().profile.page.keys["1,1"].steps[0]
+            assert file_binding.value == str(local_file) and file_binding.settings["path"] == FOREIGN_FILE
+            win.on_hardware("keys", 5, "press", True)
 
         def finish_shortcut():
             win = app.window
@@ -242,6 +327,7 @@ def main():
 
                 import_profile(win, Path(directory) / "actions.streamDeckProfile")
                 assert win.page.name == "Entry"
+                reassign_imported_targets(win)
                 win.pick("keys", "1,0")
                 next(item for item in descendants(win.editor, Gtk.Button)
                      if item.get_label() == "Edit gestures").emit("clicked")
@@ -304,7 +390,10 @@ def main():
                 assert ("QA delay completed", False) in win.activity
                 assert not win.stop_sequences.get_visible()
                 complete.add("ordered non-blocking sequence")
-                assert marker.read_text().splitlines() == ["0", "0"]
+                assert marker.read_text().splitlines() == ["0", "0", "0"]
+                opened = [json.loads(row) for row in file_receipt.read_text().splitlines()]
+                assert sorted(opened) == [[str(local_folder)], [str(local_file)]], opened
+                complete.add("reassign imported application, folder and sequence file targets")
                 desktop_entry.unlink()
                 win.trigger(Binding("app", "Acceptance Browser", APP_ID), 1)
                 assert any(error and "Acceptance Browser is unavailable" in message
@@ -340,8 +429,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 9:
-            raise RuntimeError(f"Only {len(complete)} desktop workflows completed")
+        if len(complete) != 10:
+            raise RuntimeError(f"Expected 10 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

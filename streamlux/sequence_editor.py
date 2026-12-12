@@ -80,6 +80,8 @@ class SequenceEditor(Gtk.Dialog):
                     control.connect("clicked", lambda _, i=index, amount=offset: self.reorder(i, amount))
             value = Gtk.Entry(text=binding.value, hexpand=True)
             row.append(value)
+            path_buttons = self.owner.path_buttons(value)
+            row.append(path_buttons)
             text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
             row.append(text)
             sound = SoundField(self.owner.store.sounds, binding.value if binding.kind == "sound" else "",
@@ -100,6 +102,12 @@ class SequenceEditor(Gtk.Dialog):
             application = ApplicationField(self, binding.value if binding.kind == "app" else "",
                                            suggested_name=binding.settings.get("app_name", ""))
             row.append(application)
+            original_target = binding.settings.get("path") if binding.settings.get("elgato_open") is True else ""
+            original_caption = Gtk.Label(label="Imported target", xalign=0)
+            original_caption.add_css_class("field-label")
+            original = Gtk.Entry(text=original_target if isinstance(original_target, str) else "", editable=False)
+            row.append(original_caption)
+            row.append(original)
             destinations = self.owner.profile.pages
             page_ids = [page.id for page in destinations]
             target = Gtk.DropDown.new_from_strings([page.name for page in destinations])
@@ -112,11 +120,16 @@ class SequenceEditor(Gtk.Dialog):
 
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
                            app=application, destination=target, checkbox=wait, available=kinds, text_field=text,
-                           sound_field=sound, audio_field=audio, layout_field=layout):
+                           sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
+                           source_caption=original_caption, source=original):
                 kind = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
                 entry.set_visible(bool(caption) and kind not in {"app", "page", "paste_text", "sound", "window_layout"})
+                files.set_visible(kind == "file")
+                show_original = kind in {"file", "app"} and bool(source.get_text())
+                source_caption.set_visible(show_original)
+                source.set_visible(show_original)
                 text_field.set_visible(kind == "paste_text")
                 sound_field.set_visible(kind == "sound")
                 audio_field.set_visible(kind == "audio_device")
@@ -151,6 +164,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument = application.application_id
                 if validate and not argument:
                     raise ValueError("Choose an installed application")
+            elif kind == "file" and validate and not argument.strip():
+                raise ValueError("Choose a local file or folder")
             elif kind == "page":
                 index = target.get_selected()
                 if validate and index >= len(page_ids):
@@ -173,6 +188,8 @@ class SequenceEditor(Gtk.Dialog):
             else:
                 base = binding if kind == binding.kind else Binding(kind)
                 settings = {**base.settings, **action_settings}
+                if kind in {"file", "app"} and binding.settings.get("elgato_open") is True:
+                    settings = {**binding.settings, **settings}
                 if kind == "command" and not self.gestures:
                     settings["wait"] = wait.get_active()
                 title = (base.title or application.application_name) if kind == "app" else base.title

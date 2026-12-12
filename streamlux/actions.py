@@ -1,5 +1,6 @@
 import os
 import shlex
+from pathlib import PureWindowsPath
 from urllib.parse import urlsplit
 
 # label, icon, color, value label
@@ -48,6 +49,36 @@ COLORS = {
 
 ELGATO_BRIGHTNESS = "com.elgato.streamdeck.system.keybrightness"
 ELGATO_BRIGHTNESS_PRESETS = {2: "100", 3: "75", 4: "50", 5: "25", 6: "0"}
+ELGATO_OPEN = "com.elgato.streamdeck.system.open"
+OPEN_APPLICATION_SUFFIXES = {".app", ".appimage", ".bat", ".cmd", ".com", ".desktop", ".exe", ".lnk"}
+OPEN_APPLICATION_HINTS = {
+    "calc": "Calculator",
+    "chrome": "Google Chrome",
+    "firefox": "Firefox",
+    "mspaint": "Paint",
+    "notepad": "Text Editor",
+    "streamdeck": "Stream Deck",
+    "wavelink": "Wave Link",
+}
+
+
+def elgato_open_target(settings):
+    raw = settings.get("path")
+    if not isinstance(raw, str) or not (target := raw.strip()) or "\x00" in target:
+        return None
+    if target[0] in {"'", '"'}:
+        closing = target.find(target[0], 1)
+        if closing < 2:
+            return None
+        target = target[1:closing]
+    path = PureWindowsPath(target)
+    app_bundle = next((part for part in path.parts if part.casefold().endswith(".app")), "")
+    name = PureWindowsPath(app_bundle) if app_bundle else path
+    imported = {**settings, "elgato_open": True}
+    if name.suffix.casefold() in OPEN_APPLICATION_SUFFIXES or target.casefold() in OPEN_APPLICATION_HINTS:
+        suggestion = OPEN_APPLICATION_HINTS.get(name.stem.casefold(), name.stem)
+        return "app", {**imported, "app_name": suggestion}
+    return "file", imported
 
 
 def elgato_brightness_preset(settings):
