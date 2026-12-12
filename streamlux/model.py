@@ -1,18 +1,21 @@
 import json
 import os
+import re
 import tempfile
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
-from .actions import ELGATO_BRIGHTNESS, elgato_brightness_preset
+from .actions import ACTIONS, ELGATO_BRIGHTNESS, elgato_brightness_preset
 
 HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
 MAX_STEPS = 32
 KEY_GESTURES = ("Press", "Double press", "Hold")
 DECK_IDLE_MINUTES = (0, 1, 5, 15, 30, 60)
+DIAL_MODES = ("press", "cw", "ccw")
+MAX_DIAL_LAYERS = 64
 
 
 def uid():
@@ -51,12 +54,73 @@ class Binding:
 
 
 @dataclass
+class DialStack:
+    layers: list[dict[str, Binding]]
+    selected: int = 0
+    show_indicator: bool = True
+
+    @property
+    def active(self):
+        return self.layers[self.selected]
+
+    def layer_title(self, index):
+        layer = self.layers[index]
+        for mode in DIAL_MODES:
+            if (binding := layer.get(mode)) and binding.kind != "empty":
+                return binding.title or ACTIONS.get(binding.kind, ("Imported action",))[0]
+        return "Unassigned"
+
+    @classmethod
+    def from_data(cls, data):
+        if not isinstance(data, dict):
+            raise TypeError("Invalid dial stack")
+        layers = data.get("layers")
+        selected = data.get("selected", 0)
+        indicator = data.get("show_indicator", True)
+        if (not isinstance(layers, list) or not 1 <= len(layers) <= MAX_DIAL_LAYERS
+                or type(selected) is not int or not 0 <= selected < len(layers)
+                or not isinstance(indicator, bool)):
+            raise ValueError("Invalid dial stack")
+        parsed = []
+        for layer in layers:
+            if not isinstance(layer, dict) or set(layer) - set(DIAL_MODES):
+                raise ValueError("Invalid dial layer")
+            parsed.append({mode: Binding.from_data(binding) for mode, binding in layer.items()})
+        return cls(parsed, selected, indicator)
+
+
+@dataclass
 class Page:
     name: str
     id: str = field(default_factory=uid)
     keys: dict[str, Binding] = field(default_factory=dict)
     dials: dict[str, Binding] = field(default_factory=dict)
     parent: str = ""
+    dial_stacks: dict[str, DialStack] = field(default_factory=dict)
+
+    def binding_maps(self):
+        yield self.keys
+        yield self.dials
+        for stack in self.dial_stacks.values():
+            yield from stack.layers
+
+    def bindings(self):
+        for mapping in self.binding_maps():
+            yield from mapping.values()
+
+    def dial_binding(self, index, mode):
+        if stack := self.dial_stacks.get(str(index)):
+            return stack.active.get(mode)
+        return self.dials.get(f"{index}:{mode}")
+
+    def visible_dials(self):
+        if not self.dial_stacks:
+            return self.dials
+        result = {address: binding for address, binding in self.dials.items()
+                  if address.partition(":")[0] not in self.dial_stacks}
+        for index, stack in self.dial_stacks.items():
+            result.update({f"{index}:{mode}": binding for mode, binding in stack.active.items()})
+        return result
 
 
 @dataclass
@@ -88,7 +152,13 @@ def read_profiles(data, *, strict=False):
                 raise ValueError("Invalid page")
             keys = {k: Binding.from_data(v) for k, v in page["keys"].items()}
             dials = {k: Binding.from_data(v) for k, v in page["dials"].items()}
-            pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", "")))
+            stacks = page.get("dial_stacks", {})
+            if not isinstance(stacks, dict) or any(
+                not isinstance(index, str) or re.fullmatch(r"[0-9]|[1-9][0-9]", index) is None for index in stacks
+            ):
+                raise ValueError("Invalid dial stack positions")
+            dial_stacks = {index: DialStack.from_data(stack) for index, stack in stacks.items()}
+            pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks))
         if strict and (not pages or len({page.id for page in pages}) != len(pages)):
             raise ValueError("Each profile must contain pages with unique identifiers")
         application_id = profile.get("application_id", "")

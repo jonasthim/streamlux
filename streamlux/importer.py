@@ -12,7 +12,15 @@ from uuid import UUID
 from PIL import Image
 
 from .actions import ELGATO_BRIGHTNESS, ELGATO_BRIGHTNESS_PRESETS
-from .model import KEY_GESTURES, MAX_STEPS, Binding, Page, Profile
+from .model import (
+    KEY_GESTURES,
+    MAX_DIAL_LAYERS,
+    MAX_STEPS,
+    Binding,
+    DialStack,
+    Page,
+    Profile,
+)
 from .shortcuts import elgato_shortcut
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 
@@ -30,6 +38,7 @@ VOLUME_CONTROLLER = {
 }
 ADAPTOR = "com.elgato.streamdeck.keys.adaptor"
 KEY_LOGIC = "com.elgato.streamdeck.keys.logic"
+DIAL_STACK = "com.elgato.streamdeck.dial.stack"
 MEDIA = {
     0: ("prev_track", ""),
     1: ("play", ""),
@@ -257,9 +266,23 @@ def _encoder_slots(actions, routes):
             yield dial, actions[address]
 
 
+def _dial_stack(raw, parent, root, archive, image_dir, images):
+    children = raw.get("Actions")
+    if not isinstance(children, list) or not 1 <= len(children) <= MAX_DIAL_LAYERS:
+        return None
+    settings = raw.get("Settings") or {}
+    settings = settings if isinstance(settings, dict) else {}
+    selected = settings.get("CurrentIdx", 0)
+    if type(selected) is not int or not 0 <= selected < len(children):
+        selected = 0
+    layers = [dict(_dial_bindings(item, parent, root, archive, image_dir, images))
+              if isinstance(item, dict) and item.get("UUID") else {} for item in children]
+    return DialStack(layers, selected, settings.get("ShowStackIcon") is not False)
+
+
 def _resolve_page_jumps(pages, order):
     for page in pages.values():
-        for binding in (*page.keys.values(), *page.dials.values()):
+        for binding in page.bindings():
             for step in (binding, *binding.steps):
                 if step.kind == "unavailable" and step.value == PAGE + "goto":
                     index = step.settings.get("PageIndex")
@@ -269,7 +292,7 @@ def _resolve_page_jumps(pages, order):
 
 def _resolve_sounds(pages, root, archive, directory, cache, catalog, remaining):
     for page in pages.values():
-        for binding in (*page.keys.values(), *page.dials.values()):
+        for binding in page.bindings():
             for step in (binding, *binding.steps):
                 if step.kind != "sound":
                     continue
@@ -334,6 +357,11 @@ def read_profiles(path, image_dir=None, *, sound_dir=None):
                     actions = controller.get("Actions") or {}
                     if kind == "Encoder":
                         for dial, action in _encoder_slots(actions, controller.get("Routers") or {}):
+                            if action.get("UUID") == DIAL_STACK:
+                                stack = _dial_stack(action, member.parent, root, archive, image_dir, images)
+                                if stack is not None:
+                                    page.dial_stacks[str(dial)] = stack
+                                    continue
                             for mode, binding in _dial_bindings(action, member.parent, root, archive, image_dir,
                                                                 images):
                                 page.dials[f"{dial}:{mode}"] = binding
@@ -348,7 +376,7 @@ def read_profiles(path, image_dir=None, *, sound_dir=None):
             order = [profile_folder(i) for i in metadata.get("Pages", [])]
             root_pages = [pages[i] for i in dict.fromkeys(order) if i in pages]
             for page in pages.values():
-                for binding in (*page.keys.values(), *page.dials.values()):
+                for binding in page.bindings():
                     for target in (binding, *binding.steps):
                         if target.kind == "page" and (child := pages.get(target.value)):
                             child.parent = page.id

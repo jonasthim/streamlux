@@ -26,6 +26,7 @@ def exercise(directory, desktop, compact):
     from StreamDeck.Transport.Transport import TransportError
     from test_hardware import Deck
 
+    from streamlux.backup import export_backup, read_backup
     from streamlux.hardware import IDLE, Hardware
     from streamlux.model import Binding, Page, Store
     from streamlux.ui import Application, GLib, Gtk
@@ -61,6 +62,27 @@ def exercise(directory, desktop, compact):
 
     def sequence(name, amount, delay="450"):
         return Binding("sequence", name, steps=[Binding("delay", value=delay), Binding("brightness", value=amount)])
+
+    def editor_fields(kind):
+        widget = win.editor.get_first_child()
+        while widget is not None:
+            if isinstance(widget, kind):
+                yield widget
+            widget = widget.get_next_sibling()
+
+    def editor_button(name):
+        candidates = list(editor_fields(Gtk.Button))
+        for box in editor_fields(Gtk.Box):
+            widget = box.get_first_child()
+            while widget is not None:
+                if isinstance(widget, Gtk.Button):
+                    candidates.append(widget)
+                widget = widget.get_next_sibling()
+        return next(widget for widget in candidates if name in {widget.get_label(), widget.get_tooltip_text()})
+
+    def select_action(picker, name):
+        kinds = picker.get_model()
+        picker.set_selected(next(i for i in range(kinds.get_n_items()) if kinds.get_string(i) == name))
 
     wait_until(lambda: win.get_mapped() and win.hardware.deck is original)
     assert desktop in type(win.get_display()).__name__.casefold()
@@ -195,18 +217,9 @@ def exercise(directory, desktop, compact):
     win.device_picker.set_selected(win.picker_ids.index(other.id()))
     wait_until(lambda: win.hardware.deck is other)
     win.pick("keys", "2,0")
-    widgets = []
-    widget = win.editor.get_first_child()
-    while widget is not None:
-        widgets.append(widget)
-        widget = widget.get_next_sibling()
-    picker = next(widget for widget in widgets if isinstance(widget, Gtk.DropDown))
-    kinds = picker.get_model()
-    picker.set_selected(next(i for i in range(kinds.get_n_items())
-                             if kinds.get_string(i) == "Set deck brightness"))
-    _, amount, *_ = [widget for widget in widgets if isinstance(widget, Gtk.Entry)]
-    save = next(widget for widget in widgets if isinstance(widget, Gtk.Button)
-                and widget.get_label() == "Save binding")
+    select_action(next(editor_fields(Gtk.DropDown)), "Set deck brightness")
+    _, amount, *_ = editor_fields(Gtk.Entry)
+    save = editor_button("Save binding")
     amount.set_text("101")
     save.emit("clicked")
     assert "2,0" not in win.deck_page.keys
@@ -224,12 +237,66 @@ def exercise(directory, desktop, compact):
     assert win.workspace.brightness == 25
     print(f"{desktop}: edited brightness presets, set zero on a key and applied a fixed level on dial turn")
 
+    win.deck_page.dials["0:press"] = Binding("set_brightness", "Night", "15")
+    win.deck_page.dials["0:cw"] = Binding("brightness", value="1")
     win.choose_dial(0)
-    picker = win.editor.get_first_child()
-    while not isinstance(picker, Gtk.DropDown):
-        picker = picker.get_next_sibling()
-    picker.set_selected(2)
+    editor_button("Create dial stack").emit("clicked")
+    stack = win.deck_page.dial_stacks["0"]
+    assert "0:press" not in win.deck_page.dials and stack.layers[0]["press"].title == "Night"
+    _, layer, action, *_ = editor_fields(Gtk.DropDown)
+    assert layer.get_selected() == 1
+    select_action(action, "Set deck brightness")
+    title, amount, *_ = editor_fields(Gtk.Entry)
+    title.set_text("Day")
+    amount.set_text("80")
+    editor_button("Save binding").emit("clicked")
+    next(editor_fields(Gtk.DropDown)).set_selected(1)
+    _, layer, action, *_ = editor_fields(Gtk.DropDown)
+    select_action(action, "Adjust brightness")
+    _, amount, *_ = editor_fields(Gtk.Entry)
+    amount.set_text("4")
+    editor_button("Save binding").emit("clicked")
+
+    _, layer, *_ = editor_fields(Gtk.DropDown)
+    layer.set_selected(0)
+    _, draft, *_ = editor_fields(Gtk.Entry)
+    draft.set_text("9")
+    wait_until(lambda: ("strip", 800, 100) in other.writes)
+    first_strip = other.strip
+    push = SimpleNamespace(name="PUSH")
+    other.dial_callback(other, 0, push, True)
+    other.dial_callback(other, 0, push, False)
+    wait_until(lambda: stack.selected == 1 and other.strip != first_strip)
+    assert win.workspace.brightness == 25
+    assert win.editing_layer(stack) == 0 and draft.get_text() == "9"
+    other.dial_callback(other, 0, SimpleNamespace(name="TURN"), 2)
+    wait_until(lambda: win.hardware.last_brightness == 33)
+    other.touch_callback(other, SimpleNamespace(name="SHORT"), {"x": 99, "y": 45})
+    wait_until(lambda: win.hardware.last_brightness == 80)
+    assert stack.selected == 1
+    other.dial_callback(other, 0, push, True)
+    other.dial_callback(other, 0, push, False)
+    other.touch_callback(other, SimpleNamespace(name="SHORT"), {"x": 99, "y": 45})
+    wait_until(lambda: stack.selected == 0 and win.hardware.last_brightness == 15)
+
+    editor_button("Move layer later").emit("clicked")
+    assert stack.selected == 1 and stack.active["press"].title == "Night"
+    backup = directory / "dial-stack.streamlux"
+    export_backup(backup, win.workspace, win.store.images)
+    restored, _ = read_backup(backup)
+    assert restored.profile.page.dial_stacks["0"] == stack
+    editor_button("Remove layer").emit("clicked")
+    assert "0" not in win.deck_page.dial_stacks and win.deck_page.dials["0:press"].title == "Day"
+    win.change_history(True)
+    assert win.deck_page.dial_stacks["0"].active["press"].title == "Night"
+    next(editor_fields(Gtk.DropDown)).set_selected(2)
     wait_until(lambda: win.selection == ("dials", "0:ccw"))
+    win.choose_dial(1)
+    editor_button("Create dial stack").emit("clicked")
+    assert win.deck_page.dial_stacks["1"].layers == [{}]
+    editor_button("Add layer").emit("clicked")
+    assert win.deck_page.dial_stacks["1"].layers == [{}, {}]
+    print(f"{desktop}: created, edited, cycled and reordered dial layers, tapped the active layer and restored the stack")
     print(f"{desktop}: canceled disconnected deck actions, kept editor runs, switched devices and recovered touch and display")
     app.close_application()
 

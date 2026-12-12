@@ -9,6 +9,7 @@ from StreamDeck.ImageHelpers import PILHelper
 from StreamDeck.Transport.Transport import TransportError
 
 from .actions import ACTIONS, COLORS
+from .model import DIAL_MODES
 
 IDLE = "preview"
 AUTO = "auto"
@@ -212,7 +213,7 @@ class Hardware:
         if deck and deck.is_open():
             deck.close()
 
-    def sync(self, page, brightness, image_dir):
+    def sync(self, page, brightness, image_dir, *, display_dials=None):
         deck = self.deck
         if not deck:
             return
@@ -236,28 +237,32 @@ class Hardware:
         if deck.is_touch() and self.layout.dials:
             width, height = deck.touchscreen_image_format()["size"]
             strip = (Image.new("RGB", (width, height)) if self.sleeping
-                     else paint_strip(width, height, self.layout.dials, page))
+                     else paint_strip(width, height, self.layout.dials, page, display_dials))
             payload = PILHelper.to_native_touchscreen_format(deck, strip)
             if self.last_strip != payload:
                 deck.set_touchscreen_image(payload, width=width, height=height)
                 self.last_strip = payload
 
 
-def paint_strip(width, height, dials, page):
+def paint_strip(width, height, dials, page, display_dials=None):
     strip = Image.new("RGB", (width, height), "#111113")
     draw = ImageDraw.Draw(strip)
     section = width / dials
     title_font = font(min(24, height // 4))
     name_font = font(min(16, height // 5))
+    display_dials = page.visible_dials() if display_dials is None else display_dials
     for i in range(dials):
-        bindings = [page.dials.get(f"{i}:{mode}") for mode in ("press", "cw", "ccw")]
+        bindings = [display_dials.get(f"{i}:{mode}") for mode in DIAL_MODES]
         binding = next((b for b in bindings if b), None)
         label = (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned"
+        stack = page.dial_stacks.get(str(i))
+        subtitle = (f"Layer {stack.selected + 1}/{len(stack.layers)}"
+                    if stack and stack.show_indicator else f"Dial {i + 1}")
         if i:
             draw.line((i * section, 16, i * section, height - 16), fill="#323238", width=2)
         center = (i + .5) * section
         draw.text((center, height * .38), fit(draw, label, section - 12, title_font),
                   fill="#d2f65a", font=title_font, anchor="mm")
-        draw.text((center, height * .73), f"Dial {i + 1}", fill="#a1a1aa",
+        draw.text((center, height * .73), subtitle, fill="#a1a1aa",
                   font=name_font, anchor="mm")
     return strip

@@ -6,7 +6,15 @@ from dataclasses import asdict
 from pathlib import Path
 
 from streamlux.actions import ELGATO_BRIGHTNESS, command
-from streamlux.importer import ADAPTOR, KEY_LOGIC, MULTI, PAGE, SYSTEM, read_profiles
+from streamlux.importer import (
+    ADAPTOR,
+    DIAL_STACK,
+    KEY_LOGIC,
+    MULTI,
+    PAGE,
+    SYSTEM,
+    read_profiles,
+)
 from streamlux.model import Binding, Store, Workspace
 
 
@@ -97,6 +105,38 @@ class ProfilesTest(unittest.TestCase):
         loaded = Binding.from_data(asdict(Binding("key_gestures", steps=[legacy, unknown, Binding()])))
         self.assertEqual(loaded.steps[0], Binding("set_brightness", "Night", "0", settings={"actionIdx": 6}))
         self.assertEqual(loaded.steps[1], unknown)
+
+    def test_imports_routed_dial_stack_layers_and_recovers_them_from_workspace(self):
+        lights = {"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": 3}}
+        player = {"UUID": SYSTEM + "multimedia", "Settings": {"actionIdx": 18}}
+        encoder_plugin = {"UUID": "local.signal.dial", "Settings": {"output": "headphones"}}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Layered.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Controllers": [{"Type": "Encoder", "Routers": {"0,0": "0,1"}, "Actions": {
+                        "0,0": player,
+                        "0,1": {"UUID": DIAL_STACK,
+                                "Settings": {"CurrentIdx": 1, "ShowStackIcon": False},
+                                "Actions": [player, encoder_plugin, {"UUID": ADAPTOR,
+                                                                      "Actions": [lights, {}, {}]}]},
+                        "1,0": {"UUID": DIAL_STACK, "Settings": {"CurrentIdx": -1},
+                                "Actions": [lights, {}]},
+                    }}],
+                }))
+            profile, = read_profiles(path)
+            store = Store(Path(temp) / "workspace.json")
+            store.save(Workspace(profiles=[profile]))
+            page = store.load().profile.page
+        stack = page.dial_stacks["0"]
+        self.assertEqual((stack.selected, stack.show_indicator), (1, False))
+        self.assertEqual(set(stack.layers[0]), {"press", "cw", "ccw"})
+        self.assertEqual(stack.layers[0]["press"].kind, "mute")
+        self.assertEqual(stack.layers[1]["press"].settings, {"output": "headphones"})
+        self.assertEqual(stack.layers[2]["ccw"].value, "75")
+        self.assertIs(page.visible_dials()["0:press"], stack.layers[1]["press"])
+        self.assertNotIn("0:cw", page.visible_dials())
+        self.assertEqual(page.dial_stacks["1"].selected, 0)
 
     def test_imports_volume_controller_device_and_dial_slots(self):
         plugin = "com.elgato.volume-controller."

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from streamlux.hardware import PREVIEWS
-from streamlux.model import Binding, Page, Workspace
+from streamlux.model import Binding, DialStack, Page, Workspace
 from streamlux.plugins import GLib, PluginHost, Soup, install
 
 
@@ -62,6 +62,43 @@ class PluginTest(unittest.TestCase):
                 for context, tail in ((first_context, ["willDisappear"]), (second[address], [])):
                     events = [packet["event"] for packet in packets if packet.get("context") == context]
                     self.assertEqual(events, ["willAppear", control + "Down", control + "Up"] + tail)
+
+    def test_dial_stack_retires_old_sdk_context_and_uses_active_settings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            plugin_dir = directory / "sample.stack.sdPlugin"
+            plugin_dir.mkdir()
+            action = "sample.stack.dial"
+            (plugin_dir / "manifest.json").write_text(json.dumps({
+                "Actions": [{"Name": "Stackable dial", "UUID": action, "Controllers": ["Encoder"]}],
+                "CodePath": "plugin.mjs",
+            }))
+            (plugin_dir / "plugin.mjs").touch()
+            host = PluginHost(directory, Workspace(), lambda: None, lambda: None, lambda *_: None)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            plugin.socket = Mock()
+            plugin.socket.get_state.return_value = Soup.WebsocketState.OPEN
+            stack = DialStack([{"press": Binding("plugin", value=action, settings={"channel": i})}
+                               for i in range(2)])
+            page = Page("Studio", dial_stacks={"0": stack})
+
+            host.sync(page, "preview", PREVIEWS[0])
+            first = host.slots["dials", "0:press"].context
+            host.event("dials", "0:press", "dialRotate", ticks=2)
+            stack.selected = 1
+            host.sync(page, "preview", PREVIEWS[0])
+            second = host.slots["dials", "0:press"].context
+            self.assertNotEqual(first, second)
+            host.event("dials", "0:press", "touchTap", tapPos=[42, 30], hold=False)
+            packets = [json.loads(call.args[0]) for call in plugin.socket.send_text.call_args_list]
+            self.assertEqual([(p["event"], p["context"]) for p in packets if "context" in p],
+                             [("willAppear", first), ("dialRotate", first), ("willDisappear", first),
+                              ("willAppear", second), ("touchTap", second)])
+            tap = packets[-1]["payload"]
+            self.assertEqual(tap["settings"], {"channel": 1})
+            self.assertEqual(tap["tapPos"], [42, 30])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_node_plugin_registers_renders_and_receives_key_events(self):

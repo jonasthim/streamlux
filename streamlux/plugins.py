@@ -399,7 +399,7 @@ class PluginHost:
                 self._send(plugin, {"event": "deviceDidConnect", "device": device,
                                     "deviceInfo": self._device_info()})
         visible = {}
-        for group, bindings in (("keys", page.keys), ("dials", page.dials)):
+        for group, bindings in (("keys", page.keys), ("dials", page.visible_dials())):
             allowed = self.choices(group)
             allowed_ids = {action for action, _ in allowed}
             for address, binding in bindings.items():

@@ -34,8 +34,11 @@ from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import (
     DECK_IDLE_MINUTES,
+    DIAL_MODES,
     KEY_GESTURES,
+    MAX_DIAL_LAYERS,
     Binding,
+    DialStack,
     Page,
     Profile,
     Store,
@@ -156,6 +159,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_session = None
         self.wake_release = None
         self.linked_pages = {}
+        self.dial_layer_selection = None
         self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
         self.text_paste = TextPaste(self.keyboard)
@@ -982,21 +986,26 @@ class MainWindow(Gtk.ApplicationWindow):
             strip = box(spacing=4, css="dial-strip")
             self.console.append(strip)
             for i in range(layout.dials):
-                binding = next((b for mode in ("press", "cw", "ccw")
-                                if (b := self.page.dials.get(f"{i}:{mode}"))), Binding())
+                page = self.page
+                stack = page.dial_stacks.get(str(i))
+                binding = next((b for mode in DIAL_MODES if (b := page.dial_binding(i, mode))), Binding())
                 if binding.kind == "plugin":
                     binding = self.plugins.display("dials", f"{i}:press", binding)
                 dial = button("", lambda _, index=i: self.choose_dial(index), "dial")
                 dial.set_hexpand(True)
                 dial_text = box(True, 5)
                 dial_text.append(label("◉", "dial-mark", .5))
-                text = label(binding.title or f"Dial {i + 1}", None, .5)
+                name = stack.layer_title(stack.selected) if stack else f"Dial {i + 1}"
+                text = label(binding.title or name, None, .5)
                 text.set_ellipsize(3)
                 text.set_max_width_chars(13)
                 dial_text.append(text)
                 dial.set_child(dial_text)
-                dial.set_tooltip_text(f"Edit dial {i + 1}")
-                dial.update_property([Gtk.AccessibleProperty.LABEL], [f"Dial {i + 1}"])
+                details = f"Dial {i + 1}"
+                if stack:
+                    details += f" · Layer {stack.selected + 1} of {len(stack.layers)}"
+                dial.set_tooltip_text(f"Edit {details.lower()}")
+                dial.update_property([Gtk.AccessibleProperty.LABEL], [details])
                 if self.selection[0] == "dials" and self.dial_index == i:
                     dial.add_css_class("selected")
                 strip.append(dial)
@@ -1058,8 +1067,8 @@ class MainWindow(Gtk.ApplicationWindow):
         return True
 
     def copy_binding(self):
-        group, address = self.selection
-        if binding := getattr(self.page, group).get(address):
+        source, address = self.binding_target()
+        if binding := source.get(address):
             self.clipboard = deepcopy(binding)
             self.flash("Binding copied")
             self.build_editor()
@@ -1072,23 +1081,132 @@ class MainWindow(Gtk.ApplicationWindow):
                for binding in (self.clipboard, *self.clipboard.steps)):
             self.flash("That destination belongs to another profile", True)
             return
-        group, address = self.selection
+        group, _ = self.selection
         if self.clipboard.kind == "key_gestures" and group != "keys":
             self.flash("Key gestures require a keypad key", True)
             return
-        if (self.clipboard.kind == "plugin"
-                and self.clipboard.value not in {key for key, _ in self.plugins.choices(group)}):
+        if self.clipboard.kind == "plugin" and (
+            (group == "dials" and self.dial_mode != "press")
+            or self.clipboard.value not in {key for key, _ in self.plugins.choices(group)}
+        ):
             self.flash("This plugin action cannot run on the selected control", True)
             return
         before = self.workspace.snapshot()
-        getattr(self.page, group)[address] = deepcopy(self.clipboard)
+        source, address = self.binding_target()
+        source[address] = deepcopy(self.clipboard)
         self.commit_edit("paste binding", before)
+
+    def editing_layer(self, stack):
+        if self.dial_layer_selection is not None:
+            page_id, dial, layer = self.dial_layer_selection
+            if (page_id, dial) == (self.page.id, self.dial_index) and layer < len(stack.layers):
+                return layer
+        return stack.selected
+
+    def binding_target(self):
+        group, address = self.selection
+        if group == "dials" and (stack := self.page.dial_stacks.get(str(self.dial_index))):
+            return stack.layers[self.editing_layer(stack)], self.dial_mode
+        return getattr(self.page, group), address
+
+    def select_dial_layer(self, index):
+        self.dial_layer_selection = (self.page.id, self.dial_index, index)
+        self.build_editor()
+
+    def add_dial_layer(self, _):
+        page = self.page
+        index = str(self.dial_index)
+        stack = page.dial_stacks.get(index)
+        before = self.workspace.snapshot()
+        if stack is None:
+            first = {mode: page.dials.pop(f"{index}:{mode}") for mode in DIAL_MODES
+                     if f"{index}:{mode}" in page.dials}
+            stack = page.dial_stacks[index] = DialStack([first, {}] if first else [{}])
+        elif len(stack.layers) < MAX_DIAL_LAYERS:
+            stack.layers.append({})
+        else:
+            return
+        self.dial_layer_selection = (page.id, self.dial_index, len(stack.layers) - 1)
+        self.commit_edit("add dial layer", before)
+
+    def remove_dial_layer(self, _):
+        page = self.page
+        index = str(self.dial_index)
+        stack = page.dial_stacks[index]
+        selected = self.editing_layer(stack)
+        before = self.workspace.snapshot()
+        del stack.layers[selected]
+        if len(stack.layers) <= 1:
+            del page.dial_stacks[index]
+            for mode in DIAL_MODES:
+                page.dials.pop(f"{index}:{mode}", None)
+            if stack.layers:
+                page.dials.update({f"{index}:{mode}": binding for mode, binding in stack.layers[0].items()})
+            self.dial_layer_selection = None
+        else:
+            stack.selected = min(stack.selected - (selected < stack.selected), len(stack.layers) - 1)
+            self.dial_layer_selection = (page.id, self.dial_index, min(selected, len(stack.layers) - 1))
+        self.commit_edit("remove dial layer", before)
+
+    def move_dial_layer(self, offset):
+        page = self.page
+        stack = page.dial_stacks[str(self.dial_index)]
+        selected = self.editing_layer(stack)
+        target = selected + offset
+        if not 0 <= target < len(stack.layers):
+            return
+        before = self.workspace.snapshot()
+        stack.layers[selected], stack.layers[target] = stack.layers[target], stack.layers[selected]
+        if stack.selected == selected:
+            stack.selected = target
+        elif stack.selected == target:
+            stack.selected = selected
+        self.dial_layer_selection = (page.id, self.dial_index, target)
+        self.commit_edit("reorder dial layers", before)
+
+    def activate_dial_layer(self, stack, index):
+        if stack.selected == index:
+            return
+        stack.selected = index
+        self.save()
+        self.refresh_deck()
+        self.build_console()
+        if self.refresh_binding_controls is not None:
+            self.refresh_binding_controls()
+
+    def dial_layer_controls(self, stack):
+        if stack is None:
+            self.editor.append(button("Create dial stack", self.add_dial_layer, "quiet"))
+            return
+        selected = self.editing_layer(stack)
+        self.editor.append(label("Dial stack layer", "field-label"))
+        layers = Gtk.DropDown.new_from_strings([
+            f"{i + 1} · {stack.layer_title(i)}" for i in range(len(stack.layers))
+        ])
+        layers.set_selected(selected)
+        layers.connect("notify::selected", lambda picker, _: self.select_dial_layer(picker.get_selected()))
+        self.editor.append(layers)
+        controls = box(spacing=6)
+        add = button("Add layer", self.add_dial_layer, "quiet")
+        add.set_sensitive(len(stack.layers) < MAX_DIAL_LAYERS)
+        controls.append(add)
+        for offset, title, icon in ((-1, "Move layer earlier", "go-up-symbolic"),
+                                    (1, "Move layer later", "go-down-symbolic")):
+            move = button(title, lambda _, offset=offset: self.move_dial_layer(offset), "quiet", icon)
+            move.set_sensitive(0 <= selected + offset < len(stack.layers))
+            controls.append(move)
+        controls.append(button("Remove layer", self.remove_dial_layer, "quiet"))
+        self.editor.append(controls)
+        self.editor.append(button("Activate layer", lambda _: self.activate_dial_layer(stack, selected), "quiet"))
 
     def build_editor(self):
         clear(self.editor)
         group, address = self.selection
-        source = getattr(self.page, group)
-        binding = source.get(address, Binding())
+        stack = self.page.dial_stacks.get(str(self.dial_index)) if group == "dials" else None
+        if stack is not None:
+            self.dial_layer_selection = (self.page.id, self.dial_index, self.editing_layer(stack))
+        source, binding_address = self.binding_target()
+        binding = source.get(binding_address, Binding())
         if group == "keys":
             x, y = map(int, address.split(","))
             name = f"Key {y * self.layout.columns + x + 1:02}"
@@ -1098,13 +1216,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(label(name, "editor-title"))
         if group == "dials":
             self.editor.append(label("Trigger", "field-label"))
-            modes = ("press", "cw", "ccw")
-            mode_picker = Gtk.DropDown.new_from_strings(["Press or tap", "Turn clockwise",
+            mode_picker = Gtk.DropDown.new_from_strings(["Tap strip" if stack else "Press or tap", "Turn clockwise",
                                                           "Turn counterclockwise"])
-            mode_picker.set_selected(modes.index(self.dial_mode))
+            mode_picker.set_selected(DIAL_MODES.index(self.dial_mode))
             mode_picker.connect("notify::selected", lambda picker, _: self.pick(
-                "dials", f"{self.dial_index}:{modes[picker.get_selected()]}"))
+                "dials", f"{self.dial_index}:{DIAL_MODES[picker.get_selected()]}"))
             self.editor.append(mode_picker)
+            self.dial_layer_controls(stack)
 
         self.editor.append(label("Action", "field-label"))
         actions = [(k, "", model[0]) for k, model in ACTIONS.items()
@@ -1253,6 +1371,7 @@ class MainWindow(Gtk.ApplicationWindow):
             plugin_settings.set_visible(kind == "plugin")
             inspector_button.set_visible(kind == "plugin" and action == binding.value
                                          and self.page is self.deck_page
+                                         and (stack is None or self.editing_layer(stack) == stack.selected)
                                          and self.plugins.has_inspector(group, address))
             test.set_sensitive(binding.kind not in {"empty", "unavailable"}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
@@ -1352,8 +1471,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
             before = self.workspace.snapshot()
             steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0]}.get(kind, [])
-            source[address] = Binding(kind, display_title, argument, draft_image[0],
-                                      settings, show_title.get_active(), steps)
+            source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
+                                              settings, show_title.get_active(), steps)
             self.commit_edit("edit binding", before, f"{name} saved")
 
         kind_picker.connect("notify::selected", visibility)
@@ -1380,9 +1499,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pick("dials", f"{index}:{self.dial_mode}")
 
     def clear_binding(self):
-        group, address = self.selection
         before = self.workspace.snapshot()
-        getattr(self.page, group).pop(address, None)
+        source, address = self.binding_target()
+        source.pop(address, None)
         self.commit_edit("clear binding", before, "Binding cleared")
 
     def choose_page(self, page):
@@ -1503,7 +1622,7 @@ class MainWindow(Gtk.ApplicationWindow):
             before = self.workspace.snapshot()
             profile.pages[:] = [p for p in profile.pages if p.id not in removed]
             for page in profile.pages:
-                for group in (page.keys, page.dials):
+                for group in page.binding_maps():
                     for address, binding in list(group.items()):
                         if binding.kind == "page" and binding.value in removed:
                             del group[address]
@@ -1733,8 +1852,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 if self.plugins.event("dials", f"{dial}:press", "touchTap",
                                       tapPos=[value["x"] % section, value["y"]], hold=index == "LONG"):
                     return
-                if index == "SHORT":
-                    self.on_hardware("dials", dial, "press", True)
+                if index == "SHORT" and (binding := self.deck_page.dial_binding(dial, "press")):
+                    self.trigger(binding, 1, ("dials", f"{dial}:press"), deck=True)
             elif index == "DRAG" and abs(value["x"] - value["x_out"]) > 70:
                 self.navigate("next" if value["x_out"] < value["x"] else "previous", deck=True)
             return
@@ -1750,14 +1869,21 @@ class MainWindow(Gtk.ApplicationWindow):
         elif mode == "turn":
             if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value):
                 return
-            address = f"{index}:{'cw' if value > 0 else 'ccw'}"
+            turn = "cw" if value > 0 else "ccw"
+            address = f"{index}:{turn}"
+            binding = self.deck_page.dial_binding(index, turn)
         else:
             address = f"{index}:press"
+            if stack := self.deck_page.dial_stacks.get(str(index)):
+                if value:
+                    self.activate_dial_layer(stack, (stack.selected + 1) % len(stack.layers))
+                return
             if self.plugins.event(group, address, "dialDown" if value else "dialUp"):
                 return
+            binding = self.deck_page.dial_binding(index, "press")
         if mode == "press" and not value:
             return
-        if binding := getattr(self.deck_page, group).get(address):
+        if binding:
             self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True)
 
     def set_deck_sleep(self, sleeping):
@@ -1805,6 +1931,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "plugin":
             if self.page is not self.deck_page:
                 self.flash("The plugin action is available while its page is on the deck", True)
+                return
+            if group == "dials" and self.page.dial_binding(self.dial_index, self.dial_mode) is not binding:
+                self.flash("Activate this dial layer to run its plugin action", True)
                 return
             prefix = "key" if group == "keys" else "dial"
             self.plugins.event(group, address, prefix + "Down")
@@ -2049,10 +2178,9 @@ class MainWindow(Gtk.ApplicationWindow):
             page = self.deck_page
             display = replace(page,
                               keys={k: self.plugins.display("keys", k, b)
-                                    for k, b in page.keys.items()},
-                              dials={k: self.plugins.display("dials", k, b)
-                                     for k, b in page.dials.items()})
-            self.hardware.sync(display, self.workspace.brightness, self.store.images)
+                                    for k, b in page.keys.items()})
+            display_dials = {k: self.plugins.display("dials", k, b) for k, b in page.visible_dials().items()}
+            self.hardware.sync(display, self.workspace.brightness, self.store.images, display_dials=display_dials)
         except TransportError as error:
             self.hardware.close()
             self.hardware.delay_reconnect()
