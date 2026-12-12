@@ -21,6 +21,7 @@ from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 from .folder_exit import STAY_IN_FOLDER, elgato_exit_delay
 from .infobar import import_infobar
+from .layouts import ELGATO_LAYOUTS
 from .model import (
     KEY_GESTURES,
     MAX_DIAL_LAYERS,
@@ -30,6 +31,7 @@ from .model import (
     DialStack,
     Page,
     Profile,
+    source_device_model,
 )
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
@@ -473,11 +475,15 @@ class ProfileResources:
         return found
 
 
-def _required_plugins(archive):
+def _package_metadata(archive):
     try:
-        required = _manifest(archive, PurePosixPath("package.json")).get("RequiredPlugins")
+        return _manifest(archive, PurePosixPath("package.json"))
     except (KeyError, TypeError, ValueError, zipfile.BadZipFile):
-        return set()
+        return {}
+
+
+def _required_plugins(package):
+    required = package.get("RequiredPlugins")
     if not isinstance(required, list):
         return set()
     return {item for item in required if isinstance(item, str)
@@ -488,7 +494,8 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
     """Import profile versions with Controllers or the legacy Actions map."""
     profiles = []
     with zipfile.ZipFile(path) as archive:
-        required_plugins = _required_plugins(archive)
+        package = _package_metadata(archive)
+        required_plugins = _required_plugins(package)
         members = {PurePosixPath(n) for n in archive.namelist()
                    if n.endswith("/manifest.json") and ".." not in PurePosixPath(n).parts}
         roots = sorted(m for m in members if m.parent.suffix.lower() == ".sdprofile")
@@ -508,7 +515,11 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
             manifest = _manifest(archive, root_member)
             metadata = manifest.get("Pages") or {}
             device = manifest.get("Device")
-            neo = isinstance(device, dict) and device.get("Model") == "20GBJ9901"
+            source_model = source_device_model(device.get("Model")) if isinstance(device, dict) else ""
+            if not source_model and len(roots) == 1:
+                source_model = source_device_model(package.get("DeviceModel"))
+            source_layout = ELGATO_LAYOUTS.get(source_model.upper())
+            neo = source_layout is not None and source_layout.infobar
             pages = {}
             for member in sorted(members):
                 if member == root_member and ("Controllers" in manifest or "Actions" in manifest):
@@ -579,7 +590,8 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
             all_pages = root_pages + folders
             for index, page in enumerate(all_pages, 1):
                 page.name = page.name or f"Page {index}"
-            profile = Profile(manifest.get("Name") or Path(path).stem, source_uuid=source_profile_uuid(root.stem))
+            profile = Profile(manifest.get("Name") or Path(path).stem, source_uuid=source_profile_uuid(root.stem),
+                              source_model=source_model)
             if pinned is not None:
                 pinned.id, pinned.name = PINNED_PARENT, profile.pinned.name
                 profile.pinned = pinned

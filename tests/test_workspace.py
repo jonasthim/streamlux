@@ -72,6 +72,8 @@ class BackupTests(unittest.TestCase):
             target = Store(base / "new" / "workspace.json")
             source = Workspace(brightness=28, deck_idle_minutes=15)
             source.profile.name = "Source"
+            source.profile.source_model = "20GBX9901"
+            source.profile.preview_model = "Stream Deck Mini"
             image = BytesIO()
             Image.new("RGB", (4, 4), "red").save(image, format="PNG")
             name = store_image(store.images, image.getvalue())
@@ -91,6 +93,8 @@ class BackupTests(unittest.TestCase):
             result, recovery = restore_backup(path, target, old)
             self.assertEqual(read_backup(recovery)[0].profile.name, "Old")
             self.assertEqual(target.load(), result)
+            self.assertEqual(result.profile.source_model, "20GBX9901")
+            self.assertEqual(result.profile.preview_model, "Stream Deck Mini")
             self.assertEqual(result.profile.page.keys["0,0"].steps[0].value, "500")
             self.assertEqual((target.images / name).read_bytes(), (store.images / name).read_bytes())
             self.assertEqual((target.sounds / sound).read_bytes(), (store.sounds / sound).read_bytes())

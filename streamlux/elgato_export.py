@@ -14,7 +14,6 @@ from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, check_image
 from .clocks import ELGATO_CLOCK, LOCAL, clock_format, export_elgato_clock
 from .countdowns import ELGATO_TIMER, alarm_mode, duration_seconds
 from .folder_exit import STAY_IN_FOLDER
-from .hardware import PREVIEWS
 from .importer import (
     ACTION_WHEEL,
     ADAPTOR,
@@ -37,7 +36,8 @@ from .importer import (
     WINDOW_MAXIMIZE,
 )
 from .infobar import INFOBAR_ADDRESS, NEO_CLOCK, NEO_PAGINATION
-from .model import DIAL_MODES, Binding, Layout, Page, Profile, uid
+from .layouts import DEVICE_MODELS, ELGATO_LAYOUTS, PREVIEWS
+from .model import DIAL_MODES, Binding, Page, Profile, uid
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
     switch_deck_id,
@@ -54,17 +54,7 @@ ELGATO_PROFILE_EXTENSION = ".streamDeckProfile"
 STORAGE_DEVICE = "Fake/Storage"
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 PLUGIN_ROOT = "com.elgato.streamdeck."
-DEVICE_MODELS = {
-    "Stream Deck +": "20GBD9901",
-    "Stream Deck MK.2": "20GBA9901",
-    "Stream Deck (2019)": "20GAA9902",
-    "Stream Deck Mini": "20GAI9901",
-    "Stream Deck XL": "20GAT9902",
-    "Stream Deck Neo": "20GBJ9901",
-    "Stream Deck + XL": "20GBX9901",
-}
 EXPORT_TARGETS = {layout.name: layout for layout in PREVIEWS if layout.name in DEVICE_MODELS}
-EXPORT_TARGETS["Stream Deck (2019)"] = Layout("Stream Deck (2019)", 3, 5)
 
 PRESET_ACTIONS = {
     "back": PROFILE + "backtoparent", "next": PAGE + "next", "previous": PAGE + "previous",
@@ -173,6 +163,8 @@ class ActionPackage:
         self.plugins = plugins
         self.target = target
         self.target_model = DEVICE_MODELS[target.name] if target is not None else STORAGE_DEVICE
+        if target is not None and ELGATO_LAYOUTS.get(profile.source_model.upper()) == target:
+            self.target_model = profile.source_model.upper()
         self.pages = {page.id: page for page in profile.pages}
         self.root = PurePosixPath("Profiles", uid().upper() + ".sdProfile")
         self.default = profile.pinned if target is not None else Page("")

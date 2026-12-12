@@ -184,9 +184,40 @@ def main():
             assert exported.pages[2].parent == exported.pages[1].id
             assert exported.pinned.keys["2,0"].kind == "mute"
             assert "1,0" not in exported.page.keys
+            assert exported.source_model == "20GAI9901" and win.editor_layout.name == "Stream Deck Mini"
+            assert win.editor_layout.dials == 0
+            win.preview_picker.set_selected(win.preview_choices.index("Stream Deck MK.2"))
+            assert win.editor_layout.name == "Stream Deck MK.2"
+            assert Store(path).load().profile.preview_model == "Stream Deck MK.2"
+
+            neo_file = directory / "neo.streamDeckProfile"
+            with zipfile.ZipFile(neo_file, "w") as archive:
+                archive.writestr("source.sdProfile/manifest.json", json.dumps({
+                    "Name": "Neo preview fixture", "Device": {"Model": "20GBJ9901"},
+                    "Controllers": [{"Type": "Neo", "Actions": {
+                        "1,0": {"UUID": "com.elgato.streamdeck.system.digitaltime"},
+                    }}],
+                }))
+            win.import_file(neo_file)
+            neo = win.profile
+            assert win.editor_layout.infobar and win.editor_layout.dials == 0
+            assert win.preview_picker.get_selected() == 0
+            win.open_control_panel()
+            panel = win.panel
+            panel.sync()
+            assert panel.layout.infobar and panel.infobar is not None
+            assert ("touch_point", 0) in panel.buttons
+            win.choose_profile(exported)
+            panel.sync()
+            assert panel.layout.name == "Stream Deck MK.2" and panel.infobar is None
+            win.preview_picker.set_selected(0)
+            assert win.editor_layout.name == "Stream Deck Mini"
+            panel.close()
+
             win.choose_profile(original)
             win.workspace.profiles.remove(profile)
             win.workspace.profiles.remove(exported)
+            win.workspace.profiles.remove(neo)
             win.save()
             win.refresh()
 
@@ -518,6 +549,7 @@ def main():
                 complete.add("export, import and drop shared actions with undo")
                 check_profile_export(win)
                 complete.add("review, export and reimport a complete Elgato profile")
+                complete.add("match imported device previews and save profile-specific overrides")
 
                 win.on_hardware("keys", 6, "press", True)
                 assert win.page.name == "Web"
@@ -778,8 +810,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 15:
-            raise RuntimeError(f"Expected 15 desktop workflows, completed {len(complete)}")
+        if len(complete) != 16:
+            raise RuntimeError(f"Expected 16 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

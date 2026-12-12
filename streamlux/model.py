@@ -237,6 +237,8 @@ class Profile:
     plugin_source: "PluginProfileSource | None" = None
     source_uuid: str = ""
     pinned: Page = field(default_factory=lambda: Page("Pinned controls", PINNED_PARENT))
+    source_model: str = ""
+    preview_model: str = ""
 
     @property
     def page(self):
@@ -352,6 +354,12 @@ class PluginProfileSource:
         return cls(data["plugin"], data["name"], data["device_type"], data.get("readonly", False))
 
 
+def source_device_model(value):
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 +._()/-]{0,79}", value):
+        return value if value.casefold() != "fake/storage" else ""
+    return ""
+
+
 def read_profiles(data, *, strict=False):
     if not isinstance(data, list):
         raise TypeError("Invalid profile list")
@@ -369,7 +377,9 @@ def read_profiles(data, *, strict=False):
         source = profile.get("plugin_source")
         source = None if source is None else PluginProfileSource.from_data(source)
         parsed = Profile(profile["name"], profile["id"], pages or [Page("Home")],
-                         profile["page_id"], application_id, source, source_profile_uuid(profile.get("source_uuid")))
+                         profile["page_id"], application_id, source, source_profile_uuid(profile.get("source_uuid")),
+                         source_model=source_device_model(profile.get("source_model")),
+                         preview_model=source_device_model(profile.get("preview_model")))
         if "pinned" in profile:
             parsed.pinned = read_page(profile["pinned"])
             if (parsed.pinned.id != PINNED_PARENT or parsed.pinned.parent or parsed.pinned.folder_exit_ms is not None

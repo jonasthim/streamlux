@@ -27,11 +27,50 @@ from streamlux.importer import (
     read_profiles,
 )
 from streamlux.infobar import NEO_CLOCK, NEO_PAGINATION
+from streamlux.layouts import PREVIEWS, fit_profile, profile_preview
 from streamlux.model import Binding, Page, Store, Workspace
 from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH
 
 
 class ProfilesTest(unittest.TestCase):
+    def test_source_device_model_uses_root_then_single_archive_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Layouts.streamDeckProfile"
+            for other_profile in (False, True):
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("package.json", json.dumps({"DeviceModel": "20GBJ9901"}))
+                    archive.writestr("A.sdProfile/manifest.json", json.dumps({
+                        "Name": "Neo", "Controllers": [
+                            {"Type": "{Invalid}", "Actions": {"1,0": {"UUID": NEO_CLOCK}}},
+                        ],
+                    }))
+                    if other_profile:
+                        archive.writestr("B.sdProfile/manifest.json", json.dumps({
+                            "Name": "Mini", "Device": {"Model": "20GAI9901", "UUID": "private-device"},
+                            "Actions": {},
+                        }))
+                profiles = read_profiles(path)
+                expected_model = "" if other_profile else "20GBJ9901"
+                self.assertEqual(profiles[0].source_model, expected_model)
+                self.assertEqual(profiles[0].page.infobar is not None, not other_profile)
+                if other_profile:
+                    self.assertEqual(profiles[1].source_model, "20GAI9901")
+                    self.assertNotIn("private-device", json.dumps(asdict(profiles[1])))
+
+    def test_profile_layout_inference_uses_pins_and_preserves_legacy_infobars(self):
+        workspace = Workspace()
+        profile = workspace.profile
+        profile.source_model = "Peripheral fixture"
+        profile.page.keys["3,2"] = Binding("mute")
+        profile.pinned.keys["7,0"] = Binding("mute")
+        fitted = profile_preview(profile, PREVIEWS[0])
+        self.assertEqual((fitted.rows, fitted.columns, fitted.dials), (3, 8, 0))
+        profile.source_model = ""
+        profile.page.infobar = Binding("page_indicator")
+        automatic = profile_preview(profile, PREVIEWS[0])
+        self.assertEqual(automatic.name, "Stream Deck Neo")
+        self.assertTrue(fit_profile(PREVIEWS[0], profile).infobar)
+
     def test_imports_and_restores_plugin_files_and_the_neo_page_indicator(self):
         plugin = {"UUID": "fixture.plugin.assets", "Settings": {"mode": "fixture"},
                   "Resources": {"icon.primary": "asset", "escape": "escape", "foreign": "foreign"}}

@@ -14,6 +14,10 @@ from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, swit
 from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_reading, audio_title
 from .infobar import INFOBAR_LAYOUT_SIZE
+from .layouts import (
+    PREVIEWS,
+    fit_profile,  # noqa: F401
+)
 from .model import DIAL_MODES, Layout
 
 WHEEL_SIDE_FRACTION = .22
@@ -31,38 +35,6 @@ SYMBOLS = {
     "back": "↑", "sequence": "≡", "random_action": "⚄", "key_gestures": "◇", "delay": "◷", "clock": "◷",
     "plugin": "◆", "unavailable": "!",
 }
-
-
-PREVIEWS = [
-    Layout("Stream Deck +", 2, 4, 4),
-    Layout("Stream Deck MK.2", 3, 5),
-    Layout("Stream Deck Mini", 2, 3),
-    Layout("Stream Deck XL", 4, 8),
-    Layout("Stream Deck Neo", 2, 4, infobar=True),
-    Layout("Stream Deck + XL", 4, 9, 6),
-    Layout("Stream Deck Studio", 2, 16, 2),
-]
-
-
-def fit_profile(base, profile):
-    """Keep the virtual grid stable across pages, within supported deck dimensions."""
-    rows, columns, dials = base.rows, base.columns, base.dials
-    # Imported accessory layouts can use eight rows. Studio and Plus XL set the other bounds.
-    max_rows, max_columns, max_dials = max(rows, 8), max(columns, 16), max(dials, 6)
-    for page in (*profile.pages, profile.pinned):
-        for address in page.keys:
-            x, _, y = address.partition(",")
-            if x.isdecimal() and y.isdecimal() and len(x) <= 2 and len(y) <= 2:
-                col, row = int(x), int(y)
-                if col < max_columns and row < max_rows:
-                    columns, rows = max(columns, col + 1), max(rows, row + 1)
-        for address in (*page.dials, *page.dial_stacks):
-            index = address.partition(":")[0]
-            if index.isdecimal() and len(index) <= 2 and int(index) < max_dials:
-                dials = max(dials, int(index) + 1)
-    if (rows, columns, dials) == (base.rows, base.columns, base.dials):
-        return base
-    return Layout("Expanded profile", rows, columns, dials, base.infobar, base.model_name or base.name)
 
 
 def font(size):

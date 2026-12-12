@@ -149,7 +149,7 @@ class PluginTest(unittest.TestCase):
             plugin_dir.mkdir()
             action, another = "sample.large.button", "sample.large.second"
             (plugin_dir / "manifest.json").write_text(json.dumps({
-                "Actions": [{"Name": "First", "UUID": action, "Controllers": ["Keypad", "Encoder"]},
+                "Actions": [{"Name": "First", "UUID": action, "Controllers": ["Keypad", "Encoder", "Neo"]},
                             {"Name": "Second", "UUID": another}],
                 "CodePath": "plugin.mjs",
             }))
@@ -205,6 +205,15 @@ class PluginTest(unittest.TestCase):
                 ("deviceDidConnect", virtual), ("willAppear", physical),
                 ("willAppear", virtual), ("willAppear", virtual),
             ])
+
+            page.infobar = Binding("plugin", value=action)
+            controls = fit_profile(base, profile)
+            host.sync(page, physical, base, controls=controls)
+            self.assertEqual(host.slots["infobar", "1,0"].device, virtual)
+            self.assertFalse(host.devices[physical].infobar)
+            self.assertTrue(host.devices[virtual].infobar)
+            host.sync(page, physical, PREVIEWS[4], controls=controls)
+            self.assertEqual(host.slots["infobar", "1,0"].device, physical)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_node_plugin_registers_renders_and_receives_key_events(self):

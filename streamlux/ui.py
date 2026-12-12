@@ -58,10 +58,8 @@ from .hardware import (
     AUTO,
     DIAL_LAYOUT_SIZE,
     IDLE,
-    PREVIEWS,
     WHEEL_SIDE_FRACTION,
     Hardware,
-    fit_profile,
     paint_clock,
 )
 from .importer import MAX_IMAGE, read_profiles, store_image
@@ -69,6 +67,13 @@ from .infobar import INFOBAR_ADDRESS, read_infobar, sibling_pages
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
+from .layouts import (
+    ELGATO_LAYOUTS,
+    PREVIEW_MODELS,
+    PREVIEWS,
+    fit_profile,
+    profile_preview,
+)
 from .model import (
     DECK_IDLE_MINUTES,
     DIAL_MODES,
@@ -302,10 +307,17 @@ class MainWindow(Gtk.ApplicationWindow):
                                  if view is not self.deck_view and view.hardware.deck))
 
     @property
-    def layout(self):
+    def usb_layout(self):
         if self.hardware.deck or (self.auto_connect and self.hardware.preferred_name):
             return self.hardware.layout
-        return self.preview
+        return None
+
+    @property
+    def layout(self):
+        if self.usb_layout is not None:
+            return self.usb_layout
+        profile, _ = self.deck_position(self.deck_view, include_mixer=False)
+        return profile_preview(profile, self.preview)
 
     def load_deck_assignment(self):
         self.auto_connect = not self.app.args.preview and self.workspace.preferred_deck != ""
@@ -325,7 +337,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     @property
     def editor_layout(self):
-        return fit_profile(self.layout, self.profile)
+        return fit_profile(self.usb_layout or profile_preview(self.profile, self.preview), self.profile)
 
     @property
     def deck_profile(self):
@@ -356,8 +368,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 return profile
         return None
 
-    def deck_position(self, view):
-        if view.mixer is not None:
+    def deck_position(self, view, *, include_mixer=True):
+        if include_mixer and view.mixer is not None:
             return view.mixer.profile, view.mixer.profile.page
         active = self.plugin_profile(view)
         profile = active or self.profile_by_id(view.linked_profile_id)
@@ -618,10 +630,15 @@ class MainWindow(Gtk.ApplicationWindow):
         card = box(True, 12, "settings-card")
         content.append(card)
         card.append(label("Device preview", "section-title"))
-        previews = Gtk.DropDown.new_from_strings([p.name for p in PREVIEWS])
-        previews.set_halign(Gtk.Align.START)
-        previews.connect("notify::selected", self.change_preview)
-        card.append(previews)
+        self.preview_choices = ("", *PREVIEW_MODELS)
+        self.preview_picker = Gtk.DropDown.new_from_strings(["Use profile layout", *PREVIEW_MODELS])
+        self.preview_picker.set_halign(Gtk.Align.START)
+        self.preview_picker.update_property([Gtk.AccessibleProperty.LABEL], ["Device preview"])
+        self.preview_handler = self.preview_picker.connect("notify::selected", self.change_preview)
+        self.preview_status = label("", "subtle")
+        self.preview_status.set_wrap(True)
+        card.append(self.preview_picker)
+        card.append(self.preview_status)
         runtime = box(True, 12, "settings-card")
         content.append(runtime)
         runtime.append(label("Runtime", "section-title"))
@@ -1498,12 +1515,28 @@ class MainWindow(Gtk.ApplicationWindow):
         return status
 
     def change_preview(self, picker, _):
-        self.preview = PREVIEWS[picker.get_selected()]
-        if self.layout is self.preview:
+        index = picker.get_selected()
+        if index >= len(self.preview_choices) or self.profile.preview_model == self.preview_choices[index]:
+            return
+        before = self.workspace.snapshot()
+        previous = self.layout
+        self.profile.preview_model = self.preview_choices[index]
+        if self.usb_layout is None and self.layout != previous:
             self.deck_view.sdk_profiles.clear()
             self.deck_view.sdk_pages.clear()
             self.selection = ("keys", "0,0")
-            self.refresh()
+        self.commit_edit("change device preview", before)
+
+    def show_preview(self):
+        selected = self.profile.preview_model
+        index = self.preview_choices.index(selected) if selected in self.preview_choices else 0
+        if self.preview_picker.get_selected() != index:
+            self.preview_picker.handler_block(self.preview_handler)
+            self.preview_picker.set_selected(index)
+            self.preview_picker.handler_unblock(self.preview_handler)
+        model = profile_preview(self.profile, self.preview).name
+        self.preview_status.set_text(f"{self.profile.name} · {model}")
+        self.preview_status.set_tooltip_text(self.profile.source_model or model)
 
     def on_brightness(self, scale):
         brightness = int(scale.get_value())
@@ -1545,6 +1578,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.workspace.redo:
             self.redo_button.set_tooltip_text("Redo " + self.workspace.redo[-1]["label"])
         layout = self.editor_layout
+        self.show_preview()
         rows, cols, dials = layout.rows, layout.columns, layout.dials
         details = f"{layout.name}  ·  {cols * rows} keys"
         if dials:
@@ -3043,7 +3077,8 @@ class MainWindow(Gtk.ApplicationWindow):
         content.append(label("Target deck", "field-label"))
         target = Gtk.DropDown.new_from_strings(targets)
         layout = self.editor_layout
-        model = layout.model_name or layout.name
+        source = ELGATO_LAYOUTS.get(profile.source_model.upper())
+        model = profile.preview_model or (source.name if source else layout.model_name or layout.name)
         if model in targets:
             target.set_selected(targets.index(model))
         content.append(target)

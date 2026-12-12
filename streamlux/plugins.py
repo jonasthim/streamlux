@@ -731,15 +731,15 @@ class PluginHost:
                                     "deviceInfo": self._device_info(name, grid)})
         plugin.devices = self.devices
 
-    def visible_actions(self, page, device, devices):
-        layout = devices[device]
+    def visible_actions(self, page, devices):
         visible = {}
         key_actions = {action for action, _ in self.choices("keys")}
         dial_actions = {action for action, _ in self.choices("dials")}
         infobar = page.infobar
-        if (layout.infobar and infobar and infobar.kind == "plugin"
-                and self.supports("infobar", infobar.value)):
-            visible["infobar", INFOBAR_ADDRESS] = (infobar, "Neo", device)
+        if infobar and infobar.kind == "plugin" and self.supports("infobar", infobar.value):
+            target = next((name for name, grid in devices.items() if grid.infobar), None)
+            if target is not None:
+                visible["infobar", INFOBAR_ADDRESS] = (infobar, "Neo", target)
         for group, bindings in (("keys", page.keys), ("dials", page.visible_dials())):
             for address, binding in bindings.items():
                 multi = binding.kind in MULTI_ACTION_KINDS
@@ -788,7 +788,7 @@ class PluginHost:
                 surfaces["streamlux-controls"] = controls
             devices.update(surfaces)
             visible.update({(view, address): assignment
-                            for address, assignment in self.visible_actions(active_page, view, surfaces).items()})
+                            for address, assignment in self.visible_actions(active_page, surfaces).items()})
         self._visible = visible
         self.sync_slots(devices)
 
