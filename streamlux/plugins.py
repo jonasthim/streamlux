@@ -215,7 +215,8 @@ class Slot:
 
 
 class PluginHost:
-    def __init__(self, directory, workspace, save, redraw, report, *, redraw_feedback=None, switch_profile=None):
+    def __init__(self, directory, workspace, save, redraw, report, *, redraw_feedback=None, switch_profile=None,
+                 action_used=None):
         self.directory = directory
         self.resources = directory.with_name(RESOURCE_DIRECTORY)
         self.workspace = workspace
@@ -224,6 +225,7 @@ class PluginHost:
         self.redraw_feedback = redraw_feedback or redraw
         self.report = report
         self.switch_profile = switch_profile
+        self.action_used = action_used
         self.actions = {}
         self.identities = set()
         self._slots = {}
@@ -790,7 +792,7 @@ class PluginHost:
         slot = self._slot(group, address, view)
         return slot.frame if slot and slot.binding is binding else None
 
-    def event(self, group, address, event, *, source=None, view=None, **data):
+    def event(self, group, address, event, *, source=None, view=None, notify=True, **data):
         if (slot := self._slot(group, address, view)) and slot.controller != "Neo":
             down = event in {"keyDown", "dialDown"}
             up = event in {"keyUp", "dialUp"}
@@ -813,17 +815,22 @@ class PluginHost:
             if event == "dialRotate":
                 data["pressed"] = bool(slot.pressed_by)
             self._emit(slot, event, **data)
+            if notify and self.action_used is not None and (up or event in {"dialRotate", "touchTap"}):
+                self.action_used(slot.view, slot.binding, source)
             return True
         return False
 
-    def tap(self, group, address, *, view=None):
+    def tap(self, group, address, *, view=None, notify=True):
         if not (slot := self._slot(group, address, view)) or slot.controller == "Neo":
             return False
         if not slot.pressed_by:
             prefix = "key" if slot.controller == "Keypad" else "dial"
             self.event(group, address, prefix + "Down", view=view)
-            self.event(group, address, prefix + "Up", view=view)
+            self.event(group, address, prefix + "Up", view=view, notify=notify)
         return True
+
+    def has_pressed_actions(self, view):
+        return any(slot.view == view and slot.pressed_by for slot in self._slots.values())
 
     def close(self):
         self.application_monitor.close()

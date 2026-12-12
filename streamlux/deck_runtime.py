@@ -2,8 +2,47 @@
 
 from dataclasses import dataclass, field
 
+from gi.repository import GLib
+
 from .gestures import KeyGestures
 from .hardware import Hardware
+
+
+class FolderReturn:
+    def __init__(self):
+        self.position = None
+        self.generation = object()
+        self.source = None
+
+    def cancel(self):
+        self.generation = object()
+        if self.source is not None:
+            GLib.source_remove(self.source)
+            self.source = None
+
+    def visit(self, position):
+        if self.position != position:
+            self.cancel()
+            self.position = position
+
+    def after_action(self, delay, available, leave):
+        self.cancel()
+        if delay is None or delay < 0:
+            return None
+        generation = self.generation
+
+        def finish():
+            self.source = None
+            if self.generation is generation and available():
+                self.cancel()
+                leave()
+            return GLib.SOURCE_REMOVE
+
+        def complete():
+            if self.generation is generation and self.source is None and available():
+                self.source = GLib.timeout_add(delay, finish)
+
+        return complete
 
 
 @dataclass(eq=False)
@@ -22,6 +61,7 @@ class DeckRuntime:
     sdk_pages: dict = field(default_factory=dict)
     sdk_editor_origin: str | None = None
     mixer: object = None
+    folder_return: FolderReturn = field(default_factory=FolderReturn)
 
     @property
     def sdk_id(self):

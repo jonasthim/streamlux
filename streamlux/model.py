@@ -15,6 +15,7 @@ from .actions import (
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
+from .folder_exit import valid_exit_delay
 from .profile_switch import ELGATO_SWITCH_PROFILE, source_profile_uuid
 from .resource_assets import RESOURCE_DIRECTORY, resource_map, valid_reference
 from .shortcuts import (
@@ -49,6 +50,7 @@ class Binding:
     show_title: bool = True
     steps: list["Binding"] = field(default_factory=list)
     resources: dict[str, str] = field(default_factory=dict)
+    folder_exit_ms: int | None = None
 
     def walk(self):
         yield self
@@ -75,7 +77,8 @@ class Binding:
             cls.from_data(item, child=True, sequence_face=allow_sequence_faces) for item in steps
         ])
         if (not all(isinstance(s, str) for s in (binding.kind, binding.title, binding.value, binding.image))
-                or not isinstance(binding.settings, dict) or not isinstance(binding.show_title, bool)):
+                or not isinstance(binding.settings, dict) or not isinstance(binding.show_title, bool)
+                or not valid_exit_delay(binding.folder_exit_ms, override=True)):
             raise ValueError("Invalid binding fields")
         if binding.kind == "unavailable" and binding.value == ELGATO_BRIGHTNESS:
             preset = elgato_brightness_preset(binding.settings)
@@ -168,6 +171,7 @@ class Page:
     parent: str = ""
     dial_stacks: dict[str, DialStack] = field(default_factory=dict)
     infobar: Binding | None = None
+    folder_exit_ms: int | None = None
 
     def binding_maps(self):
         yield self.keys
@@ -258,7 +262,11 @@ def read_profiles(data, *, strict=False):
                 infobar = Binding.from_data(infobar, child=True)
                 if infobar.kind not in {"clock", "page_indicator", "plugin"}:
                     raise ValueError("Invalid Infobar action")
-            pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks, infobar))
+            exit_delay = page.get("folder_exit_ms")
+            if not valid_exit_delay(exit_delay):
+                raise ValueError("Invalid folder exit delay")
+            pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks, infobar,
+                              exit_delay))
         if strict and (not pages or len({page.id for page in pages}) != len(pages)):
             raise ValueError("Each profile must contain pages with unique identifiers")
         application_id = profile.get("application_id", "")

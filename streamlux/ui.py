@@ -34,6 +34,8 @@ from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
 from .backup import export_backup, restore_backup
 from .deck_runtime import DeckRuntime
+from .folder_exit import can_exit_folder
+from .folder_exit_editor import FolderExitField
 from .foreground import (
     GnomeFocus,
     X11Focus,
@@ -258,7 +260,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.register_shortcuts()
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
                                   self.redraw_plugin, self.flash, redraw_feedback=self.redraw_feedback,
-                                  switch_profile=self.switch_plugin_profile)
+                                  switch_profile=self.switch_plugin_profile, action_used=self.plugin_action_used)
         self.plugin_redraw = None
         self.connect("notify::visible", self.update_audio_monitor)
         self.views.connect("notify::visible-child-name", self.update_audio_monitor)
@@ -445,6 +447,10 @@ class MainWindow(Gtk.ApplicationWindow):
                                     "document-edit-symbolic")
         self.rename_button.set_valign(Gtk.Align.CENTER)
         titlebar.append(self.rename_button)
+        self.folder_settings_button = button("Folder settings", lambda _: self.edit_folder_exit(), "quiet",
+                                             "preferences-system-symbolic")
+        self.folder_settings_button.set_valign(Gtk.Align.CENTER)
+        titlebar.append(self.folder_settings_button)
         self.undo_button = button("Undo edit", lambda _: self.change_history(True), "quiet", "edit-undo-symbolic")
         self.redo_button = button("Redo edit", lambda _: self.change_history(False), "quiet", "edit-redo-symbolic")
         for history_button in (self.undo_button, self.redo_button):
@@ -800,6 +806,8 @@ class MainWindow(Gtk.ApplicationWindow):
         views = self.active_deck_views()
         for view in views:
             self.update_mixer_page(view)
+            profile, page = self.deck_position(view)
+            view.folder_return.visit(self.folder_position(view, profile, page))
         self.refresh_mixer_button()
         profile = self.deck_profile
         sdk_device = self.deck_view.sdk_id
@@ -1298,6 +1306,7 @@ class MainWindow(Gtk.ApplicationWindow):
         view.wake_release = None
         view.sdk_profiles.clear()
         view.sdk_pages.clear()
+        view.folder_return.cancel()
         view.suppressed_focus = None
         view.mixer = None
         view.deck_session = None
@@ -1429,6 +1438,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def select_deck_view(self, view):
         if view is self.deck_view:
             return
+        if self.hardware.deck is None:
+            self.deck_view.folder_return.cancel()
         if self.panel is not None:
             self.panel.cancel_inputs()
             self.panel.context = None
@@ -1518,6 +1529,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.details.set_text(f"{details}  ·  Read-only plugin profile" if self.profile.readonly else details)
         self.editor.set_sensitive(not self.profile.readonly)
         self.rename_button.set_sensitive(not self.profile.readonly)
+        self.folder_settings_button.set_visible(bool(self.page.parent))
+        self.folder_settings_button.set_sensitive(not self.profile.readonly)
         self.new_page_button.set_sensitive(not self.profile.readonly)
         self.delete_profile_button.set_sensitive(len(self.workspace.profiles) > 1)
         self.delete_page_button.set_sensitive(
@@ -2029,6 +2042,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(target)
         profile_switch = ProfileSwitchField(self, binding)
         self.editor.append(profile_switch)
+        folder_exit_caption = label("Folder exit", "field-label")
+        folder_exit_field = FolderExitField(binding.folder_exit_ms, action=True)
+        self.editor.append(folder_exit_caption)
+        self.editor.append(folder_exit_field)
         show_title = Gtk.CheckButton(label="Show title on key", active=first_face.show_title)
         self.editor.append(show_title)
         draft_image = [first_face.image]
@@ -2200,6 +2217,9 @@ class MainWindow(Gtk.ApplicationWindow):
             original.set_visible(show_original)
             target.set_visible(kind == "page")
             profile_switch.set_visible(kind == "switch_profile")
+            show_folder_exit = self.page.parent and can_exit_folder(kind)
+            folder_exit_caption.set_visible(bool(show_folder_exit))
+            folder_exit_field.set_visible(bool(show_folder_exit))
             title_caption.set_visible(not switch and kind != "empty")
             title.set_visible(not switch and kind != "empty")
             image_row.set_visible(not switch and group == "keys" and kind not in {"clock", "countdown", "empty"})
@@ -2364,6 +2384,7 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.flash("Plugin settings must be a JSON object", True)
                     return
             before = self.workspace.snapshot()
+            exit_delay = folder_exit_field.read() if folder_exit_field.get_visible() else binding.folder_exit_ms
             if switch_kind := SWITCH_FACE_KINDS.get(kind):
                 shortcuts = (argument, second_shortcut.get_text()) if kind == "hotkey_switch" else ("", "")
                 sequences = branch_steps if kind == "sequence_switch" else ([], [])
@@ -2376,13 +2397,14 @@ class MainWindow(Gtk.ApplicationWindow):
                     )
                 ]
                 source[binding_address] = Binding(kind, settings=binding.settings if kind == binding.kind else {},
-                                                  steps=steps)
+                                                  steps=steps, folder_exit_ms=exit_delay)
             else:
                 steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0],
                          "random_action": draft_choices[0]}.get(kind, [])
                 resources = dict(binding.resources) if (kind, argument) == (binding.kind, binding.value) else {}
                 source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
-                                                  settings, show_title.get_active(), steps, resources=resources)
+                                                  settings, show_title.get_active(), steps, resources=resources,
+                                                  folder_exit_ms=exit_delay)
             self.commit_edit("edit binding", before, f"{name} saved")
 
         kind_picker.connect("notify::selected", visibility)
@@ -2688,6 +2710,31 @@ class MainWindow(Gtk.ApplicationWindow):
             self.commit_edit("add folder", before)
 
         self.entry_dialog("New folder", [("Folder name", "")], add)
+
+    def edit_folder_exit(self):
+        profile, folder = self.profile, self.page
+        if not folder.parent or profile.readonly:
+            return
+        dialog = Gtk.Dialog(title="Folder settings", transient_for=self, modal=True, default_width=360)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(label("Folder exit after an action", "field-label"))
+        field = FolderExitField(folder.folder_exit_ms)
+        content.append(field)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        dialog.add_button("Save folder settings", Gtk.ResponseType.OK).add_css_class("accent")
+
+        def finish(_, response):
+            if (response == Gtk.ResponseType.OK and any(item is profile for item in self.workspace.profiles)
+                    and any(item is folder for item in profile.pages)):
+                before = self.workspace.snapshot()
+                folder.folder_exit_ms = field.read()
+                self.commit_edit("change folder exit", before, "Folder settings saved")
+            dialog.destroy()
+
+        dialog.connect("response", finish)
+        dialog.present()
 
     def confirm_delete(self, title, explanation, action, confirm_label="Delete"):
         dialog = Gtk.MessageDialog(transient_for=self, modal=True, text=title,
@@ -3165,11 +3212,11 @@ class MainWindow(Gtk.ApplicationWindow):
     def panel_dial_touch(self, panel, index, position, *, hold):
         if (self.panel is panel and panel.get_visible() and panel.context == self.panel_context
                 and self.dial_feedback(self.deck_page, index) is not None):
-            self.plugin_dial_touch(index, position, hold=hold)
+            self.plugin_dial_touch(index, position, hold=hold, panel=panel)
 
-    def plugin_dial_touch(self, index, position, *, hold, device=None):
+    def plugin_dial_touch(self, index, position, *, hold, device=None, panel=None):
         return self.plugins.event("dials", f"{index}:press", "touchTap", tapPos=list(position), hold=hold,
-                                  view=device.sdk_id if device else None)
+                                  view=device.sdk_id if device else None, source=panel)
 
     def route_control(self, group, index, mode, value, held, *, panel=None, device=None):
         view = device or self.deck_view
@@ -3254,6 +3301,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if not view.hardware.deck or view.hardware.sleeping == sleeping:
             return
         view.hardware.sleeping = sleeping
+        if sleeping:
+            view.folder_return.cancel()
         self.arm_deck_idle(view)
         if view is self.deck_view:
             self.wake_button.set_visible(sleeping)
@@ -3295,6 +3344,38 @@ class MainWindow(Gtk.ApplicationWindow):
         view.hardware.sleeping = False
         self.sync_usb_view(view)
 
+    @staticmethod
+    def folder_position(view, profile, page):
+        return (id(profile), id(page), page.parent, page.folder_exit_ms, view.hardware.session)
+
+    def folder_action_started(self, view, binding, panel):
+        profile, page = self.deck_position(view)
+        if not page.parent or not can_exit_folder(binding.kind):
+            return None
+        position = self.folder_position(view, profile, page)
+        view.folder_return.visit(position)
+        delay = page.folder_exit_ms if binding.folder_exit_ms is None else binding.folder_exit_ms
+        transport = view.hardware
+        session = transport.session
+
+        def available():
+            return (not self.app.exiting and not transport.sleeping
+                    and view in self.active_deck_views()
+                    and (session is None or transport.owns_input(session))
+                    and (panel is None or (view is self.deck_view and panel is self.panel and panel.get_visible()))
+                    and self.folder_position(view, *self.deck_position(view)) == position)
+
+        return view.folder_return.after_action(delay, available, lambda: self.finish_folder_return(view))
+
+    def finish_folder_return(self, view):
+        if not self.plugins.has_pressed_actions(view.sdk_id):
+            self.navigate("back", deck=True, device=view)
+
+    def plugin_action_used(self, sdk_id, binding, panel):
+        view = next((view for view in self.active_deck_views() if view.sdk_id == sdk_id), None)
+        if view is not None and (complete := self.folder_action_started(view, binding, panel)):
+            complete()
+
     def test_action(self, group, address, binding):
         if binding.kind == "plugin":
             if self.page is not self.deck_page:
@@ -3303,7 +3384,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if group == "dials" and self.page.dial_binding(self.dial_index, self.dial_mode) is not binding:
                 self.flash("Activate this dial layer to run its plugin action", True)
                 return
-            self.plugins.tap(group, address)
+            self.plugins.tap(group, address, notify=False)
         else:
             self.trigger(binding, -1 if group == "dials" and address.endswith(":ccw") else 1,
                          (group, address))
@@ -3359,6 +3440,9 @@ class MainWindow(Gtk.ApplicationWindow):
         view = (device or self.deck_view) if deck else None
         profile, page = self.deck_position(view) if view else (self.profile, self.page)
         key = (view, profile.id, page.id, location or self.selection)
+        return_to_parent = None
+        if view and key not in self.sequences.active:
+            return_to_parent = self.folder_action_started(view, binding, panel)
         if binding.kind in {"sequence", "sequence_switch", "random_action"}:
             available = panel.get_visible if panel is not None else (self.deck_input_guard(view) if view else None)
             run_binding = binding
@@ -3380,13 +3464,38 @@ class MainWindow(Gtk.ApplicationWindow):
                         if self.has_binding(binding):
                             binding.settings["random_last"] = index
                             self.save()
+            def after_sequence():
+                if completed:
+                    completed()
+                if return_to_parent:
+                    return_to_parent()
+
             self.sequences.start(key, run_binding, direction, deck=deck, available=available,
-                                 on_complete=completed, panel=panel, device=view)
+                                 on_complete=after_sequence if completed or return_to_parent else None,
+                                 panel=panel, device=view)
             return
         try:
-            self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view)
+            wait = return_to_parent is not None and binding.kind in {"hotkey", "paste_text", "window_layout"}
+            delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
+                                            wait=wait, after_shortcut=return_to_parent)
         except (OSError, ValueError, GLib.Error) as error:
             self.flash(str(error), True)
+            return
+        if return_to_parent and binding.kind != "hotkey_switch":
+            if wait and delivery is not None:
+                delivery.callback = lambda error: self.complete_folder_delivery(binding.kind, error, return_to_parent)
+            else:
+                return_to_parent()
+
+    def complete_folder_delivery(self, kind, error, complete):
+        if kind == "hotkey":
+            self.shortcut_finished(error)
+        elif kind == "window_layout":
+            self.window_placed(error)
+        else:
+            self.flash(error or "Text pasted", error is not None)
+        if error is None:
+            complete()
 
     def deck_input_guard(self, device=None):
         transport = (device or self.deck_view).hardware
@@ -3452,23 +3561,24 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_binding_controls()
         return saved
 
-    def run_shortcut_switch(self, binding, *, deck, panel=None, device=None):
+    def run_shortcut_switch(self, binding, *, deck, panel=None, device=None, completed=None):
         guard = panel.target_focused if panel is not None else (self.deck_input_guard(device) if deck else None)
+        request = (guard, completed)
         identity = id(binding)
         if (pending := self.pending_switches.get(identity)) is not None:
             if len(pending) >= 16:
                 raise ValueError("Wait for the queued shortcuts to finish")
-            pending.append(guard)
+            pending.append(request)
             return
-        pending = self.pending_switches[identity] = deque([guard])
+        pending = self.pending_switches[identity] = deque([request])
 
         def send_next():
-            while pending and pending[0] is not None and not pending[0]():
+            while pending and (available := pending[0][0]) is not None and not available():
                 pending.popleft()
             if not pending or not self.has_binding(binding):
                 self.pending_switches.pop(identity, None)
                 return
-            pending.popleft()
+            _, done = pending.popleft()
             state = switch_next(binding)
 
             def finish(error):
@@ -3478,6 +3588,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
                 if self.update_switch_state(binding, "shortcut_next", 1 - state):
                     self.shortcut_finished(None)
+                if done is not None:
+                    done()
                 send_next()
 
             try:
@@ -3498,7 +3610,7 @@ class MainWindow(Gtk.ApplicationWindow):
         send_next()
 
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None, device=None,
-                        sequence_key=None):
+                        sequence_key=None, after_shortcut=None):
         view = device or self.deck_view
         if panel is not None and binding.kind in {"hotkey", "hotkey_switch", "paste_text", "window_layout"}:
             panel.require_target()
@@ -3547,7 +3659,7 @@ class MainWindow(Gtk.ApplicationWindow):
             request = self.run_obs(binding)
             return request if wait else None
         if binding.kind == "hotkey_switch":
-            self.run_shortcut_switch(binding, deck=deck, panel=panel, device=view)
+            self.run_shortcut_switch(binding, deck=deck, panel=panel, device=view, completed=after_shortcut)
             return None
         if binding.kind == "hotkey":
             if self.text_paste.active is not None:
@@ -3812,6 +3924,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.keyboard.close()
         self.obs.close()
         self.deck_view.key_gestures.cancel()
+        self.deck_view.folder_return.cancel()
         self.plugins.close()
         for source in (self.tick_source, self.sync_source, self.deck_view.deck_idle_source, self.note_source, self.plugin_redraw,
                        self.device_selection_source, self.clock_source, self.countdown_source):

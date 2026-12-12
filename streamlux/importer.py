@@ -19,6 +19,7 @@ from .actions import (
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
+from .folder_exit import STAY_IN_FOLDER, elgato_exit_delay
 from .infobar import import_infobar
 from .model import (
     KEY_GESTURES,
@@ -180,7 +181,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     state = _state_at(states, index)
     title = state.get("Title") or raw.get("Name") or action
     binding = Binding("plugin", str(title), action, settings=settings,
-                      show_title=state.get("ShowTitle", True))
+                      show_title=state.get("ShowTitle", True), folder_exit_ms=elgato_exit_delay(raw.get("AutoExit")))
     target = settings.get("ProfileUUID")
     if action == SYSTEM + "website" and settings.get("openInBrowser", True):
         binding.kind, binding.value = "url", str(settings.get("path", ""))
@@ -529,6 +530,16 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
                             child.name = child.name or target.title
             if not root_pages:
                 root_pages = [p for p in pages.values() if not p.parent]
+            for page in pages.values():
+                if page.parent:
+                    exits = [binding for binding in page.keys.values()
+                             if binding.kind == "back" and binding.folder_exit_ms is not None]
+                    first = page.keys.get("0,0")
+                    default = first if any(binding is first for binding in exits) else (exits[0] if exits else None)
+                    if default and default.folder_exit_ms != STAY_IN_FOLDER:
+                        page.folder_exit_ms = default.folder_exit_ms
+                    for binding in exits:
+                        binding.folder_exit_ms = None
             _resolve_page_jumps(pages, order or [p.id for p in root_pages])
             if sound_dir is not None:
                 remaining_sound = _resolve_sounds(pages, root, archive, sound_dir, sounds, catalog, remaining_sound)

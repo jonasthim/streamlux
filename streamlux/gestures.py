@@ -1,7 +1,7 @@
 """Classify keypad presses without blocking the GTK event loop."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from gi.repository import GLib
 
@@ -15,6 +15,7 @@ class Press:
     available: Callable[[], bool] | None = None
     phase: str = "first"
     timer: int | None = None
+    folder_exit_ms: int | None = None
 
 
 class KeyGestures:
@@ -28,7 +29,7 @@ class KeyGestures:
         press = self.pending.get(address)
         if down:
             if press is None:
-                press = self.pending[address] = Press(binding.steps, available)
+                press = self.pending[address] = Press(binding.steps, available, folder_exit_ms=binding.folder_exit_ms)
             elif press.phase == "between":
                 self._clear_timer(press)
                 press.phase = "second"
@@ -56,6 +57,8 @@ class KeyGestures:
         del self.pending[address]
         action = press.actions[index]
         if action.kind != "empty" and (press.available is None or press.available()):
+            if press.folder_exit_ms is not None:
+                action = replace(action, folder_exit_ms=press.folder_exit_ms)
             self.dispatch(action, 1, ("keys", address))
 
     def _clear_timer(self, press):
