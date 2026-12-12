@@ -1,79 +1,123 @@
-"""GTK fields for audio devices shared by controls and the Soundboard."""
+"""GTK fields for playback applications and audio devices."""
 
 from collections import Counter
 
 from gi.repository import Gtk
 
-from .audio_devices import MEDIA_CLASSES, OPERATIONS, audio_adjustment, list_devices
+from .audio_devices import (
+    MEDIA_CLASSES,
+    OPERATIONS,
+    audio_adjustment,
+    list_applications,
+    list_devices,
+)
 
 
 class AudioTarget(Gtk.Button):
-    def __init__(self, kind, name="", *, reassign=False):
+    def __init__(self, kind, name="", *, name_label="", reassign=False):
         super().__init__(css_classes=["quiet"])
         self.kind = kind
         self.name = name if isinstance(name, str) else ""
+        self.name_label = name_label if isinstance(name_label, str) else ""
         self.reassign = reassign
         self.update_label()
         self.connect("clicked", self.choose)
 
     def update_label(self):
-        self.set_label("Choose a Linux audio device" if self.reassign else self.name or "System default")
+        if self.kind == "application":
+            self.set_label(self.name_label or "Choose a playback application")
+        else:
+            self.set_label("Choose a Linux audio device" if self.reassign else self.name or "System default")
 
     def change_kind(self, kind):
         if self.kind != kind:
-            self.kind, self.name = kind, ""
+            self.kind, self.name, self.name_label = kind, "", ""
             self.update_label()
 
     def choose(self, _button):
         owner = self.get_root()
         if owner is None:
             return
-        dialog = Gtk.Dialog(title=f"Choose audio {self.kind}", modal=True, transient_for=owner, default_width=390)
+        application = self.kind == "application"
+        title = "Choose playback application" if application else f"Choose audio {self.kind}"
+        dialog = Gtk.Dialog(title=title, modal=True, transient_for=owner, default_width=390)
         dialog.add_css_class("streamlux")
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        confirm = dialog.add_button("Use device", Gtk.ResponseType.OK)
+        confirm = dialog.add_button("Use application" if application else "Use device", Gtk.ResponseType.OK)
         controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["dialog-body"])
-        status = Gtk.Label(label="Reading PipeWire devices…", xalign=0, wrap=True)
+        status = Gtk.Label(xalign=0, wrap=True)
         controls.append(status)
         dialog.get_content_area().append(controls)
-        names = [""]
-        labels = ["System default"]
-        picker = Gtk.DropDown.new_from_strings(labels)
+        names, labels = [], []
+        picker = Gtk.DropDown.new_from_strings([] if application else ["System default"])
         controls.append(picker)
+        refresh = Gtk.Button(label="Refresh", halign=Gtk.Align.START, css_classes=["quiet"])
+        if application:
+            controls.append(refresh)
 
-        def received(devices, error):
+        def update_confirmation(*_):
+            confirm.set_sensitive(picker.get_sensitive() and picker.get_selected() < len(names))
+
+        def received(choices, error):
             if not dialog.get_visible():
                 return
-            names.extend(sorted(devices, key=lambda node: (devices[node].label.casefold(), node)))
-            repeated = Counter(node.label for node in devices.values())
-            for name in names[1:]:
-                label = devices[name].label
-                labels.append(f"{label} · {name}" if repeated[label] > 1 else label)
+            names.clear()
+            labels.clear()
+            if not application:
+                names.append("")
+                labels.append("System default")
+            repeated = Counter(item.label for item in choices.values())
+            for name in sorted(choices, key=lambda item: (choices[item].label.casefold(), item)):
+                names.append(name)
+                item = choices[name]
+                label = item.label
+                if repeated[label] > 1:
+                    label += f" · {item.detail if application else name}"
+                labels.append(label)
             if self.name and self.name not in names:
                 names.append(self.name)
-                labels.append(f"{self.name} (unavailable)")
+                labels.append(f"{self.name_label or self.name} (unavailable)")
             picker.set_model(Gtk.StringList.new(labels))
-            picker.set_selected(names.index(self.name))
-            status.set_text(error or "")
-            status.set_visible(bool(error))
-            confirm.set_sensitive(True)
+            selected = names.index(self.name) if self.name in names else Gtk.INVALID_LIST_POSITION
+            picker.set_selected(selected)
+            picker.set_sensitive(bool(choices) or not application or bool(self.name))
+            update_confirmation()
+            guidance = "Start playing audio in an application, then refresh this list."
+            message = error or (guidance if application and not choices else "")
+            status.set_text(message)
+            status.set_visible(bool(message))
+            refresh.set_sensitive(True)
 
         def selected(_, response):
             if response == Gtk.ResponseType.OK:
                 index = picker.get_selected()
-                self.name = names[index]
-                self.reassign = False
-                self.set_label(labels[index])
+                if index < len(names):
+                    self.name = names[index]
+                    self.name_label = labels[index].removesuffix(" (unavailable)")
+                    self.reassign = False
+                    self.set_label(labels[index])
             dialog.destroy()
 
-        confirm.set_sensitive(False)
+        def load(*_):
+            confirm.set_sensitive(False)
+            picker.set_sensitive(False)
+            status.set_text("Reading PipeWire audio…")
+            status.set_visible(True)
+            refresh.set_sensitive(False)
+            if application:
+                list_applications(received)
+            else:
+                list_devices(self.kind, received)
+
+        picker.connect("notify::selected", update_confirmation)
+        refresh.connect("clicked", load)
         dialog.connect("response", selected)
         dialog.present()
-        list_devices(self.kind, received)
+        load()
 
 
 class AudioField(Gtk.Box):
-    def __init__(self, value="", settings=None):
+    def __init__(self, value="", settings=None, *, application=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         settings = settings or {}
         self.kinds = tuple(MEDIA_CLASSES)
@@ -84,9 +128,10 @@ class AudioField(Gtk.Box):
         operation = operation if operation in self.operations else "adjust"
         self.kind = Gtk.DropDown.new_from_strings(("Playback output", "Recording input"))
         self.kind.set_selected(self.kinds.index(kind))
-        self.add_field("Device type", self.kind)
-        self.target = AudioTarget(kind, settings.get("audio_target"), reassign=settings.get("audio_reassign") is True)
-        self.add_field("Audio device", self.target)
+        self.device_caption = self.add_field("Device type", self.kind)
+        self.target = AudioTarget("application" if application else kind, settings.get("audio_target"),
+                                  name_label=settings.get("audio_label"), reassign=settings.get("audio_reassign") is True)
+        self.target_caption = self.add_field("Audio device", self.target)
         self.kind.connect("notify::selected", lambda picker, _: self.target.change_kind(self.kinds[picker.get_selected()]))
         self.operation = Gtk.DropDown.new_from_strings(tuple(OPERATIONS.values()))
         self.operation.set_selected(self.operations.index(operation))
@@ -99,6 +144,7 @@ class AudioField(Gtk.Box):
             self.amount.set_value(5)
         self.operation.connect("notify::selected", self.show_amount)
         self.show_amount()
+        self.set_application(application)
 
     def add_field(self, caption, field):
         label = Gtk.Label(label=caption, xalign=0, css_classes=["field-label"])
@@ -116,13 +162,26 @@ class AudioField(Gtk.Box):
         self.caption.set_visible(operation in {"adjust", "set"})
         self.amount.set_visible(self.caption.get_visible())
 
+    def set_application(self, application):
+        self.device_caption.set_visible(not application)
+        self.kind.set_visible(not application)
+        self.target.change_kind("application" if application else self.kinds[self.kind.get_selected()])
+        caption = "Playback application" if application else "Audio device"
+        self.target_caption.set_label(caption)
+        self.target.update_property([Gtk.AccessibleProperty.LABEL], [caption])
+
     def read(self, *, validate=False):
         operation = self.operations[self.operation.get_selected()]
         amount = str(self.amount.get_value_as_int()) if operation in {"adjust", "set"} else ""
         reassign = self.target.reassign
         if validate:
+            if self.target.kind == "application" and not self.target.name:
+                raise ValueError("Choose a playback application")
             if reassign:
                 raise ValueError("Choose a Linux audio device for this imported binding")
             audio_adjustment(operation, amount, 1)
-        return amount, {"audio_kind": self.target.kind, "audio_target": self.target.name,
-                        "audio_operation": operation, "audio_reassign": reassign}
+        settings = {"audio_kind": self.target.kind, "audio_target": self.target.name,
+                    "audio_operation": operation, "audio_reassign": reassign}
+        if self.target.kind == "application":
+            settings["audio_label"] = self.target.name_label
+        return amount, settings

@@ -1,4 +1,4 @@
-"""Discover PipeWire devices and serialize WirePlumber mixer commands."""
+"""Discover PipeWire audio targets and serialize WirePlumber mixer commands."""
 
 import json
 from collections import deque
@@ -11,6 +11,8 @@ from .actions import command
 
 MEDIA_CLASSES = {"output": {"Audio/Sink"}, "input": {"Audio/Source", "Audio/Source/Virtual"}}
 DEFAULT = {"output": "@DEFAULT_AUDIO_SINK@", "input": "@DEFAULT_AUDIO_SOURCE@"}
+AUDIO_KINDS = {"audio_device", "audio_app"}
+MIXER_ACTIONS = AUDIO_KINDS | {"mute", "volume"}
 OPERATIONS = {
     "adjust": "Adjust by a step",
     "set": "Set volume",
@@ -24,6 +26,19 @@ OPERATIONS = {
 class AudioNode:
     id: int
     label: str
+
+
+@dataclass(frozen=True)
+class PlaybackStream:
+    id: int
+    muted: bool | None
+
+
+@dataclass
+class AudioApplication:
+    label: str
+    detail: str
+    streams: list[PlaybackStream]
 
 
 def _process(args, done):
@@ -46,7 +61,7 @@ def _process(args, done):
         if timeout is None:
             done("", f"{args[0]} timed out")
         elif not process.get_successful():
-            done("", f"{args[0]} could not access the audio device")
+            done("", f"{args[0]} could not access the audio target")
         else:
             done(output, None)
 
@@ -55,38 +70,85 @@ def _process(args, done):
     return child
 
 
-def list_devices(kind, done):
+def _read_graph(parse, done, description):
     def received(output, error):
         if error:
-            done({}, "Could not read PipeWire audio devices")
+            done({}, f"Could not read PipeWire {description}")
             return
         try:
             graph = json.loads(output)
             if not isinstance(graph, list):
                 raise TypeError("Invalid PipeWire graph")
-            nodes, duplicates = {}, set()
-            for entry in graph:
-                if entry.get("type") != "PipeWire:Interface:Node":
-                    continue
-                props = (entry.get("info") or {}).get("props") or {}
-                name = props.get("node.name")
-                if (props.get("media.class") not in MEDIA_CLASSES[kind] or not isinstance(name, str)
-                        or not name or type(entry.get("id")) is not int):
-                    continue
-                if name in nodes:
-                    duplicates.add(name)
-                label = props.get("node.description") or props.get("node.nick")
-                nodes[name] = AudioNode(entry["id"], label if isinstance(label, str) else name)
+            choices = parse(graph)
         except (ValueError, AttributeError, TypeError):
-            done({}, "Could not read PipeWire audio devices")
+            done({}, f"Could not read PipeWire {description}")
             return
-        done({name: node for name, node in nodes.items() if name not in duplicates}, None)
+        done(choices, None)
 
     try:
         return _process(["pw-dump"], received)
     except GLib.Error:
-        done({}, "Install the PipeWire utilities to list audio devices")
+        done({}, f"Install the PipeWire utilities to list {description}")
         return None
+
+
+def node_entries(graph):
+    for entry in graph:
+        if entry.get("type") == "PipeWire:Interface:Node" and type(entry.get("id")) is int:
+            info = entry.get("info") or {}
+            yield entry["id"], info, info.get("props") or {}
+
+
+def list_devices(kind, done):
+    def parse(graph):
+        nodes, duplicates = {}, set()
+        for node, _, props in node_entries(graph):
+            name = props.get("node.name")
+            if props.get("media.class") not in MEDIA_CLASSES[kind] or not isinstance(name, str) or not name:
+                continue
+            if name in nodes:
+                duplicates.add(name)
+            label = props.get("node.description") or props.get("node.nick")
+            nodes[name] = AudioNode(node, label if isinstance(label, str) else name)
+        return {name: node for name, node in nodes.items() if name not in duplicates}
+
+    return _read_graph(parse, done, "audio devices")
+
+
+def playback_applications(graph):
+    clients = {entry["id"]: (entry.get("info") or {}).get("props") or {} for entry in graph
+               if entry.get("type") == "PipeWire:Interface:Client" and type(entry.get("id")) is int}
+    applications = {}
+    for node, info, props in node_entries(graph):
+        if props.get("media.class") != "Stream/Output/Audio":
+            continue
+        client = clients.get(props.get("client.id"), {})
+        app_id = _text_property("application.id", props, client)
+        name = _text_property("application.name", props, client)
+        binary = _text_property("application.process.binary", props, client)
+        if app_id:
+            identity = f"id:{app_id}"
+        elif binary:
+            identity = "process:" + json.dumps([binary, name], ensure_ascii=False)
+        else:
+            continue
+        params = (info.get("params") or {}).get("Props") or []
+        muted = next((p["mute"] for p in params if isinstance(p, dict) and type(p.get("mute")) is bool), None)
+        application = applications.setdefault(identity, AudioApplication(name or app_id or binary, app_id or binary, []))
+        application.streams.append(PlaybackStream(node, muted))
+    return applications
+
+
+def _text_property(key, *sources):
+    for source in sources:
+        value = source.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def list_applications(done):
+    return _read_graph(playback_applications, done, "playback applications")
 
 
 def audio_adjustment(operation, value, ticks):
@@ -106,6 +168,8 @@ class AudioRequest:
     kind: str
     target: str
     args: Callable[[str], list[str]]
+    label: str = ""
+    group_toggle: bool = False
     callback: Callable[[str | None], None] | None = None
     canceled: bool = False
 
@@ -120,30 +184,42 @@ class AudioDevices:
         self.active = None
         self.source = None
         self.process = None
+        self.commands = deque()
+        self.command_count = 0
+        self.errors = []
 
     def control(self, binding, ticks):
         if binding.kind in {"mute", "volume"}:
             args = command(binding, ticks)
             return self.submit("output", "", lambda _: args)
         settings = binding.settings
-        kind = settings.get("audio_kind")
+        application = binding.kind == "audio_app"
+        kind = "application" if application else settings.get("audio_kind")
         target = settings.get("audio_target")
         operation = settings.get("audio_operation")
         if settings.get("audio_reassign") is True:
             raise ValueError("Choose a Linux audio device for this imported binding")
-        if not isinstance(target, str) or not isinstance(kind, str) or kind not in DEFAULT:
+        if application and (not isinstance(target, str) or not target):
+            raise ValueError("Choose a playback application for this binding")
+        if not application and (not isinstance(target, str) or not isinstance(kind, str) or kind not in DEFAULT):
             raise ValueError("Choose an audio device for this binding")
         if not isinstance(operation, str) or operation not in OPERATIONS:
-            raise ValueError("Choose an audio device operation")
+            raise ValueError("Choose an audio operation")
         amount = audio_adjustment(operation, binding.value, ticks)
         if operation in {"toggle", "mute", "unmute"}:
-            return self.submit(kind, target, lambda identity: ["wpctl", "set-mute", identity, amount])
-        return self.submit(kind, target, lambda identity: ["wpctl", "set-volume", "--limit", "1.0", identity, amount])
+            def args(identity):
+                return ["wpctl", "set-mute", identity, amount]
+        else:
+            def args(identity):
+                return ["wpctl", "set-volume", "--limit", "1.0", identity, amount]
+        label = settings.get("audio_label")
+        return self.submit(kind, target, args, label=label if isinstance(label, str) else "",
+                           group_toggle=application and operation == "toggle")
 
-    def submit(self, kind, target, args):
+    def submit(self, kind, target, args, *, label="", group_toggle=False):
         if len(self.queue) >= 32:
             raise ValueError("Too many pending audio controls")
-        request = AudioRequest(kind, target, args)
+        request = AudioRequest(kind, target, args, label, group_toggle)
         self.queue.append(request)
         self.schedule()
         return request
@@ -158,31 +234,68 @@ class AudioDevices:
             request = self.queue.popleft()
             if not request.canceled:
                 self.active = request
-                if request.target:
+                if request.kind == "application":
+                    self.process = list_applications(self.resolved_app)
+                elif request.target:
                     self.process = list_devices(request.kind, self.resolved)
                 else:
-                    self.run(DEFAULT[request.kind])
+                    self.run([request.args(DEFAULT[request.kind])])
                 break
         return GLib.SOURCE_REMOVE
 
     def resolved(self, nodes, error):
         request = self.active
         if request.canceled:
-            self.finished("", None)
+            self.finished(None)
         elif not error and request.target in nodes:
-            self.run(str(nodes[request.target].id))
+            self.run([request.args(str(nodes[request.target].id))])
         else:
-            self.finished("", error or f"Audio device {request.target} is unavailable")
+            self.finished(error or f"Audio device {request.target} is unavailable")
 
-    def run(self, identity):
+    def resolved_app(self, applications, error):
+        request = self.active
+        if request.canceled or error:
+            self.finished(error)
+            return
+        app = applications.get(request.target)
+        if app is None:
+            name = request.label or "The selected application"
+            self.finished(f"{name} has no active playback")
+            return
+        if request.group_toggle:
+            if any(stream.muted is None for stream in app.streams):
+                self.finished(f"Could not read the mute state for {app.label}")
+                return
+            mute = "0" if all(stream.muted for stream in app.streams) else "1"
+            self.run([["wpctl", "set-mute", str(stream.id), mute] for stream in app.streams])
+        else:
+            self.run([request.args(str(stream.id)) for stream in app.streams])
+
+    def run(self, commands):
+        self.commands.extend(commands)
+        self.command_count = len(commands)
+        self.run_next("", None)
+
+    def run_next(self, _output, error):
+        if error:
+            self.errors.append(error)
+        if self.active.canceled or not self.commands:
+            result = self.errors[0] if self.errors else None
+            if result and self.command_count > 1:
+                applied = self.command_count - len(self.errors)
+                result = f"Changed {applied} of {self.command_count} playback streams. {result}"
+            self.finished(result)
+            return
         try:
-            self.process = _process(self.active.args(identity), self.finished)
+            self.process = _process(self.commands.popleft(), self.run_next)
         except GLib.Error:
-            self.finished("", "Install WirePlumber to control audio devices")
+            self.finished("Install WirePlumber to control audio")
 
-    def finished(self, _output, error):
+    def finished(self, error):
         request, self.active = self.active, None
         self.process = None
+        self.commands.clear()
+        self.errors.clear()
         if request.callback is not None:
             request.callback(error)
         self.schedule()

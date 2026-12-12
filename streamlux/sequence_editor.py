@@ -5,6 +5,7 @@ from gi.repository import Gtk
 
 from .actions import ACTIONS, brightness_percent, signed_step
 from .applications import ApplicationField
+from .audio_devices import AUDIO_KINDS
 from .audio_editor import AudioField
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
@@ -92,7 +93,8 @@ class SequenceEditor(Gtk.Dialog):
             sound = SoundField(self.owner.store.sounds, binding.value if binding.kind == "sound" else "",
                                binding.settings if binding.kind == "sound" else None, sequence=not self.gestures)
             row.append(sound)
-            audio = AudioField(binding.value, binding.settings) if binding.kind == "audio_device" else AudioField()
+            audio = (AudioField(binding.value, binding.settings, application=binding.kind == "audio_app")
+                     if binding.kind in AUDIO_KINDS else AudioField())
             row.append(audio)
             layout = WindowLayoutPicker(binding.value)
             row.append(layout)
@@ -138,7 +140,9 @@ class SequenceEditor(Gtk.Dialog):
                 source.set_visible(show_original)
                 text_field.set_visible(kind == "paste_text")
                 sound_field.set_visible(kind == "sound")
-                audio_field.set_visible(kind == "audio_device")
+                audio_field.set_visible(kind in AUDIO_KINDS)
+                if kind in AUDIO_KINDS:
+                    audio_field.set_application(kind == "audio_app")
                 layout_field.set_visible(kind == "window_layout")
                 scene_picker.set_visible(kind == "obs_scene")
                 recorder.set_visible(kind == "hotkey")
@@ -162,7 +166,7 @@ class SequenceEditor(Gtk.Dialog):
                 argument, action_settings = text.read(validate=validate)
             elif kind == "sound":
                 argument, action_settings = sound.read(validate=validate)
-            elif kind == "audio_device":
+            elif kind in AUDIO_KINDS:
                 argument, action_settings = audio.read(validate=validate)
             elif kind == "window_layout":
                 argument = layout.read(validate=validate)
@@ -198,7 +202,11 @@ class SequenceEditor(Gtk.Dialog):
                     settings = {**binding.settings, **settings}
                 if kind == "command" and not self.gestures:
                     settings["wait"] = wait.get_active()
-                title = (base.title or application.application_name) if kind == "app" else base.title
+                title = base.title
+                if not title and kind == "app":
+                    title = application.application_name
+                if not title and kind == "audio_app":
+                    title = action_settings["audio_label"]
                 steps.append(replace(base, title=title, value=argument, settings=settings))
         return steps
 

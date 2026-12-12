@@ -25,6 +25,7 @@ ACTIONS = {
     "mute": ("Toggle mute", "audio-volume-muted-symbolic", "mint", ""),
     "volume": ("Adjust volume", "audio-volume-high-symbolic", "mint", "Percent per step"),
     "audio_device": ("Control audio device", "audio-volume-high-symbolic", "mint", ""),
+    "audio_app": ("Control application audio", "audio-volume-high-symbolic", "mint", ""),
     "brightness": ("Adjust brightness", "display-brightness-symbolic", "amber", "Percent per step"),
     "set_brightness": ("Set deck brightness", "display-brightness-symbolic", "amber", "Brightness (0–100%)"),
     "clock": ("World clock", "preferences-system-time-symbolic", "mint", "Time zones (comma-separated)"),

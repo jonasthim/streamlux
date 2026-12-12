@@ -28,7 +28,7 @@ from .actions import (
     switch_next,
 )
 from .applications import ApplicationChooser, ApplicationField, desktop_application
-from .audio_devices import AudioDevices
+from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices
 from .audio_editor import AudioField
 from .backup import export_backup, restore_backup
 from .foreground import (
@@ -1582,7 +1582,8 @@ class MainWindow(Gtk.ApplicationWindow):
         sound = SoundField(self.store.sounds, binding.value if binding.kind == "sound" else "",
                            binding.settings if binding.kind == "sound" else None)
         self.editor.append(sound)
-        audio = AudioField(binding.value, binding.settings) if binding.kind == "audio_device" else AudioField()
+        audio = (AudioField(binding.value, binding.settings, application=binding.kind == "audio_app")
+                 if binding.kind in AUDIO_KINDS else AudioField())
         self.editor.append(audio)
         layout_picker = WindowLayoutPicker(binding.value)
         self.editor.append(layout_picker)
@@ -1748,7 +1749,9 @@ class MainWindow(Gtk.ApplicationWindow):
             value.set_visible(bool(value_label) and kind not in {"app", "page", "paste_text", "sound", "window_layout"})
             text.set_visible(kind == "paste_text")
             sound.set_visible(kind == "sound")
-            audio.set_visible(kind == "audio_device")
+            audio.set_visible(kind in AUDIO_KINDS)
+            if kind in AUDIO_KINDS:
+                audio.set_application(kind == "audio_app")
             layout_picker.set_visible(kind == "window_layout")
             value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "hotkey_switch": "Ctrl+Shift+S",
                                         "clock": "Local, Europe/Stockholm",
@@ -1837,12 +1840,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 except (OSError, ValueError) as error:
                     self.flash(str(error), True)
                     return
-            elif kind == "audio_device":
+            elif kind in AUDIO_KINDS:
                 try:
                     argument, action_settings = audio.read(validate=True)
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
+                if kind == "audio_app":
+                    display_title = display_title or action_settings["audio_label"]
             elif kind == "window_layout":
                 try:
                     argument = layout_picker.read(validate=True)
@@ -2709,7 +2714,7 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 self.window_placed(None)
             return None
-        if binding.kind in {"audio_device", "mute", "volume"}:
+        if binding.kind in MIXER_ACTIONS:
             request = self.audio_devices.control(binding, direction)
             if wait:
                 return request

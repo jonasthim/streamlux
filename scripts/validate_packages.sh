@@ -109,6 +109,8 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$repo/tests/paste_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/sound_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux"
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$repo/tests/sound_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
 
 python3 - "$assets" "$source_commit" "$tag" <<'PY'
 import json
@@ -147,7 +149,8 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "pause, resume and reset a countdown and expire in the background",
                                  "record the countdown chime in the isolated PipeWire graph",
                                  "play and record WAV, FLAC, MP3 and M4A on a selected private PipeWire output",
-                                 "adjust named outputs and the default microphone in an isolated PipeWire graph"],
+                                 "adjust named outputs and the default microphone in an isolated PipeWire graph",
+                                 "control an application's playback streams together and resolve them after restart"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version",
                               "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers"],

@@ -88,8 +88,14 @@ def wireplumber_policy(config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", type=Path, required=True)
+    parser.add_argument("--desktop", default="x11", choices=["x11", "wayland"])
+    parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(args.payload.resolve()))
+    if args.desktop == "wayland":
+        # GTK still needs the compositor's socket after PipeWire is isolated below.
+        socket = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
+        os.environ["WAYLAND_DISPLAY"] = str(socket)
 
     with tempfile.TemporaryDirectory(prefix="streamlux-sound-") as directory:
         work = Path(directory)
@@ -104,14 +110,14 @@ def main():
         policy = wireplumber_policy(config)
         with process(["pipewire"], work / "pipewire.log"), process(["wireplumber", *policy], work / "wireplumber.log"):
             try:
-                exercise(work, runtime)
+                exercise(work, runtime, args.desktop, args.compact)
             except Exception:
                 for log in sorted(work.glob("*.log")):
                     print(log.name, log.read_text(errors="replace")[-2800:], file=sys.stderr)
                 raise
 
 
-def exercise(work, runtime):
+def exercise(work, runtime, desktop, compact):
     from streamlux.audio_devices import list_devices
     from streamlux.model import Binding, Store
     from streamlux.sound_editor import SoundField
@@ -145,6 +151,9 @@ def exercise(work, runtime):
     app.register(None)
     app.activate()
     win = app.window
+    assert desktop in type(win.get_display()).__name__.casefold()
+    if compact:
+        win.set_default_size(960, 660)
     wait_until(win.get_mapped)
     win.pick("keys", "0,0")
 
@@ -264,6 +273,7 @@ def exercise(work, runtime):
     assert any(error and "Unavailable route" in message for message, error in win.activity), win.activity[-4:]
     print("Soundboard editor, overlap, restart, fade, loop, stop, sequence completion and missing output passed")
     exercise_devices(win, wait_until, children)
+    exercise_applications(work, win, wait_until, children)
     app.close_application()
 
 
@@ -360,6 +370,114 @@ def exercise_devices(win, wait_until, children):
     wait_until(settled)
     assert value(TARGET).startswith("Volume: 0.27"), value(TARGET)
     print("Audio device editor, counted dial turns, microphone isolation, missing device, and reconnection passed")
+
+
+def exercise_applications(work, win, wait_until, children):
+    from streamlux.audio_devices import list_applications
+    from streamlux.audio_editor import AudioField
+    from streamlux.model import Binding, Store
+    from streamlux.ui import Gtk
+
+    app_id, other_id = "org.streamlux.Fixture", "org.streamlux.Other"
+    target, other = f"id:{app_id}", f"id:{other_id}"
+    clip = work / "Silent playback.wav"
+    with wave.open(str(clip), "wb") as writer:
+        writer.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+        writer.writeframes(b"\0" * (30 * 48000 * 4))
+
+    def player(identity, name):
+        props = f'{{ application.id = {identity} application.name = "Fixture Player" node.name = {name} }}'
+        return process(["pw-play", "--target", OTHER, "-P", props, str(clip)], work / f"{name}.log")
+
+    def applications():
+        results = []
+        list_applications(lambda values, error: results.append((values, error)))
+        wait_until(lambda: bool(results))
+        values, error = results[0]
+        assert error is None, error
+        return values
+
+    def wpctl(*args):
+        return subprocess.check_output(["wpctl", *args], text=True, timeout=5).strip()
+
+    def settled():
+        return (win.audio_devices.active is None and not win.audio_devices.queue
+                and win.audio_devices.source is None)
+
+    win.pick("keys", "0,0")
+    combo = next(children(win.editor, Gtk.DropDown))
+    kinds = combo.get_model()
+    combo.set_selected([kinds.get_string(i) for i in range(kinds.get_n_items())].index("Control application audio"))
+    audio = next(children(win.editor, AudioField))
+    assert not audio.kind.get_visible()
+    save = next(w for w in children(win.editor, Gtk.Button) if w.get_label() == "Save binding")
+    save.emit("clicked")
+    assert win.page.keys["0,0"].kind != "audio_app"
+    audio.target.emit("clicked")
+    chooser = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Choose playback application")
+    controls = chooser.get_content_area().get_first_child()
+    picker = next(children(controls, Gtk.DropDown))
+    refresh = next(w for w in children(controls, Gtk.Button) if w.get_label() == "Refresh")
+    wait_until(refresh.get_sensitive)
+    assert not chooser.get_widget_for_response(Gtk.ResponseType.OK).get_sensitive()
+
+    with player(other_id, "fixture-other-player"):
+        with player(app_id, "fixture-main-player"), player(app_id, "fixture-second-player"):
+            wait_until(lambda: (values := applications()).get(target) is not None
+                       and len(values[target].streams) == 2 and other in values)
+            refresh.emit("clicked")
+            wait_until(lambda: refresh.get_sensitive() and picker.get_model().get_n_items() == 2)
+            expected = f"Fixture Player · {app_id}"
+            picker.set_selected(next(i for i in range(2) if picker.get_model().get_string(i) == expected))
+            chooser.response(Gtk.ResponseType.OK)
+            audio.operation.set_selected(1)
+            audio.amount.set_value(30)
+            save.emit("clicked")
+            saved = Store(win.store.path).load().profile.page.keys["0,0"]
+            assert (saved.kind, saved.settings["audio_target"], saved.value) == ("audio_app", target, "30")
+
+            def app_binding(operation, amount=""):
+                settings = {**saved.settings, "audio_operation": operation}
+                return Binding("audio_app", value=amount, settings=settings)
+
+            values = applications()
+            ids = [str(stream.id) for stream in values[target].streams]
+            unrelated = str(values[other].streams[0].id)
+            wpctl("set-volume", unrelated, "76%")
+            wpctl("set-mute", unrelated, "0")
+            output = "@DEFAULT_AUDIO_SINK@"
+            output_before = wpctl("get-volume", output)
+            win.on_hardware("keys", 0, "press", True)
+            wait_until(settled)
+            assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.30"] * 2
+            win.deck_page.dials.update({f"0:{mode}": app_binding("adjust", "4") for mode in ("cw", "ccw")})
+            for ticks in (3, -1, 2):
+                win.on_hardware("dials", 0, "turn", ticks)
+            wait_until(settled)
+            assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.46"] * 2
+
+            wpctl("set-mute", ids[0], "1")
+            win.trigger(app_binding("toggle"), 1)
+            wait_until(settled)
+            assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.46 [MUTED]"] * 2
+            win.trigger(Binding("sequence", "Unmute playback group", steps=[app_binding("toggle"),
+                                                                            app_binding("set", "37")]), 1)
+            wait_until(lambda: settled() and not win.sequences.active)
+            assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.37"] * 2
+            assert ("Unmute playback group completed", False) in win.activity
+
+        win.trigger(app_binding("set", "38"), 1)
+        wait_until(settled)
+        assert any(error and "has no active playback" in message for message, error in win.activity)
+        with player(app_id, "fixture-restarted-player"):
+            wait_until(lambda: target in applications())
+            restarted = str(applications()[target].streams[0].id)
+            win.trigger(Store(win.store.path).load().profile.page.keys["0,0"], 1)
+            wait_until(settled)
+            assert wpctl("get-volume", restarted).startswith("Volume: 0.30")
+        assert wpctl("get-volume", unrelated) == "Volume: 0.76"
+        assert wpctl("get-volume", output) == output_before
+    print("Application audio editor, grouped dial turns and mute, sequence completion, restart and mixer isolation passed")
 
 
 if __name__ == "__main__":

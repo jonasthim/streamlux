@@ -8,7 +8,7 @@ from random import choice
 from gi.repository import Gio, GLib
 
 from .actions import ACTIONS
-from .audio_devices import AudioRequest
+from .audio_devices import MIXER_ACTIONS, AudioRequest
 from .obs import OBS_ACTIONS, ObsRequest
 from .portal_keyboard import ShortcutDelivery
 from .soundboard import SoundDelivery
@@ -18,7 +18,8 @@ from .window_layout import WindowRequest
 STEP_LIMIT_MS = 30_000
 SEQUENCE_KINDS = ("app", "window_layout", "command", "hotkey", "paste_text", "sound", "stop_sound", "url", "file", "delay",
                   "play", "prev_track", "next_track",
-                  "media_stop", "mute", "volume", "audio_device", "brightness", "set_brightness", "sleep_deck",
+                  "media_stop", "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
+                  "sleep_deck",
                   "page", "next", "previous", "back",
                   *OBS_ACTIONS)
 
@@ -96,8 +97,8 @@ class Sequences:
             if binding.kind == "delay":
                 run.source = GLib.timeout_add(delay_ms(binding.value), self.advance, key, run)
             elif binding.kind in SEQUENCE_KINDS:
-                wait = (binding.kind in (*OBS_ACTIONS, "hotkey", "paste_text", "sound", "audio_device", "mute", "volume",
-                                         "window_layout")
+                wait = (binding.kind in MIXER_ACTIONS
+                        or binding.kind in (*OBS_ACTIONS, "hotkey", "paste_text", "sound", "window_layout")
                         or binding.settings.get("wait", binding.kind not in {"app", "url", "file"}))
                 options = {"wait": wait, "deck": run.deck, "slot": (key, run.position)}
                 if run.panel is not None:

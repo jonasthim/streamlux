@@ -75,6 +75,8 @@ A **Random action** draws one item from an editable list on each key press or di
 
 **Control audio device** adjusts volume, sets a percentage, or changes mute for a playback output or recording input. Choose a named device to keep controlling it when the system default changes. Use a positive step in both dial-turn slots to raise volume clockwise and lower it counterclockwise. If a named device is offline, Streamlux reports it in Activity. Audio device controls use WirePlumber.
 
+**Control application audio** adjusts or mutes a selected app’s playback streams. Start playback in the app, select it in the binding editor, and choose a volume step, fixed percentage, or mute operation. You can use the action on keys, dials, or in sequences. The saved target works again after the app restarts and resumes playback. With multiple streams, **Toggle mute** mutes them together if any is unmuted and unmutes them together when all are muted.
+
 **Place focused window** moves the active window to the left half or right half of its monitor, or maximizes it. It works on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland. On GNOME, use **Settings → Application profiles → Install GNOME integration**, then sign out and back in to load the installed extension.
 
 **Dial stacks** let one dial control several things. Select a dial and choose **Create dial stack**. Add layers and assign clockwise, counterclockwise, and tap actions to each. Press the physical dial to switch layers and tap the strip above it to run the selected layer's tap action. The strip shows the active layer and the workspace remembers it.

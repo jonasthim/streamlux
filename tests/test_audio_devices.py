@@ -1,0 +1,34 @@
+import unittest
+
+from streamlux.audio_devices import PlaybackStream, playback_applications
+
+
+class PlaybackApplicationsTest(unittest.TestCase):
+    def test_grouping_uses_app_id_or_client_identity_and_excludes_capture(self):
+        def client(object_id, **props):
+            return {"id": object_id, "type": "PipeWire:Interface:Client", "info": {"props": props}}
+
+        def stream(object_id, client_id, *, app_id="", capture=False, muted=None):
+            props = {"client.id": client_id, "media.class": "Stream/Input/Audio" if capture else "Stream/Output/Audio"}
+            if app_id:
+                props["application.id"] = app_id
+            info = {"props": props, "params": {"Props": [{"mute": muted}]}}
+            return {"id": object_id, "type": "PipeWire:Interface:Node", "info": info}
+
+        graph = [
+            client(1, **{"application.id": "org.streamlux.Player", "application.name": "Player"}),
+            client(2, **{"application.process.binary": "bin", "application.name": "Player"}),
+            client(3, **{"application.process.binary": "bin", "application.name": "Recorder"}),
+            stream(10, 1, muted=False),
+            stream(11, 2, app_id="org.streamlux.Player", muted=True),
+            stream(12, 1, capture=True, muted=True),
+            stream(13, 2, muted=False),
+            stream(14, 3, muted=True),
+            stream(15, 999),
+        ]
+        apps = playback_applications(graph)
+        self.assertEqual(len(apps), 3)
+        self.assertEqual(apps["id:org.streamlux.Player"].streams,
+                         [PlaybackStream(10, False), PlaybackStream(11, True)])
+        fallback = next(item for item in apps.values() if item.detail == "bin" and item.label == "Player")
+        self.assertEqual(fallback.streams, [PlaybackStream(13, False)])
