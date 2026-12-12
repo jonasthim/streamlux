@@ -75,6 +75,7 @@ COLORS = {
 ELGATO_BRIGHTNESS = "com.elgato.streamdeck.system.keybrightness"
 ELGATO_BRIGHTNESS_PRESETS = {2: "100", 3: "75", 4: "50", 5: "25", 6: "0"}
 ELGATO_OPEN = "com.elgato.streamdeck.system.open"
+ELGATO_OPEN_APP = "com.elgato.streamdeck.system.openapp"
 ELGATO_CLOSE = "com.elgato.streamdeck.system.close"
 ELGATO_PANEL_TOGGLE = "com.elgato.streamdeck.system.vsdtoggle"
 OPEN_APPLICATION_SUFFIXES = {".app", ".appimage", ".bat", ".cmd", ".com", ".desktop", ".exe", ".lnk"}
@@ -127,6 +128,24 @@ def elgato_open_target(settings):
         suggestion = OPEN_APPLICATION_HINTS.get(name.stem.casefold(), name.stem)
         return "app", {**imported, "app_name": suggestion}
     return "file", imported
+
+
+def elgato_open_app(settings):
+    """Recover settings retained by both old and new profile imports."""
+    if settings.get("elgato_open_app") is not True and not (
+        isinstance(settings.get("app_name"), str) and ("long_press" in settings or "bring_to_front" in settings)
+    ):
+        return None
+    fields = ("id", "app_name", "args", "bring_to_front", "bundle_id", "bundle_path",
+              "exec", "is_bundle", "long_press", "source")
+    return {name: settings[name] for name in fields if name in settings}
+
+
+def hold_to_close(settings):
+    if "hold_to_close" in settings:
+        return settings["hold_to_close"] is True
+    source = elgato_open_app(settings)
+    return source is not None and source.get("long_press") == "quit"
 
 
 def elgato_brightness_preset(settings):

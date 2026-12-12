@@ -16,6 +16,7 @@ from .actions import (
     ELGATO_BRIGHTNESS_PRESETS,
     ELGATO_CLOSE,
     ELGATO_OPEN,
+    ELGATO_OPEN_APP,
     ELGATO_PANEL_TOGGLE,
     elgato_close_settings,
     elgato_default_panel,
@@ -206,8 +207,9 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     elif action == ELGATO_TIMER and (config := elgato_timer(settings)):
         binding.kind = "countdown"
         binding.value, binding.settings = config
-    elif action == SYSTEM + "openapp":
+    elif action == ELGATO_OPEN_APP:
         binding.kind, binding.value = "app", ""
+        binding.settings = {**settings, "elgato_open_app": True}
         binding.title = str(state.get("Title") or settings.get("app_name") or title)
     elif action == ELGATO_CLOSE and (config := elgato_close_settings(settings)):
         binding.kind, binding.value, binding.settings = "close_app", "", config

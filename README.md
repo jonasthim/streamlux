@@ -97,6 +97,8 @@ A **Random action** draws one item from an editable list on each key press or di
 
 **Launch application** lets you search the applications in your desktop menu, select one, and save it on a key or dial. It is also available in action sequences and key gestures. **Run program** takes an executable and arguments, with shell-style quoting for spaces. File and website actions use `xdg-open`. Playback uses `playerctl` with MPRIS players. Volume and mute use WirePlumber's `wpctl`.
 
+On a key, enable **Hold to close this app’s windows** to launch on a tap and request a normal window close after a 550 ms hold. You can use it on the hardware or in **On-screen controls**. Elgato Open Application bindings with a normal quit on hold pick up this option, including in existing workspaces. Choose an installed Linux app if the imported binding is unassigned.
+
 **Close application windows** asks the desktop to close the selected application's normal windows, including windows on other workspaces. The application can present its usual save prompt. The action works on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland with the updated Streamlux GNOME integration. Imported Elgato **Close** actions show the original target and ask you to choose an installed Linux application.
 
 **Open website** uses **System default** or a browser you select from the installed web handlers. You can enter a full HTTP or HTTPS address or a hostname such as `example.org`. New hostname bindings use HTTPS. An imported Elgato binding keeps its original address and asks you to choose a Linux browser if the source profile specified one. An imported Edge shortcut becomes a **Launch application** binding with Microsoft Edge suggested in the app picker.

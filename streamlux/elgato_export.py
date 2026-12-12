@@ -12,7 +12,10 @@ from .actions import (
     ACTIONS,
     ELGATO_BRIGHTNESS,
     ELGATO_OPEN,
+    ELGATO_OPEN_APP,
     ELGATO_PANEL_TOGGLE,
+    elgato_open_app,
+    hold_to_close,
     switch_next,
 )
 from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, check_image
@@ -84,6 +87,7 @@ ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROO
                       WINDOW_LAYOUT: WINDOW_MOVER, WINDOW_MAXIMIZE: WINDOW_MOVER,
                       **{action: VOLUME_PLUGIN for action in VOLUME_CONTROLLER}})
 PLUGIN_METADATA = {WINDOW_MOVER: ("Window Mover", "1.1.1.80"), CLOCKS: ("Clocks", "1.2.0.44"),
+                   ELGATO_OPEN_APP: ("Open Application", "1.0"),
                    VOLUME_PLUGIN: ("Volume Controller", "2.0.3.187")}
 WINDOWS_MODIFIERS = {"shift": (1, "Shift"), "ctrl": (2, "Ctrl"), "alt": (4, "Option"), "super": (8, "Cmd")}
 WINDOWS_SPECIAL_KEYS = dict(zip(
@@ -330,7 +334,17 @@ class ActionPackage:
         if kind == "paste_text":
             return self.record(SYSTEM + "text", binding, {"pastedText": value, "isTypingMode": False,
                                                          "isSendingEnter": binding.settings.get("send_enter") is True})
+        if kind == "app" and (source := elgato_open_app(binding.settings)) is not None:
+            targets = [source.get(field) for field in ("id", "bundle_id", "bundle_path", "exec", "source")]
+            if any(targets) and not any(isinstance(target, str) and PureWindowsPath(target).is_absolute()
+                                        for target in targets):
+                raise ValueError("This Open Application target is from another operating system")
+            if "hold_to_close" in binding.settings:
+                source["long_press"] = "quit" if hold_to_close(binding.settings) else "none"
+            return self.record(ELGATO_OPEN_APP, binding, source)
         if kind in {"file", "app"}:
+            if kind == "app" and hold_to_close(binding.settings):
+                raise ValueError("Windows needs an Open Application binding for hold-to-close")
             original = binding.settings.get("path", "")
             if (kind == "app" and binding.settings.get("elgato_open") is True
                     and isinstance(original, str) and original.strip().casefold() == EDGE_LAUNCHER):

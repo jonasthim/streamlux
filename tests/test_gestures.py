@@ -54,6 +54,30 @@ class GestureTest(unittest.TestCase):
         self.assertEqual(self.events, [("3", 1, ("keys", "0,0"))])
         self.assertEqual(self.timers, {})
 
+    def test_application_tap_and_hold_share_the_reassigned_desktop_entry(self):
+        target = "dev.streamlux.QaClose.desktop"
+        self.gestures.dispatch = lambda action, *_: self.events.append((action.kind, action.value))
+        self.binding = Binding.from_data({
+            "kind": "app", "value": target, "settings": {"app_name": "Prior import", "long_press": "quit"},
+            "folder_exit_ms": 500,
+        })
+        self.tap()
+        self.press(True)
+        self.fire(HOLD_MS)
+        self.press(False)
+        self.assertEqual(self.events, [("app", target), ("close_app", target)])
+        self.assertEqual(self.timers, {})
+
+        self.binding.settings["hold_to_close"] = False
+        self.assertFalse(self.gestures.event("0,0", self.binding, True))
+        self.binding.settings.update(long_press="force_kill")
+        del self.binding.settings["hold_to_close"]
+        self.assertFalse(self.gestures.event("0,0", self.binding, True))
+        self.binding.settings["hold_to_close"] = True
+        self.assertTrue(self.gestures.event("0,0", self.binding, True, available=lambda: False))
+        self.fire(HOLD_MS)
+        self.assertEqual(len(self.events), 2)
+
     def test_no_double_binding_runs_on_release_and_context_loss_cancels_pending_actions(self):
         self.binding.steps[1] = Binding()
         self.tap()

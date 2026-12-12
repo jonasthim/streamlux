@@ -14,15 +14,16 @@ OTHER = "dev.streamlux.QaKeep"
 ABSENT = "dev.streamlux.QaAbsent"
 
 
-def register_fixtures(data_home):
+def register_fixtures(data_home, launch_marker):
     applications = data_home / "applications"
     applications.mkdir(parents=True, exist_ok=True)
     for identity, title in ((TARGET, "Close fixture"), (OTHER, "Keep fixture"), (ABSENT, "Absent fixture")):
+        command = f'/usr/bin/touch "{launch_marker}"' if identity == TARGET else "/usr/bin/true"
         (applications / (identity + ".desktop")).write_text(
-            f"[Desktop Entry]\nType=Application\nName={title}\nExec=/usr/bin/true\nStartupWMClass={identity}\n")
+            f"[Desktop Entry]\nType=Application\nName={title}\nExec={command}\nStartupWMClass={identity}\n")
 
 
-def exercise(path, backend):
+def exercise(path, backend, launch_marker):
     from streamlux.applications import ApplicationChooser, ApplicationField
     from streamlux.model import Binding, Store
     from streamlux.ui import Application, GLib, Gtk
@@ -108,9 +109,44 @@ def exercise(path, backend):
     win.trigger(Binding("close_app", value=ABSENT + ".desktop"), 1)
     wait_until(lambda: ("No closable windows were found for the selected application", True) in win.activity)
     assert unrelated.get_mapped()
+
+    # This is the settings shape saved by earlier Elgato profile imports.
+    address = "1,0"
+    win.profile.page.keys[address] = Binding("app", settings={"app_name": "Close fixture", "long_press": "quit"})
+    win.pick("keys", address)
+    children = list(win.editor)
+    hold = next(widget for widget in children if isinstance(widget, Gtk.CheckButton)
+                and "Hold to close" in (widget.get_label() or ""))
+    assert hold.get_visible() and hold.get_active()
+    field = next(widget for widget in children if isinstance(widget, ApplicationField))
+    field.emit("clicked")
+    chooser = next(item for item in Gtk.Window.list_toplevels() if isinstance(item, ApplicationChooser))
+    assert chooser.search.get_text() == "Close fixture"
+    chooser.search.emit("activate")
+    next(widget for widget in children if isinstance(widget, Gtk.Button)
+         and widget.get_label() == "Save binding").emit("clicked")
+    mapped = Store(path).load().profile.page.keys[address]
+    assert mapped.value == TARGET + ".desktop" and mapped.settings["long_press"] == "quit"
+
+    launch_window = window(target_app, "Launch fixture window")
+    win.on_hardware("keys", 1, "press", True)
+    assert not launch_marker.exists()
+    win.on_hardware("keys", 1, "press", False)
+    wait_until(launch_marker.exists)
+    assert launch_window.get_mapped()
+    launch_marker.unlink()
+    win.open_control_panel()
+    panel = win.panel
+    wait_until(panel.get_mapped)
+    win.on_panel_input(panel, "keys", 1, "press", True)
+    wait_until(lambda: not launch_window.get_mapped())
+    win.on_panel_input(panel, "keys", 1, "press", False)
+    assert unrelated.get_mapped() and not launch_marker.exists()
+
     unrelated.destroy()
     app.close_application()
     print(f"{backend}: closed two windows from the selected application and respected its close veto")
+    print(f"{backend}: tapped the reassigned Open Application key to launch and held the panel key to close")
 
 
 def main():
@@ -123,8 +159,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="streamlux-close-") as directory:
         work = Path(directory)
         os.environ["XDG_DATA_HOME"] = str(work / "data")
-        register_fixtures(work / "data")
-        exercise(work / "workspace.json", args.desktop)
+        launch_marker = work / "launched"
+        register_fixtures(work / "data", launch_marker)
+        exercise(work / "workspace.json", args.desktop, launch_marker)
 
 
 if __name__ == "__main__":

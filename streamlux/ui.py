@@ -25,6 +25,8 @@ from .actions import (
     SWITCH_FACE_KINDS,
     brightness_percent,
     command,
+    elgato_open_app,
+    hold_to_close,
     signed_step,
     switch_face_title,
     switch_next,
@@ -2349,6 +2351,13 @@ class MainWindow(Gtk.ApplicationWindow):
         application = ApplicationField(self, binding.value if binding.kind in APPLICATION_ACTIONS else "",
                                        suggested_name=binding.settings.get("app_name", ""))
         self.editor.append(application)
+        app_hold = Gtk.CheckButton(label="Hold to close this app’s windows",
+                                   active=binding.kind == "app" and hold_to_close(binding.settings))
+        self.editor.append(app_hold)
+        imported_app = elgato_open_app(binding.settings) if binding.kind == "app" else None
+        force_quit = label("Imported Force quit. Enable this option to request a normal window close.", "subtle")
+        force_quit.set_wrap(True)
+        self.editor.append(force_quit)
         original_target = (binding.settings.get("path") if binding.settings.get("elgato_open") is True
                            or binding.settings.get("elgato_close") is True else "")
         original_caption = label("Imported target", "field-label")
@@ -2556,6 +2565,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 first_title.set_placeholder_text(f"Use first {action_label} as title")
                 second_title.set_placeholder_text(f"Use {action_label} as title")
             application.set_visible(kind in APPLICATION_ACTIONS)
+            app_hold.set_visible(kind == "app" and group == "keys")
+            force_quit.set_visible(app_hold.get_visible() and imported_app is not None
+                                   and imported_app.get("long_press") == "force_kill"
+                                   and "hold_to_close" not in binding.settings)
             show_original = kind in APPLICATION_ACTIONS | {"file"} and bool(original.get_text())
             original_caption.set_visible(show_original)
             original.set_visible(show_original)
@@ -2724,6 +2737,10 @@ class MainWindow(Gtk.ApplicationWindow):
             settings = binding.settings if (kind, argument) == (binding.kind, binding.value) else {}
             if kind in {"file", "app"} and binding.settings.get("elgato_open") is True:
                 settings = binding.settings.copy()
+            if kind == "app" and imported_app is not None:
+                settings = binding.settings.copy()
+            if kind == "app" and group == "keys" and app_hold.get_active() != hold_to_close(settings):
+                settings = {**settings, "hold_to_close": app_hold.get_active()}
             if kind == "close_app" and binding.settings.get("elgato_close") is True:
                 settings = binding.settings.copy()
             if action_settings is not None:
@@ -3897,10 +3914,9 @@ class MainWindow(Gtk.ApplicationWindow):
             if self.plugins.event(group, address, "keyDown" if value else "keyUp", source=panel, view=sdk_id):
                 return
             binding = profile.key_binding(page, address)
-            if binding and binding.kind == "key_gestures":
-                gestures = view.key_gestures if panel is None else panel.gestures
-                available = self.deck_input_guard(view) if panel is None else panel.get_visible
-                gestures.event(address, binding, bool(value), available=available)
+            gestures = view.key_gestures if panel is None else panel.gestures
+            available = self.deck_input_guard(view) if panel is None else panel.get_visible
+            if gestures.event(address, binding, bool(value), available=available):
                 return
         elif (stack := page.dial_stacks.get(str(index))) and stack.wheel:
             address = f"{index}:press"

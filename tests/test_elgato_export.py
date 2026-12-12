@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image
 
 from streamlux.action_sharing import prepare_action
-from streamlux.actions import ELGATO_PANEL_TOGGLE
+from streamlux.actions import ELGATO_PANEL_TOGGLE, hold_to_close
 from streamlux.backup import store_media
 from streamlux.countdowns import write_chime
 from streamlux.elgato_export import (
@@ -31,6 +31,39 @@ from streamlux.shortcuts import elgato_shortcut
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_open_app_export_recovers_windows_target_and_local_hold_override(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            store = Store(root / "workspace.json")
+            source = r"C:\Program Files\Test Viewer\viewer.exe"
+            original = {"app_name": "Test Viewer", "bundle_path": source, "exec": source,
+                        "bring_to_front": True, "long_press": "quit"}
+            mapped = Binding("app", value="dev.example.Viewer.desktop", settings={**original, "hold_to_close": False})
+            page = Page("Home", keys={
+                "0,0": Binding("app", settings=original),
+                "1,0": mapped,
+                "2,0": Binding("app", settings={**original, "bundle_path": "/Applications/Viewer.app",
+                                                "exec": "/Applications/Viewer.app/Contents/MacOS/viewer"}),
+                "0,1": Binding("app", settings={"elgato_open_app": True}),
+                "1,1": Binding("app", value="dev.example.Viewer.desktop",
+                               settings={"elgato_open": True, "path": source, "hold_to_close": True}),
+            })
+            profile = Profile("Apps", pages=[page])
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini")
+            self.assertEqual(len(plan.omissions), 2)
+            self.assertTrue(any("another operating system" in item for item in plan.omissions))
+            self.assertTrue(any("needs an Open Application binding" in item for item in plan.omissions))
+            destination = root / "Apps.streamDeckProfile"
+            plan.save(destination, compatible_only=True)
+            recovered, = read_profiles(destination)
+            keys = recovered.page.keys
+            self.assertEqual(set(keys), {"0,0", "1,0", "0,1"})
+            self.assertEqual(keys["0,0"].settings, {**original, "elgato_open_app": True})
+            self.assertTrue(hold_to_close(keys["0,0"].settings))
+            self.assertEqual(keys["1,0"].value, "")
+            self.assertEqual(keys["1,0"].settings, {**original, "long_press": "none", "elgato_open_app": True})
+            self.assertEqual(keys["0,1"].settings, {"elgato_open_app": True})
+
     def test_website_export_keeps_windows_sources_and_reviews_local_browser_selection(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

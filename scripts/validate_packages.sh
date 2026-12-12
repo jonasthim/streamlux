@@ -149,6 +149,8 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$repo/tests/panel_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$repo/tests/close_windows_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 dbus-run-session -- env XDG_CURRENT_DESKTOP=GNOME bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
@@ -195,6 +197,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "switch linked profiles on X11 and preserve unlinked fallback on Wayland",
                                  "place focused windows on both halves and maximize from X11",
                                  "close the selected application's X11 windows, respect its close veto, and keep another application open",
+                                 "tap a reassigned Elgato application key to launch and hold the panel key to close on X11 and KDE Wayland",
                                  "install GNOME integration from the GTK editor",
                                  "paste multiline Unicode and preserve clipboard formats on X11",
                                  "reassign an imported browser, deliver the exact URL in a sequence, and switch to System default",

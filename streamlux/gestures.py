@@ -5,8 +5,19 @@ from dataclasses import dataclass, replace
 
 from gi.repository import GLib
 
+from .actions import hold_to_close
+from .model import Binding
+
 DOUBLE_PRESS_MS = 250
 HOLD_MS = 550
+
+
+def _key_actions(binding):
+    if binding and binding.kind == "key_gestures":
+        return binding.steps
+    if binding and binding.kind == "app" and hold_to_close(binding.settings):
+        return [binding, Binding(), Binding("close_app", value=binding.value)]
+    return None
 
 
 @dataclass
@@ -34,12 +45,15 @@ class KeyGestures:
         press = self.pending.get(address)
         if down:
             if press is None:
-                press = self.pending[address] = Press(binding.steps, available, folder_exit_ms=binding.folder_exit_ms)
+                actions = _key_actions(binding)
+                if actions is None:
+                    return False
+                press = self.pending[address] = Press(actions, available, folder_exit_ms=binding.folder_exit_ms)
             elif press.phase == "between":
                 self._clear_timer(press)
                 press.phase = "second"
             else:
-                return
+                return True
             if press.actions[2].kind != "empty":
                 press.timer = self.schedule(HOLD_MS, self._timed, address, press, 2)
         elif press and press.phase != "between":
@@ -54,6 +68,7 @@ class KeyGestures:
                 press.timer = self.schedule(DOUBLE_PRESS_MS, self._timed, address, press, 0)
             else:
                 self._finish(address, press, 0)
+        return press is not None
 
     def _timed(self, address, press, index):
         if self.pending.get(address) is press:
