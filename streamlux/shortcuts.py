@@ -1,5 +1,6 @@
 """Names and Elgato profile mappings for keyboard shortcuts."""
 
+ELGATO_HOTKEY = "com.elgato.streamdeck.system.hotkey"
 MODIFIERS = {
     "Ctrl": "Control_L", "Shift": "Shift_L", "Alt": "Alt_L", "Super": "Super_L",
     "LeftCtrl": "Control_L", "LeftShift": "Shift_L", "LeftAlt": "Alt_L", "LeftSuper": "Super_L",
@@ -30,6 +31,14 @@ QT_NAMES = {
 }
 KEYPAD_NAMES = {"+": "KP_Add", "-": "KP_Subtract", "*": "KP_Multiply", "/": "KP_Divide",
                 ".": "KP_Decimal", ",": "KP_Separator", "=": "KP_Equal"}
+# Qt key, Windows virtual-key code, and legacy flags without the four modifier bits.
+# These combinations occur in Elgato's Windows default profiles.
+LEGACY_WINDOWS_PUNCTUATION = {
+    (ord("="), 0xBB, 0x80000000),
+    (ord(","), 0xBC, 0x80000000),
+    (ord("."), 0xBE, 0x80000000),
+    (ord("/"), 0x6F, 0x24000),
+}
 ELGATO_MODIFIERS = {
     "Ctrl": "Ctrl", "Shift": "Shift", "Opt": "Alt", "Alt": "Alt", "Win": "Super", "Cmd": "Super",
 }
@@ -50,10 +59,12 @@ def elgato_shortcut(settings, mode, *, dial=False):
         if not isinstance(labels, list) or not all(isinstance(item, str) and item in ELGATO_MODIFIERS
                                                    for item in labels):
             return ""
-        key = named.get("key")
+        modifiers = [ELGATO_MODIFIERS[item] for item in labels]
+        if "key" not in named:
+            return "+".join(modifiers)
+        key = named["key"]
         if not isinstance(key, str):
             return ""
-        modifiers = [ELGATO_MODIFIERS[item] for item in labels]
         if key == "Enter":
             key = "KP_Enter"
         elif key.startswith("Numpad"):
@@ -77,8 +88,13 @@ def elgato_shortcut(settings, mode, *, dial=False):
     slot = slots[index]
     code = slot.get("QTKeyCode")
     flags = slot.get("KeyModifiers", 0)
-    if type(code) is not int or type(flags) is not int or flags & ~0x400f:
+    if type(code) is not int or type(flags) is not int:
         return ""
+    if flags & ~0x400f:
+        native = slot.get("NativeCode")
+        if (type(native) is not int or slot.get("VKeyCode") != -1
+                or (code, native, flags & ~0xf) not in LEGACY_WINDOWS_PUNCTUATION):
+            return ""
     key = QT_NAMES.get(code)
     if 0x01000030 <= code <= 0x01000047:
         key = f"F{code - 0x0100002f}"

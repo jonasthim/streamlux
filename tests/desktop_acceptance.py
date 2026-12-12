@@ -73,6 +73,9 @@ def import_profile(window, path):
                 "1,1": {"UUID": "com.elgato.streamdeck.multiactions.routine", "Actions": [
                     {"Actions": [{"UUID": "com.elgato.streamdeck.system.open", "Settings": {"path": FOREIGN_FILE}}]},
                 ]},
+                "2,1": {"UUID": "com.elgato.streamdeck.system.hotkey", "Settings": {"Hotkeys": [
+                    {"QTKeyCode": 47, "NativeCode": 111, "VKeyCode": -1, "KeyModifiers": 0x24000},
+                ]}},
             },
         }))
         archive.writestr(f"{root}/Profiles/mix/manifest.json", json.dumps({
@@ -215,6 +218,24 @@ def main():
             save.emit("clicked")
             saved = Store(path).load().profile.page.keys["2,0"]
             assert (saved.kind, saved.value) == ("hotkey", "Ctrl+Shift+S")
+            win.pick("keys", "2,0")
+            entry = next(item for item in descendants(win.editor, Gtk.Entry)
+                         if item.get_placeholder_text() == "Ctrl+Shift+S")
+            editor_button(win.editor, "Record shortcut").emit("clicked")
+            recorder = next(window for window in Gtk.Window.list_toplevels()
+                            if window.get_title() == "Record shortcut")
+            controllers = recorder.observe_controllers()
+            keys = next(controller for controller in controllers if isinstance(controller, Gtk.EventControllerKey)
+                        and controller.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE)
+            keys.emit("key-pressed", Gdk.KEY_Control_R, 105, Gdk.ModifierType(0))
+            keys.emit("key-pressed", Gdk.KEY_Shift_R, 62, Gdk.ModifierType.CONTROL_MASK)
+            keys.emit("key-released", Gdk.KEY_Shift_R, 62,
+                      Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
+            assert entry.get_text() == "RightCtrl+RightShift"
+            editor_button(win.editor, "Save binding").emit("clicked")
+            saved = Store(path).load().profile.page.keys
+            assert saved["2,0"].value == "RightCtrl+RightShift"
+            assert (saved["2,1"].kind, saved["2,1"].value) == ("hotkey", "KP_Divide")
             if args.desktop == "wayland":
                 assert win.shortcut_access.get_text() == "Desktop keyboard control is off"
                 win.on_hardware("keys", 2, "press", True)
@@ -231,9 +252,10 @@ def main():
             from gi.repository import GdkX11
 
             recipient = Gtk.Window(application=app, title="Shortcut recipient")
-            events = []
+            events, released = [], []
             keys = Gtk.EventControllerKey()
             keys.connect("key-pressed", lambda _, key, _code, state: events.append((key, state)) or True)
+            keys.connect("key-released", lambda _, key, _code, _state: released.append(key))
             recipient.add_controller(keys)
             recipient.present()
 
@@ -250,7 +272,9 @@ def main():
                     surface = recipient.get_surface()
                     x11.XSetInputFocus(display, GdkX11.X11Surface.get_xid(surface), 1, 0)
                     x11.XSync(display, 0)
+                    win.keyboard.send("Ctrl+Shift+S", 1)
                     win.on_hardware("keys", 2, "press", True)
+                    win.on_hardware("keys", 6, "press", True)
                 finally:
                     x11.XCloseDisplay(display)
                 GLib.timeout_add(100, received)
@@ -260,6 +284,8 @@ def main():
                 try:
                     mask = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
                     assert any(key == Gdk.KEY_S and state & mask == mask for key, state in events), events
+                    assert [key for key, _ in events][-3:] == [Gdk.KEY_Control_R, Gdk.KEY_Shift_R, Gdk.KEY_KP_Divide]
+                    assert released[-3:] == [Gdk.KEY_Shift_R, Gdk.KEY_Control_R, Gdk.KEY_KP_Divide], released
                     assert win.activity[-1] == ("Keyboard shortcut sent", False)
                     complete.add("deliver shortcut to a focused X11 window")
                 except AssertionError as error:

@@ -32,7 +32,7 @@ from .gestures import HOLD_MS, KeyGestures
 from .gnome_extension import install_extension
 from .hardware import AUTO, IDLE, PREVIEWS, WHEEL_SIDE_FRACTION, Hardware, paint_clock
 from .importer import MAX_IMAGE, read_profiles, store_image
-from .keyboard import Keyboard, captured_shortcut
+from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import (
@@ -745,18 +745,31 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
         dialog.connect("response", lambda *_: dialog.destroy())
         content = box(True, css="dialog-body")
-        content.append(label("Press a key with any modifiers you want to use.", "subtle"))
+        instructions = label("Press a shortcut, or hold and release one or more modifier keys.", "subtle")
+        instructions.set_wrap(True)
+        content.append(instructions)
         dialog.get_content_area().append(content)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        modifiers = {}
 
-        def capture(_, key, _code, state):
+        def finish(shortcut):
+            entry.set_text(shortcut)
+            dialog.destroy()
+
+        def capture(_, key, code, state):
             if shortcut := captured_shortcut(key, state):
-                entry.set_text(shortcut)
-                dialog.destroy()
+                finish(shortcut)
+            elif key in CAPTURE_MODIFIERS:
+                modifiers[code] = CAPTURE_MODIFIERS[key]
             return True
 
+        def release(_, _key, code, _state):
+            if code in modifiers:
+                finish("+".join(modifiers.values()))
+
         keys.connect("key-pressed", capture)
+        keys.connect("key-released", release)
         dialog.add_controller(keys)
         dialog.present()
 

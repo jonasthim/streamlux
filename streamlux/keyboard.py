@@ -11,7 +11,9 @@ from .portal_keyboard import PortalKeyboard
 from .shortcuts import KEY_NAMES, MODIFIERS, PUNCTUATION
 
 MODIFIER_NAMES = {name.casefold(): name for name in MODIFIERS}
-MODIFIER_KEYS = frozenset(Gdk.keyval_from_name(name) for name in MODIFIERS.values()) | {
+CAPTURE_MODIFIERS = {Gdk.keyval_from_name(symbol): name for name, symbol in MODIFIERS.items()
+                     if name.startswith(("Left", "Right"))}
+MODIFIER_KEYS = CAPTURE_MODIFIERS.keys() | {
     Gdk.KEY_Caps_Lock, Gdk.KEY_Num_Lock, Gdk.KEY_Scroll_Lock, Gdk.KEY_ISO_Level3_Shift, Gdk.KEY_Meta_L, Gdk.KEY_Meta_R,
 }
 CAPTURE_MASKS = (
@@ -24,12 +26,17 @@ def parse(text):
     parts = [part.strip() for part in text.split("+")]
     if not parts or not all(parts):
         raise ValueError("Enter a shortcut such as Ctrl+Shift+S. Use plus for the + key.")
-    names = []
-    for modifier in parts[:-1]:
+    # A final modifier alias means this shortcut is a chord of modifiers only.
+    modifier_only = parts[-1].casefold() in MODIFIER_NAMES
+    modifiers = []
+    for modifier in parts if modifier_only else parts[:-1]:
         if modifier.casefold() not in MODIFIER_NAMES:
             raise ValueError(f"Unknown shortcut modifier {modifier}")
-        names.append(MODIFIER_NAMES[modifier.casefold()])
-    modifiers = [Gdk.keyval_from_name(MODIFIERS[name]) for name in names]
+        modifiers.append(Gdk.keyval_from_name(MODIFIERS[MODIFIER_NAMES[modifier.casefold()]]))
+    if len(set(modifiers)) != len(modifiers):
+        raise ValueError("Enter each shortcut modifier once")
+    if modifier_only:
+        return tuple(modifiers)
     key = parts[-1]
     if len(key) == 1:
         key = PUNCTUATION.get(key, key.lower())
@@ -40,10 +47,8 @@ def parse(text):
         symbol = Gdk.keyval_from_name(key.capitalize())
     if symbol in {0, Gdk.KEY_VoidSymbol}:
         raise ValueError(f"Unknown shortcut key {key}")
-    if len(set(modifiers)) != len(modifiers):
-        raise ValueError("Enter each shortcut modifier once")
     if symbol in MODIFIER_KEYS:
-        raise ValueError("Choose a shortcut key in addition to its modifiers")
+        raise ValueError("Use a modifier name such as LeftShift or RightCtrl")
     return (*modifiers, symbol)
 
 

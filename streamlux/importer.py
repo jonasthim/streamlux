@@ -28,7 +28,7 @@ from .model import (
     Page,
     Profile,
 )
-from .shortcuts import elgato_shortcut
+from .shortcuts import ELGATO_HOTKEY, elgato_shortcut
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 
 MAX_MANIFEST = 4 * 1024 * 1024
@@ -142,7 +142,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.value = {"leftHalf": "left", "rightHalf": "right"}.get(bounds, "") if isinstance(bounds, str) else ""
     elif action == "com.elgato.window-mover.maximize":
         binding.kind, binding.value = "window_layout", "maximize"
-    elif action == SYSTEM + "hotkey":
+    elif action == ELGATO_HOTKEY:
         shortcut = elgato_shortcut(settings, "press")
         binding.kind, binding.value = ("hotkey", shortcut) if shortcut else ("unavailable", action)
     elif action == SYSTEM + "text":
@@ -250,7 +250,7 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images):
         return
     binding = _action(raw, parent, root, archive, image_dir, images)
     operation = binding.settings.get("actionIdx")
-    if raw.get("UUID") == SYSTEM + "hotkey":
+    if raw.get("UUID") == ELGATO_HOTKEY:
         slots = {"press": "press", "ccw": "rotate_left", "cw": "rotate_right"}
         translated = [(mode, elgato_shortcut(binding.settings, name, dial=True)) for mode, name in slots.items()]
         if any(value for _, value in translated):
@@ -258,7 +258,7 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images):
                 if value:
                     yield mode, replace(binding, kind="hotkey", value=value)
         else:
-            yield "press", replace(binding, kind="unavailable", value=SYSTEM + "hotkey")
+            yield "press", replace(binding, kind="unavailable", value=ELGATO_HOTKEY)
     elif binding.value == SYSTEM + "multimedia" and type(operation) is int and operation == 18:
         yield "press", replace(binding, kind="mute", value="")
         for mode in ("cw", "ccw"):

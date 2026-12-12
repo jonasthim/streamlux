@@ -16,6 +16,7 @@ from .actions import (
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
+from .shortcuts import ELGATO_HOTKEY, elgato_shortcut
 
 HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
@@ -41,7 +42,7 @@ class Binding:
     steps: list["Binding"] = field(default_factory=list)
 
     @classmethod
-    def from_data(cls, data, *, child=False):
+    def from_data(cls, data, *, child=False, dial=False):
         if not isinstance(data, dict):
             raise TypeError("Invalid binding")
         fields = dict(data)
@@ -73,6 +74,9 @@ class Binding:
             binding.value = ""
             if binding.title in {"Open", ELGATO_OPEN}:
                 binding.title = ""
+        elif (binding.kind == "unavailable" and binding.value == ELGATO_HOTKEY
+              and (shortcut := elgato_shortcut(binding.settings, "press", dial=dial))):
+            binding.kind, binding.value = "hotkey", shortcut
         return binding
 
 
@@ -113,7 +117,7 @@ class DialStack:
         for layer in layers:
             if not isinstance(layer, dict) or set(layer) - modes:
                 raise ValueError("Invalid dial layer")
-            parsed.append({mode: Binding.from_data(binding) for mode, binding in layer.items()})
+            parsed.append({mode: Binding.from_data(binding, dial=True) for mode, binding in layer.items()})
         return cls(parsed, selected, indicator, wheel, inverted)
 
 
@@ -179,7 +183,7 @@ def read_profiles(data, *, strict=False):
                     or not all(isinstance(page.get(k), dict) for k in ("keys", "dials"))):
                 raise ValueError("Invalid page")
             keys = {k: Binding.from_data(v) for k, v in page["keys"].items()}
-            dials = {k: Binding.from_data(v) for k, v in page["dials"].items()}
+            dials = {k: Binding.from_data(v, dial=True) for k, v in page["dials"].items()}
             stacks = page.get("dial_stacks", {})
             if not isinstance(stacks, dict) or any(
                 not isinstance(index, str) or re.fullmatch(r"[0-9]|[1-9][0-9]", index) is None for index in stacks

@@ -38,7 +38,9 @@ class KeyboardTest(unittest.TestCase):
         self.assertEqual(parse("Ctrl+Shift+S"), (Gdk.KEY_Control_L, Gdk.KEY_Shift_L, Gdk.KEY_s))
         self.assertEqual(parse("RightAlt+plus"), (Gdk.KEY_Alt_R, Gdk.KEY_plus))
         self.assertEqual(parse("PageDown"), (Gdk.KEY_Page_Down,))
-        for value in ("", "Ctrl++", "Caps+S", "Ctrl+LeftCtrl+S", "Ctrl+Shift_L", "Ctrl+unknown"):
+        self.assertEqual(parse("RightCtrl"), (Gdk.KEY_Control_R,))
+        self.assertEqual(parse("Ctrl+RightShift"), (Gdk.KEY_Control_L, Gdk.KEY_Shift_R))
+        for value in ("", "Ctrl++", "Caps+S", "Ctrl+LeftCtrl+S", "Ctrl+LeftCtrl", "Ctrl+Shift_L", "Ctrl+unknown"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 parse(value)
 
@@ -106,13 +108,15 @@ class KeyboardTest(unittest.TestCase):
         keys = parse("Ctrl+s")
         portal.send(keys, 2).callback = errors.append
         portal.send(parse("x"), 1).cancel()
-        portal.send(parse("Tab"), 1).callback = errors.append
+        portal.send(parse("RightCtrl+RightShift"), 1).callback = errors.append
         wait_until(lambda: len(errors) == 2)
         self.assertEqual(errors, [None, None])
         events = [args for name, args in received if name == "NotifyKeyboardKeysym"]
         shortcut = [(session, {}, keys[0], 1), (session, {}, keys[1], 1),
                     (session, {}, keys[1], 0), (session, {}, keys[0], 0)]
-        self.assertEqual(events, shortcut * 2 + [(session, {}, Gdk.KEY_Tab, 1), (session, {}, Gdk.KEY_Tab, 0)])
+        modifiers = [(session, {}, Gdk.KEY_Control_R, 1), (session, {}, Gdk.KEY_Shift_R, 1),
+                     (session, {}, Gdk.KEY_Shift_R, 0), (session, {}, Gdk.KEY_Control_R, 0)]
+        self.assertEqual(events, shortcut * 2 + modifiers)
         service.emit_signal(client.get_unique_name(), session, SESSION, "Closed", GLib.Variant("(a{sv})", ({},)))
         wait_until(lambda: statuses[-1] == "Desktop keyboard control ended")
         self.assertFalse(portal.enabled)

@@ -378,6 +378,10 @@ class ProfilesTest(unittest.TestCase):
         def hotkey(**settings):
             return {"UUID": SYSTEM + "hotkey", "Settings": settings}
 
+        def legacy(character, native, flags=0x80000000):
+            return {"QTKeyCode": ord(character), "NativeCode": native, "VKeyCode": -1, "KeyModifiers": flags}
+
+        legacy_comma = legacy(",", 0xBC)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "Shortcuts.streamDeckProfile"
             with zipfile.ZipFile(path, "w") as archive:
@@ -386,22 +390,42 @@ class ProfilesTest(unittest.TestCase):
                         {"Type": "Keypad", "Actions": {
                             "0,0": hotkey(press={"modifiers": ["RCtrl"], "key": "S"}),
                             "1,0": hotkey(Hotkeys=[{"KeyModifiers": 0x80000000, "QTKeyCode": 90}]),
+                            "2,0": hotkey(Hotkeys=[legacy_comma]),
+                            "3,0": hotkey(Hotkeys=[legacy("=", 0xBB)]),
+                            "0,1": hotkey(Hotkeys=[legacy(".", 0xBE)]),
+                            "1,1": hotkey(Hotkeys=[legacy("/", 0x6F, 0x24000)]),
+                            "2,1": hotkey(Hotkeys=[legacy(",", 0xBE)]),
+                            "3,1": hotkey(press={"modifiers": ["LShift", "RCtrl"]}),
+                            "0,2": hotkey(Hotkeys=[{"KeyModifiers": 0, "QTKeyCode": 0x01ffffff}]),
                         }},
                         {"Type": "Encoder", "Actions": {
                             "0,0": hotkey(Hotkeys=[{"KeyModifiers": 2, "QTKeyCode": 90},
                                                    {"KeyModifiers": 3, "QTKeyCode": 90}]),
                             "1,0": hotkey(press={"key": "Return"}, rotate_left={"key": "Up"},
                                           rotate_right={"key": "Down"}),
+                            "2,0": hotkey(press={"modifiers": ["RAlt"]}, rotate_left={"modifiers": ["LCtrl"]}),
+                            "3,0": hotkey(Hotkeys=[legacy_comma]),
                         }},
                     ],
                 }))
             profile, = read_profiles(path)
         page = profile.page
         self.assertEqual((page.keys["0,0"].kind, page.keys["0,0"].value), ("hotkey", "RightCtrl+s"))
-        self.assertEqual(page.keys["1,0"].kind, "unavailable")
+        self.assertEqual({key: binding.value for key, binding in page.keys.items() if binding.kind == "hotkey"}, {
+            "0,0": "RightCtrl+s", "2,0": "comma", "3,0": "equal", "0,1": "period", "1,1": "KP_Divide",
+            "3,1": "LeftShift+RightCtrl",
+        })
+        self.assertEqual({key for key, binding in page.keys.items() if binding.kind == "unavailable"},
+                         {"1,0", "2,1", "0,2"})
         self.assertEqual({name: binding.value for name, binding in page.dials.items()}, {
             "0:ccw": "Ctrl+z", "0:cw": "Shift+Ctrl+z", "1:press": "Return", "1:ccw": "Up", "1:cw": "Down",
+            "2:press": "RightAlt", "2:ccw": "LeftCtrl", "3:ccw": "comma",
         })
+        old_import = {"kind": "unavailable", "value": SYSTEM + "hotkey", "settings": {"Hotkeys": [legacy_comma]}}
+        recovered = Binding.from_data(old_import)
+        self.assertEqual((recovered.kind, recovered.value, recovered.settings), ("hotkey", "comma",
+                                                                              old_import["settings"]))
+        self.assertEqual(Binding.from_data(old_import, dial=True).kind, "unavailable")
 
     def test_store_preserves_action_settings_and_navigation(self):
         with tempfile.TemporaryDirectory() as temp:
