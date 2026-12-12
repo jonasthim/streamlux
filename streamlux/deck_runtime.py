@@ -55,6 +55,8 @@ class DeckRuntime:
     deck_idle_source: int | None = None
     screensaver_source: int | None = None
     screensaver_since: int | None = None
+    lock_sleep_session: object = None
+    locked_presses: set = field(default_factory=set)
     countdown_presses: dict = field(default_factory=dict)
     linked_profile_id: str = ""
     suppressed_focus: object = None

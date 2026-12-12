@@ -2,6 +2,7 @@
 
 import argparse
 import io
+import os
 import sys
 import tempfile
 import time
@@ -9,6 +10,130 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+
+def exercise_session_lock(win, deck, wait_until, sequence):
+    from streamlux.model import Store
+    from streamlux.session_lock import (
+        LOGIN,
+        LOGIN_PATH,
+        MANAGER,
+        PROPERTIES,
+        SESSION,
+        SessionLock,
+    )
+    from streamlux.ui import Gio, GLib
+
+    interfaces = Gio.DBusNodeInfo.new_for_xml(f"""<node>
+      <interface name="{MANAGER}">
+        <method name="GetSessionByPID"><arg type="u" direction="in"/><arg type="o" direction="out"/></method>
+        <method name="GetSession"><arg type="s" direction="in"/><arg type="o" direction="out"/></method>
+      </interface>
+      <interface name="{SESSION}">
+        <property name="User" type="(uo)" access="read"/>
+        <property name="Type" type="s" access="read"/>
+        <property name="LockedHint" type="b" access="read"/>
+      </interface>
+    </node>""")
+    client = Gio.bus_get_sync(Gio.BusType.SESSION)
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    service = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], flags)
+    session = LOGIN_PATH + "/session/fixture"
+    other_session = LOGIN_PATH + "/session/other"
+    locked = False
+
+    def resolve(_bus, _sender, _path, _interface, method, parameters, invocation):
+        if method == "GetSessionByPID":
+            assert parameters.unpack() == (os.getpid(),)
+            path = other_session
+        else:
+            path = session
+        invocation.return_value(GLib.Variant("(o)", (path,)))
+
+    def property_value(_bus, _sender, path, _interface, key):
+        return {
+            "User": GLib.Variant("(uo)", (os.getuid(), LOGIN_PATH + "/user/fixture")),
+            "Type": GLib.Variant("s", "wayland" if path == session else "tty"),
+            "LockedHint": GLib.Variant("b", locked),
+        }[key]
+
+    def name(method):
+        arguments = GLib.Variant("(su)", (LOGIN, 0)) if method == "RequestName" else GLib.Variant("(s)", (LOGIN,))
+        service.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                          method, arguments, None, Gio.DBusCallFlags.NONE, 1500, None)
+
+    def set_locked(value, path=session):
+        nonlocal locked
+        if path == session:
+            locked = value
+        service.emit_signal(None, path, PROPERTIES, "PropertiesChanged",
+                            GLib.Variant("(sa{sv}as)", (SESSION, {"LockedHint": GLib.Variant("b", value)}, [])))
+
+    service.register_object(LOGIN_PATH, interfaces.interfaces[0], resolve)
+    service.register_object(session, interfaces.interfaces[1], None, property_value)
+    service.register_object(other_session, interfaces.interfaces[1], None, property_value)
+    view = win.deck_view
+    try:
+        with patch("streamlux.ui.SessionLock", side_effect=lambda callback: SessionLock(callback, connection=client)):
+            win.saver_on_lock.set_active(True)
+        wait_until(lambda: win.saver_lock_status.get_text() == "Session lock status is unavailable")
+        assert Store(win.store.path).load().screensaver.on_lock and not win.hardware.sleeping
+        name("RequestName")
+        wait_until(lambda: win.saver_lock_status.get_text() == "Session lock detection is active")
+
+        win.trigger(sequence("Queued before lock", "-10", "1000"), 1, deck=True)
+        assert win.sequences.active
+        set_locked(True)
+        wait_until(lambda: win.session_locked and win.hardware.sleeping and win.hardware.last_brightness == 26)
+        assert not win.sequences.active and view.screensaver_source is not None
+        assert not win.wake_button.get_visible() and not win.saver_test.get_sensitive()
+        deck.key_callback(deck, 1, True)
+        deck.dial_callback(deck, 3, SimpleNamespace(name="TURN"), 1)
+        deck.touch_callback(deck, SimpleNamespace(name="SHORT"), {"x": 799, "y": 45})
+        wait_until(lambda: ("keys", 1) in view.locked_presses)
+        win.set_deck_sleep(False)
+        win.trigger(sequence("Blocked during lock", "-10", "1"), 1, deck=True)
+        set_locked(False, other_session)
+        assert win.hardware.sleeping and win.workspace.brightness == 74 and not win.sequences.active
+
+        name("ReleaseName")
+        wait_until(lambda: win.saver_lock_status.get_text() == "Waiting for a confirmed unlock")
+        assert win.session_locked and win.hardware.sleeping
+        locked = False
+        name("RequestName")
+        wait_until(lambda: not win.session_locked and not win.hardware.sleeping and win.hardware.last_brightness == 74)
+        assert view.screensaver_source is None and win.workspace.brightness == 74
+        deck.key_callback(deck, 1, True)
+        deck.key_callback(deck, 1, False)
+        wait_until(lambda: not view.locked_presses)
+        assert win.workspace.brightness == 74
+        deck.key_callback(deck, 1, True)
+        deck.key_callback(deck, 1, False)
+        wait_until(lambda: win.workspace.brightness == 75)
+        win.brightness.set_value(74)
+
+        win.set_deck_sleep(True)
+        set_locked(True)
+        wait_until(lambda: win.session_locked)
+        set_locked(False)
+        wait_until(lambda: not win.session_locked)
+        assert win.hardware.sleeping
+        win.wake_button.emit("clicked")
+        wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 74)
+
+        set_locked(True)
+        wait_until(lambda: win.session_locked and win.hardware.sleeping)
+        old_connection = win.hardware.session
+        deck.close()
+        win.scan(now=True)
+        win.scan(now=True)
+        wait_until(lambda: win.hardware.deck is deck and win.hardware.session is not old_connection
+                   and win.hardware.sleeping and win.hardware.last_brightness == 26)
+        set_locked(False)
+        wait_until(lambda: not win.session_locked and not win.hardware.sleeping and win.hardware.last_brightness == 74)
+    finally:
+        win.saver_on_lock.set_active(False)
+        service.close_sync()
 
 
 def main():
@@ -257,6 +382,8 @@ def exercise(directory, desktop, compact):
     assert win.workspace.brightness == 74 and win.deck_view.screensaver_source is None
     assert context.find_source_by_id(animation) is None
     win.deck_idle_picker.set_selected(0)
+    exercise_session_lock(win, other, wait_until, sequence)
+    print(f"{desktop}: honored lock and unlock, canceled pending actions, and kept a reconnected deck asleep")
     win.saver_test.emit("clicked")
     wait_until(lambda: win.hardware.sleeping and win.deck_view.screensaver_source is not None)
     win.saver_remove.emit("clicked")

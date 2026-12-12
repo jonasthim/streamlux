@@ -29,16 +29,19 @@ class Screensaver:
     asset: str = ""
     fit: str = "fill"
     brightness: int = 30
+    on_lock: bool = False
 
     @classmethod
     def from_data(cls, data):
         if not isinstance(data, dict):
             raise TypeError("Invalid deck screensaver settings")
         asset, fit, brightness = data.get("asset", ""), data.get("fit", "fill"), data.get("brightness", 30)
+        on_lock = data.get("on_lock", False)
         if (not isinstance(asset, str) or asset and not SCREENSAVER_ID.fullmatch(asset)
-                or fit not in SCREENSAVER_FITS or type(brightness) is not int or not 0 <= brightness <= 100):
+                or fit not in SCREENSAVER_FITS or type(brightness) is not int or not 0 <= brightness <= 100
+                or not isinstance(on_lock, bool)):
             raise ValueError("Invalid deck screensaver settings")
-        return cls(asset, fit, brightness)
+        return cls(asset, fit, brightness, on_lock)
 
 
 @dataclass(frozen=True)

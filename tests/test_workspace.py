@@ -89,7 +89,7 @@ class BackupTests(unittest.TestCase):
                 duration=[40, 250],
             )
             artwork, decoded = store_artwork(store.screensavers, animation.getvalue())
-            source.screensaver = Screensaver(artwork, "fit", 24)
+            source.screensaver = Screensaver(artwork, "fit", 24, on_lock=True)
             self.assertEqual(decoded.sample(0)[0].getpixel((0, 0)), (255, 0, 0))
             self.assertEqual(decoded.sample(125)[0].getpixel((0, 0)), (0, 0, 255))
             self.assertEqual(decoded.sample(375)[0].getpixel((0, 0)), (255, 0, 0))

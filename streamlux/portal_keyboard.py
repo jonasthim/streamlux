@@ -2,7 +2,7 @@
 
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import uuid4
 
 from gi.repository import Gio, GLib
@@ -25,12 +25,18 @@ class InputDelivery:
     scroll: bool = False
     callback: Callable[[str | None], None] | None = None
     started: bool = False
+    pressed: dict[int, None] = field(default_factory=dict, init=False)
 
     def cancel(self):
         # A shortcut already in flight must still release its pressed keys.
         self.callback = None
         if not self.started:
             self.events.clear()
+
+    def release_only(self):
+        self.callback = None
+        self.events.clear()
+        self.events.extend((key, 0) for key in reversed(self.pressed))
 
 
 class PortalKeyboard:
@@ -203,6 +209,10 @@ class PortalKeyboard:
             raise ValueError("Include mouse wheel control when allowing keyboard control in Streamlux Settings")
         return self._deliver(InputDelivery(deque([(axis, steps)]), scroll=True))
 
+    def release_keys(self):
+        for delivery in self.deliveries:
+            delivery.release_only()
+
     def _deliver(self, delivery):
         self.deliveries.append(delivery)
         if len(self.deliveries) == 1:
@@ -218,6 +228,11 @@ class PortalKeyboard:
         delivery = self.deliveries[0]
         delivery.started = True
         first, second = delivery.events.popleft()
+        if not delivery.scroll:
+            if second:
+                delivery.pressed[first] = None
+            else:
+                delivery.pressed.pop(first, None)
 
         def sent(bus, result):
             try:

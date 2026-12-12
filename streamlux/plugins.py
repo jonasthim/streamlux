@@ -713,10 +713,17 @@ class PluginHost:
     def _emit(self, slot, event, **options):
         self._send(slot.plugin, self._action_message(slot, event, **options))
 
-    def _retire(self, slot):
+    def _release(self, slot):
         if slot.pressed_by:
             slot.pressed_by.clear()
             self._emit(slot, "keyUp" if slot.controller == "Keypad" else "dialUp")
+
+    def release_buttons(self):
+        for slot in self._slots.values():
+            self._release(slot)
+
+    def _retire(self, slot):
+        self._release(slot)
         self._emit(slot, "willDisappear")
 
     def _sync_devices(self, plugin):

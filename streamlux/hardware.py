@@ -233,6 +233,9 @@ class Hardware:
     def __init__(self, dispatch, callback, *, identity=physical_identity, clock=monotonic):
         self.dispatch = dispatch
         self.callback = callback
+        self.locked_input = None
+        self.input_locked = False
+        self.input_epoch = object()
         self.identify = identity
         self.clock = clock
         self.manager = None
@@ -307,7 +310,7 @@ class Hardware:
         session = object()
 
         def emit(group, index, mode, value):
-            self.dispatch(self.deliver, session, group, index, mode, value)
+            self.dispatch(self.deliver, session, group, index, mode, value, self.input_epoch)
 
         def key_event(_, index, down):
             if 0 <= index < key_count:
@@ -338,14 +341,23 @@ class Hardware:
     def owns_input(self, session):
         return session is not None and session is self.session and self.deck is not None and self.deck.is_open()
 
-    def deliver(self, session, group, index, mode, value):
+    def set_input_locked(self, locked):
+        if self.input_locked != locked:
+            self.input_locked = locked
+            self.input_epoch = object()
+
+    def deliver(self, session, group, index, mode, value, epoch=None):
         if self.owns_input(session):
             if group == "dials" and mode == "press":
                 if value:
                     self.held_dials.add(index)
                 else:
                     self.held_dials.discard(index)
-            self.callback(group, index, mode, value)
+            if self.input_locked or epoch is not None and epoch is not self.input_epoch:
+                if self.locked_input is not None:
+                    self.locked_input(group, index, mode, value)
+            else:
+                self.callback(group, index, mode, value)
         return False
 
     def close(self):

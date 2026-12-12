@@ -177,6 +177,10 @@ class Keyboard:
         if self.portal is not None:
             self.portal.disable()
 
+    def release_keys(self):
+        if self.portal is not None:
+            self.portal.release_keys()
+
     def scroll(self, axis, steps):
         if self.portal is not None:
             return self.portal.scroll(axis, steps)

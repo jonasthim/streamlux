@@ -146,6 +146,13 @@ class KeyboardTest(unittest.TestCase):
         wait_until(lambda: len(errors) == 3)
         self.assertEqual(received[offset:], [("NotifyKeyboardKeysym", event) for event in shortcut]
                          + [("NotifyPointerAxisDiscrete", (session, {}, 1, -3))])
+        offset = len(received)
+        portal.send(keys, 2)
+        portal.send(parse("x"), 1)
+        portal.release_keys()
+        wait_until(lambda: not portal.deliveries)
+        events = [args for name, args in received[offset:] if name == "NotifyKeyboardKeysym"]
+        self.assertEqual(events, [(session, {}, keys[0], 1), (session, {}, keys[0], 0)])
         service.emit_signal(client.get_unique_name(), session, SESSION, "Closed", GLib.Variant("(a{sv})", ({},)))
         wait_until(lambda: statuses[-1] == "Desktop keyboard control ended")
         self.assertFalse(portal.enabled)

@@ -135,6 +135,10 @@ The built-in System Sleep action maps to the connected deck when `DeviceUUID` is
 
 The Windows 8.0 image screensaver routine at `0x1406f3dc0` references Qt's image scaling, image reader, animation capability, and next-frame delay methods. Its local REA evidence ID is `ev_b0ae313b0f51781ae84b3060c6884bd5dbcd680e23b528181209f1e1e057dfa9`. Streamlux scales a single canvas across the key grid and the attached touch strip or Info Bar. GIF timing uses software playback at up to eight frames per second. The Linux screensaver starts from the Sleep action, the inactivity timer, or a preview from Settings.
 
+The Windows native session event filter at `0x1406969e0` handles `WM_WTSSESSION_CHANGE` and branches separately for lock and unlock. Its local REA evidence ID is `ev_e96b17b0478fb3d4564e71c00d30cb41d13ba442aa966d32f781f8de47d23164`. [Windows session change messages](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)
+
+With **Start when the session locks** enabled, Streamlux observes logind's `LockedHint` for the graphical session and cancels queued deck actions at lock time. It checks the process's session first and can use the current user's primary graphical session when started from the user manager. Decks that reconnect during a reported lock stay asleep. An unlock restores the decks put to sleep by the lock. Settings reports when lock status is unavailable. [Elgato screensaver behavior](https://help.elgato.com/hc/en-us/articles/26543873678477-Elgato-Stream-Deck-How-to-set-an-Image-or-GIF-as-a-Screensaver) · [logind session properties](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
+
 ## SDK
 
 The Windows binary contains the SDK launch arguments `-port`, `-pluginUUID`, `-registerEvent`, and `-info` next to references to `registerPlugin`. The Linux host implements the public JSON/WebSocket protocol over a loopback socket. It uses the SDK's runtime registration and action-context conventions. [Elgato plugin WebSocket reference](https://docs.elgato.com/streamdeck/sdk/references/websocket/plugin/)

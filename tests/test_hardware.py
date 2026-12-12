@@ -163,3 +163,24 @@ class HardwareTest(unittest.TestCase):
         self.assertEqual(target.writes, expected)
         self.assertEqual(reconnected.writes, expected)
         self.assertEqual(self.received, [("keys", 1, "press", True)])
+
+    def test_input_queued_across_a_lock_is_discarded(self):
+        deck = Deck("usb-1", "demo-A")
+        self.scan(deck)
+        self.hardware.open(deck.id())
+        suppressed = []
+        self.hardware.locked_input = lambda *event: suppressed.append(event)
+        deck.key_callback(deck, 0, True)
+        self.hardware.set_input_locked(True)
+        deck.key_callback(deck, 0, False)
+        deck.dial_callback(deck, 2, SimpleNamespace(name="PUSH"), True)
+        self.hardware.set_input_locked(False)
+        deck.dial_callback(deck, 2, SimpleNamespace(name="PUSH"), False)
+        deck.key_callback(deck, 1, True)
+        for callback, *args in self.queued:
+            callback(*args)
+        self.assertEqual(suppressed, [
+            ("keys", 0, "press", True), ("keys", 0, "press", False), ("dials", 2, "press", True),
+        ])
+        self.assertEqual(self.received, [("dials", 2, "press", False), ("keys", 1, "press", True)])
+        self.assertEqual(self.hardware.held_dials, set())
