@@ -139,10 +139,12 @@ def exercise(folder, desktop, compact):
         assert (store.resources / resource).is_file()
         with Image.open(display().image) as shown:
             assert shown.getpixel((24, 24))[:3] == (67, 187, 139)
+        slot = win.plugins.slots["keys", "0,0"]
         editor_button(win, "Save binding").emit("clicked")
         assert binding().resources["image"] == resource
         win.open_control_panel()
-        wait_until(lambda: win.panel.context == win.panel_context and binding().settings.get("event") == "read")
+        wait_until(lambda: win.panel.context == win.panel_context)
+        assert win.plugins.slots["keys", "0,0"] is slot and binding().settings.get("event") == "change"
         win.panel.tap("keys", 0)
         wait_until(lambda: binding().settings.get("event") == "press")
         backup = folder / "workspace.streamlux"
