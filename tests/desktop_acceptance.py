@@ -582,6 +582,14 @@ def main():
                     win.on_hardware("keys", 1, "press", True)
                     win.on_hardware("keys", 1, "press", False)
 
+            def after_choice(check):
+                def poll():
+                    if win.sequences.active:
+                        return GLib.SOURCE_CONTINUE
+                    return check()
+
+                GLib.timeout_add(10, poll)
+
             def failed_choice():
                 try:
                     assert not win.sequences.active and win.workspace.brightness == 100
@@ -601,7 +609,7 @@ def main():
                     assert not win.sequences.active and win.workspace.brightness == 100
                     assert Store(path).load().profile.page.keys["1,0"].settings["random_last"] == 1
                     press(choose_first=False)
-                    GLib.timeout_add(100, failed_choice)
+                    after_choice(failed_choice)
                 except (AssertionError, KeyError) as error:
                     errors.append(error)
                     app.close_application()
@@ -612,14 +620,14 @@ def main():
                     assert not win.sequences.active and win.workspace.brightness == 60
                     assert Store(path).load().profile.page.keys["1,0"].settings["random_last"] == 0
                     press()
-                    GLib.timeout_add(100, second_choice)
+                    after_choice(second_choice)
                 except (AssertionError, KeyError) as error:
                     errors.append(error)
                     app.close_application()
                 return False
 
             press()
-            GLib.timeout_add(100, first_choice)
+            after_choice(first_choice)
 
         def set_size():
             if args.compact:
