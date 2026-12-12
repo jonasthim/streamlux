@@ -686,22 +686,27 @@ def main():
                     Binding("app", value=APP_ID),
                     Binding("brightness", value="-5")]), 1)
                 assert win.stop_sequences.get_visible()
-                GLib.timeout_add(300, finish)
+                GLib.timeout_add(25, finish, GLib.get_monotonic_time() + 2_000_000)
             except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
                 errors.append(error)
                 app.close_application()
             return False
 
-        def finish():
+        def finish(deadline):
             try:
                 win = app.window
+                launched = marker.read_text().splitlines() if marker.exists() else []
+                receipts = file_receipt.read_text() if file_receipt.exists() else ""
+                waiting = win.sequences.active or len(launched) < 3 or receipts.count("\n") < 2
+                if waiting and GLib.get_monotonic_time() < deadline:
+                    return GLib.SOURCE_CONTINUE
                 assert win.workspace.brightness == 50
                 assert win.page.name == "Entry"
-                assert ("QA delay completed", False) in win.activity
+                assert ("QA delay completed", False) in win.activity, win.activity[-8:]
                 assert not win.stop_sequences.get_visible()
                 complete.add("ordered non-blocking sequence")
-                assert marker.read_text().splitlines() == ["0", "0", "0"]
-                opened = [json.loads(row) for row in file_receipt.read_text().splitlines()]
+                assert launched == ["0", "0", "0"], launched
+                opened = [json.loads(row) for row in receipts.splitlines()]
                 assert sorted(opened) == [[str(local_folder)], [str(local_file)]], opened
                 complete.add("reassign imported application, folder and sequence file targets")
                 desktop_entry.unlink()
