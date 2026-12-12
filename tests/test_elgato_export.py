@@ -10,20 +10,131 @@ from PIL import Image
 from streamlux.action_sharing import prepare_action
 from streamlux.backup import store_media
 from streamlux.countdowns import write_chime
-from streamlux.elgato_export import export_elgato_action, windows_hotkey
+from streamlux.elgato_export import (
+    export_elgato_action,
+    prepare_elgato_profile,
+    windows_hotkey,
+)
 from streamlux.importer import (
     ADAPTOR,
     DIAL_STACK,
     VOLUME_CONTROLLER,
     WINDOW_LAYOUT,
+    read_profiles,
     store_image,
 )
-from streamlux.model import Binding, DialStack, Page, Profile, Store
+from streamlux.model import PINNED_PARENT, Binding, DialStack, Page, Profile, Store
 from streamlux.resource_assets import store_resource
 from streamlux.shortcuts import elgato_shortcut
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_profile_preserves_pages_folders_pins_dials_and_current_page(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home, mixing = Page("Home"), Page("Mixing")
+            folder, pinned_folder = Page("Clips", parent=mixing.id), Page("Tools", parent=PINNED_PARENT)
+            layout = Profile("Studio", pages=[home, mixing, folder, pinned_folder], page_id=mixing.id)
+            home.keys["0,0"] = Binding("page", value=mixing.id)
+            home.keys["2,0"] = Binding("switch_profile", value=layout.id, settings={"target_page": mixing.id})
+            mixing.keys["0,0"] = Binding("page", value=folder.id)
+            mixing.keys["0,1"] = Binding("paste_text", value="Local override")
+            folder.folder_exit_ms = 3000
+            folder.keys["0,0"] = Binding("back")
+            folder.keys["0,1"] = Binding("page", value=home.id)
+            layout.pinned.keys["0,1"] = Binding("url", value="https://example.com")
+            layout.pinned.keys["1,0"] = Binding("page", value=pinned_folder.id)
+            pinned_folder.keys["0,0"] = Binding("back")
+            layout.pinned.dial_stacks["3"] = DialStack([
+                {"press": Binding("mute")}, {"press": Binding("url", value="https://example.com")},
+            ], selected=1)
+            plan = prepare_elgato_profile(store, layout, "Stream Deck +")
+            self.assertEqual(plan.omissions, [])
+            result = base / "studio.streamDeckProfile"
+            plan.save(result)
+            with zipfile.ZipFile(result) as archive:
+                root_name = next(name for name in archive.namelist() if name.endswith(".sdProfile/manifest.json"))
+                manifest = json.loads(archive.read(root_name))
+                config = json.loads(archive.read("package.json"))
+                self.assertEqual(manifest["Device"]["Model"], "20GBD9901")
+                self.assertRegex(manifest["Device"]["UUID"], r"^[0-9a-f-]{36}$")
+                self.assertEqual(config["DeviceModel"], "20GBD9901")
+                self.assertNotIn(manifest["Pages"]["Default"], manifest["Pages"]["Pages"])
+            copy, = read_profiles(result)
+            self.assertEqual([page.name for page in copy.pages[:2]], ["Home", "Mixing"])
+            entry, second = copy.pages[:2]
+            clips, tools = (next(page for page in copy.pages if page.name == name) for name in ("Clips", "Tools"))
+            self.assertEqual(copy.page.id, second.id)
+            self.assertEqual(entry.keys["0,0"].value, second.id)
+            self.assertEqual(entry.keys["2,0"].value, copy.id)
+            self.assertEqual(entry.keys["2,0"].settings["PageIndex"], 2)
+            self.assertEqual(second.keys["0,0"].value, clips.id)
+            self.assertEqual(clips.parent, second.id)
+            self.assertEqual(clips.keys["0,1"].value, entry.id)
+            self.assertEqual(clips.folder_exit_ms, 3000)
+            self.assertEqual(tools.parent, PINNED_PARENT)
+            self.assertEqual(copy.pinned.keys["1,0"].value, tools.id)
+            self.assertEqual(copy.key_binding(entry, "0,1").value, "https://example.com")
+            self.assertEqual(copy.key_binding(second, "0,1").value, "Local override")
+            stack = copy.pinned.dial_stacks["3"]
+            self.assertEqual(stack.selected, 1)
+            self.assertEqual([layer["press"].kind for layer in stack.layers], ["mute", "url"])
+            self.assertEqual(layout.page.id, mixing.id)
+
+    def test_profile_review_omits_unsupported_controls_and_never_activates_hidden_pins(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            entry = Page("Home")
+            nested = Page("Local folder", parent=entry.id)
+            profile = Profile("Workspace", pages=[entry, nested])
+            sound = base / "chime.wav"
+            write_chime(sound)
+            profile.pinned.keys["0,0"] = Binding("url", value="https://example.com")
+            entry.keys["0,0"] = Binding()
+            entry.keys["0,1"] = Binding("sequence", steps=[
+                Binding("page", value=nested.id), Binding("sound", value=str(sound)), Binding("command", value="notify-send x")])
+            entry.keys["3,1"] = Binding("paste_text", value="outside the Mini")
+            entry.keys["1,0"] = Binding("mute")
+            target = base / "mini.streamDeckProfile"
+            target.write_bytes(b"existing file")
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini")
+            self.assertTrue(any("pinned action was omitted" in item for item in plan.omissions))
+            self.assertTrue(any("Local folder" in item for item in plan.omissions))
+            self.assertTrue(any("Key 3,1" in item for item in plan.omissions))
+            with self.assertRaisesRegex(ValueError, "Review the controls"):
+                plan.save(target)
+            self.assertEqual(target.read_bytes(), b"existing file")
+            plan.save(target, compatible_only=True)
+            with zipfile.ZipFile(target) as archive:
+                self.assertFalse(any(name.startswith("Resources/") for name in archive.namelist()))
+                plugins = json.loads(archive.read("package.json"))["RequiredPlugins"]
+                self.assertEqual(plugins, ["com.elgato.streamdeck.system.multimedia"])
+            copy, = read_profiles(target)
+            self.assertEqual(len(copy.pages), 1)
+            self.assertEqual(set(copy.page.keys), {"1,0"})
+            self.assertEqual(copy.pinned.keys, {})
+            self.assertEqual(entry.keys["0,1"].steps[1].value, str(sound))
+
+    def test_profile_round_trips_neo_infobar_and_plugin_resources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            profile = Profile("Neo", pages=[Page("Clock"), Page("Status")])
+            profile.pinned.infobar = Binding("clock", value="Local", settings={"clock_format": "12h"})
+            source = {"UUID": "fixture.neo", "Name": "Neo fixture", "Version": "1.2"}
+            reference = store_resource(store.resources, "status.txt", b"status")
+            profile.pages[1].infobar = Binding("plugin", "Status", "fixture.neo.status", settings={"mode": "short"},
+                                              resources={"file": reference}, plugin_source=source)
+            output = base / "neo.streamDeckProfile"
+            prepare_elgato_profile(store, profile, "Stream Deck Neo").save(output)
+            copy, = read_profiles(output, resource_dir=base / "imported")
+            self.assertEqual(copy.pinned.infobar.settings["clock_format"], "12h")
+            self.assertEqual(copy.pages[1].infobar.settings, {"mode": "short"})
+            self.assertEqual(copy.pages[1].infobar.resources, {"file": reference})
+            self.assertEqual(copy.pages[1].infobar.plugin_source, source)
+
     def test_window_layouts_and_clock_locations_round_trip_in_a_folder(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

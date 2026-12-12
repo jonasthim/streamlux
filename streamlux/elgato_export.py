@@ -1,5 +1,6 @@
-"""Write the version 1 action package used by Elgato Stream Deck for Windows."""
+"""Write version 1 action and profile packages for Elgato Stream Deck on Windows."""
 
+import hashlib
 import json
 import re
 import zipfile
@@ -7,12 +8,13 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlsplit
 
-from .action_sharing import copy_control, copy_folders, embed_audio
+from .action_sharing import copy_control, copy_folders
 from .actions import ACTIONS, ELGATO_BRIGHTNESS, ELGATO_OPEN, switch_next
 from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, check_image
-from .clocks import ELGATO_CLOCK, export_elgato_clock
+from .clocks import ELGATO_CLOCK, LOCAL, clock_format, export_elgato_clock
 from .countdowns import ELGATO_TIMER, alarm_mode, duration_seconds
 from .folder_exit import STAY_IN_FOLDER
+from .hardware import PREVIEWS
 from .importer import (
     ACTION_WHEEL,
     ADAPTOR,
@@ -34,16 +36,35 @@ from .importer import (
     WINDOW_LAYOUT,
     WINDOW_MAXIMIZE,
 )
-from .model import DIAL_MODES, Binding, Page, Profile, uid
+from .infobar import INFOBAR_ADDRESS, NEO_CLOCK, NEO_PAGINATION
+from .model import DIAL_MODES, Binding, Layout, Page, Profile, uid
+from .profile_switch import (
+    ELGATO_SWITCH_PROFILE,
+    switch_deck_id,
+    switch_page_id,
+    switch_profile_target,
+)
 from .resource_assets import read_resource, resource_path, verify_resource
 from .shortcuts import ELGATO_HOTKEY, ELGATO_HOTKEY_SWITCH, KEY_NAMES, QT_NAMES
-from .sound_assets import SOUND_ID, SOUND_LIMIT, verify_sound
+from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
 
 ELGATO_ACTION_EXTENSION = ".streamDeckAction"
+ELGATO_PROFILE_EXTENSION = ".streamDeckProfile"
 STORAGE_DEVICE = "Fake/Storage"
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 PLUGIN_ROOT = "com.elgato.streamdeck."
+DEVICE_MODELS = {
+    "Stream Deck +": "20GBD9901",
+    "Stream Deck MK.2": "20GBA9901",
+    "Stream Deck (2019)": "20GAA9902",
+    "Stream Deck Mini": "20GAI9901",
+    "Stream Deck XL": "20GAT9902",
+    "Stream Deck Neo": "20GBJ9901",
+    "Stream Deck + XL": "20GBX9901",
+}
+EXPORT_TARGETS = {layout.name: layout for layout in PREVIEWS if layout.name in DEVICE_MODELS}
+EXPORT_TARGETS["Stream Deck (2019)"] = Layout("Stream Deck (2019)", 3, 5)
 
 PRESET_ACTIONS = {
     "back": PROFILE + "backtoparent", "next": PAGE + "next", "previous": PAGE + "previous",
@@ -146,13 +167,24 @@ def default_audio_settings(step="5"):
 
 
 class ActionPackage:
-    def __init__(self, store, profile, plugins):
+    def __init__(self, store, profile, plugins, target=None, *, exclude_pins=()):
         self.store = store
         self.profile = profile
         self.plugins = plugins
+        self.target = target
+        self.target_model = DEVICE_MODELS[target.name] if target is not None else STORAGE_DEVICE
         self.pages = {page.id: page for page in profile.pages}
         self.root = PurePosixPath("Profiles", uid().upper() + ".sdProfile")
-        self.media = embed_audio(profile)
+        self.default = profile.pinned if target is not None else Page("")
+        self.page_ids = {page.id: uid() if target is not None else page.id
+                         for page in (*profile.pages, self.default)}
+        self.root_pages = ([page for page in profile.pages if not page.parent]
+                           if target is not None else [profile.page])
+        self.page_indices = {page.id: index for index, page in enumerate(self.root_pages, 1)}
+        self.folder_targets = []
+        self.omissions = []
+        self.exclude_pins = exclude_pins
+        self.conflicting_pins = set()
         self.files = {}
         self.size = 0
         self.resources = {}
@@ -235,14 +267,20 @@ class ActionPackage:
 
     def sound(self, binding):
         asset = binding.settings.get("sound_asset", "")
-        if not isinstance(asset, str) or not SOUND_ID.fullmatch(asset):
-            raise ValueError("Choose an individual audio file for the shared sound")
         if binding.settings.get("wait_sound") or binding.settings.get("output"):
             raise ValueError("Windows sound shares require the default output and immediate sequence continuation")
-        data = self.media.get(asset)
-        if data is None:
-            with (self.store.sounds / asset).open("rb") as handle:
-                data = handle.read(SOUND_LIMIT + 1)
+        stored = isinstance(asset, str) and SOUND_ID.fullmatch(asset)
+        if stored:
+            source = self.store.sounds / asset
+        else:
+            source = Path(binding.value).expanduser()
+            extension = source.suffix.casefold()
+            if not source.is_absolute() or extension not in EXTENSIONS or not source.is_file():
+                raise ValueError("Choose an individual audio file for the shared sound")
+        with source.open("rb") as handle:
+            data = handle.read(SOUND_LIMIT + 1)
+        if not stored:
+            asset = hashlib.sha256(data).hexdigest() + extension
         verify_sound(asset, data)
         settings = {key: binding.settings.get(key, default) for key, default in
                     (("actionType", 1), ("fadeLen", 2), ("fadeType", 0), ("volume", 50))}
@@ -304,8 +342,21 @@ class ActionPackage:
         if kind == "countdown" and alarm_mode(binding.settings) != "custom":
             sound = "none" if alarm_mode(binding.settings) == "none" else "find"
             return self.record(ELGATO_TIMER, binding, {"duration": duration_seconds(value), "sound": sound})
-        if kind == "page" and (folder := self.pages.get(value)) and folder.parent == current.id:
-            return self.record(PROFILE + "openchild", binding, {"ProfileUUID": folder.id})
+        if kind == "page":
+            if (folder := self.pages.get(value)) and folder.parent == current.id:
+                self.folder_targets.append(folder.id)
+                return self.record(PROFILE + "openchild", binding, {"ProfileUUID": self.page_ids[folder.id]})
+            if self.target is not None and value in self.page_indices:
+                return self.record(PAGE + "goto", binding, {"PageIndex": self.page_indices[value]})
+            raise ValueError(f"{binding.title or 'Page jump'} has a destination outside this page or its folders")
+        if kind == "switch_profile" and self.target is not None:
+            target = switch_profile_target(binding, (self.profile,))
+            if target is self.profile and switch_deck_id(binding.settings) == "":
+                destination = switch_page_id(binding, target)
+                if destination == "" or destination in self.page_indices:
+                    return self.record(ELGATO_SWITCH_PROFILE, binding, {"ProfileUUID": self.root.stem.lower(),
+                                       "DeviceUUID": "", "PageIndex": self.page_indices.get(destination, 0)})
+            raise ValueError("Reassign this profile switch to a deck and profile available on Windows")
         if kind == "delay":
             return self.record(MULTI + "delay", binding, {"delay": int(value)})
         if kind == "key_gestures":
@@ -375,36 +426,136 @@ class ActionPackage:
                            {"CurrentIdx": stack.selected, "ShowStackIcon": stack.show_indicator,
                             "InvertRotation": stack.inverted}, children=children)
 
-    def write_page(self, page):
-        self.page_path = self.root / "Profiles" / page.id.upper()
-        if page.infobar is not None:
+    def profile_control(self, page, location, build, *args, pin=None):
+        if self.target is None:
+            return build(*args)
+        if page is self.default and pin in self.exclude_pins:
+            self.omissions.append(f"{page.name} · {location}. The pinned action was omitted because a local override could not be exported")
+            return None
+        files, resources, folders, size = len(self.files), len(self.resources), len(self.folder_targets), self.size
+        plugins = self.required_plugins.copy()
+        try:
+            return build(*args)
+        except (OSError, TypeError, ValueError) as error:
+            while len(self.files) > files:
+                self.files.popitem()
+            while len(self.resources) > resources:
+                self.resources.popitem()
+            del self.folder_targets[folders:]
+            self.size = size
+            self.required_plugins = plugins
+            self.omissions.append(f"{page.name or 'Page'} · {location}. {error}")
+            if page is not self.default and pin is not None:
+                self.conflicting_pins.add(pin)
+            return None
+
+    def key(self, page, address, binding):
+        if self.target is not None:
+            if not re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", address):
+                raise ValueError("Invalid key position")
+            x, y = map(int, address.split(","))
+            if x >= self.target.columns or y >= self.target.rows:
+                raise ValueError("The target deck has no key at this position")
+            if (binding.kind == "empty" and page is not self.default
+                    and self.profile.inherited_key(page, address) is not None):
+                raise ValueError("The empty key hides a pinned action here")
+        return self.action(binding, page)
+
+    def profile_dial(self, page, index):
+        if self.target is not None and (not re.fullmatch(r"[0-9]{1,2}", index) or int(index) >= self.target.dials):
+            raise ValueError("The target deck has no dial at this position")
+        return self.dial(page, index)
+
+    def infobar(self, binding):
+        if self.target is None:
             raise ValueError("The shared folder has a Neo Infobar display")
-        keys = {address: self.action(binding, page) for address, binding in page.keys.items() if binding.kind != "empty"}
+        if not self.target.infobar:
+            raise ValueError("The target deck has no Neo Infobar")
+        if binding.kind == "clock":
+            mode = clock_format(binding.settings)
+            if binding.value != LOCAL or mode not in {"12h", "24h"}:
+                raise ValueError("The Neo Infobar can export a digital local-time clock")
+            return self.record(NEO_CLOCK, binding, {"layout": "digital_time_07", "theme": "white", **binding.settings,
+                                                   "24HourFormat": mode == "24h", "location": ""})
+        if binding.kind == "page_indicator":
+            return self.record(NEO_PAGINATION, binding, binding.settings)
+        return self.plugin_record(binding, "Neo")
+
+    def write_page(self, page):
+        self.page_path = self.root / "Profiles" / self.page_ids[page.id].upper()
+        keys = {}
+        for address, binding in page.keys.items():
+            pin = ("key", address) if self.profile.inherited_key(page, address) is not None else None
+            action = self.profile_control(page, f"Key {address}", self.key, page, address, binding, pin=pin)
+            if action is not None:
+                keys[address] = action
         if page.folder_exit_ms is not None:
-            back = next((keys[address] for address, binding in page.keys.items() if binding.kind == "back"), None)
-            if back is None:
-                raise ValueError("A shared folder with auto-exit needs a Back action")
-            back["AutoExit"] = auto_exit(page.folder_exit_ms)
+            def write_exit():
+                back = next((keys[address] for address in keys if page.keys[address].kind == "back"), None)
+                if back is None:
+                    raise ValueError("A folder with auto-exit needs a Back action")
+                back["AutoExit"] = auto_exit(page.folder_exit_ms)
+            self.profile_control(page, "Folder exit", write_exit)
         indexed = {address.partition(":")[0] for address in page.dials} | page.dial_stacks.keys()
-        dials = {f"{index},0": action for index in sorted(indexed) if (action := self.dial(page, index))}
+        dials = {}
+        for index in sorted(indexed):
+            pin = ("dial", index) if self.profile.pinned.has_dial(index) else None
+            action = self.profile_control(page, f"Dial {index}", self.profile_dial, page, index, pin=pin)
+            if action is not None:
+                dials[f"{index},0"] = action
+        neo = None
+        if page.infobar is not None:
+            pin = ("infobar", INFOBAR_ADDRESS) if self.profile.pinned.infobar is not None else None
+            neo = self.profile_control(page, "Neo Infobar", self.infobar, page.infobar, pin=pin)
         self.add_json(self.page_path / "manifest.json", {"Name": page.name, "Icon": "", "Controllers": [
             {"Type": "Keypad", "Actions": keys or None}, {"Type": "Encoder", "Actions": dials or None},
-            {"Type": "Neo", "Actions": None},
+            {"Type": "Neo", "Actions": {INFOBAR_ADDRESS: neo} if neo is not None else None},
         ]})
 
-    def write(self, destination):
-        default = Page("")
-        self.write_page(default)
-        for page in self.profile.pages:
-            self.write_page(page)
+    def prepare(self):
+        if not self.root_pages:
+            raise ValueError("The profile needs at least one top-level page")
+        if self.target is not None and (len(self.profile.pages) > 509 or len(self.pages) != len(self.profile.pages)
+                                        or self.default.id in self.pages):
+            raise ValueError("A profile export needs unique pages and supports up to 509 pages and folders")
+        self.write_page(self.default)
+        current = NIL_UUID
+        if self.target is None:
+            for page in self.profile.pages:
+                self.write_page(page)
+        else:
+            for page in self.root_pages:
+                self.write_page(page)
+            exported = set(self.page_indices)
+            for identity in self.folder_targets:
+                if identity not in exported:
+                    exported.add(identity)
+                    self.write_page(self.pages[identity])
+            self.omissions.extend(f"{page.name} · Folder. No exported action opens this folder"
+                                  for page in self.profile.pages if page.id not in exported)
+            if self.profile.application_id:
+                self.omissions.append("Linked application. Choose a Windows application after importing the profile")
+            if self.profile.page.id in self.page_indices:
+                current = self.page_ids[self.profile.page.id]
         self.add_json(self.root / "manifest.json", {"Name": self.profile.name, "Version": "3.0",
-                      "Device": {"Model": STORAGE_DEVICE, "UUID": uid()},
-                      "Pages": {"Current": NIL_UUID, "Default": default.id, "Pages": [self.profile.page.id]}})
-        self.add_json("package.json", {"FormatVersion": 1, "AppVersion": "8.0.0.24582", "DeviceModel": STORAGE_DEVICE,
+                      "Device": {"Model": self.target_model, "UUID": uid()},
+                      "Pages": {"Current": current, "Default": self.page_ids[self.default.id],
+                                "Pages": [self.page_ids[page.id] for page in self.root_pages]}})
+        self.add_json("package.json", {"FormatVersion": 1, "AppVersion": "8.0.0.24582", "DeviceModel": self.target_model,
                       "DeviceSettings": None, "OSType": "Windows", "OSVersion": "",
                       "RequiredPlugins": sorted(self.required_plugins)})
         if self.resources:
             self.add_json("Resources/manifest.json", {"resources": self.resources})
+        return self
+
+    def save(self, destination, *, compatible_only=False):
+        path = Path(destination)
+        if path.resolve() == self.store.path.resolve():
+            raise ValueError("Choose a path outside the active workspace file")
+        if self.target is not None and path.suffix.casefold() != ELGATO_PROFILE_EXTENSION.casefold():
+            raise ValueError(f"Use the {ELGATO_PROFILE_EXTENSION} extension for the profile")
+        if self.omissions and not compatible_only:
+            raise ValueError("Review the controls that require reassignment before saving a compatible profile")
         with atomic_file(destination, "w+b") as output, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
             for name, data in self.files.items():
                 archive.writestr(name, data)
@@ -416,4 +567,15 @@ def export_elgato_action(path, store, profile, page, group, address, *, plugins=
     control = Page("Shared action")
     copy_control(profile.visible_page(page), group, address, control, "0,0" if group == "keys" else "0:press")
     collection = Profile(control.name, pages=[control, *copy_folders(profile, page, control)])
-    ActionPackage(store, collection, plugins or {}).write(path)
+    ActionPackage(store, collection, plugins or {}).prepare().save(path)
+
+
+def prepare_elgato_profile(store, profile, target_name, *, plugins=None):
+    if target_name not in EXPORT_TARGETS:
+        raise ValueError("Choose a supported Stream Deck model for the export")
+    target = EXPORT_TARGETS[target_name]
+    archive = ActionPackage(store, profile, plugins or {}, target).prepare()
+    if archive.conflicting_pins:
+        exclusions = archive.conflicting_pins
+        archive = ActionPackage(store, profile, plugins or {}, target, exclude_pins=exclusions).prepare()
+    return archive

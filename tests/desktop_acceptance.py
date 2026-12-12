@@ -125,7 +125,7 @@ def main():
         from streamlux.applications import ApplicationChooser, ApplicationField
         from streamlux.backup import export_backup
         from streamlux.gestures import HOLD_MS
-        from streamlux.model import Binding, Store
+        from streamlux.model import Binding, Page, Profile, Store
         from streamlux.ui import Application, Gdk, Gtk
 
         app = Application(SimpleNamespace(config=path, preview=True, background=False))
@@ -139,6 +139,56 @@ def main():
                     yield child
                 yield from descendants(child, kind)
                 child = child.get_next_sibling()
+
+        def check_profile_export(win):
+            original = win.profile
+            home, mixing = Page("Export home"), Page("Export mixing")
+            folder = Page("Export folder", parent=mixing.id)
+            profile = Profile("Profile export fixture", pages=[home, mixing, folder])
+            home.keys["0,0"] = Binding("page", value=mixing.id)
+            home.keys["1,0"] = Binding("command", value="notify-send x")
+            mixing.keys["0,0"] = Binding("page", value=home.id)
+            mixing.keys["1,0"] = Binding("page", value=folder.id)
+            folder.keys["0,0"] = Binding("back")
+            profile.pinned.keys["2,0"] = Binding("mute")
+            win.workspace.profiles.append(profile)
+            win.choose_profile(profile)
+            output = directory / "shared.streamDeckProfile"
+
+            def open_review():
+                next(item for item in descendants(win.sidebar, Gtk.Button)
+                     if item.get_label() == "Export Elgato profile").emit("clicked")
+                settings = next(window for window in Gtk.Window.list_toplevels()
+                                if window.get_title() == "Export Elgato profile")
+                target = next(descendants(settings, Gtk.DropDown))
+                choices = target.get_model()
+                target.set_selected(next(i for i in range(choices.get_n_items())
+                                         if choices.get_string(i) == "Stream Deck Mini"))
+                settings.response(Gtk.ResponseType.OK)
+                return next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Review profile export")
+
+            review = open_review()
+            buffer = next(descendants(review, Gtk.TextView)).get_buffer()
+            assert "Key 1,0" in buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            review.response(Gtk.ResponseType.CANCEL)
+            assert not output.exists()
+            review = open_review()
+            with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
+                review.response(Gtk.ResponseType.OK)
+            win.import_file(output)
+            exported = win.profile
+            assert exported is not profile and exported.name == profile.name
+            assert [page.name for page in exported.pages] == ["Export home", "Export mixing", "Export folder"]
+            assert exported.page.keys["0,0"].value == exported.pages[1].id
+            assert exported.pages[1].keys["1,0"].value == exported.pages[2].id
+            assert exported.pages[2].parent == exported.pages[1].id
+            assert exported.pinned.keys["2,0"].kind == "mute"
+            assert "1,0" not in exported.page.keys
+            win.choose_profile(original)
+            win.workspace.profiles.remove(profile)
+            win.workspace.profiles.remove(exported)
+            win.save()
+            win.refresh()
 
         def assign_application(win):
             win.pick("keys", "3,1")
@@ -466,6 +516,8 @@ def main():
 
                 check_action_sharing(win)
                 complete.add("export, import and drop shared actions with undo")
+                check_profile_export(win)
+                complete.add("review, export and reimport a complete Elgato profile")
 
                 win.on_hardware("keys", 6, "press", True)
                 assert win.page.name == "Web"
@@ -726,8 +778,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 14:
-            raise RuntimeError(f"Expected 14 desktop workflows, completed {len(complete)}")
+        if len(complete) != 15:
+            raise RuntimeError(f"Expected 15 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

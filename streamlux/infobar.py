@@ -72,5 +72,6 @@ def import_infobar(actions, *, legacy=False, resources=None):
         if not legacy:
             name = action.get("Name")
             files = resources(action.get("Resources")) if resources else {}
-            return Binding("plugin", name if isinstance(name, str) else "", identity, settings=settings, resources=files)
+            return Binding("plugin", name if isinstance(name, str) else "", identity, settings=settings,
+                           resources=files, plugin_source=Binding.plugin_owner(action.get("Plugin")))
     return None

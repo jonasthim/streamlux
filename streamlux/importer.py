@@ -314,10 +314,8 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.kind = "unavailable"
     if binding.kind == "plugin" and resources is not None:
         binding.resources = resources(raw.get("Resources"))
-    plugin = raw.get("Plugin")
-    if binding.kind == "plugin" and isinstance(plugin, dict):
-        binding.plugin_source = {key: plugin[key] for key in ("UUID", "Name", "Version")
-                                 if isinstance(plugin.get(key), str)}
+    if binding.kind == "plugin":
+        binding.plugin_source = Binding.plugin_owner(raw.get("Plugin"))
     binding.image = _state_image(state, parent, root, archive, image_dir, images)
     return binding
 

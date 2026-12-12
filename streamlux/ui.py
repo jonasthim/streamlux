@@ -35,7 +35,13 @@ from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
 from .backup import export_backup, restore_backup, store_media
 from .deck_runtime import DeckRuntime
-from .elgato_export import ELGATO_ACTION_EXTENSION, export_elgato_action
+from .elgato_export import (
+    ELGATO_ACTION_EXTENSION,
+    ELGATO_PROFILE_EXTENSION,
+    EXPORT_TARGETS,
+    export_elgato_action,
+    prepare_elgato_profile,
+)
 from .folder_exit import can_exit_folder
 from .folder_exit_editor import FolderExitField
 from .foreground import (
@@ -423,6 +429,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sidebar.append(profile_scroll)
         self.sidebar.append(button("New profile", lambda _: self.new_profile(), "quiet"))
         self.sidebar.append(button("Import Elgato profile", lambda _: self.import_profiles(), "quiet"))
+        self.sidebar.append(button("Export Elgato profile", lambda _: self.export_profile(), "quiet"))
         self.sidebar.append(Gtk.Separator())
         brightbar = box(spacing=10)
         brightbar.append(label("Brightness", "field-label"))
@@ -3024,6 +3031,78 @@ class MainWindow(Gtk.ApplicationWindow):
 
         self.pick_file("Export Streamlux workspace", ["*.streamlux"], write,
                        save_name="streamlux-workspace.streamlux")
+
+    def export_profile(self):
+        profile = self.profile
+        targets = list(EXPORT_TARGETS)
+        dialog = Gtk.Dialog(title="Export Elgato profile", transient_for=self, modal=True, default_width=400)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(label(profile.name, "section-title"))
+        content.append(label("Target deck", "field-label"))
+        target = Gtk.DropDown.new_from_strings(targets)
+        layout = self.editor_layout
+        model = layout.model_name or layout.name
+        if model in targets:
+            target.set_selected(targets.index(model))
+        content.append(target)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        dialog.add_button("Review export", Gtk.ResponseType.OK).add_css_class("accent")
+
+        def review(_, response):
+            dialog.destroy()
+            if response != Gtk.ResponseType.OK:
+                return
+            try:
+                archive = prepare_elgato_profile(self.store, profile, targets[target.get_selected()],
+                                                 plugins=self.plugins.actions)
+            except (OSError, ValueError, TypeError) as error:
+                self.flash(f"Profile export failed. {error}", True)
+                return
+            if archive.omissions:
+                self.review_profile_export(archive)
+            else:
+                self.save_profile_export(archive)
+
+        dialog.connect("response", review)
+        dialog.present()
+
+    def review_profile_export(self, archive):
+        dialog = Gtk.Dialog(title="Review profile export", transient_for=self, modal=True,
+                            default_width=580, default_height=320)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(label("These items require reassignment for this Windows profile", "field-label"))
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        details = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                               top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
+        details.get_buffer().set_text("\n\n".join(archive.omissions))
+        scroll.set_child(details)
+        content.append(scroll)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        dialog.add_button("Export compatible controls", Gtk.ResponseType.OK).add_css_class("accent")
+
+        def confirm(_, response):
+            dialog.destroy()
+            if response == Gtk.ResponseType.OK:
+                self.save_profile_export(archive, compatible_only=True)
+
+        dialog.connect("response", confirm)
+        dialog.present()
+
+    def save_profile_export(self, archive, *, compatible_only=False):
+        def write(path):
+            try:
+                archive.save(path, compatible_only=compatible_only)
+            except (OSError, ValueError, TypeError) as error:
+                self.flash(f"Profile export failed. {error}", True)
+            else:
+                self.flash(f"Profile exported to {path}")
+
+        self.pick_file("Save Elgato profile", [f"*{ELGATO_PROFILE_EXTENSION}"], write,
+                       save_name=f"streamlux-profile{ELGATO_PROFILE_EXTENSION}")
 
     def action_sharing_menu(self, group, address):
         profile, page = self.profile, self.page

@@ -62,6 +62,11 @@ class Binding:
         for step in self.steps:
             yield from step.walk()
 
+    @staticmethod
+    def plugin_owner(fields):
+        return {key: fields[key] for key in ("UUID", "Name", "Version")
+                if isinstance(fields.get(key), str)} if isinstance(fields, dict) else {}
+
     @classmethod
     def from_data(cls, data, *, child=False, sequence_face=False, dial=False):
         if not isinstance(data, dict):

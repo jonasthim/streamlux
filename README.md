@@ -62,6 +62,8 @@ Select a key or dial and open **Share action** to export or import one control. 
 
 Use **Share action → Export for Elgato on Windows** for the `.streamDeckAction` export preview. It can write compatible keys, dials, stacks, folders, sequences, artwork, and embedded resources. If a binding cannot be translated, Streamlux identifies it before saving. For example, a Linux application or command has no automatic Windows target. An imported Windows path can be exported using its original value.
 
+Use **Export Elgato profile** in the sidebar for a complete `.streamDeckProfile` preview. Choose a target deck to preserve the layout, page order, internal jumps, folders, pinned controls, and compatible actions. If items need reassignment, review their locations before choosing **Export compatible controls**.
+
 The Windows preview includes left-half, right-half, and maximize window actions, local or named-zone clocks, and default input or output mute controls. A portable default-device volume dial uses the same step in both directions and toggles mute when pressed.
 
 The deck can follow the focused application on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland. Select a profile, open **Settings → Application profiles**, choose an installed application, and enable automatic switching. The profile selected in the editor is the fallback for unlinked apps. The editor keeps its selection and unsaved changes while the deck switches, and the bottom bar shows the deck's active profile. Switching continues when the editor is hidden if **Keep the deck active when I close the editor** is enabled. An automatic profile remembers its current deck page for that session.
