@@ -733,9 +733,19 @@ def main():
                 win.on_hardware("keys", 7, "press", True)
                 win.on_hardware("keys", 7, "press", False)
 
+            def after_branch(finished):
+                deadline = GLib.get_monotonic_time() + 2_000_000
+
+                def check():
+                    if win.sequences.active and GLib.get_monotonic_time() < deadline:
+                        return GLib.SOURCE_CONTINUE
+                    return finished()
+
+                GLib.timeout_add(25, check)
+
             def second_finished():
                 try:
-                    assert not win.sequences.active and win.workspace.brightness == 25
+                    assert not win.sequences.active and win.workspace.brightness == 25, win.activity[-8:]
                     assert switch_next(Store(path).load().profile.page.keys["3,1"]) == 0
                     complete.add("edit, alternate and safely cancel two independent sequences")
                     verify_random_choices(win)
@@ -746,10 +756,10 @@ def main():
 
             def first_finished():
                 try:
-                    assert not win.sequences.active and win.workspace.brightness == 80
+                    assert not win.sequences.active and win.workspace.brightness == 80, win.activity[-8:]
                     assert switch_next(Store(path).load().profile.page.keys["3,1"]) == 1
                     press()
-                    GLib.timeout_add(200, second_finished)
+                    after_branch(second_finished)
                 except AssertionError as error:
                     errors.append(error)
                     app.close_application()
@@ -762,7 +772,7 @@ def main():
             win.sequences.stop()
             assert switch_next(win.page.keys["3,1"]) == 0 and win.workspace.brightness == 50
             press()
-            GLib.timeout_add(200, first_finished)
+            after_branch(first_finished)
 
         def verify_random_choices(win):
             entry = win.page
