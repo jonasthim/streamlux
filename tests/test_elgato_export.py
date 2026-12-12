@@ -34,10 +34,49 @@ from streamlux.resource_assets import store_resource
 from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import elgato_shortcut
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP
+from streamlux.title_style import TitleStyle
 from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_title_appearance_follows_individual_faces_through_compatible_archives(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            store = Store(root / "workspace.json")
+            top = TitleStyle("top", 17, "#ff6040")
+            middle = TitleStyle("middle", 10, "#66bb77")
+            bottom = TitleStyle("bottom", 9, "#aabbff")
+            page = Page("Studio", keys={
+                "0,0": Binding("play", "Play", title_style=top),
+                "1,0": Binding("hotkey_switch", steps=[
+                    Binding("hotkey", "Start", "F7", title_style=middle),
+                    Binding("hotkey", "Stop", "F8", title_style=bottom, show_title=False),
+                ]),
+                "2,0": Binding("sequence_switch", steps=[
+                    Binding("sequence", "One", title_style=bottom, steps=[Binding("play")]),
+                    Binding("sequence", "Two", title_style=top, steps=[Binding("media_stop")]),
+                ]),
+            })
+            profile = Profile("Title styles", pages=[page])
+            target = root / "Style.streamDeckProfile"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini")
+            self.assertEqual(plan.omissions, [])
+            plan.save(target)
+            result, = read_profiles(target)
+            self.assertEqual(result.page.keys["0,0"].title_style, top)
+            self.assertEqual([face.title_style for face in result.page.keys["1,0"].steps], [middle, bottom])
+            self.assertFalse(result.page.keys["1,0"].steps[1].show_title)
+            self.assertEqual([face.title_style for face in result.page.keys["2,0"].steps], [bottom, top])
+
+            share = root / "Switch.streamDeckAction"
+            export_elgato_action(share, store, profile, page, "keys", "1,0")
+            placement, _, _ = prepare_action(share, Page("Recipient"), "keys", "0,0")
+            self.assertEqual([face.title_style for face in placement.keys["0,0"].steps], [middle, bottom])
+            self.assertIsNone(Binding.from_data({"kind": "play"}).title_style)
+            self.assertEqual(TitleStyle.from_elgato({
+                "TitleAlignment": [], "TitleColor": "A1B2C3", "FontSize": 900,
+            }), TitleStyle(color="#a1b2c3"))
+
     def test_round_trips_bundled_tutorials_and_bare_windows_open_targets(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

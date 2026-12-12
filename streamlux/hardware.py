@@ -54,13 +54,53 @@ def fit(draw, text, width, face):
     return text + "…"
 
 
+def key_caption_box(height, binding):
+    style = binding.title_style
+    position = style.position if style and binding.show_title else None
+    if position is None:
+        return None
+    band = max(1, round(height * .31))
+    top = {"top": 0, "middle": (height - band) // 2, "bottom": height - band}[position]
+    return top, top + band
+
+
+def key_body(height, caption_box):
+    if caption_box is None:
+        return 0, height
+    top, bottom = caption_box
+    if top >= height - bottom:
+        return 0, top
+    return bottom, height - bottom
+
+
+def paint_caption(draw, size, binding, text, default_y, default_font, *, caption_box=None, backdrop=False):
+    width, height = size
+    style = binding.title_style if binding.show_title else None
+    y = default_y
+    if caption_box is not None:
+        top, bottom = caption_box
+        y = (top + bottom) / 2
+    else:
+        top, bottom = height * .69, height
+    if backdrop:
+        draw.rectangle((0, top, width, bottom), fill="#111113")
+    face_size = default_font
+    if style and style.size:
+        face_size = max(4, min(round(height * .28), round(style.size * min(size) / 72)))
+    face = font(face_size)
+    color = style.color if style and style.color else "white"
+    draw.text((width / 2, y), fit(draw, text, width - 7, face), fill=color, font=face, anchor="mm")
+
+
 def paint_clock(size, binding, reading):
     width, height = size
     background, foreground = COLORS["mint"]
     image = Image.new("RGB", size, background)
     draw = ImageDraw.Draw(image)
-    face_height = height * .74 if binding.show_title else height
-    center = width / 2, face_height / 2
+    caption_box = key_caption_box(height, binding)
+    body_top, body_height = key_body(height, caption_box)
+    face_height = height * .74 if binding.show_title and caption_box is None else body_height
+    center = width / 2, body_top + face_height / 2
     if reading.mode == "analog" and reading.instant is not None:
         radius = min(width, face_height) * .42
         x, y = center
@@ -75,12 +115,12 @@ def paint_clock(size, binding, reading):
             end = x + sin(angle) * radius * length, y - cos(angle) * radius * length
             draw.line((center, end), fill=foreground, width=weight)
     else:
-        face = font(max(9, int((width - 7) / max(3, len(reading.text) * .57))))
+        maximum = face_height if caption_box else height
+        face = font(max(9, int(min(maximum, (width - 7) / max(3, len(reading.text) * .57)))))
         draw.text(center, fit(draw, reading.text, width - 6, face), font=face, fill=foreground, anchor="mm")
     if binding.show_title:
-        face = font(max(9, width // 8))
-        draw.text((center[0], height * .87), fit(draw, reading.caption, width - 7, face),
-                  fill="white", font=face, anchor="mm")
+        paint_caption(draw, size, binding, reading.caption, height * .87, max(9, width // 8),
+                      caption_box=caption_box)
     return image
 
 
@@ -91,13 +131,14 @@ def paint_countdown(size, binding, reading):
     image = Image.new("RGB", size, background)
     draw = ImageDraw.Draw(image)
     caption = reading.caption(binding) if binding.show_title or reading.status in {"paused", "finished"} else ""
-    face = font(max(9, int((width - 7) / max(3, len(reading.text) * .57))))
-    draw.text((width / 2, height * .38 if caption else height / 2), fit(draw, reading.text, width - 6, face),
-              font=face, fill=foreground, anchor="mm")
+    caption_box = key_caption_box(height, binding)
+    body_top, body_height = key_body(height, caption_box)
+    face = font(max(9, int(min(body_height, (width - 7) / max(3, len(reading.text) * .57)))))
+    center = body_top + body_height / 2 if caption_box else height * (.38 if caption else .5)
+    draw.text((width / 2, center), fit(draw, reading.text, width - 6, face), font=face,
+              fill=foreground, anchor="mm")
     if caption:
-        face = font(max(9, width // 8))
-        draw.text((width / 2, height * .77), fit(draw, caption, width - 7, face),
-                  fill="white", font=face, anchor="mm")
+        paint_caption(draw, size, binding, caption, height * .77, max(9, width // 8), caption_box=caption_box)
     return image
 
 
@@ -135,33 +176,40 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None):
         except OSError:
             pass
     draw = ImageDraw.Draw(image)
+    caption_box = key_caption_box(height, binding)
+    body_top, body_height = key_body(height, caption_box)
     if audio:
         if binding.image:
-            draw.rectangle((0, height * .2, width, height if binding.show_title else height * .8), fill="#111113")
-        size = max(9, round(width * .29))
-        face = font(size)
+            backdrop = (0, body_top, width, body_top + body_height) if caption_box else (
+                0, height * .2, width, height if binding.show_title else height * .8)
+            draw.rectangle(backdrop, fill="#111113")
+        percent_size = max(9, round(min(body_height, width) * .29)) if caption_box else max(9, round(width * .29))
+        face = font(percent_size)
         length = draw.textlength(audio.text, font=face)
         if length > width - 7:
-            face = font(max(9, int(size * (width - 7) / length)))
+            face = font(max(9, int(percent_size * (width - 7) / length)))
         center = height * (.38 if audio.detail else .45 if binding.show_title else .5)
+        if caption_box:
+            center = body_top + body_height * (.34 if audio.detail else .5)
         draw.text((width / 2, center), fit(draw, audio.text, width - 6, face),
                   fill=foreground, font=face, anchor="mm")
-        caption = font(max(9, width // 8))
+        caption_size = max(9, width // 8)
         if audio.detail:
-            draw.text((width / 2, height * .64), fit(draw, audio.detail, width - 6, caption),
+            caption = font(caption_size)
+            detail_y = body_top + body_height * .73 if caption_box else height * .64
+            draw.text((width / 2, detail_y), fit(draw, audio.detail, width - 6, caption),
                       fill=foreground, font=caption, anchor="mm")
         if binding.show_title:
-            draw.text((width / 2, height * .86), fit(draw, audio_title(binding), width - 7, caption),
-                      fill="white", font=caption, anchor="mm")
+            paint_caption(draw, size, binding, audio_title(binding), height * .86, caption_size,
+                          caption_box=caption_box, backdrop=binding.image and caption_box is not None)
         return image
     if not binding.image:
-        draw.text((width / 2, height * .37), symbol, fill=foreground,
+        center = body_top + body_height / 2 if caption_box else height * .37
+        draw.text((width / 2, center), symbol, fill=foreground,
                   font=font(max(12, width // 3)), anchor="mm")
     if binding.show_title:
-        face = font(max(9, width // 7))
-        title = fit(draw, " ".join((binding.title or label).split()), width - 8, face)
-        draw.rectangle((0, height * .69, width, height), fill="#111113")
-        draw.text((width / 2, height * .85), title, fill="white", font=face, anchor="mm")
+        paint_caption(draw, size, binding, " ".join((binding.title or label).split()), height * .85,
+                      max(9, width // 7), caption_box=caption_box, backdrop=True)
     return image
 
 

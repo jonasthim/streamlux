@@ -31,6 +31,7 @@ from .shortcuts import (
 )
 from .sleep_target import ELGATO_SLEEP
 from .storage import atomic_file
+from .title_style import TitleStyle
 from .tutorials import elgato_tutorial
 from .web_links import elgato_website
 
@@ -64,6 +65,7 @@ class Binding:
     plugin_source: dict[str, str] = field(default_factory=dict)
     dial_keypad: bool = False
     multi_state: int = 0
+    title_style: TitleStyle | None = None
 
     def walk(self):
         yield self
@@ -81,6 +83,7 @@ class Binding:
             raise TypeError("Invalid binding")
         fields = dict(data)
         fields["resources"] = resource_map(fields.get("resources", {}), valid_reference)
+        fields["title_style"] = TitleStyle.from_data(fields.get("title_style"))
         steps = fields.pop("steps", [])
         kind = fields.get("kind")
         if (not isinstance(steps, list) or len(steps) > MAX_STEPS
@@ -164,8 +167,10 @@ class Binding:
             if first or second:
                 title = "" if binding.title in {"Hotkey Switch", ELGATO_HOTKEY_SWITCH} else binding.title
                 binding.steps = [
-                    cls("hotkey", title, first, binding.image, show_title=binding.show_title),
-                    cls("hotkey", title, second, binding.image, show_title=binding.show_title),
+                    cls("hotkey", title, first, binding.image, show_title=binding.show_title,
+                        title_style=binding.title_style),
+                    cls("hotkey", title, second, binding.image, show_title=binding.show_title,
+                        title_style=binding.title_style),
                 ]
                 binding.kind, binding.value, binding.title, binding.image = "hotkey_switch", "", "", ""
         if binding.kind != kind:

@@ -59,6 +59,7 @@ from .shortcuts import (
 )
 from .sleep_target import ELGATO_SLEEP
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
+from .title_style import TitleStyle
 from .tutorials import TUTORIALS, elgato_tutorial
 from .web_links import ELGATO_WEBSITE, elgato_website
 
@@ -196,7 +197,8 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     state = _state_at(states, index)
     title = state.get("Title") or raw.get("Name") or action
     binding = Binding("plugin", str(title), action, settings=settings,
-                      show_title=state.get("ShowTitle", True), folder_exit_ms=elgato_exit_delay(raw.get("AutoExit")))
+                      show_title=state.get("ShowTitle") is not False,
+                      folder_exit_ms=elgato_exit_delay(raw.get("AutoExit")), title_style=TitleStyle.from_elgato(state))
     target = settings.get("ProfileUUID")
     if action == ELGATO_WEBSITE and (website := elgato_website(settings)):
         binding.kind, binding.value, binding.settings = website
@@ -235,7 +237,8 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             face = _state_at(states, i)
             binding.steps.append(Binding("hotkey", str(face.get("Title") or ""), shortcut,
                                          _state_image(face, parent, root, archive, image_dir, images),
-                                         show_title=face.get("ShowTitle") is not False))
+                                         show_title=face.get("ShowTitle") is not False,
+                                         title_style=TitleStyle.from_elgato(face)))
         return binding
     elif action == SYSTEM + "text":
         content = settings.get("text", settings.get("pastedText"))
@@ -333,7 +336,8 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                     face = _state_at(states, i)
                     binding.steps.append(Binding("sequence", str(face.get("Title") or ""), "",
                                                  _state_image(face, parent, root, archive, image_dir, images),
-                                                 show_title=face.get("ShowTitle") is not False, steps=steps))
+                                                 show_title=face.get("ShowTitle") is not False, steps=steps,
+                                                 title_style=TitleStyle.from_elgato(face)))
                 return binding
             binding.steps = branches[0]
     elif action == MULTI + "delay" and child and type(settings.get("delay")) is int:

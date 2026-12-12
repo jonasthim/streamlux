@@ -60,6 +60,7 @@ from .shortcuts import ELGATO_HOTKEY, ELGATO_HOTKEY_SWITCH, KEY_NAMES, QT_NAMES
 from .sleep_target import ELGATO_SLEEP, windows_sleep_target
 from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
+from .title_style import TitleStyle
 from .tutorials import ELGATO_TUTORIAL_VERSION, ELGATO_TUTORIALS, TUTORIALS
 from .web_links import EDGE_LAUNCHER, ELGATO_WEBSITE, website_url
 
@@ -226,7 +227,7 @@ class ActionPackage:
             image = f"Images/{face.image}"
             self.add(self.page_path / image, data)
         return {"Title": face.title, "Image": image, "ShowTitle": face.show_title,
-                "TitleAlignment": "middle", "TitleColor": "#ffffff", "FontSize": 12}
+                **(face.title_style or TitleStyle()).elgato_fields()}
 
     def attach(self, filename, data):
         reference = uid()
@@ -428,17 +429,19 @@ class ActionPackage:
             return self.action(press, current, controller="Encoder")
         if bindings.keys() == ELGATO_WHEEL_TURNS.keys():
             clockwise = bindings["cw"]
-            appearance = clockwise.title, clockwise.show_title, clockwise.image, clockwise.folder_exit_ms
+            appearance = (clockwise.title, clockwise.show_title, clockwise.image, clockwise.folder_exit_ms,
+                          clockwise.title_style)
             if all(binding.kind == "scroll"
                    and (binding.value, binding.settings.get("wheel_held_direction")) == ELGATO_WHEEL_TURNS[mode]
                    and wheel_steps(binding.settings) == 1
-                   and (binding.title, binding.show_title, binding.image, binding.folder_exit_ms) == appearance
+                   and (binding.title, binding.show_title, binding.image, binding.folder_exit_ms,
+                        binding.title_style) == appearance
                    for mode, binding in bindings.items()):
                 return self.record(ELGATO_WHEEL, clockwise)
         if set(bindings) == set(DIAL_MODES):
             clockwise, counterclockwise = bindings["cw"], bindings["ccw"]
-            appearance = (press.title, press.show_title, press.image, press.folder_exit_ms)
-            if all((binding.title, binding.show_title, binding.image, binding.folder_exit_ms) == appearance
+            appearance = (press.title, press.show_title, press.image, press.folder_exit_ms, press.title_style)
+            if all((binding.title, binding.show_title, binding.image, binding.folder_exit_ms, binding.title_style) == appearance
                    for binding in (clockwise, counterclockwise)):
                 if press.kind == "mute" and all((binding.kind, binding.value) == ("volume", "5")
                                                 for binding in (clockwise, counterclockwise)):

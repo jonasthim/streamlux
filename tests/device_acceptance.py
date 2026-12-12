@@ -156,6 +156,8 @@ def exercise(directory, desktop, compact):
     from streamlux.backup import export_backup, read_backup
     from streamlux.hardware import IDLE, Hardware
     from streamlux.model import Binding, Page, Profile, Store
+    from streamlux.title_style import TitleStyle
+    from streamlux.title_style_editor import TitleStyleField
     from streamlux.ui import Application, GLib, Gtk
 
     original = Deck("usb-1", "fixture-A")
@@ -409,9 +411,16 @@ def exercise(directory, desktop, compact):
     save.emit("clicked")
     assert "2,0" not in win.deck_page.keys
     assert any("whole brightness percentage" in message and error for message, error in win.activity[-3:])
+    appearance = next(editor_fields(TitleStyleField))
+    appearance.set_expanded(True)
+    appearance.position.set_selected(2)
+    appearance.custom_size.set_active(True)
+    appearance.size.set_value(11)
+    appearance.set_color("#77aaff")
     amount.set_text("0")
     save.emit("clicked")
-    assert Store(win.store.path).load().profile.page.keys["2,0"].value == "0"
+    saved = Store(win.store.path).load().profile.page.keys["2,0"]
+    assert saved.value == "0" and saved.title_style == TitleStyle("middle", 11, "#77aaff")
     other.key_callback(other, 2, True)
     other.key_callback(other, 2, False)
     wait_until(lambda: win.hardware.last_brightness == 0)
@@ -637,20 +646,66 @@ def exercise(directory, desktop, compact):
 
     switch = Binding("hotkey_switch", steps=[Binding("hotkey", "Connect", "F7"), Binding("hotkey", "Disconnect", "F8")])
     win.deck_page.keys["1,1"] = switch
-    win.refresh()
-    win.sync_deck()
+    win.pick("keys", "1,1")
+
+    def descendants(widget, kind):
+        child = widget.get_first_child()
+        while child is not None:
+            if isinstance(child, kind):
+                yield child
+            yield from descendants(child, kind)
+            child = child.get_next_sibling()
+
+    faces = next(item for item in descendants(win.editor, Gtk.Expander) if item.get_label() == "Shortcut titles and images")
+    faces.set_expanded(True)
+    first, second = descendants(faces.get_child(), TitleStyleField)
+    for field, alignment, points, color in ((first, 1, 16, "#ff2222"), (second, 3, 10, "#22ff22")):
+        field.set_expanded(True)
+        field.position.set_selected(alignment)
+        field.custom_size.set_active(True)
+        field.size.set_value(points)
+        field.set_color(color)
+    editor_button("Save binding").emit("clicked")
+    switch = win.deck_page.keys["1,1"]
+    styles = [TitleStyle("top", 16, "#ff2222"), TitleStyle("bottom", 10, "#22ff22")]
+    assert [face.title_style for face in switch.steps] == styles
+    assert [face.title_style for face in Store(win.store.path).load().profile.page.keys["1,1"].steps] == styles
+
+    def color_rows(image, channel):
+        rgb = image.convert("RGB")
+        # A saturated caption separates from the status icon even after the HID JPEG encoding.
+        return [i // rgb.width for i, pixel in enumerate(rgb.getdata())
+                if pixel[channel] > 170 and max(value for j, value in enumerate(pixel) if j != channel) < 105]
+
+    def key_rows(payload, channel):
+        with Image.open(io.BytesIO(payload)) as frame:
+            return color_rows(frame, channel)
+
+    wait_until(lambda: bool(key_rows(other.key_images[5], 0)))
     before_switch = other.key_images[5]
+    assert max(key_rows(before_switch, 0)) < 25
+    preview = win.console.get_first_child().get_child_at(1, 1).get_child()
+    assert preview.get_start_widget().get_label() == "Connect"
+    assert "foreground" in preview.get_start_widget().get_attributes().to_string()
+    win.open_control_panel()
+    wait_until(lambda: 5 in win.panel.rendered)
+    assert max(color_rows(Image.frombytes("RGB", (96, 96), win.panel.rendered[5][2]), 0)) < 33
     with patch.object(win.keyboard, "send", return_value=None) as send:
         other.key_callback(other, 5, True)
         other.key_callback(other, 5, False)
-        wait_until(lambda: switch_next(switch) == 1 and other.key_images[5] != before_switch)
+        wait_until(lambda: switch_next(switch) == 1 and key_rows(other.key_images[5], 1))
+        assert min(key_rows(other.key_images[5], 1)) > 48
+        preview = win.console.get_first_child().get_child_at(1, 1).get_child()
+        assert preview.get_end_widget().get_label() == "Disconnect"
         send.assert_called_once_with("F7", 1)
         other.key_callback(other, 5, True)
         other.key_callback(other, 5, False)
         wait_until(lambda: switch_next(switch) == 0 and other.key_images[5] == before_switch)
         send.assert_called_with("F8", 1)
         assert send.call_count == 2
+    win.close_control_panel(win.panel)
     print(f"{desktop}: advanced the active shortcut and redrew its face on the simulated deck")
+    print(f"{desktop}: edited each switch face and checked title size, color and position in the editor, panel and HID image")
 
     win.deck_page.keys["0,1"] = Binding("set_brightness", "Physical row two", "41")
     win.deck_page.keys["8,3"] = Binding("set_brightness", "Extra key", "42")

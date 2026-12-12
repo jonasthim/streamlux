@@ -140,6 +140,7 @@ from .soundboard import Soundboard, local_sound
 from .storage import atomic_file
 from .text_editor import TextField
 from .text_paste import DEFAULT_PASTE, TextPaste
+from .title_style_editor import TitleStyleField, style_preview_title
 from .tutorial_editor import TutorialField
 from .tutorials import ELGATO_GUIDES, TUTORIALS
 from .web_links import browser_target, website_url
@@ -2109,7 +2110,8 @@ class MainWindow(Gtk.ApplicationWindow):
         switch_state = switch_next(binding) if binding.kind in SWITCH_FACE_KINDS else None
         if switch_state is not None:
             face = binding.steps[switch_state]
-            binding = replace(binding, title=switch_face_title(face), image=face.image, show_title=face.show_title)
+            binding = replace(binding, title=switch_face_title(face), image=face.image, show_title=face.show_title,
+                              title_style=face.title_style)
         item = button("", lambda _: self.pick(group, address), "key")
         item.set_size_request(57 if compact else 78, 62 if compact else 89)
         item.add_css_class(color)
@@ -2135,6 +2137,7 @@ class MainWindow(Gtk.ApplicationWindow):
             title = label(binding.title or kind, "key-title", .5)
             title.set_ellipsize(3)
             title.set_max_width_chars(6 if compact else 11)
+            style_preview_title(title, binding.title_style)
         if binding.kind == "clock":
             content.append(self.clock_widget(binding, title, size=36))
         elif binding.kind == "countdown":
@@ -2143,11 +2146,25 @@ class MainWindow(Gtk.ApplicationWindow):
             content.append(self.audio_widget(binding))
             if title is not None:
                 title.set_text(audio_title(binding))
-        if title is not None:
+        position = binding.title_style.position if title is not None and binding.title_style else None
+        if title is not None and position is None:
             content.append(title)
         if pinned:
             content.append(label("Pinned", "field-label", .5))
-        item.set_child(content)
+        if position:
+            frame = Gtk.CenterBox(orientation=Gtk.Orientation.VERTICAL)
+            if position == "top":
+                frame.set_start_widget(title)
+                frame.set_center_widget(content)
+            elif position == "middle":
+                frame.set_start_widget(content)
+                frame.set_center_widget(title)
+            else:
+                frame.set_center_widget(content)
+                frame.set_end_widget(title)
+            item.set_child(frame)
+        else:
+            item.set_child(content)
         if binding.kind != "empty" and not pinned and not self.profile.readonly:
             drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
             drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(
@@ -2606,6 +2623,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(folder_exit_field)
         show_title = Gtk.CheckButton(label="Show title on key", active=first_face.show_title)
         self.editor.append(show_title)
+        title_appearance = TitleStyleField(first_face.title_style)
+        self.editor.append(title_appearance)
         draft_image = [first_face.image]
         image_row = self.binding_image_row(draft_image)
         self.editor.append(image_row)
@@ -2645,12 +2664,16 @@ class MainWindow(Gtk.ApplicationWindow):
         appearance.append(first_title)
         show_first_title = Gtk.CheckButton(label="Show first title", active=first_face.show_title)
         appearance.append(show_first_title)
+        first_appearance = TitleStyleField(first_face.title_style)
+        appearance.append(first_appearance)
         appearance.append(self.binding_image_row(draft_image))
         appearance.append(label("Second title", "field-label"))
         second_title = Gtk.Entry(text=second_face.title, placeholder_text="Use shortcut as title")
         appearance.append(second_title)
         show_second_title = Gtk.CheckButton(label="Show second title", active=second_face.show_title)
         appearance.append(show_second_title)
+        second_appearance = TitleStyleField(second_face.title_style)
+        appearance.append(second_appearance)
         second_image = [second_face.image]
         appearance.append(self.binding_image_row(second_image, second=True))
         faces.set_child(appearance)
@@ -2803,6 +2826,7 @@ class MainWindow(Gtk.ApplicationWindow):
             key_face = group == "keys" or dial_keypad
             image_row.set_visible(not switch and key_face and kind not in {"clock", "countdown", "empty"})
             show_title.set_visible(not switch and key_face and kind != "empty")
+            title_appearance.set_visible(not switch and key_face and kind != "empty")
             sequence_button.set_visible(kind in {"sequence", "random_action"})
             avoid_repeat.set_visible(kind == "random_action")
             show_step_count()
@@ -3001,10 +3025,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 sequences = branch_steps if kind == "sequence_switch" else ([], [])
                 steps = [
                     Binding(switch_kind, face_title.get_text().strip(), shortcut, image[0],
-                            show_title=visible.get_active(), steps=branch)
-                    for face_title, shortcut, image, visible, branch in zip(
+                            show_title=visible.get_active(), steps=branch, title_style=style.read())
+                    for face_title, shortcut, image, visible, branch, style in zip(
                         (first_title, second_title), shortcuts, (draft_image, second_image),
-                        (show_first_title, show_second_title), sequences, strict=True
+                        (show_first_title, show_second_title), sequences, (first_appearance, second_appearance),
+                        strict=True
                     )
                 ]
                 source[binding_address] = Binding(kind, settings=binding.settings if kind == binding.kind else {},
@@ -3017,7 +3042,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 origin = dict(binding.plugin_source) if same_action else {}
                 source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
                                                   settings, show_title.get_active(), steps, resources=resources,
-                                                  folder_exit_ms=exit_delay, plugin_source=origin, dial_keypad=dial_keypad)
+                                                  folder_exit_ms=exit_delay, plugin_source=origin, dial_keypad=dial_keypad,
+                                                  title_style=title_appearance.read())
             self.commit_edit("edit binding", before, f"{name} saved")
 
         kind_picker.connect("notify::selected", visibility)
