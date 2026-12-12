@@ -38,9 +38,11 @@ With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` 
 - `streamlux --panel` opens the on-screen controls.
 - `streamlux --mixer` opens the application mixer in the control window.
 - `streamlux --config /path/to/workspace.json` opens a separate workspace.
-- Running without flags opens the first detected deck. If the USB connection drops, pending gestures and sequences started from that deck are canceled. Streamlux keeps trying the selected deck and restores its images and brightness when it returns. Use the toolbar picker to choose another deck or switch to **Virtual preview**. Choose **Auto-connect** after selecting **Virtual preview** to accept the first available deck. Close other deck apps if the device is already in use. Linux must grant your desktop session access to the USB device. See the [HIDAPI setup in the Stream Deck library documentation](https://python-elgato-streamdeck.readthedocs.io/en/stable/pages/installation.html#hid-backend-setup).
+- The first launch opens the first available deck. Later launches wait for the last selected deck or reopen **Virtual preview**, according to your toolbar selection. Choose **Auto-connect** from the preview to accept the first available deck again. If the USB connection drops, pending gestures and sequences started from that deck are canceled. Streamlux repaints the deck and restores its brightness on reconnect. Linux must grant your desktop session access to the USB device. See the [HIDAPI setup in the Stream Deck library documentation](https://python-elgato-streamdeck.readthedocs.io/en/stable/pages/installation.html#hid-backend-setup).
 
 ## Configure a deck
+
+Use the toolbar picker to switch between USB decks. Each deck remembers its selected profile, page, and brightness across restarts. When two connected decks share a model name, the picker adds the end of their serial numbers or their USB paths so you can tell them apart. A workspace backup keeps these assignments. Streamlux operates the selected USB deck.
 
 Select a key or dial, assign an action, and choose **Save binding**. Select an empty key to create a folder. Dials support independent press, clockwise, and counterclockwise bindings for native actions. On Stream Deck +, the touch strip shows dial labels, taps activate the underlying dial binding, and swipes switch pages. Choose **Load sample profile** for a working layout.
 

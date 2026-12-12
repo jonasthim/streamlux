@@ -1,6 +1,6 @@
 import json
 import zipfile
-from collections import deque
+from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import replace
 from io import BytesIO
@@ -196,8 +196,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.hardware = Hardware(GLib.idle_add, self.on_hardware)
         self.device = IDLE
         self.device_options = {}
-        self.auto_connect = not app.args.preview
         self.preview = PREVIEWS[0]
+        self.load_deck_assignment()
         self.selection = ("keys", "0,0")
         self.dial_index = 0
         self.dial_mode = "press"
@@ -278,9 +278,17 @@ class MainWindow(Gtk.ApplicationWindow):
 
     @property
     def layout(self):
-        if self.hardware.deck or (self.auto_connect and self.hardware.preference):
+        if self.hardware.deck or (self.auto_connect and self.hardware.preferred_name):
             return self.hardware.layout
         return self.preview
+
+    def load_deck_assignment(self):
+        self.auto_connect = not self.app.args.preview and self.workspace.preferred_deck != ""
+        if self.auto_connect and (entry := self.workspace.deck_assignments.get(self.workspace.preferred_deck)):
+            self.workspace.recall_deck()
+            if self.hardware.deck is None:
+                self.hardware.layout = entry.layout
+                self.hardware.preferred_name = entry.layout.name
 
     @property
     def profile(self):
@@ -393,7 +401,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.brightness = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.brightness.set_draw_value(False)
         self.brightness.set_value(self.workspace.brightness)
-        self.brightness.connect("value-changed", self.on_brightness)
+        self.brightness_handler = self.brightness.connect("value-changed", self.on_brightness)
         self.sidebar.append(self.brightness)
         self.sidebar.append(button("Load sample profile", lambda _: self.sample(), "quiet"))
 
@@ -1179,7 +1187,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.device = IDLE
         candidate = None
         if self.auto_connect and self.device == IDLE and not disconnected:
-            candidate = self.hardware.reconnect_candidate(now=now)
+            candidate = self.hardware.reconnect_candidate(now=now, remembered=self.workspace.preferred_deck)
         if candidate:
             self.connect_device(candidate, previous_layout=previous_layout)
         elif disconnected or inventory_changed:
@@ -1198,11 +1206,18 @@ class MainWindow(Gtk.ApplicationWindow):
         ids = [IDLE]
         if not self.app.args.preview:
             automatic = "Auto-connect"
-            if self.device == IDLE and self.auto_connect and self.hardware.preferred_name:
-                automatic = f"Waiting for {self.hardware.preferred_name}"
+            if self.device == IDLE and self.auto_connect and self.workspace.preferred_deck:
+                automatic = self.device_status()
             entries.append(automatic)
             ids.append(AUTO)
-        entries.extend(options.values())
+        models = Counter(options.values())
+        names = {}
+        for path, model in options.items():
+            identity = self.hardware.identities[path]
+            suffix = identity.serial[-6:] or path
+            names[path] = f"{model} · {suffix}" if models[model] > 1 else model
+        duplicates = Counter(names.values())
+        entries.extend(f"{name} · {path}" if duplicates[name] > 1 else name for path, name in names.items())
         ids.extend(options)
         self.picker_ids = ids
         selected = AUTO if self.device == IDLE and self.auto_connect else self.device
@@ -1231,6 +1246,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.auto_connect = selected != IDLE
         if selected == AUTO:
             self.hardware.open(IDLE)
+            self.workspace.preferred_deck = None
+            self.save()
             self.device = IDLE
             self.fill_devices(self.device_options)
             self.refresh(rebuild_editor=self.layout != previous_layout)
@@ -1240,15 +1257,23 @@ class MainWindow(Gtk.ApplicationWindow):
         return GLib.SOURCE_REMOVE
 
     def connect_device(self, device, *, previous_layout):
+        remembered = self.workspace.preferred_deck
+        identity = "" if device == IDLE else self.hardware.identities[device].sdk_id
         try:
             self.hardware.open(device)
             self.device = device
-            self.flash(self.device_status())
         except (TransportError, OSError, ValueError) as error:
             self.device = IDLE
             self.flash(f"Could not open the deck. {error}", True)
+        else:
+            self.flash(self.device_status())
+        self.workspace.preferred_deck = identity
+        if identity and identity != remembered:
+            self.workspace.recall_deck()
+            self.show_brightness()
+        self.save()
         self.fill_devices(self.device_options)
-        self.refresh(rebuild_editor=self.layout != previous_layout)
+        self.refresh(rebuild_editor=identity != remembered or self.layout != previous_layout)
 
     def device_status(self):
         if self.hardware.deck:
@@ -1256,12 +1281,14 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.auto_connect:
             if self.hardware.preferred_name:
                 return f"Waiting for {self.hardware.preferred_name}"
+            if self.workspace.preferred_deck:
+                return "Waiting for the saved Stream Deck"
             return "Waiting for a Stream Deck"
         return "Virtual preview"
 
     def change_preview(self, picker, _):
         self.preview = PREVIEWS[picker.get_selected()]
-        if self.device == IDLE and not (self.auto_connect and self.hardware.preference):
+        if self.layout is self.preview:
             self.sdk_profiles.clear()
             self.sdk_pages.clear()
             self.selection = ("keys", "0,0")
@@ -1273,6 +1300,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.brightness_label.set_text(f"{brightness}%")
         self.save()
         self.schedule_sync()
+
+    def show_brightness(self):
+        value = self.workspace.brightness
+        self.brightness.handler_block(self.brightness_handler)
+        self.brightness.set_value(value)
+        self.brightness.handler_unblock(self.brightness_handler)
+        self.brightness_label.set_text(f"{value}%")
 
     def refresh(self, *, rebuild_editor=True):
         self.key_gestures.cancel()
@@ -2591,9 +2625,18 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sequences.stop()
         self.soundboard.stop()
         self.audio_devices.clear()
+        if not self.app.args.preview:
+            current = self.hardware.preference.sdk_id if self.hardware.preference else None
+            if restored.preferred_deck is None and self.hardware.deck:
+                restored.preferred_deck = current
+            if restored.preferred_deck != current:
+                self.restore_sleeping_deck()
+                self.hardware.open(IDLE)
+                self.device = IDLE
         self.workspace = restored
         self.plugins.workspace = restored
-        self.brightness.set_value(restored.brightness)
+        self.load_deck_assignment()
+        self.show_brightness()
         self.background_switch.set_active(restored.keep_running)
         self.deck_idle_picker.handler_block(self.deck_idle_handler)
         self.deck_idle_picker.set_selected(DECK_IDLE_MINUTES.index(restored.deck_idle_minutes))
@@ -2603,7 +2646,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sdk_profiles.clear()
         self.sdk_pages.clear()
         self.profile_follow.set_active(restored.follow_applications)
+        self.fill_devices(self.device_options)
         self.refresh()
+        self.scan(now=True)
+        self.save()
         self.flash(f"Workspace restored. Previous workspace saved to {recovery}", timeout=0)
 
     def import_profiles(self):
@@ -3375,6 +3421,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.app.load_error:
             self.flash(self.app.load_error, True, timeout=0)
             return False
+        if self.auto_connect and self.workspace.preferred_deck:
+            self.workspace.remember_deck(self.hardware.layout)
         try:
             self.store.save(self.workspace)
         except (OSError, TypeError, ValueError) as error:

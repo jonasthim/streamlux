@@ -14,7 +14,7 @@ from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, swit
 from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_reading, audio_title
 from .infobar import INFOBAR_LAYOUT_SIZE
-from .model import DIAL_MODES
+from .model import DIAL_MODES, Layout
 
 WHEEL_SIDE_FRACTION = .22
 DIAL_LAYOUT_SIZE = (200, 100)
@@ -30,16 +30,6 @@ SYMBOLS = {
     "back": "↑", "sequence": "≡", "random_action": "⚄", "key_gestures": "◇", "delay": "◷", "clock": "◷",
     "plugin": "◆", "unavailable": "!",
 }
-
-
-@dataclass(frozen=True)
-class Layout:
-    name: str
-    rows: int
-    columns: int
-    dials: int = 0
-    infobar: bool = False
-    model_name: str = ""
 
 
 PREVIEWS = [
@@ -301,14 +291,17 @@ class Hardware:
         self.preferred_name = ""
         self.retry_after = 0.0
 
-    def reconnect_candidate(self, *, now=False):
+    def reconnect_candidate(self, *, now=False, remembered=None):
         if self.deck or not self.options or (not now and self.clock() < self.retry_after):
             return None
-        if not self.preference:
+        if self.preference:
+            matches = [path for path, identity in self.identities.items() if self.preference.matches(identity)]
+            if self.preference.path in matches:
+                return self.preference.path
+        elif remembered:
+            matches = [path for path, identity in self.identities.items() if identity.sdk_id == remembered]
+        else:
             return next(iter(self.options))
-        matches = [path for path, identity in self.identities.items() if self.preference.matches(identity)]
-        if self.preference.path in matches:
-            return self.preference.path
         return matches[0] if len(matches) == 1 else None
 
     def open(self, identifier):

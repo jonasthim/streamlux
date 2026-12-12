@@ -129,6 +129,19 @@ class HardwareTest(unittest.TestCase):
         self.hardware.open(IDLE)
         self.assertEqual(self.hardware.reconnect_candidate(), replacement.id())
 
+    def test_startup_waits_for_the_saved_deck_and_handles_ambiguous_ids(self):
+        original = Deck("usb-1", "demo-A")
+        other = Deck("usb-1", "demo-B")
+        moved = Deck("usb-2", "demo-A")
+        duplicate = Deck("usb-3", "demo-A")
+        remembered = original.identity.sdk_id
+        self.scan(other)
+        self.assertIsNone(self.hardware.reconnect_candidate(remembered=remembered))
+        self.scan(other, moved)
+        self.assertEqual(self.hardware.reconnect_candidate(remembered=remembered), moved.id())
+        self.scan(other, moved, duplicate)
+        self.assertIsNone(self.hardware.reconnect_candidate(remembered=remembered))
+
     def test_reconnect_repaints_and_drops_callbacks_queued_on_old_handle(self):
         target = Deck("usb-1", "demo-A")
         reconnected = Deck("usb-1", "demo-A")

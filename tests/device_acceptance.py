@@ -30,7 +30,7 @@ def exercise(directory, desktop, compact):
     from streamlux.actions import switch_next
     from streamlux.backup import export_backup, read_backup
     from streamlux.hardware import IDLE, Hardware
-    from streamlux.model import Binding, Page, Store
+    from streamlux.model import Binding, Page, Profile, Store
     from streamlux.ui import Application, GLib, Gtk
 
     original = Deck("usb-1", "fixture-A")
@@ -497,6 +497,95 @@ def exercise(directory, desktop, compact):
     assert win.dial_selection_save is not None and wheel.selected == 2
     app.close_application()
     assert Store(win.store.path).load().profile.page.dial_stacks["2"].selected == 2
+
+    saved = Store(win.store.path).load()
+    setup_a = saved.deck_assignments[original.identity.sdk_id]
+    setup_b = saved.deck_assignments[other.identity.sdk_id]
+    assert saved.preferred_deck == other.identity.sdk_id
+    assert setup_a.profile_id == setup_b.profile_id and setup_a.page_id != setup_b.page_id
+    assert setup_a.brightness == 65 and setup_b.brightness == 43
+
+    def reopen(instance, *, preview=False):
+        nonlocal app, win
+        app = Application(SimpleNamespace(config=directory / "workspace.json", preview=preview, background=False))
+        app.set_application_id(f"dev.streamlux.Streamlux.{instance}")
+        with patch("streamlux.ui.Hardware", side_effect=hardware):
+            app.register(None)
+            app.activate()
+        win = app.window
+        if win.tick_source is not None:
+            GLib.source_remove(win.tick_source)
+            win.tick_source = None
+
+    inventory[:] = [moved]
+    reopen("Recall")
+    try:
+        assert not moved.is_open() and win.device == IDLE
+        assert (win.profile.id, win.page.id, win.brightness.get_value()) == (
+            setup_b.profile_id, setup_b.page_id, setup_b.brightness)
+        assert win.layout == setup_b.layout and "Waiting for" in win.device_status()
+        relocated = Deck("usb-4", "fixture-B")
+        inventory.append(relocated)
+        win.scan(now=True)
+        wait_until(lambda: win.hardware.deck is relocated and ("brightness", 43) in relocated.writes)
+        names = win.device_picker.get_model()
+        assert names.get_string(win.picker_ids.index(moved.id())).endswith("ture-A")
+        assert names.get_string(win.picker_ids.index(relocated.id())).endswith("ture-B")
+
+        def select_device(device):
+            win.device_picker.set_selected(win.picker_ids.index(device.id()))
+            wait_until(lambda: win.hardware.deck is device)
+
+        select_device(moved)
+        assert (win.profile.id, win.page.id, win.brightness.get_value()) == (
+            setup_a.profile_id, setup_a.page_id, setup_a.brightness)
+        alternate = Profile("Second desk", pages=[Page("Dedicated controls")])
+        alternate.page.keys["0,0"] = Binding("set_brightness", "Second desk only", "33")
+        win.workspace.profiles.append(alternate)
+        win.choose_profile(alternate)
+        moved.key_callback(moved, 0, True)
+        moved.key_callback(moved, 0, False)
+        wait_until(lambda: ("brightness", 33) in moved.writes and win.workspace.brightness == 33)
+
+        select_device(relocated)
+        assert (win.profile.id, win.page.id, win.brightness.get_value()) == (
+            setup_b.profile_id, setup_b.page_id, setup_b.brightness)
+        select_device(moved)
+        assert win.profile.id == alternate.id and win.page.id == alternate.page.id
+        assert win.brightness.get_value() == 33
+        target = directory / "deck-assignments.streamlux"
+        export_backup(target, win.workspace, win.store.images)
+        restored, _ = read_backup(target)
+        assert restored.deck_assignments == win.workspace.deck_assignments
+        assert restored.preferred_deck == moved.identity.sdk_id
+
+        win.device_picker.set_selected(win.picker_ids.index(IDLE))
+        wait_until(lambda: not win.auto_connect and win.hardware.deck is None)
+        win.brightness.set_value(59)
+    finally:
+        app.close_application()
+
+    reopen("Preview")
+    try:
+        assert win.device == IDLE and not win.auto_connect and win.brightness.get_value() == 59
+        assert not moved.is_open() and not relocated.is_open()
+        win.restore_file(target)
+        wait_until(lambda: win.hardware.deck is moved and win.hardware.last_brightness == 33)
+        assert win.profile.id == alternate.id and win.page.id == alternate.page.id
+        assert win.workspace.deck_assignments[relocated.identity.sdk_id] == setup_b
+    finally:
+        app.close_application()
+
+    reopen("ForcedPreview", preview=True)
+    try:
+        assert win.hardware.deck is None
+        win.brightness.set_value(10)
+        forced = Store(win.store.path).load()
+        assert forced.preferred_deck == moved.identity.sdk_id
+        assert forced.deck_assignments[moved.identity.sdk_id].brightness == 33
+    finally:
+        app.close_application()
+    print(f"{desktop}: restored USB profile, page and brightness per device across restart, relocation and backup")
 
 
 if __name__ == "__main__":

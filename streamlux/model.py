@@ -31,6 +31,7 @@ KEY_GESTURES = ("Press", "Double press", "Hold")
 DECK_IDLE_MINUTES = (0, 1, 5, 15, 30, 60)
 DIAL_MODES = ("press", "cw", "ccw")
 MAX_DIAL_LAYERS = 64
+DECK_ID = re.compile(r"streamlux-[0-9a-f]{32}\Z")
 
 
 def uid():
@@ -275,6 +276,42 @@ def read_history(data):
     return data[-HISTORY_LIMIT:]
 
 
+@dataclass(frozen=True)
+class Layout:
+    name: str
+    rows: int
+    columns: int
+    dials: int = 0
+    infobar: bool = False
+    model_name: str = ""
+
+
+@dataclass(frozen=True)
+class DeckAssignment:
+    layout: Layout
+    profile_id: str
+    page_id: str
+    brightness: int
+
+    @classmethod
+    def from_data(cls, data):
+        if not isinstance(data, dict) or not isinstance(data.get("layout"), dict):
+            raise TypeError("Invalid USB deck assignment")
+        layout = data["layout"]
+        rows, columns, dials = layout.get("rows"), layout.get("columns"), layout.get("dials", 0)
+        name, infobar = layout.get("name"), layout.get("infobar", False)
+        model = layout.get("model_name", "")
+        brightness = data.get("brightness")
+        if (not isinstance(name, str) or not name or type(rows) is not int or not 1 <= rows <= 8
+                or type(columns) is not int or not 1 <= columns <= 16
+                or type(dials) is not int or not 0 <= dials <= 6 or type(infobar) is not bool
+                or not isinstance(model, str)
+                or type(brightness) is not int or not 0 <= brightness <= 100
+                or not all(isinstance(data.get(key), str) for key in ("profile_id", "page_id"))):
+            raise ValueError("Invalid USB deck assignment")
+        return cls(Layout(name, rows, columns, dials, infobar, model), data["profile_id"], data["page_id"], brightness)
+
+
 @dataclass
 class Workspace:
     brightness: int = 70
@@ -286,10 +323,29 @@ class Workspace:
     keep_running: bool = False
     follow_applications: bool = False
     deck_idle_minutes: int = 0
+    preferred_deck: str | None = None
+    deck_assignments: dict[str, DeckAssignment] = field(default_factory=dict)
 
     @property
     def profile(self):
         return next((p for p in self.profiles if p.id == self.profile_id), self.profiles[0])
+
+    def remember_deck(self, layout):
+        if self.preferred_deck:
+            profile = self.profile
+            self.deck_assignments[self.preferred_deck] = DeckAssignment(
+                layout, profile.id, profile.page.id, self.brightness)
+
+    def recall_deck(self):
+        assignment = self.deck_assignments.get(self.preferred_deck)
+        if assignment is None:
+            return
+        self.brightness = assignment.brightness
+        profile = next((item for item in self.profiles if item.id == assignment.profile_id), None)
+        if profile is not None:
+            self.profile_id = profile.id
+            if any(page.id == assignment.page_id for page in profile.pages):
+                profile.page_id = assignment.page_id
 
     def snapshot(self):
         return {"profiles": [asdict(profile) for profile in self.profiles], "profile_id": self.profile_id}
@@ -327,7 +383,9 @@ class Workspace:
     def to_data(self, *, include_history=True):
         data = {"version": 1, "brightness": self.brightness, **self.snapshot(),
                 "plugin_settings": self.plugin_settings, "keep_running": self.keep_running,
-                "follow_applications": self.follow_applications, "deck_idle_minutes": self.deck_idle_minutes}
+                "follow_applications": self.follow_applications, "deck_idle_minutes": self.deck_idle_minutes,
+                "preferred_deck": self.preferred_deck,
+                "deck_assignments": {identity: asdict(value) for identity, value in self.deck_assignments.items()}}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -341,14 +399,21 @@ class Workspace:
         brightness = data["brightness"]
         idle = data.get("deck_idle_minutes", 0)
         global_settings = data.get("plugin_settings", {})
+        preferred_deck = data.get("preferred_deck")
+        assignments = data.get("deck_assignments", {})
         if (type(brightness) is not int or not 0 <= brightness <= 100
                 or not isinstance(profile_id, str) or not isinstance(global_settings, dict)
-                or type(idle) is not int or idle not in DECK_IDLE_MINUTES):
+                or type(idle) is not int or idle not in DECK_IDLE_MINUTES
+                or (preferred_deck is not None and
+                    (not isinstance(preferred_deck, str) or preferred_deck and not DECK_ID.fullmatch(preferred_deck)))
+                or not isinstance(assignments, dict)
+                or any(not isinstance(key, str) or not DECK_ID.fullmatch(key) for key in assignments)):
             raise ValueError("Invalid workspace settings")
         return cls(brightness, profiles, profile_id, global_settings,
                    [] if backup else read_history(data.get("undo", [])),
                    [] if backup else read_history(data.get("redo", [])),
-                   data.get("keep_running") is True, data.get("follow_applications") is True, idle)
+                   data.get("keep_running") is True, data.get("follow_applications") is True, idle, preferred_deck,
+                   {identity: DeckAssignment.from_data(value) for identity, value in assignments.items()})
 
 
 class Store:

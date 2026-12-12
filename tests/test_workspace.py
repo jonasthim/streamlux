@@ -19,9 +19,12 @@ class HistoryTests(unittest.TestCase):
             store = Store(Path(tmp) / "workspace.json")
             workspace = Workspace()
             legacy = workspace.to_data()
-            del legacy["deck_idle_minutes"]
+            for key in ("deck_idle_minutes", "deck_assignments", "preferred_deck"):
+                del legacy[key]
             store.path.write_text(json.dumps(legacy))
             self.assertEqual(store.load().deck_idle_minutes, 0)
+            self.assertEqual(store.load().deck_assignments, {})
+            self.assertIsNone(store.load().preferred_deck)
             before = workspace.snapshot()
             workspace.profile.page.keys["0,0"] = Binding("url", "Docs", "https://example.org")
             workspace.record("edit binding", before)
