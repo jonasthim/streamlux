@@ -19,14 +19,19 @@ gi.require_version("GdkX11", "4.0")
 from gi.repository import Gdk, GdkX11, GLib, Gtk
 window = Gtk.Window(title="Streamlux test recipient", default_width=180, default_height=80)
 keys = Gtk.EventControllerKey()
+def write_receipt(path, text):
+    final = Path(path)
+    temporary = final.with_suffix(".tmp")
+    temporary.write_text(text)
+    temporary.replace(final)
 def record(_, keyval, __, state):
     if keyval == Gdk.KEY_F7 and state & Gdk.ModifierType.CONTROL_MASK:
-        Path(sys.argv[2]).write_text("Ctrl+F7")
+        write_receipt(sys.argv[2], "Ctrl+F7")
     return True
 keys.connect("key-pressed", record)
 window.add_controller(keys)
 window.present()
-Path(sys.argv[1]).write_text(str(GdkX11.X11Surface.get_xid(window.get_surface())))
+write_receipt(sys.argv[1], str(GdkX11.X11Surface.get_xid(window.get_surface())))
 GLib.MainLoop().run()
 """
 
@@ -173,7 +178,8 @@ def check_x11_focus(panel, work, wait_until):
         assert xtest.XTestFakeButtonEvent(display, 1, 0, 0)
         lib.XSync(display, 0)
         wait_until(receipt.exists)
-        assert receipt.read_text() == "Ctrl+F7" and session.input_focus() == target
+        assert receipt.read_text() == "Ctrl+F7"
+        assert session.input_focus() == target, (session.input_focus(), target)
         aim(panel.layout.columns)
         assert xtest.XTestFakeButtonEvent(display, 1, 1, 0)
         lib.XSync(display, 0)
