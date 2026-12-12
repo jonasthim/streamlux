@@ -39,6 +39,7 @@ class Layout:
     columns: int
     dials: int = 0
     infobar: bool = False
+    model_name: str = ""
 
 
 PREVIEWS = [
@@ -70,7 +71,7 @@ def fit_profile(base, profile):
                 dials = max(dials, int(index) + 1)
     if (rows, columns, dials) == (base.rows, base.columns, base.dials):
         return base
-    return Layout("Expanded profile", rows, columns, dials, base.infobar)
+    return Layout("Expanded profile", rows, columns, dials, base.infobar, base.model_name or base.name)
 
 
 def font(size):

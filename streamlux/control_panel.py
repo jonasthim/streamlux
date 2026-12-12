@@ -342,8 +342,12 @@ class ControlPanel(Gtk.ApplicationWindow):
         position = siblings.index(page)
         self.pages["previous"].set_sensitive(position > 0)
         self.pages["next"].set_sensitive(position + 1 < len(siblings))
-        self.pages["back"].set_sensitive(owner.mixer is not None or bool(page.parent))
-        back_label = "Exit application mixer" if owner.mixer is not None else "Parent page"
+        root_override = owner.active_plugin_profile is not None and not page.parent
+        self.pages["back"].set_sensitive(owner.mixer is not None or bool(page.parent) or root_override)
+        if owner.mixer is not None:
+            back_label = "Exit application mixer"
+        else:
+            back_label = "Return to previous profile" if root_override else "Parent page"
         self.pages["back"].set_tooltip_text(back_label)
         self.pages["back"].update_property([Gtk.AccessibleProperty.LABEL], [back_label])
         for control in self.pages.values():

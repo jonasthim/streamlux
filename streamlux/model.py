@@ -197,10 +197,31 @@ class Profile:
     pages: list[Page] = field(default_factory=lambda: [Page("Home")])
     page_id: str = ""
     application_id: str = ""
+    plugin_source: "PluginProfileSource | None" = None
 
     @property
     def page(self):
         return next((p for p in self.pages if p.id == self.page_id), self.pages[0])
+
+    @property
+    def readonly(self):
+        return bool(self.plugin_source and self.plugin_source.readonly)
+
+
+@dataclass(frozen=True)
+class PluginProfileSource:
+    plugin: str
+    name: str
+    device_type: int
+    readonly: bool = False
+
+    @classmethod
+    def from_data(cls, data):
+        if (not isinstance(data, dict) or type(data.get("device_type")) is not int or data["device_type"] < 0
+                or not all(isinstance(data.get(key), str) and data[key] for key in ("plugin", "name"))
+                or not isinstance(data.get("readonly", False), bool)):
+            raise ValueError("Invalid bundled plugin profile reference")
+        return cls(data["plugin"], data["name"], data["device_type"], data.get("readonly", False))
 
 
 def read_profiles(data, *, strict=False):
@@ -236,8 +257,10 @@ def read_profiles(data, *, strict=False):
         application_id = profile.get("application_id", "")
         if not isinstance(application_id, str):
             raise TypeError("Invalid linked application")
+        source = profile.get("plugin_source")
+        source = None if source is None else PluginProfileSource.from_data(source)
         profiles.append(Profile(profile["name"], profile["id"], pages or [Page("Home")],
-                                profile["page_id"], application_id))
+                                profile["page_id"], application_id, source))
     if strict and (not profiles or len({profile.id for profile in profiles}) != len(profiles)):
         raise ValueError("Backup must contain profiles with unique identifiers")
     return profiles or [Profile("Default")]

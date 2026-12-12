@@ -34,10 +34,10 @@ class Infobar:
         return f"{self.title} · {self.caption} · {self.position} of {self.count}"
 
 
-def read_infobar(profile, page, *, mixer=False, now=None, frame=None):
+def read_infobar(profile, page, *, back_at_root=False, now=None, frame=None):
     siblings = sibling_pages(profile, page)
     index = siblings.index(page)
-    left = "previous" if index else "back" if page.parent or mixer else ""
+    left = "previous" if index else "back" if page.parent or back_at_root else ""
     right = "next" if index + 1 < len(siblings) else ""
     title, caption = page.name, profile.name
     position_only = False

@@ -66,6 +66,7 @@ from .model import (
     Binding,
     DialStack,
     Page,
+    PluginProfileSource,
     Profile,
     Store,
     Workspace,
@@ -217,6 +218,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_session = None
         self.wake_release = None
         self.linked_pages = {}
+        self.sdk_profiles = []
+        self.sdk_pages = {}
+        self.sdk_editor_origin = None
         self.dial_layer_selection = None
         self.dial_selection_save = None
         self.clock_widgets = []
@@ -260,7 +264,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.key_gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True))
         self.register_shortcuts()
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
-                                  self.redraw_plugin, self.flash, redraw_feedback=self.redraw_feedback)
+                                  self.redraw_plugin, self.flash, redraw_feedback=self.redraw_feedback,
+                                  switch_profile=self.switch_plugin_profile)
         self.plugin_redraw = None
         self.connect("notify::visible", self.update_audio_monitor)
         self.views.connect("notify::visible-child-name", self.update_audio_monitor)
@@ -293,13 +298,25 @@ class MainWindow(Gtk.ApplicationWindow):
     def deck_profile(self):
         if self.mixer is not None:
             return self.mixer.profile
+        if profile := self.active_plugin_profile:
+            return profile
         return next((profile for profile in self.workspace.profiles if profile.id == self.linked_profile_id),
                     self.profile)
 
     @property
+    def active_plugin_profile(self):
+        if self.sdk_profiles:
+            return next((profile for profile in self.workspace.profiles
+                         if profile.id == self.sdk_profiles[-1] and profile.plugin_source), None)
+        return None
+
+    @property
     def deck_page(self):
         profile = self.deck_profile
-        page_id = self.linked_pages.get(profile.id) if self.linked_profile_id else None
+        if self.mixer is not None:
+            return profile.page
+        pages = self.sdk_pages if self.active_plugin_profile is not None else self.linked_pages
+        page_id = pages.get(profile.id) if self.active_plugin_profile or self.linked_profile_id else None
         return next((page for page in profile.pages if page.id == page_id), profile.page)
 
     def build(self):
@@ -391,10 +408,10 @@ class MainWindow(Gtk.ApplicationWindow):
         text.append(self.page_title)
         text.append(self.details)
         titlebar.append(text)
-        rename = button("Edit profile and page names", lambda _: self.rename(), "quiet",
-                        "document-edit-symbolic")
-        rename.set_valign(Gtk.Align.CENTER)
-        titlebar.append(rename)
+        self.rename_button = button("Edit profile and page names", lambda _: self.rename(), "quiet",
+                                    "document-edit-symbolic")
+        self.rename_button.set_valign(Gtk.Align.CENTER)
+        titlebar.append(self.rename_button)
         self.undo_button = button("Undo edit", lambda _: self.change_history(True), "quiet", "edit-undo-symbolic")
         self.redo_button = button("Redo edit", lambda _: self.change_history(False), "quiet", "edit-redo-symbolic")
         for history_button in (self.undo_button, self.redo_button):
@@ -417,7 +434,8 @@ class MainWindow(Gtk.ApplicationWindow):
         page_scroll.set_hexpand(True)
         page_scroll.set_child(self.pages)
         pages.append(page_scroll)
-        pages.append(button("New page", lambda _: self.new_page(), "quiet", "list-add-symbolic"))
+        self.new_page_button = button("New page", lambda _: self.new_page(), "quiet", "list-add-symbolic")
+        pages.append(self.new_page_button)
         self.delete_page_button = button("Delete selected page", lambda _: self.delete_page(),
                                          "quiet", "edit-delete-symbolic")
         pages.append(self.delete_page_button)
@@ -440,6 +458,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.active_profile.set_ellipsize(3)
         self.active_profile.set_max_width_chars(32)
         dock.append(self.active_profile)
+        self.return_profile = button("Return to previous profile", lambda _: self.return_from_plugin_profile(),
+                                     "quiet", "go-previous-symbolic")
+        self.return_profile.set_visible(False)
+        dock.append(self.return_profile)
         dock.append(self.status)
         self.wake_button = button("Wake deck", lambda _: self.set_deck_sleep(False), "quiet")
         self.wake_button.set_visible(False)
@@ -670,9 +692,16 @@ class MainWindow(Gtk.ApplicationWindow):
     def refresh_deck(self, *, application_changed=False):
         linked = match_profile(self.workspace.profiles, self.focus_identity)
         profile = linked or self.profile
-        context = (profile.id, linked is not None)
-        profile_changed = application_changed or context != self.deck_context
         device_changed = self.hardware.session is not self.deck_session
+        if device_changed or (self.sdk_profiles and self.sdk_editor_origin != self.profile.id):
+            self.sdk_profiles.clear()
+            self.sdk_pages.clear()
+        profiles = {item.id for item in self.workspace.profiles if item.plugin_source}
+        self.sdk_profiles[:] = [identity for identity in self.sdk_profiles if identity in profiles]
+        self.sdk_pages = {identity: page for identity, page in self.sdk_pages.items() if identity in profiles}
+        active = self.active_plugin_profile
+        context = (active.id, True) if active else (profile.id, linked is not None)
+        profile_changed = (application_changed and active is None) or context != self.deck_context
         if device_changed:
             self.wake_release = None
             self.arm_deck_idle()
@@ -688,7 +717,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_context = context
         self.deck_session = self.hardware.session
         self.linked_profile_id = linked.id if linked is not None else ""
-        if self.workspace.follow_applications:
+        if active is not None and self.mixer is None:
+            status = f"Deck uses bundled profile {active.name}"
+        elif self.workspace.follow_applications:
             if linked is not None:
                 status = f"Deck uses {profile.name}"
             elif self.focus_error:
@@ -705,7 +736,8 @@ class MainWindow(Gtk.ApplicationWindow):
         app = desktop_application(application_id)
         self.link_button.set_label(app.get_display_name() if app is not None else application_id or "Choose application")
         self.link_button.set_tooltip_text(application_id or "Link an installed application to the selected profile")
-        self.unlink_button.set_sensitive(bool(application_id))
+        self.unlink_button.set_sensitive(bool(application_id) and not self.profile.readonly)
+        self.link_button.set_sensitive(not self.profile.readonly)
         self.wake_button.set_visible(self.hardware.sleeping)
         self.sync_deck_controls()
 
@@ -716,9 +748,11 @@ class MainWindow(Gtk.ApplicationWindow):
         page = self.deck_page
         layout = self.layout
         fitted = layout if self.mixer is not None else fit_profile(layout, profile)
-        linked = self.linked_profile_id and self.mixer is None
-        self.active_profile.set_text(f"Deck · {profile.name}" if linked else profile.name)
+        plugin_profile = self.mixer is None and self.active_plugin_profile is not None
+        deck_override = (self.linked_profile_id or plugin_profile) and self.mixer is None
+        self.active_profile.set_text(f"Deck · {profile.name}" if deck_override else profile.name)
         self.active_profile.set_tooltip_text(f"{profile.name} · {page.name}")
+        self.return_profile.set_visible(plugin_profile)
         self.panel_context = (profile.id, page.id, fitted)
         if self.hardware.deck:
             self.plugins.sync(page, sdk_device, layout, controls=fitted if fitted != layout else None)
@@ -1098,6 +1132,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def jump(profile, page):
             dialog.destroy()
+            self.sdk_profiles.clear()
             self.workspace.profile_id = profile.id
             profile.page_id = page.id
             self.show_view("deck")
@@ -1227,6 +1262,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def change_preview(self, picker, _):
         self.preview = PREVIEWS[picker.get_selected()]
         if self.device == IDLE and not (self.auto_connect and self.hardware.preference):
+            self.sdk_profiles.clear()
+            self.sdk_pages.clear()
             self.selection = ("keys", "0,0")
             self.refresh()
 
@@ -1251,10 +1288,13 @@ class MainWindow(Gtk.ApplicationWindow):
         details = f"{layout.name}  ·  {cols * rows} keys"
         if dials:
             details += f"  ·  {dials} dials"
-        self.details.set_text(details)
+        self.details.set_text(f"{details}  ·  Read-only plugin profile" if self.profile.readonly else details)
+        self.editor.set_sensitive(not self.profile.readonly)
+        self.rename_button.set_sensitive(not self.profile.readonly)
+        self.new_page_button.set_sensitive(not self.profile.readonly)
         self.delete_profile_button.set_sensitive(len(self.workspace.profiles) > 1)
         self.delete_page_button.set_sensitive(
-            bool(self.page.parent) or sum(not page.parent for page in self.profile.pages) > 1)
+            not self.profile.readonly and (bool(self.page.parent) or sum(not page.parent for page in self.profile.pages) > 1))
         self.list_profiles()
         self.list_pages()
         if rebuild_editor:
@@ -2349,6 +2389,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh()
 
     def choose_profile(self, profile):
+        self.sdk_profiles.clear()
         self.workspace.profile_id = profile.id
         saved = self.save()
         self.refresh()
@@ -2559,6 +2600,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_idle_picker.handler_unblock(self.deck_idle_handler)
         self.arm_deck_idle()
         self.linked_pages.clear()
+        self.sdk_profiles.clear()
+        self.sdk_pages.clear()
         self.profile_follow.set_active(restored.follow_applications)
         self.refresh()
         self.flash(f"Workspace restored. Previous workspace saved to {recovery}", timeout=0)
@@ -2606,17 +2649,104 @@ class MainWindow(Gtk.ApplicationWindow):
                 if answer != Gtk.ResponseType.OK:
                     return
                 try:
-                    self.plugins.add(install(path, self.store.plugins))
+                    plugin = install(path, self.store.plugins, registered=self.plugins.identities)
+                    self.plugins.add(plugin)
                 except (OSError, KeyError, TypeError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
                     self.flash(f"Plugin install failed. {error}", True)
                     return
+                imported = self.install_bundled_profiles(plugin)
                 self.refresh()
-                self.flash(f"Installed {path.stem}")
+                suffix = f" with {imported} bundled profile{'s' if imported != 1 else ''}" if imported else ""
+                self.flash(f"Installed {path.stem}{suffix}")
 
             dialog.connect("response", response)
             dialog.present()
 
         self.pick_file("Install SDK plugin", ["*.streamDeckPlugin", "*.streamdeckplugin", "*.zip"], confirm)
+
+    def load_bundled_profile(self, plugin, declaration):
+        source = PluginProfileSource(plugin.identity, declaration.name, declaration.device_type, declaration.readonly)
+        for profile in self.workspace.profiles:
+            saved = profile.plugin_source
+            if saved and (saved.plugin, saved.name, saved.device_type) == (source.plugin, source.name, source.device_type):
+                return profile
+        profiles = read_profiles(declaration.path, self.store.images, sound_dir=self.store.sounds,
+                                 resource_dir=self.store.resources)
+        if len(profiles) != 1:
+            raise ValueError(f"{declaration.name} must contain one bundled deck profile")
+        profile = profiles[0]
+        if not isinstance(profile.name, str) or any(not isinstance(page.name, str) for page in profile.pages):
+            raise ValueError("A bundled profile contains an invalid name")
+        profile.plugin_source = source
+        return profile
+
+    def install_bundled_profiles(self, plugin):
+        before = self.workspace.snapshot()
+        imported = 0
+        switch = None
+        device_type = self.plugins.device_type(self.layout)
+        for declaration in plugin.profiles.values():
+            if not declaration.auto_install:
+                continue
+            try:
+                profile = self.load_bundled_profile(plugin, declaration)
+            except (OSError, KeyError, TypeError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+                self.flash(f"Could not import {declaration.name}. {error}", True)
+                continue
+            if profile not in self.workspace.profiles:
+                self.workspace.profiles.append(profile)
+                imported += 1
+                if switch is None and declaration.auto_switch and declaration.device_type == device_type:
+                    switch = profile
+        if imported:
+            self.commit_edit("install bundled profiles", before)
+            if switch is not None:
+                self.activate_plugin_profile(switch)
+        return imported
+
+    def switch_plugin_profile(self, plugin, name, page_index):
+        if name is None:
+            current = self.active_plugin_profile
+            if current and current.plugin_source.plugin == plugin.identity:
+                self.return_from_plugin_profile()
+            return
+        declared = plugin.profiles.get((name, self.plugins.device_type(self.layout)))
+        if declared is None:
+            raise ValueError("This plugin has no matching bundled profile for the active deck")
+        try:
+            profile = self.load_bundled_profile(plugin, declared)
+        except (OSError, KeyError, TypeError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+            raise ValueError(f"Could not load {declared.name}. {error}") from error
+        page = None
+        if page_index is not None:
+            pages = [candidate for candidate in profile.pages if not candidate.parent]
+            if page_index >= len(pages):
+                raise ValueError("Requested bundled profile page does not exist")
+            page = pages[page_index]
+        if profile not in self.workspace.profiles:
+            before = self.workspace.snapshot()
+            self.workspace.profiles.append(profile)
+            self.commit_edit("install bundled profile", before)
+        self.activate_plugin_profile(profile, page)
+
+    def activate_plugin_profile(self, profile, page=None):
+        self.sdk_editor_origin = self.profile.id
+        if profile.id in self.sdk_profiles:
+            del self.sdk_profiles[self.sdk_profiles.index(profile.id) + 1:]
+        else:
+            self.sdk_profiles.append(profile.id)
+        if page:
+            self.sdk_pages[profile.id] = page.id
+        self.refresh_deck()
+        if self.refresh_binding_controls is not None:
+            self.refresh_binding_controls()
+
+    def return_from_plugin_profile(self):
+        if self.sdk_profiles:
+            self.sdk_profiles.pop()
+            self.refresh_deck()
+            if self.refresh_binding_controls is not None:
+                self.refresh_binding_controls()
 
     def choose_image(self, image, message):
         def apply(path):
@@ -2730,7 +2860,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def page_infobar(self, profile, page, now=None):
         binding = page.infobar
-        reading = read_infobar(profile, page, mixer=self.mixer is not None and profile is self.mixer.profile,
+        back_at_root = (self.mixer is not None and profile is self.mixer.profile
+                        or profile is self.active_plugin_profile)
+        reading = read_infobar(profile, page, back_at_root=back_at_root,
                                now=now, frame=self.plugins.feedback_frame("infobar", INFOBAR_ADDRESS, binding))
         if binding and binding.kind == "plugin" and not self.plugins.supports("infobar", binding.value):
             return replace(reading, caption="Neo plugin action unavailable")
@@ -2906,6 +3038,9 @@ class MainWindow(Gtk.ApplicationWindow):
         target = value
         if kind == "back":
             target = current.parent
+            if deck and not target and profile is self.active_plugin_profile:
+                self.return_from_plugin_profile()
+                return
         elif kind in {"next", "previous"}:
             siblings = sibling_pages(profile, current)
             index = siblings.index(current) + (1 if kind == "next" else -1)
@@ -2916,8 +3051,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 profile.page_id = page.id
                 self.key_gestures.cancel()
                 self.sync_deck_controls()
-            elif deck and self.linked_profile_id:
-                self.linked_pages[profile.id] = page.id
+            elif deck and (self.active_plugin_profile is not None or self.linked_profile_id):
+                positions = self.sdk_pages if profile is self.active_plugin_profile else self.linked_pages
+                positions[profile.id] = page.id
                 self.key_gestures.cancel()
                 if self.panel is not None:
                     self.panel.cancel_inputs()
@@ -3204,6 +3340,15 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def commit_edit(self, description, before, message=None):
+        protected = {p["id"]: p for p in before["profiles"] if (p.get("plugin_source") or {}).get("readonly")}
+        if protected:
+            for profile in self.workspace.snapshot()["profiles"]:
+                previous = protected.get(profile["id"])
+                if previous and any(previous[field] != profile[field] for field in ("name", "pages", "application_id")):
+                    self.workspace.apply_snapshot(before)
+                    self.refresh()
+                    self.flash("This bundled profile is read-only", True)
+                    return False
         if self.workspace.record(description, before):
             saved = self.save()
             self.refresh()

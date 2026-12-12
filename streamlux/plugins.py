@@ -36,6 +36,7 @@ from .resource_assets import (
 )
 
 PLUGIN_SUFFIX = ".sdPlugin"
+PROFILE_SUFFIX = ".streamDeckProfile"
 CONTROLLERS = {"keys": "Keypad", "dials": "Encoder", "infobar": "Neo"}
 MAX_LAYOUT_SIZE = 128 * 1024
 
@@ -100,6 +101,42 @@ def feedback_pixmap(plugin, reference, size):
 
 
 @dataclass
+class BundledProfile:
+    name: str
+    path: Path
+    device_type: int
+    readonly: bool
+    auto_install: bool
+    auto_switch: bool
+
+    @classmethod
+    def read(cls, root, entries):
+        if not isinstance(entries, list):
+            raise TypeError("Plugin Profiles must be a list")
+        profiles = {}
+        for data in entries:
+            if not isinstance(data, dict) or not isinstance(data.get("Name"), str) or not data["Name"]:
+                raise ValueError("A bundled profile requires a name")
+            name, device_type = data["Name"], data.get("DeviceType")
+            if type(device_type) is not int or device_type < 0:
+                raise ValueError("A bundled profile requires a device type")
+            relative = name.replace("\\", "/")
+            if relative.startswith("/") or re.match(r"[A-Za-z]:", relative):
+                raise ValueError("A bundled profile path must be relative to its plugin")
+            path = plugin_path(root, relative + PROFILE_SUFFIX)
+            if not path.is_file() and path.parent.is_dir():
+                # Plugins shipped from case-insensitive hosts can differ on the extension's case.
+                path = next((candidate for candidate in path.parent.iterdir()
+                             if candidate.stem == path.stem and candidate.suffix.casefold() ==
+                             PROFILE_SUFFIX.casefold()), path)
+                path = plugin_path(root, path)
+            profile = cls(name, path, device_type, bool(data.get("Readonly") or data.get("ReadOnly")),
+                          data.get("AutoInstall") is not False, data.get("DontAutoSwitchWhenInstalled") is not True)
+            profiles.setdefault((name, device_type), profile)
+        return profiles
+
+
+@dataclass
 class Plugin:
     root: Path
     script: Path
@@ -111,6 +148,7 @@ class Plugin:
     socket: Soup.WebsocketConnection | None = None
     token: str = ""
     devices: dict = field(default_factory=dict)
+    profiles: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, root):
@@ -122,10 +160,11 @@ class Plugin:
         if not actions:
             raise ValueError("Plugin has no actions")
         return cls(root, script, actions, manifest.get("UUID") or root.stem,
-                   manifest.get("Version") or "1.0.0", manifest.get("PropertyInspectorPath"))
+                   manifest.get("Version") or "1.0.0", manifest.get("PropertyInspectorPath"),
+                   profiles=BundledProfile.read(root, manifest.get("Profiles") or []))
 
 
-def install(archive_path, destination):
+def install(archive_path, destination, *, registered=()):
     destination.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive_path) as archive, tempfile.TemporaryDirectory(dir=destination) as tmp:
         entries = archive.infolist()
@@ -148,7 +187,9 @@ def install(archive_path, destination):
             raise ValueError(f"{name} is already installed")
         archive.extractall(tmp)
         validated = Path(tmp) / name
-        Plugin.load(validated)
+        candidate = Plugin.load(validated)
+        if candidate.identity in registered:
+            raise ValueError(f"{candidate.identity} is already installed")
         validated.rename(final)
     return Plugin.load(final)
 
@@ -170,7 +211,7 @@ class Slot:
 
 
 class PluginHost:
-    def __init__(self, directory, workspace, save, redraw, report, *, redraw_feedback=None):
+    def __init__(self, directory, workspace, save, redraw, report, *, redraw_feedback=None, switch_profile=None):
         self.directory = directory
         self.resources = directory.with_name(RESOURCE_DIRECTORY)
         self.workspace = workspace
@@ -178,7 +219,9 @@ class PluginHost:
         self.redraw = redraw
         self.redraw_feedback = redraw_feedback or redraw
         self.report = report
+        self.switch_profile = switch_profile
         self.actions = {}
+        self.identities = set()
         self.slots = {}
         self.connections = set()
         self.server = None
@@ -186,13 +229,16 @@ class PluginHost:
         self.inspector = None
         self.devices = {}
         self.images = tempfile.TemporaryDirectory(prefix="streamlux-icons-")
-        for path in directory.glob(f"*{PLUGIN_SUFFIX}"):
+        for path in sorted(directory.glob(f"*{PLUGIN_SUFFIX}")):
             try:
                 self.add(Plugin.load(path))
             except (OSError, KeyError, TypeError, ValueError) as error:
                 self.report(f"Could not load {path.name}. {error}", True)
 
     def add(self, plugin):
+        if plugin.identity in self.identities:
+            raise ValueError(f"{plugin.identity} is already installed")
+        self.identities.add(plugin.identity)
         for action in plugin.actions:
             self.actions.setdefault(action, plugin)
 
@@ -366,15 +412,20 @@ class PluginHost:
         self.notify_resources(slot.binding, notify_plugin=inspector)
 
     @staticmethod
-    def _device_info(device, layout):
-        rows, cols = layout.rows, layout.columns
-        name = layout.name.lower()
-        device_type = next((value for model, value in (("plus xl", 13), ("+ xl", 13),
-                                                       ("studio", 10), ("galleon", 12), ("mini", 1),
-                                                       ("xl", 2)) if model in name),
-                           7 if layout.dials else 0)
-        return {"id": device, "name": layout.name, "type": 9 if layout.infobar else device_type,
-                "size": {"columns": cols, "rows": rows}}
+    def device_type(layout):
+        name = (layout.model_name or layout.name).lower()
+        if layout.infobar:
+            return 9
+        return next((value for model, value in (("plus xl", 13), ("+ xl", 13), ("studio", 10),
+                                                ("galleon", 12), ("pedal", 5), ("mobile", 3), ("scuf", 8),
+                                                ("gkeys", 4), ("voyager", 6), ("virtual stream deck", 11),
+                                                ("mini", 1), ("xl", 2)) if model in name),
+                    7 if layout.dials else 0)
+
+    @classmethod
+    def _device_info(cls, device, layout):
+        return {"id": device, "name": layout.name, "type": cls.device_type(layout),
+                "size": {"columns": layout.columns, "rows": layout.rows}}
 
     def _exited(self, process, result, plugin):
         process.wait_finish(result)
@@ -452,6 +503,16 @@ class PluginHost:
                     inspector.send(self.global_message(plugin))
                 return
             if event == "logMessage":
+                return
+            if event == "switchToProfile" and self.switch_profile is not None:
+                device = body.get("device")
+                if isinstance(device, str) and device in self.devices and device in plugin.devices:
+                    name, page = payload.get("profile"), payload.get("page")
+                    if name is not None and (not isinstance(name, str) or not name):
+                        raise ValueError("Expected the bundled profile name")
+                    if page is not None and (type(page) is not int or page < 0):
+                        raise ValueError("Expected a zero-based profile page number")
+                    self.switch_profile(plugin, name, page)
                 return
 
             context = body.get("context")
