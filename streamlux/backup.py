@@ -21,6 +21,12 @@ from .resource_assets import (
     valid_reference,
     verify_resource,
 )
+from .screensaver import (
+    SCREENSAVER_DIRECTORY,
+    SCREENSAVER_ID,
+    SCREENSAVER_LIMIT,
+    verify_artwork,
+)
 from .sound_assets import SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
 
@@ -33,7 +39,9 @@ IMAGE_ID = re.compile(r"[0-9a-f]{64}\.png\Z")
 
 
 def assets(workspace):
-    names = {"images": set(), "sounds": set(), RESOURCE_DIRECTORY: set()}
+    names = {"images": set(), "sounds": set(), RESOURCE_DIRECTORY: set(), SCREENSAVER_DIRECTORY: set()}
+    if asset := workspace.screensaver.asset:
+        names[SCREENSAVER_DIRECTORY].add(asset)
     for profile in workspace.profiles:
         infobars = {id(page.infobar) for page in (*profile.pages, profile.pinned)}
         for binding in profile.bindings():
@@ -70,7 +78,8 @@ def check_image(name, data):
 
 def asset_checks(names):
     for folder, limit, verify in (("images", MAX_IMAGE, check_image), ("sounds", SOUND_LIMIT, verify_sound),
-                                  (RESOURCE_DIRECTORY, RESOURCE_LIMIT, verify_resource)):
+                                  (RESOURCE_DIRECTORY, RESOURCE_LIMIT, verify_resource),
+                                  (SCREENSAVER_DIRECTORY, SCREENSAVER_LIMIT, verify_artwork)):
         for name in sorted(names[folder]):
             yield folder, name, limit, verify
 
@@ -133,6 +142,8 @@ def store_media(store, media):
     for name, data in media.items():
         if valid_reference(name):
             target = resource_path(store.resources, name)
+        elif SCREENSAVER_ID.fullmatch(name):
+            target = store.screensavers / name
         else:
             target = (store.sounds if SOUND_ID.fullmatch(name) else store.images) / name
         with atomic_file(target, "wb") as handle:

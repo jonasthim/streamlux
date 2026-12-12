@@ -120,6 +120,13 @@ from .resource_assets import (
     store_resource,
     valid_key,
 )
+from .screensaver import (
+    IMAGE_PATTERNS,
+    SCREENSAVER_FITS,
+    read_artwork,
+    store_artwork,
+    verify_artwork,
+)
 from .scroll import wheel_event
 from .scroll_editor import ScrollField
 from .sequence import Sequences, random_action_index
@@ -235,6 +242,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.app = app
         self.workspace = workspace
         self.store = app.store
+        self.saver_artwork = None
+        self.saver_error = ""
+        self.load_screensaver()
         self.panel = None
         self.deck_view = self.create_deck_view()
         self.usb_views = {}
@@ -703,6 +713,7 @@ class MainWindow(Gtk.ApplicationWindow):
         quit_button = button("Quit Streamlux", lambda _: self.app.close_application(), "quiet")
         quit_button.set_halign(Gtk.Align.START)
         runtime.append(quit_button)
+        content.append(self.build_screensaver_settings())
         content.append(self.profile_settings_card())
         backups = box(True, 12, "settings-card")
         content.append(backups)
@@ -721,6 +732,105 @@ class MainWindow(Gtk.ApplicationWindow):
         content.append(self.obs_settings_card())
         if self.keyboard.portal is not None:
             content.append(self.keyboard_settings_card())
+
+    def build_screensaver_settings(self):
+        card = box(True, 12, "settings-card")
+        card.append(label("Deck screensaver", "section-title"))
+        self.saver_preview = Gtk.Picture(content_fit=Gtk.ContentFit.CONTAIN, can_shrink=True,
+                                         height_request=115, halign=Gtk.Align.START)
+        card.append(self.saver_preview)
+        self.saver_status = label("", "subtle")
+        self.saver_status.set_wrap(True)
+        card.append(self.saver_status)
+        actions = box(spacing=8)
+        actions.append(button("Choose image or GIF", lambda _: self.pick_file(
+            "Choose a deck screensaver", IMAGE_PATTERNS, self.choose_screensaver), "quiet"))
+        self.saver_remove = button("Remove image", lambda _: self.apply_screensaver(
+            replace(self.workspace.screensaver, asset=""), None), "quiet")
+        actions.append(self.saver_remove)
+        self.saver_test = button("Preview on deck", lambda _: self.set_deck_sleep(True), "quiet")
+        actions.append(self.saver_test)
+        card.append(actions)
+
+        self.saver_fit = Gtk.DropDown.new_from_strings(("Fill display", "Fit entire image"))
+        self.saver_fit.update_property([Gtk.AccessibleProperty.LABEL], ["Screensaver image fit"])
+        self.saver_fit.set_halign(Gtk.Align.START)
+        self.saver_fit_handler = self.saver_fit.connect("notify::selected", self.change_screensaver_settings)
+        card.append(self.saver_fit)
+        brightness = box(spacing=10)
+        brightness.append(label("Idle brightness (%)", "field-label"))
+        self.saver_brightness = Gtk.SpinButton.new_with_range(0, 100, 1)
+        self.saver_brightness.update_property([Gtk.AccessibleProperty.LABEL], ["Idle brightness percent"])
+        self.saver_brightness_handler = self.saver_brightness.connect("value-changed",
+                                                                      self.change_screensaver_settings)
+        brightness.append(self.saver_brightness)
+        card.append(brightness)
+        self.refresh_screensaver_settings()
+        return card
+
+    def load_screensaver(self):
+        self.saver_artwork = None
+        self.saver_error = ""
+        if asset := self.workspace.screensaver.asset:
+            try:
+                data = read_artwork(self.store.screensavers / asset)
+                self.saver_artwork = verify_artwork(asset, data)
+            except (OSError, ValueError) as error:
+                self.saver_error = f"Screensaver could not be opened. {error}"
+
+    def refresh_screensaver_settings(self):
+        settings = self.workspace.screensaver
+        artwork = self.saver_artwork
+        self.saver_remove.set_sensitive(bool(settings.asset))
+        self.saver_fit.set_sensitive(artwork is not None)
+        self.saver_brightness.set_sensitive(artwork is not None)
+        for control, handler, value, set_value in (
+            (self.saver_fit, self.saver_fit_handler, SCREENSAVER_FITS.index(settings.fit), self.saver_fit.set_selected),
+            (self.saver_brightness, self.saver_brightness_handler, settings.brightness, self.saver_brightness.set_value),
+        ):
+            control.handler_block(handler)
+            set_value(value)
+            control.handler_unblock(handler)
+        self.saver_preview.set_visible(artwork is not None)
+        self.saver_test.set_sensitive(artwork is not None and self.hardware.deck is not None)
+        if artwork is None:
+            self.saver_preview.set_paintable(None)
+            self.saver_status.set_text(self.saver_error or "Blank display")
+            return
+        preview = artwork.frames[0].copy()
+        preview.thumbnail((280, 115))
+        with BytesIO() as data:
+            preview.save(data, format="PNG")
+            self.saver_preview.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(data.getvalue())))
+        self.saver_status.set_text("Animated GIF" if len(artwork.frames) > 1 else "Still image")
+
+    def choose_screensaver(self, path):
+        try:
+            name, artwork = store_artwork(self.store.screensavers, read_artwork(path))
+        except (OSError, ValueError) as error:
+            self.flash(str(error), True)
+            return
+        self.apply_screensaver(replace(self.workspace.screensaver, asset=name), artwork)
+
+    def change_screensaver_settings(self, *_):
+        selected = self.saver_fit.get_selected()
+        if self.saver_artwork is not None and selected < len(SCREENSAVER_FITS):
+            settings = replace(self.workspace.screensaver, fit=SCREENSAVER_FITS[selected],
+                               brightness=self.saver_brightness.get_value_as_int())
+            self.apply_screensaver(settings, self.saver_artwork)
+
+    def apply_screensaver(self, settings, artwork):
+        old = self.workspace.screensaver
+        self.workspace.screensaver = settings
+        if self.save():
+            self.saver_artwork = artwork
+            self.saver_error = ""
+            for view in self.active_deck_views():
+                self.stop_screensaver(view)
+            self.schedule_sync()
+        else:
+            self.workspace.screensaver = old
+        self.refresh_screensaver_settings()
 
     def profile_settings_card(self):
         card = box(True, 12, "settings-card")
@@ -874,6 +984,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.unlink_button.set_sensitive(bool(application_id) and not self.profile.readonly)
         self.link_button.set_sensitive(not self.profile.readonly)
         self.wake_button.set_visible(self.hardware.sleeping)
+        self.saver_test.set_sensitive(self.saver_artwork is not None and self.hardware.deck is not None)
         self.sync_deck_controls()
 
     def sync_deck_controls(self):
@@ -1495,6 +1606,7 @@ class MainWindow(Gtk.ApplicationWindow):
         return changed
 
     def retire_usb_input(self, view):
+        self.stop_screensaver(view)
         view.key_gestures.cancel()
         view.countdown_presses.clear()
         view.wake_release = None
@@ -3536,6 +3648,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.hardware.open(IDLE)
                 self.device = IDLE
         self.workspace = restored
+        self.load_screensaver()
+        self.stop_screensaver(self.deck_view)
+        self.refresh_screensaver_settings()
         self.plugins.workspace = restored
         self.load_deck_assignment()
         if restored.multi_deck and self.hardware.deck:
@@ -3999,9 +4114,11 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def set_deck_sleep(self, sleeping, *, device=None):
         view = device or self.deck_view
-        if not view.hardware.deck or view.hardware.sleeping == sleeping:
+        if (not view.hardware.deck or view.hardware.sleeping == sleeping
+                or sleeping and self.checking_device(view)):
             return
         view.hardware.sleeping = sleeping
+        self.stop_screensaver(view)
         if sleeping:
             view.folder_return.cancel()
         self.arm_deck_idle(view)
@@ -4044,7 +4161,35 @@ class MainWindow(Gtk.ApplicationWindow):
         if not view.hardware.sleeping or not view.hardware.owns_input(view.hardware.session):
             return
         view.hardware.sleeping = False
+        self.stop_screensaver(view)
         self.sync_usb_view(view)
+
+    def stop_screensaver(self, view):
+        if view.screensaver_source is not None:
+            GLib.source_remove(view.screensaver_source)
+            view.screensaver_source = None
+        view.screensaver_since = None
+
+    def sync_screensaver(self, view):
+        settings = self.workspace.screensaver
+        brightness = min(self.deck_brightness(view), settings.brightness)
+        frame, delay = None, None
+        if self.saver_artwork is not None and brightness:
+            now = GLib.get_monotonic_time()
+            if view.screensaver_since is None:
+                view.screensaver_since = now
+            frame, delay = self.saver_artwork.sample((now - view.screensaver_since) // 1000)
+        view.hardware.sync_idle(frame, brightness, settings.fit)
+        if delay is None:
+            self.stop_screensaver(view)
+        elif view.screensaver_source is None:
+            view.screensaver_source = GLib.timeout_add(delay, self.screensaver_tick, view, view.hardware.session)
+
+    def screensaver_tick(self, view, session):
+        view.screensaver_source = None
+        if view.hardware.owns_input(session) and view.hardware.sleeping:
+            self.sync_usb_view(view)
+        return GLib.SOURCE_REMOVE
 
     @staticmethod
     def folder_position(view, profile, page):
@@ -4667,6 +4812,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def sync_usb_view(self, view):
         transport = view.hardware
+        if not transport.deck:
+            return
         check = self.device_check if self.checking_device(view) else None
         if check is not None and not transport.owns_input(check.session):
             return
@@ -4675,6 +4822,9 @@ class MainWindow(Gtk.ApplicationWindow):
             if check is not None and check.test_pattern:
                 transport.sync(check.page, TEST_BRIGHTNESS, self.store.images)
                 self.observe_device_frame(transport, TEST_BRIGHTNESS)
+                return
+            if transport.sleeping:
+                self.sync_screensaver(view)
                 return
             profile, current = self.deck_position(view)
             page = profile.visible_page(current)
@@ -4692,6 +4842,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if check is not None:
                 self.observe_device_frame(transport, brightness)
         except TransportError as error:
+            self.stop_screensaver(view)
             transport.close()
             transport.delay_reconnect()
             if check is not None and check.phase not in {"unplug", "reconnect"}:

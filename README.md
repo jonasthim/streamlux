@@ -135,9 +135,11 @@ Open the **Application mixer** from the toolbar, the desktop launcher, or a key 
 
 **Set deck brightness** applies a whole percentage from 0 to 100. Assign it to a key, a dial trigger, a key gesture, or a step in an action sequence. **Adjust brightness** changes the current level by a step.
 
-**Sleep deck** blanks the connected deck's keys and touch strip. The first key press, dial input, or touch wakes the deck and restores its current brightness and layout. The wake input is consumed. You can also use **Wake deck** in the editor.
+**Sleep deck** shows the configured screensaver or blanks the connected deck. The first key press, dial input, or touch wakes the deck and restores its current brightness and layout. The wake input is consumed. You can also use **Wake deck** in the editor.
 
-Set **Settings → Runtime → Sleep deck after inactivity** to blank the deck automatically after a period without deck input. The setting is saved in the workspace and runs while the editor is hidden if background operation is enabled. It defaults to **Never**.
+Set **Settings → Runtime → Sleep deck after inactivity** to start sleep automatically after a period without deck input. The setting is saved in the workspace and runs while the editor is hidden if background operation is enabled. It defaults to **Never**.
+
+Open **Settings → Deck screensaver** to choose a PNG, JPEG, WebP or animated GIF. The artwork spans the keys and the touch strip or Neo Info Bar. Choose **Fill display** to crop or **Fit entire image** to keep the whole picture. Idle brightness is capped at the deck's current brightness. Use **Preview on deck** to try the screensaver. Workspace backups include the selected artwork.
 
 **OBS switch scene** and **OBS toggle recording** control a local OBS Studio session with obs-websocket 5. In OBS, open **Tools → WebSocket Server Settings** and enable the server. In Streamlux, open **Settings → OBS Studio**, enter the port and password, test the connection, and save. Use **Choose OBS scene** to load the current scene list into a binding. When a sequence toggles recording, it waits for OBS to confirm the new recording state. Streamlux keeps the connection settings in a file readable only by your user, outside the workspace archive.
 

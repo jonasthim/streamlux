@@ -10,6 +10,7 @@ from PIL import Image
 from streamlux.backup import export_backup, read_backup, restore_backup
 from streamlux.importer import store_image
 from streamlux.model import Binding, Page, Profile, Store, Workspace
+from streamlux.screensaver import Screensaver, store_artwork
 from streamlux.sound_assets import store_sound
 
 
@@ -40,12 +41,13 @@ class HistoryTests(unittest.TestCase):
             store = Store(Path(tmp) / "workspace.json")
             workspace = Workspace()
             legacy = workspace.to_data()
-            for key in ("deck_idle_minutes", "deck_assignments", "preferred_deck"):
+            for key in ("deck_idle_minutes", "deck_assignments", "preferred_deck", "screensaver"):
                 del legacy[key]
             store.path.write_text(json.dumps(legacy))
             self.assertEqual(store.load().deck_idle_minutes, 0)
             self.assertEqual(store.load().deck_assignments, {})
             self.assertIsNone(store.load().preferred_deck)
+            self.assertEqual(store.load().screensaver, Screensaver())
             before = workspace.snapshot()
             workspace.profile.page.keys["0,0"] = Binding("url", "Docs", "https://example.org")
             workspace.record("edit binding", before)
@@ -81,6 +83,16 @@ class BackupTests(unittest.TestCase):
                 "sequence", "Sequence", image=name, steps=[Binding("delay", value="500")])
             sound = store_sound(store.sounds, b"Audio asset fixture", ".wav")
             source.profile.page.keys["0,0"].steps.append(Binding("sound", settings={"sound_asset": sound}))
+            animation = BytesIO()
+            Image.new("RGB", (20, 10), "red").save(
+                animation, format="GIF", save_all=True, append_images=[Image.new("RGB", (20, 10), "blue")],
+                duration=[40, 250],
+            )
+            artwork, decoded = store_artwork(store.screensavers, animation.getvalue())
+            source.screensaver = Screensaver(artwork, "fit", 24)
+            self.assertEqual(decoded.sample(0)[0].getpixel((0, 0)), (255, 0, 0))
+            self.assertEqual(decoded.sample(125)[0].getpixel((0, 0)), (0, 0, 255))
+            self.assertEqual(decoded.sample(375)[0].getpixel((0, 0)), (255, 0, 0))
             source.plugin_settings["local.plugin"] = {"saved": True}
             before = source.snapshot()
             source.profile.page.keys["0,1"] = Binding("mute")
@@ -98,6 +110,8 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(result.profile.page.keys["0,0"].steps[0].value, "500")
             self.assertEqual((target.images / name).read_bytes(), (store.images / name).read_bytes())
             self.assertEqual((target.sounds / sound).read_bytes(), (store.sounds / sound).read_bytes())
+            self.assertEqual((target.screensavers / artwork).read_bytes(), animation.getvalue())
+            self.assertEqual(result.screensaver, source.screensaver)
             self.assertEqual(result.plugin_settings, source.plugin_settings)
             self.assertEqual(result.deck_idle_minutes, 15)
             self.assertEqual(result.undo, [])

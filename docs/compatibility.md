@@ -131,7 +131,9 @@ The application mixer builds temporary deck pages from the current PipeWire play
 
 The built-in Window Mover plugin stores the half-screen placement in `configuredBounds`. The shipped corpus supplies one left-half layout, three right-half layouts, two maximize actions, and eight layouts with no selection. Streamlux maps these actions to the focused window on its current monitor and offers the placement picker for unconfigured layouts. [Elgato Window Mover](https://www.elgato.com/us/en/explorer/products/marketplace/window-mover-for-stream-deck-organize-your-apps-instantly/)
 
-The built-in System Sleep action maps to the connected deck when `DeviceUUID` is empty. The bundled XL and Plus XL profiles each contain one such binding. Streamlux blanks the keys and touch strip, keeps the workspace brightness, and consumes the first input on wake. Bindings addressed to an explicit Elgato device UUID remain available for reassignment. [Elgato display and sleep actions](https://help.elgato.com/hc/en-us/articles/26543873678477-Elgato-Stream-Deck-How-to-set-an-Image-or-GIF-as-a-Screensaver)
+The built-in System Sleep action maps to the connected deck when `DeviceUUID` is empty. The bundled XL and Plus XL profiles each contain one such binding. Streamlux shows the configured screensaver or blanks the display, keeps the workspace brightness, and consumes the first input on wake. Bindings addressed to an explicit Elgato device UUID remain available for reassignment. [Elgato display and sleep actions](https://help.elgato.com/hc/en-us/articles/26543873678477-Elgato-Stream-Deck-How-to-set-an-Image-or-GIF-as-a-Screensaver)
+
+The Windows 8.0 image screensaver routine at `0x1406f3dc0` references Qt's image scaling, image reader, animation capability, and next-frame delay methods. Its local REA evidence ID is `ev_b0ae313b0f51781ae84b3060c6884bd5dbcd680e23b528181209f1e1e057dfa9`. Streamlux scales a single canvas across the key grid and the attached touch strip or Info Bar. GIF timing uses software playback at up to eight frames per second. The Linux screensaver starts from the Sleep action, the inactivity timer, or a preview from Settings.
 
 ## SDK
 

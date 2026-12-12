@@ -19,6 +19,7 @@ from .layouts import (
     fit_profile,  # noqa: F401
 )
 from .model import DIAL_MODES, Layout
+from .screensaver import compose_artwork
 
 WHEEL_SIDE_FRACTION = .22
 DIAL_LAYOUT_SIZE = (200, 100)
@@ -250,6 +251,7 @@ class Hardware:
         self.last_screen = None
         self.last_touch_colors = {}
         self.last_brightness = None
+        self.last_idle = None
 
     def scan(self):
         if self.manager is None:
@@ -361,6 +363,7 @@ class Hardware:
         self.last_screen = None
         self.last_touch_colors.clear()
         self.last_brightness = None
+        self.last_idle = None
 
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
              infobar=None, dial_frames=None):
@@ -368,46 +371,89 @@ class Hardware:
         if not deck:
             return
         if self.sleeping:
-            brightness = 0
-        if brightness != self.last_brightness:
-            deck.set_brightness(brightness)
-            self.last_brightness = brightness
+            self.sync_idle()
+            return
+        self.last_idle = None
+        self.sync_brightness(deck, brightness)
         key_size = deck.key_image_format()["size"]
         now = clocks.clock_now()
         timer_frames = timer_frames or {}
         audio_frames = audio_frames or {}
-        black_key = PILHelper.to_native_key_format(deck, Image.new("RGB", key_size)) if self.sleeping else None
         for index in range(deck.key_count()):
             y, x = divmod(index, self.layout.columns)
-            payload = black_key
-            if payload is None:
-                binding = page.keys.get(f"{x},{y}")
-                image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
-                                  audio=audio_reading(binding, audio_frames))
-                payload = PILHelper.to_native_key_format(deck, image)
-            if self.last.get(index) != payload:
-                deck.set_key_image(index, payload)
-                self.last[index] = payload
+            binding = page.keys.get(f"{x},{y}")
+            image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
+                              audio=audio_reading(binding, audio_frames))
+            self.sync_key(deck, index, PILHelper.to_native_key_format(deck, image))
 
         if deck.is_touch() and self.layout.dials:
             width, height = deck.touchscreen_image_format()["size"]
-            strip = (Image.new("RGB", (width, height)) if self.sleeping
-                     else paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now,
-                                      timer_frames=timer_frames, audio_frames=audio_frames, dial_frames=dial_frames))
-            payload = PILHelper.to_native_touchscreen_format(deck, strip)
-            if self.last_strip != payload:
-                deck.set_touchscreen_image(payload, width=width, height=height)
-                self.last_strip = payload
+            strip = paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now,
+                                timer_frames=timer_frames, audio_frames=audio_frames, dial_frames=dial_frames)
+            self.sync_strip(deck, strip)
         if self.layout.infobar:
             self.sync_infobar(deck, brightness, infobar)
 
-    def sync_infobar(self, deck, brightness, reading):
-        size = deck.screen_image_format()["size"]
-        image = (paint_infobar(size, reading) if brightness else Image.new("RGB", size))
+    def sync_brightness(self, deck, brightness):
+        if brightness != self.last_brightness:
+            deck.set_brightness(brightness)
+            self.last_brightness = brightness
+
+    def sync_key(self, deck, index, payload):
+        if self.last.get(index) != payload:
+            deck.set_key_image(index, payload)
+            self.last[index] = payload
+
+    def sync_strip(self, deck, strip):
+        payload = PILHelper.to_native_touchscreen_format(deck, strip)
+        if self.last_strip != payload:
+            deck.set_touchscreen_image(payload, width=strip.width, height=strip.height)
+            self.last_strip = payload
+
+    def sync_screen(self, deck, image):
         payload = PILHelper.to_native_screen_format(deck, image)
         if self.last_screen != payload:
             deck.set_screen_image(payload)
             self.last_screen = payload
+
+    def sync_idle(self, frame=None, brightness=0, fit="fill"):
+        deck = self.deck
+        brightness = brightness if frame is not None else 0
+        self.sync_brightness(deck, brightness)
+        frame = frame if brightness else None
+        if self.last_idle is not None and self.last_idle[0] is frame and self.last_idle[1] == fit:
+            return
+        key_size = deck.key_image_format()["size"]
+        key_width, key_height = key_size
+        strip = deck.is_touch() and self.layout.dials
+        accessory = (deck.touchscreen_image_format()["size"] if strip
+                     else deck.screen_image_format()["size"] if self.layout.infobar else None)
+        canvas, keys_height = compose_artwork(frame, self.layout, key_size, fit, accessory)
+        black_key = PILHelper.to_native_key_format(deck, Image.new("RGB", key_size)) if frame is None else None
+        for index in range(deck.key_count()):
+            row, column = divmod(index, self.layout.columns)
+            payload = black_key
+            if payload is None:
+                key = canvas.crop((column * key_width, row * key_height, (column + 1) * key_width, (row + 1) * key_height))
+                payload = PILHelper.to_native_key_format(deck, key)
+            self.sync_key(deck, index, payload)
+        if accessory:
+            image = canvas.crop((0, keys_height, canvas.width, canvas.height)).resize(
+                accessory, Image.Resampling.LANCZOS)
+            if strip:
+                self.sync_strip(deck, image)
+            else:
+                self.sync_screen(deck, image)
+                self.sync_touch_colors(deck, 0, None)
+        self.last_idle = frame, fit
+
+    def sync_infobar(self, deck, brightness, reading):
+        size = deck.screen_image_format()["size"]
+        image = (paint_infobar(size, reading) if brightness else Image.new("RGB", size))
+        self.sync_screen(deck, image)
+        self.sync_touch_colors(deck, brightness, reading)
+
+    def sync_touch_colors(self, deck, brightness, reading):
         actions = (reading.left, reading.right) if reading else ("", "")
         for index, action in enumerate(actions, deck.key_count()):
             base = (160, 96, 46) if action == "back" else (83, 164, 135) if action else (0, 0, 0)

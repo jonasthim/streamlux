@@ -23,7 +23,7 @@ def main():
 
 
 def exercise(directory, desktop, compact):
-    from PIL import Image
+    from PIL import Image, ImageDraw
     from StreamDeck.Transport.Transport import TransportError
     from test_hardware import Deck
 
@@ -210,6 +210,62 @@ def exercise(directory, desktop, compact):
     win.deck_idle_picker.set_selected(0)
     assert win.deck_view.deck_idle_source is None and context.find_source_by_id(idle) is None
     print(f"{desktop}: saved the idle interval, reset on input, slept in the background and canceled when disabled")
+
+    art_path = directory / "idle.png"
+    pixels = Image.new("RGB", (480, 300), "blue")
+    art = ImageDraw.Draw(pixels)
+    art.rectangle((0, 0, 239, 239), fill="red")
+    art.rectangle((240, 0, 479, 239), fill="green")
+    pixels.save(art_path)
+    original_bytes = art_path.read_bytes()
+    win.choose_screensaver(art_path)
+    art_path.unlink()
+    win.saver_brightness.set_value(26)
+    persisted = Store(win.store.path).load().screensaver
+    assert persisted.brightness == 26 and (win.store.screensavers / persisted.asset).read_bytes() == original_bytes
+    assert win.saver_preview.get_paintable() is not None and win.saver_test.get_sensitive()
+
+    def center(payload):
+        with Image.open(io.BytesIO(payload)) as frame:
+            return frame.convert("RGB").getpixel((frame.width // 2, frame.height // 2))
+
+    win.saver_test.emit("clicked")
+    wait_until(lambda: win.hardware.sleeping and win.hardware.last_brightness == 26)
+    assert center(other.key_images[0])[0] > 200 and center(other.key_images[3])[1] > 100
+    assert center(other.strip)[2] > 200
+    assert win.deck_view.screensaver_source is None
+    other.key_callback(other, 1, True)
+    other.key_callback(other, 1, False)
+    wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 74)
+    assert win.workspace.brightness == 74
+
+    art_path = directory / "idle.gif"
+    Image.new("RGB", (160, 100), "red").save(
+        art_path, save_all=True, append_images=[Image.new("RGB", (160, 100), "blue")], duration=[300, 300],
+    )
+    win.choose_screensaver(art_path)
+    win.saver_fit.set_selected(1)
+    assert Store(win.store.path).load().screensaver.fit == "fit"
+    win.deck_idle_picker.set_selected(1)
+    idle = win.deck_view.deck_idle_source
+    context.find_source_by_id(idle).set_ready_time(0)
+    wait_until(lambda: win.hardware.sleeping and win.deck_view.screensaver_source is not None)
+    wait_until(lambda: center(other.key_images[0])[2] > 200 and center(other.strip)[2] > 200)
+    animation = win.deck_view.screensaver_source
+    other.dial_callback(other, 3, SimpleNamespace(name="TURN"), 1)
+    wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 74)
+    assert win.workspace.brightness == 74 and win.deck_view.screensaver_source is None
+    assert context.find_source_by_id(animation) is None
+    win.deck_idle_picker.set_selected(0)
+    win.saver_test.emit("clicked")
+    wait_until(lambda: win.hardware.sleeping and win.deck_view.screensaver_source is not None)
+    win.saver_remove.emit("clicked")
+    assert Store(win.store.path).load().screensaver.asset == "" and not win.saver_test.get_sensitive()
+    wait_until(lambda: win.hardware.last_brightness == 0 and black(other.strip))
+    assert win.hardware.sleeping and win.deck_view.screensaver_source is None
+    win.wake_button.emit("clicked")
+    wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 74)
+    print(f"{desktop}: rendered still artwork and GIF frames across the keys and strip, then woke without running a binding")
 
     sleep()
     win.device_picker.set_selected(win.picker_ids.index(IDLE))

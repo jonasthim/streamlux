@@ -168,6 +168,21 @@ def exercise(path, desktop, compact):
         first.tap(8)
         wait_until(lambda: win.deck_page.id == home.id)
 
+        image_path = Path(path).with_name("neo-saver.png")
+        Image.new("RGB", (192, 120), "#aa2288").save(image_path)
+        win.choose_screensaver(image_path)
+        previous_frame = first.screen
+        win.saver_test.emit("clicked")
+        wait_until(lambda: win.hardware.sleeping and visible_image(first) and first.screen != previous_frame)
+        with Image.open(io.BytesIO(first.screen)) as frame:
+            red, green, blue = frame.convert("RGB").getpixel((frame.width // 2, frame.height // 2))
+            assert red > 130 and green < 65 and blue > 100
+        assert not enabled(first, 8) and not enabled(first, 9)
+        first.tap(9)
+        wait_until(lambda: not win.hardware.sleeping and first.screen == previous_frame)
+        assert win.deck_page.id == home.id
+        win.saver_remove.emit("clicked")
+
         win.open_control_panel()
         panel = win.panel
         wait_until(lambda: panel.infobar is not None and panel.buttons["touch_point", 1].get_sensitive())

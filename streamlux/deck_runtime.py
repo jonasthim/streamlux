@@ -53,6 +53,8 @@ class DeckRuntime:
     deck_context: tuple | None = None
     wake_release: tuple | None = None
     deck_idle_source: int | None = None
+    screensaver_source: int | None = None
+    screensaver_since: int | None = None
     countdown_presses: dict = field(default_factory=dict)
     linked_profile_id: str = ""
     suppressed_focus: object = None

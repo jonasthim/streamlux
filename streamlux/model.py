@@ -22,6 +22,7 @@ from .countdowns import ELGATO_TIMER, elgato_timer
 from .folder_exit import valid_exit_delay
 from .profile_switch import ELGATO_SWITCH_PROFILE, source_profile_uuid
 from .resource_assets import RESOURCE_DIRECTORY, resource_map, valid_reference
+from .screensaver import SCREENSAVER_DIRECTORY, Screensaver
 from .shortcuts import (
     ELGATO_HOTKEY,
     ELGATO_HOTKEY_SWITCH,
@@ -473,6 +474,7 @@ class Workspace:
     preferred_deck: str | None = None
     deck_assignments: dict[str, DeckAssignment] = field(default_factory=dict)
     multi_deck: bool = False
+    screensaver: Screensaver = field(default_factory=Screensaver)
 
     @property
     def profile(self):
@@ -542,7 +544,7 @@ class Workspace:
                 "follow_applications": self.follow_applications, "deck_idle_minutes": self.deck_idle_minutes,
                 "preferred_deck": self.preferred_deck,
                 "deck_assignments": {identity: asdict(value) for identity, value in self.deck_assignments.items()},
-                "multi_deck": self.multi_deck}
+                "multi_deck": self.multi_deck, "screensaver": asdict(self.screensaver)}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -571,7 +573,7 @@ class Workspace:
                    [] if backup else read_history(data.get("redo", [])),
                    data.get("keep_running") is True, data.get("follow_applications") is True, idle, preferred_deck,
                    {identity: DeckAssignment.from_data(value) for identity, value in assignments.items()},
-                   data.get("multi_deck") is True)
+                   data.get("multi_deck") is True, Screensaver.from_data(data.get("screensaver", {})))
 
 
 class Store:
@@ -582,6 +584,7 @@ class Store:
         self.sounds = self.path.parent / "sounds"
         self.plugins = self.path.parent / "plugins"
         self.resources = self.path.parent / RESOURCE_DIRECTORY
+        self.screensavers = self.path.parent / SCREENSAVER_DIRECTORY
 
     def load(self):
         if not self.path.exists():
