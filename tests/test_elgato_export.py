@@ -8,7 +8,12 @@ from pathlib import Path
 from PIL import Image
 
 from streamlux.action_sharing import prepare_action
-from streamlux.actions import ELGATO_PANEL_TOGGLE, focus_existing_window, hold_to_close
+from streamlux.actions import (
+    ELGATO_OPEN,
+    ELGATO_PANEL_TOGGLE,
+    focus_existing_window,
+    hold_to_close,
+)
 from streamlux.backup import store_media
 from streamlux.countdowns import write_chime
 from streamlux.elgato_export import (
@@ -29,9 +34,46 @@ from streamlux.resource_assets import store_resource
 from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import elgato_shortcut
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP
+from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_round_trips_bundled_tutorials_and_bare_windows_open_targets(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            store = Store(root / "workspace.json")
+            source = root / "Tutorials.streamDeckProfile"
+            bare_targets = ("notepad", "mspaint", "calc", '"notepad.exe"', "unknown-relative")
+            original_records = [{"UUID": f"{ELGATO_TUTORIALS}.{topic}", "Settings": {}} for topic in TUTORIALS]
+            original_records.extend({"UUID": ELGATO_OPEN, "Settings": {"path": target}} for target in bare_targets)
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Actions": {f"{i % 5},{i // 5}": record for i, record in enumerate(original_records)},
+                }))
+            profile, = read_profiles(source)
+            bindings = list(profile.page.keys.values())
+            self.assertEqual([(b.kind, b.value) for b in bindings[:len(TUTORIALS)]],
+                             [("tutorial", topic) for topic in TUTORIALS])
+            self.assertTrue(all(not b.value for b in bindings[len(TUTORIALS):]))
+            profile.page.keys["1,3"] = Binding("app", value="dev.example.Local.desktop")
+            plan = prepare_elgato_profile(store, profile, "Stream Deck XL")
+            self.assertEqual(len(plan.omissions), 2)
+            self.assertTrue(all("cannot be represented" in note for note in plan.omissions))
+            target = root / "Recovered.streamDeckProfile"
+            plan.save(target, compatible_only=True)
+            recovered, = read_profiles(target)
+            self.assertEqual(recovered.page.keys["0,0"].value, "actions")
+            self.assertEqual([b.settings["path"] for b in recovered.page.keys.values() if b.kind == "app"],
+                             list(bare_targets[:-1]))
+            with zipfile.ZipFile(target) as archive:
+                plugins = json.loads(archive.read("package.json"))["RequiredPlugins"]
+            self.assertIn(ELGATO_TUTORIALS, plugins)
+            migrated = Binding.from_data({"kind": "plugin", "value": ELGATO_TUTORIALS + ".folders",
+                                          "title": "My help", "settings": {}})
+            self.assertEqual((migrated.kind, migrated.value, migrated.title), ("tutorial", "folders", "My help"))
+            unknown = Binding.from_data({"kind": "plugin", "value": ELGATO_TUTORIALS + ".unknown"})
+            self.assertEqual(unknown.kind, "plugin")
+
     def test_sleep_export_preserves_original_targets_and_reviews_linux_only_decks(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

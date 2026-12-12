@@ -18,6 +18,8 @@ from .sequence import SEQUENCE_KINDS, delay_ms
 from .sleep_target_editor import SleepTargetField
 from .sound_editor import SoundField
 from .text_editor import TextField
+from .tutorial_editor import TutorialField
+from .tutorials import TUTORIALS
 from .web_links import website_url
 
 
@@ -98,6 +100,8 @@ class SequenceEditor(Gtk.Dialog):
             row.append(value)
             browser = BrowserField(binding.settings if binding.kind == "url" else {})
             row.append(browser)
+            tutorial = TutorialField(binding.value)
+            row.append(tutorial)
             path_buttons = self.owner.path_buttons(value)
             row.append(path_buttons)
             text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
@@ -159,7 +163,7 @@ class SequenceEditor(Gtk.Dialog):
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
                            text_field=text,
-                           browser_field=browser,
+                           browser_field=browser, tutorial_field=tutorial,
                            scroll_field=scroll, sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
                            source_caption=original_caption, source=original, switch=profile_switch, sleep=sleep_deck,
                            plugin_box=plugin_fields, plugin_input=plugin_settings, previous=binding,
@@ -170,6 +174,7 @@ class SequenceEditor(Gtk.Dialog):
                 entry.set_visible(bool(caption)
                                   and kind not in APPLICATION_ACTIONS | {"page", "paste_text", "sound", "window_layout"})
                 browser_field.show_for_website(kind == "url")
+                tutorial_field.set_visible(kind == "tutorial")
                 files.set_visible(kind == "file")
                 show_original = kind in APPLICATION_ACTIONS | {"file"} and bool(source.get_text())
                 source_caption.set_visible(show_original)
@@ -202,13 +207,14 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, profile_switch, browser, focus, sleep_deck, state_picker, plugin_settings))
+                                scroll, layout, profile_switch, browser, tutorial, focus, sleep_deck,
+                                state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             profile_switch, browser, focus, sleep_deck, state_picker, plugin_settings) in self.fields:
+             profile_switch, browser, tutorial, focus, sleep_deck, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
@@ -227,6 +233,8 @@ class SequenceEditor(Gtk.Dialog):
                 if validate:
                     argument = website_url(argument)
                 action_settings = browser.read(validate=validate)
+            elif kind == "tutorial":
+                argument = tutorial.read()
             elif kind == "paste_text":
                 argument, action_settings = text.read(validate=validate)
             elif kind == "scroll":
@@ -282,6 +290,8 @@ class SequenceEditor(Gtk.Dialog):
                     title = application.application_name
                 if not title and kind == "audio_app":
                     title = action_settings["audio_label"]
+                if kind == "tutorial" and (not title or title == TUTORIALS.get(base.value, ("", ""))[0]):
+                    title = TUTORIALS[argument][0]
                 steps.append(replace(base, title=title, value=argument, settings=settings))
         return steps
 

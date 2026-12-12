@@ -31,6 +31,7 @@ from .shortcuts import (
 )
 from .sleep_target import ELGATO_SLEEP
 from .storage import atomic_file
+from .tutorials import elgato_tutorial
 from .web_links import elgato_website
 
 HISTORY_LIMIT = 25
@@ -128,6 +129,11 @@ class Binding:
             binding.value = ""
             if binding.title in {"Open", ELGATO_OPEN}:
                 binding.title = ""
+        elif (binding.kind == "plugin" and not binding.settings and not binding.resources
+              and (tutorial := elgato_tutorial(binding.value))):
+            binding.kind, binding.value = "tutorial", tutorial
+            binding.plugin_source = {}
+            binding.dial_keypad = False
         elif (binding.kind == "unavailable" and binding.value == ELGATO_CLOSE
               and (config := elgato_close_settings(binding.settings))):
             binding.kind, binding.value, binding.settings = "close_app", "", config

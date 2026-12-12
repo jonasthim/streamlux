@@ -20,7 +20,7 @@ STEP_LIMIT_MS = 30_000
 PLUGIN_CONNECT_TIMEOUT = 5
 MULTI_ACTION_KINDS = {"sequence", "sequence_switch", "random_action"}
 SEQUENCE_KINDS = ("app", "close_app", "window_layout", "command", "hotkey", "paste_text", "scroll", "sound", "stop_sound",
-                  "url", "file", "delay",
+                  "url", "file", "tutorial", "delay",
                   "play", "prev_track", "next_track",
                   "media_stop", "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
                   "sleep_deck", "toggle_panel",

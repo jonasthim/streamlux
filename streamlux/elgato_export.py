@@ -18,6 +18,7 @@ from .actions import (
     focus_existing_window,
     hold_to_close,
     switch_next,
+    windows_open_path,
 )
 from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, check_image
 from .clocks import ELGATO_CLOCK, LOCAL, clock_format, export_elgato_clock
@@ -59,6 +60,7 @@ from .shortcuts import ELGATO_HOTKEY, ELGATO_HOTKEY_SWITCH, KEY_NAMES, QT_NAMES
 from .sleep_target import ELGATO_SLEEP, windows_sleep_target
 from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
+from .tutorials import ELGATO_TUTORIAL_VERSION, ELGATO_TUTORIALS, TUTORIALS
 from .web_links import EDGE_LAUNCHER, ELGATO_WEBSITE, website_url
 
 ELGATO_ACTION_EXTENSION = ".streamDeckAction"
@@ -301,6 +303,12 @@ class ActionPackage:
             return None
         if kind == "plugin":
             return self.plugin_record(binding, controller, multi=multi)
+        if kind == "tutorial":
+            if controller != "Keypad" or value not in TUTORIALS:
+                raise ValueError("Choose a supported help topic on a key or keypad dial layer")
+            return self.record(f"{ELGATO_TUTORIALS}.{value}", binding,
+                               plugin={"UUID": ELGATO_TUTORIALS, "Name": "Tutorial",
+                                       "Version": ELGATO_TUTORIAL_VERSION})
         if kind == "sound":
             return self.sound(binding)
         if kind == "clock":
@@ -357,8 +365,8 @@ class ActionPackage:
             if (kind == "app" and binding.settings.get("elgato_open") is True
                     and isinstance(original, str) and original.strip().casefold() == EDGE_LAUNCHER):
                 return self.record(ELGATO_WEBSITE, binding, {"path": EDGE_LAUNCHER, "openInBrowser": True})
-            if isinstance(original, str) and PureWindowsPath(original.lstrip('"')).is_absolute():
-                return self.record(ELGATO_OPEN, binding, {"path": original})
+            if original_path := windows_open_path(binding.settings):
+                return self.record(ELGATO_OPEN, binding, {"path": original_path})
         if kind == "hotkey" and value:
             hotkeys = [windows_hotkey(value)]
             hotkeys.extend(windows_hotkey("") for _ in range(3))

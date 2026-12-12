@@ -8,6 +8,7 @@ from .web_links import website_url
 ACTIONS = {
     "empty": ("Unassigned", "list-add-symbolic", "neutral", ""),
     "url": ("Open website", "web-browser-symbolic", "iris", "Website URL"),
+    "tutorial": ("Open Streamlux help", "help-browser-symbolic", "iris", ""),
     "app": ("Launch application", "application-x-executable-symbolic", "mint", "Application"),
     "close_app": ("Close application windows", "window-close-symbolic", "mint", "Application"),
     "window_layout": ("Place focused window", "view-restore-symbolic", "mint", "Window placement"),
@@ -128,6 +129,20 @@ def elgato_open_target(settings):
         suggestion = OPEN_APPLICATION_HINTS.get(name.stem.casefold(), name.stem)
         return "app", {**imported, "app_name": suggestion}
     return "file", imported
+
+
+def windows_open_path(settings):
+    record = elgato_path(settings)
+    if record is None:
+        return None
+    target, _ = record
+    path = PureWindowsPath(target)
+    if path.is_absolute():
+        return settings["path"]
+    if (settings.get("elgato_open") is True and target == path.name and
+            (target.casefold() in {"calc", "mspaint", "notepad"} or path.suffix.casefold() in {".exe", ".lnk"})):
+        return settings["path"]
+    return None
 
 
 def elgato_open_app(settings):

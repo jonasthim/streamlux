@@ -28,7 +28,7 @@ IDLE = "preview"
 AUTO = "auto"
 SYMBOLS = {
     "empty": "+", "url": "↗", "app": "↗", "window_layout": "◧", "command": "›_", "obs_scene": "▦", "obs_record": "●",
-    "close_app": "×",
+    "close_app": "×", "tutorial": "?",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
     "audio_app": "♪", "audio_mixer": "≋", "toggle_panel": "▦",

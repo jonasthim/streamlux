@@ -59,6 +59,7 @@ from .shortcuts import (
 )
 from .sleep_target import ELGATO_SLEEP
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
+from .tutorials import TUTORIALS, elgato_tutorial
 from .web_links import ELGATO_WEBSITE, elgato_website
 
 MAX_MANIFEST = 4 * 1024 * 1024
@@ -201,6 +202,9 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.kind, binding.value, binding.settings = website
         if binding.kind == "app":
             binding.title = str(state.get("Title") or "")
+    elif (tutorial := elgato_tutorial(action)) and not settings and not raw.get("Resources"):
+        binding.kind, binding.value = "tutorial", tutorial
+        binding.title = str(state.get("Title") or TUTORIALS[tutorial][0])
     elif action == ELGATO_CLOCK and (config := elgato_clock(settings)):
         binding.kind = "clock"
         binding.value, binding.settings = config

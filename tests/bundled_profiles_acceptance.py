@@ -82,7 +82,10 @@ def exercise(folder, desktop, compact):
 
     from streamlux.backup import export_backup, read_backup
     from streamlux.hardware import Hardware
+    from streamlux.importer import read_profiles
     from streamlux.model import Binding, Page, Store, Workspace
+    from streamlux.tutorial_editor import TutorialField
+    from streamlux.tutorials import ELGATO_TUTORIALS
     from streamlux.ui import Application, GLib, Gtk
 
     physical = desktop == "x11"
@@ -107,6 +110,12 @@ def exercise(folder, desktop, compact):
     profile.page.keys["2,0"] = Binding("plugin", "Stale device", ACTION,
                                        settings={"profile": STUDIO, "device": "stale-usb"})
     profile.page.keys["3,0"] = Binding("plugin", "Resume studio", ACTION, settings={"profile": STUDIO})
+    tutorials = folder / "tutorials.streamDeckProfile"
+    tutorials.write_bytes(bundled_profile("Tutorials", [("Help", {
+        "0,1": {"UUID": ELGATO_TUTORIALS + ".folders", "Settings": {}},
+    })]))
+    imported, = read_profiles(tutorials)
+    profile.page.keys.update(imported.page.keys)
     store.save(workspace)
     package = folder / "profiles.streamDeckPlugin"
     make_plugin(package, auto_switch=auto_switch)
@@ -138,6 +147,14 @@ def exercise(folder, desktop, compact):
             wait_until(lambda: win.panel.context == win.panel_context)
             win.panel.tap("keys", index)
 
+    def descendants(widget, kind):
+        child = widget.get_first_child()
+        while child is not None:
+            if isinstance(child, kind):
+                yield child
+            yield from descendants(child, kind)
+            child = child.get_next_sibling()
+
     try:
         with patch.object(win, "pick_file", side_effect=lambda _label, _patterns, callback, **_: callback(package)):
             win.install_plugin()
@@ -154,6 +171,25 @@ def exercise(folder, desktop, compact):
         assert win.deck_profile.id == source_id
         win.open_control_panel()
         original_key = simulated.key_images.get(0) if physical else None
+
+        win.set_visible(False)
+        press(4)
+        wait_until(lambda: win.tutorial_window is not None and win.tutorial_window.get_mapped())
+        help_window = win.tutorial_window
+        assert help_window.get_title() == "Streamlux Help · Folders" and not win.get_visible()
+        assert any("Create folder on this key" in item.get_label() for item in descendants(help_window, Gtk.Label))
+        help_window.close()
+        win.present()
+        win.pick("keys", "0,1")
+        topic = next(descendants(win.editor, TutorialField))
+        topic.picker.set_selected(topic.topics.index("accounts"))
+        next(item for item in descendants(win.editor, Gtk.Button) if item.get_label() == "Save binding").emit("clicked")
+        assert store.load().profile.page.keys["0,1"].value == "accounts"
+        press(4)
+        wait_until(lambda: help_window.get_mapped() and help_window.get_title() == "Streamlux Help · Service accounts")
+        assert next(descendants(help_window, Gtk.LinkButton)).get_uri().startswith("https://help.elgato.com/")
+        help_window.close()
+        print(f"{desktop}: opened imported Streamlux help and edited its topic")
 
         press(1)
         wait_until(lambda: any("page does not exist" in message for message, _ in win.activity))

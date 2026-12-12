@@ -140,6 +140,8 @@ from .soundboard import Soundboard, local_sound
 from .storage import atomic_file
 from .text_editor import TextField
 from .text_paste import DEFAULT_PASTE, TextPaste
+from .tutorial_editor import TutorialField
+from .tutorials import ELGATO_GUIDES, TUTORIALS
 from .web_links import browser_target, website_url
 from .window_layout import WindowActions
 
@@ -251,6 +253,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.session_locked = False
         self.session_lock_watch = None
         self.panel = None
+        self.tutorial_window = None
         self.deck_view = self.create_deck_view()
         self.usb_views = {}
         self.device = IDLE
@@ -2518,6 +2521,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value)
         browser = BrowserField(binding.settings if binding.kind == "url" else {})
         self.editor.append(browser)
+        tutorial = TutorialField(binding.value)
+        self.editor.append(tutorial)
         path_buttons = self.path_buttons(value)
         self.editor.append(path_buttons)
         clock_caption = label("Clock face", "field-label")
@@ -2745,6 +2750,7 @@ class MainWindow(Gtk.ApplicationWindow):
             value.set_visible(bool(value_label)
                               and kind not in APPLICATION_ACTIONS | {"page", "paste_text", "sound", "window_layout"})
             browser.show_for_website(kind == "url")
+            tutorial.set_visible(kind == "tutorial")
             text.set_visible(kind == "paste_text")
             scroll.set_visible(kind == "scroll")
             sound.set_visible(kind == "sound")
@@ -2896,6 +2902,10 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
             elif kind == "sleep_deck":
                 argument, action_settings = "", sleep_deck.read()
+            elif kind == "tutorial":
+                argument = tutorial.read()
+                if not display_title or display_title == TUTORIALS.get(binding.value, ("", ""))[0]:
+                    display_title = TUTORIALS[argument][0]
             elif kind in {"volume", "brightness"}:
                 try:
                     argument = str(signed_step(argument))
@@ -4513,6 +4523,37 @@ class MainWindow(Gtk.ApplicationWindow):
                             and transport.owns_input(session))
         return None
 
+    def show_tutorial(self, topic, panel):
+        lesson = TUTORIALS.get(topic)
+        if lesson is None:
+            raise ValueError("Choose an available help topic")
+        title, instructions = lesson
+        if self.tutorial_window is None:
+            self.tutorial_window = Gtk.Window(application=self.app, default_width=440, resizable=False,
+                                              hide_on_close=True, css_classes=["streamlux"])
+        window = self.tutorial_window
+        window.set_title(f"Streamlux Help · {title}")
+        parent = self if self.get_visible() else None
+        if panel is not None and panel.get_visible():
+            parent = panel
+        window.set_transient_for(parent)
+        content = box(True, 12)
+        content.add_css_class("dialog-body")
+        content.append(label(title, "section-title"))
+        detail = label(instructions)
+        detail.set_wrap(True)
+        detail.set_max_width_chars(55)
+        content.append(detail)
+        if guide := ELGATO_GUIDES.get(topic):
+            name, uri = guide
+            link = Gtk.LinkButton(uri=uri, label=name, halign=Gtk.Align.START)
+            content.append(link)
+        close = button("Close", lambda _: window.close(), "quiet")
+        close.set_halign(Gtk.Align.END)
+        content.append(close)
+        window.set_child(content)
+        window.present()
+
     def sleep_decks(self, binding, source):
         target = sleep_target(binding.settings)
         if target is None:
@@ -4635,6 +4676,9 @@ class MainWindow(Gtk.ApplicationWindow):
         view = device or self.deck_view
         if panel is not None and binding.kind in {"hotkey", "hotkey_switch", "paste_text", "window_layout"}:
             panel.require_target()
+        if binding.kind == "tutorial":
+            self.show_tutorial(binding.value, panel)
+            return None
         if binding.kind == "countdown":
             self.update_countdowns()
             prior = self.countdown_frames.get(id(binding))
@@ -5012,6 +5056,9 @@ class MainWindow(Gtk.ApplicationWindow):
             panel, self.panel = self.panel, None
             panel.dispose_controls()
             panel.destroy()
+        if self.tutorial_window is not None:
+            self.tutorial_window.destroy()
+            self.tutorial_window = None
         if self.dial_selection_save is not None:
             self.save()
         self.sequences.stop()
