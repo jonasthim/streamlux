@@ -65,7 +65,10 @@ def exercise(folder, desktop, compact):
 
     from streamlux.hardware import IDLE, Hardware
     from streamlux.model import Binding, Layout, Page, Profile, Store, Workspace
-    from streamlux.ui import Application, GLib
+    from streamlux.sequence_editor import SequenceEditor
+    from streamlux.sleep_target import ALL_DECKS
+    from streamlux.sleep_target_editor import SleepTargetField
+    from streamlux.ui import Application, GLib, Gtk
 
     first = Deck("usb-1", "fixture-first")
     second = Deck("usb-3", "fixture-second")
@@ -91,10 +94,12 @@ def exercise(folder, desktop, compact):
     extra_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Source"})
     extra_a.keys["1,0"] = sequence("Source delayed brightness", 47)
     extra_a.keys["2,0"] = Binding("page", value=page_a.id)
+    extra_a.keys["3,0"] = Binding("sleep_deck", settings={"DeviceUUID": "fixture-windows-deck"})
     page_b.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Office"})
     page_b.keys["1,0"] = sequence("Office delayed brightness", 80)
     page_b.keys["2,0"] = Binding("plugin", value=ACTION, settings={"switch": True, "title": "Studio mode"})
     page_b.keys["3,0"] = Binding("sleep_deck")
+    page_b.keys["0,1"] = Binding("sequence", steps=[Binding("sleep_deck")])
     page_b.dials["0:cw"] = Binding("brightness", value="2")
     store = Store(folder / "workspace.json")
     state = Workspace(profiles=[profile_a, profile_b], multi_deck=True)
@@ -130,6 +135,17 @@ def exercise(folder, desktop, compact):
     def key(deck, index):
         deck.key_callback(deck, index, True)
         deck.key_callback(deck, index, False)
+
+    def descendants(widget, kind):
+        child = widget.get_first_child()
+        while child is not None:
+            if isinstance(child, kind):
+                yield child
+            yield from descendants(child, kind)
+            child = child.get_next_sibling()
+
+    def click(root, label):
+        next(widget for widget in descendants(root, Gtk.Button) if widget.get_label() == label).emit("clicked")
 
     def select(device):
         win.device_picker.set_selected(win.picker_ids.index(device.id()))
@@ -187,6 +203,42 @@ def exercise(folder, desktop, compact):
         wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 65)
         assert slot_title(second_id, "Office!")
 
+        win.pick("keys", "0,1")
+        click(win.editor, "Edit 1 step")
+        dialog = next(item for item in Gtk.Window.list_toplevels() if isinstance(item, SequenceEditor))
+        field = next(descendants(dialog, SleepTargetField))
+        field.picker.set_selected(field.targets.index(ALL_DECKS))
+        dialog.response(Gtk.ResponseType.OK)
+        click(win.editor, "Save binding")
+        first_transport = win.usb_views[first_id].hardware
+        second_transport = win.usb_views[second_id].hardware
+        key(second, 4)
+        wait_until(lambda: first_transport.last_brightness == second_transport.last_brightness == 0)
+        key(first, 0)
+        wait_until(lambda: first_transport.last_brightness == 46)
+        assert slot_title(first_id, "Source") and second_transport.sleeping
+        key(second, 0)
+        wait_until(lambda: second_transport.last_brightness == 65)
+        assert slot_title(second_id, "Office!")
+
+        key(first, 3)
+        wait_until(lambda: ("Choose a local deck for this Sleep action", True) in win.activity)
+        assert not first_transport.sleeping and not second_transport.sleeping
+        select(first)
+        win.pick("keys", "3,0")
+        field = next(descendants(win.editor, SleepTargetField))
+        assert field.targets[field.picker.get_selected()] is None
+        field.picker.set_selected(field.targets.index(second_id))
+        click(win.editor, "Save binding")
+        assert store.load().profile.page.keys["3,0"].settings == {
+            "DeviceUUID": "fixture-windows-deck", "sleep_target": second_id,
+        }
+        key(first, 3)
+        wait_until(lambda: second_transport.last_brightness == 0)
+        assert not first_transport.sleeping
+        key(second, 0)
+        wait_until(lambda: second_transport.last_brightness == 65)
+
         key(second, 1)
         key(first, 1)
         wait_until(lambda: len(win.sequences.active) == 2)
@@ -194,6 +246,9 @@ def exercise(folder, desktop, compact):
         inventory[:] = [first]
         win.scan(now=True)
         assert not second.opened and first.opened and len(win.sequences.active) == 1
+        key(first, 3)
+        wait_until(lambda: ("The deck selected for Sleep is offline or inactive", True) in win.activity)
+        assert not first_transport.sleeping
         wait_until(lambda: ("brightness", 47) in first.writes and not win.sequences.active)
         wait_until(lambda: any(p["event"] == "deviceDidDisconnect" and p["device"] == second_id
                                for p in packet_history()))
@@ -204,6 +259,11 @@ def exercise(folder, desktop, compact):
         win.scan(now=True)
         wait_until(lambda: relocated.opened and slot_title(second_id, "Office") and ("brightness", 65) in relocated.writes)
         assert win.hardware.deck is first and first.opened
+        key(first, 3)
+        wait_until(lambda: win.usb_views[second_id].hardware.last_brightness == 0)
+        assert not first_transport.sleeping
+        key(relocated, 0)
+        wait_until(lambda: win.usb_views[second_id].hardware.last_brightness == 65)
         select(relocated)
         inventory[:] = [first]
         win.scan(now=True)
@@ -220,7 +280,7 @@ def exercise(folder, desktop, compact):
         win.multi_deck_switch.set_active(False)
         wait_until(lambda: not first.opened and not relocated.opened)
         assert not store.load().multi_deck
-        print(f"{desktop}: simultaneous decks kept independent brightness, pages, sequences, SDK feedback and reconnects")
+        print(f"{desktop}: simultaneous decks kept independent sleep, brightness, pages, sequences, SDK feedback and reconnects")
     finally:
         app.close_application()
 

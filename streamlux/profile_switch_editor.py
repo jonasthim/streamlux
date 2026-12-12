@@ -14,7 +14,7 @@ class ProfileSwitchField(Gtk.Box):
         self.binding = binding if binding.kind == "switch_profile" else Binding("switch_profile")
         self.profiles = tuple(owner.workspace.profiles)
         preferred = switch_deck_id(self.binding.settings)
-        decks = owner.profile_switch_decks()
+        decks = owner.deck_target_choices()
         if preferred and preferred not in decks:
             decks[preferred] = "Saved deck unavailable"
         self.device_ids = [None, "", *decks]

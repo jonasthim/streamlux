@@ -37,6 +37,7 @@ from streamlux.layouts import PREVIEWS, fit_profile, profile_preview
 from streamlux.model import Binding, Page, Store, Workspace
 from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH
+from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP, sleep_target
 
 
 class ProfilesTest(unittest.TestCase):
@@ -248,6 +249,25 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(profile.page.keys["1,0"].kind, "unavailable")
         saved = Binding.from_data({"kind": "unavailable", "value": ELGATO_CLOSE, "settings": settings})
         self.assertEqual(saved, current)
+
+    def test_imports_sleep_defaults_and_migrates_existing_device_targets(self):
+        windows_deck = "4fe65fab-395a-4c79-8a33-7333a024cee6"
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "Sleep.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Actions": {f"{index},0": {"UUID": ELGATO_SLEEP, "Settings": settings}
+                                for index, settings in enumerate(({}, {"DeviceUUID": ""}, {"DeviceUUID": windows_deck}))},
+                }))
+            profile, = read_profiles(path)
+        bindings = list(profile.page.keys.values())
+        self.assertTrue(all(binding.kind == "sleep_deck" for binding in bindings))
+        self.assertEqual([sleep_target(binding.settings) for binding in bindings], [ALL_DECKS, ALL_DECKS, None])
+        self.assertEqual([binding.settings["DeviceUUID"] for binding in bindings], ["", "", windows_deck])
+        migrated = Binding.from_data({"kind": "unavailable", "value": ELGATO_SLEEP,
+                                      "settings": {"DeviceUUID": windows_deck}})
+        self.assertEqual(migrated, bindings[-1])
+        self.assertEqual(sleep_target(Binding.from_data({"kind": "sleep_deck"}).settings), "")
 
     def test_imports_fixed_brightness_presets_and_keeps_unknown_operations(self):
         def brightness(index):

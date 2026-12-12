@@ -132,6 +132,8 @@ from .scroll_editor import ScrollField
 from .sequence import Sequences, random_action_index
 from .sequence_editor import SequenceEditor
 from .session_lock import SessionLock
+from .sleep_target import ALL_DECKS, sleep_target
+from .sleep_target_editor import SleepTargetField
 from .sound_assets import EXTENSIONS
 from .sound_editor import SoundField
 from .soundboard import Soundboard, local_sound
@@ -1759,7 +1761,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_picker.set_selected(ids.index(selected) if selected in ids else 0)
         self.device_picker.handler_unblock(self.device_handler)
 
-    def profile_switch_decks(self):
+    def deck_target_choices(self):
         decks = {identity: f"{entry.layout.name} · {identity[-6:]} (offline)"
                  for identity, entry in self.workspace.deck_assignments.items()}
         for path, name in self.device_labels.items():
@@ -2591,6 +2593,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(target)
         profile_switch = ProfileSwitchField(self, binding)
         self.editor.append(profile_switch)
+        sleep_deck = SleepTargetField(self, binding)
+        self.editor.append(sleep_deck)
         folder_exit_caption = label("Folder exit", "field-label")
         folder_exit_field = FolderExitField(binding.folder_exit_ms, action=True)
         self.editor.append(folder_exit_caption)
@@ -2784,6 +2788,7 @@ class MainWindow(Gtk.ApplicationWindow):
             original.set_visible(show_original)
             target.set_visible(kind == "page")
             profile_switch.set_visible(kind == "switch_profile")
+            sleep_deck.set_visible(kind == "sleep_deck")
             show_folder_exit = self.page.parent and can_exit_folder(kind)
             folder_exit_caption.set_visible(bool(show_folder_exit))
             folder_exit_field.set_visible(bool(show_folder_exit))
@@ -2889,6 +2894,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
+            elif kind == "sleep_deck":
+                argument, action_settings = "", sleep_deck.read()
             elif kind in {"volume", "brightness"}:
                 try:
                     argument = str(signed_step(argument))
@@ -4506,6 +4513,20 @@ class MainWindow(Gtk.ApplicationWindow):
                             and transport.owns_input(session))
         return None
 
+    def sleep_decks(self, binding, source):
+        target = sleep_target(binding.settings)
+        if target is None:
+            raise ValueError("Choose a local deck for this Sleep action")
+        views = (source,) if not target else self.active_deck_views()
+        matches = [view for view in views if view.hardware.owns_input(view.hardware.session)
+                   and (target in {"", ALL_DECKS} or view.sdk_id == target)]
+        if not matches:
+            if target not in {"", ALL_DECKS}:
+                raise ValueError("The deck selected for Sleep is offline or inactive")
+            raise ValueError("Connect a Stream Deck to use Sleep deck")
+        for view in matches:
+            self.set_deck_sleep(True, device=view)
+
     def run_profile_switch(self, binding, source, *, sequence_key=None):
         target = switch_deck_id(binding.settings)
         if target is None:
@@ -4635,9 +4656,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash(f"{reading.caption} · {reading.text}")
             return None
         if binding.kind == "sleep_deck":
-            if not view.hardware.owns_input(view.hardware.session):
-                raise ValueError("Connect a Stream Deck to use Sleep deck")
-            self.set_deck_sleep(True, device=view)
+            self.sleep_decks(binding, view)
             return None
         if binding.kind == "audio_mixer":
             self.set_application_mixer(True, device=view)

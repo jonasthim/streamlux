@@ -28,9 +28,36 @@ from streamlux.model import PINNED_PARENT, Binding, DialStack, Page, Profile, St
 from streamlux.resource_assets import store_resource
 from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import elgato_shortcut
+from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_sleep_export_preserves_original_targets_and_reviews_linux_only_decks(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            store = Store(root / "workspace.json")
+            windows_deck = "4fe65fab-395a-4c79-8a33-7333a024cee6"
+            local_deck = "streamlux-" + "7" * 32
+            page = Page("Home", keys={
+                "0,0": Binding("sleep_deck", settings={"sleep_target": ALL_DECKS}),
+                "1,0": Binding("sleep_deck", settings={"DeviceUUID": windows_deck, "sleep_target": local_deck}),
+                "2,0": Binding("sleep_deck"),
+                "0,1": Binding("sleep_deck", settings={"sleep_target": local_deck}),
+            })
+            plan = prepare_elgato_profile(store, Profile("Sleep", pages=[page]), "Stream Deck Mini")
+            self.assertEqual(len(plan.omissions), 2)
+            self.assertTrue(all("Choose All connected decks" in text for text in plan.omissions))
+            destination = root / "Sleep.streamDeckProfile"
+            plan.save(destination, compatible_only=True)
+            with zipfile.ZipFile(destination) as archive:
+                manifests = [json.loads(archive.read(path)) for path in archive.namelist()
+                             if path.endswith("/manifest.json")]
+                records = {address: record for manifest in manifests for controller in manifest.get("Controllers", [])
+                           for address, record in (controller.get("Actions") or {}).items() if record}
+            self.assertEqual({address: (record["UUID"], record["Settings"]) for address, record in records.items()},
+                             {"0,0": (ELGATO_SLEEP, {"DeviceUUID": ""}),
+                              "1,0": (ELGATO_SLEEP, {"DeviceUUID": windows_deck})})
+
     def test_open_app_export_recovers_windows_target_and_local_hold_override(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

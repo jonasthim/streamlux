@@ -57,6 +57,7 @@ from .shortcuts import (
     elgato_shortcut,
     elgato_switch_shortcuts,
 )
+from .sleep_target import ELGATO_SLEEP
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 from .web_links import ELGATO_WEBSITE, elgato_website
 
@@ -265,8 +266,10 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.title = str(state.get("Title") or "")
         else:
             binding.kind = "unavailable"
-    elif action == SYSTEM + "sleep" and not settings.get("DeviceUUID"):
+    elif action == ELGATO_SLEEP:
         binding.kind, binding.value = "sleep_deck", ""
+        binding.settings = {"DeviceUUID": "", **settings}
+        binding.title = str(state.get("Title") or "")
     elif action == ELGATO_PANEL_TOGGLE:
         if elgato_default_panel(settings):
             binding.kind, binding.value = "toggle_panel", ""

@@ -135,7 +135,7 @@ Open the **Application mixer** from the toolbar, the desktop launcher, or a key 
 
 **Set deck brightness** applies a whole percentage from 0 to 100. Assign it to a key, a dial trigger, a key gesture, or a step in an action sequence. **Adjust brightness** changes the current level by a step.
 
-**Sleep deck** shows the configured screensaver or blanks the connected deck. The first key press, dial input, or touch wakes the deck and restores its current brightness and layout. The wake input is consumed. You can also use **Wake deck** in the editor.
+**Sleep deck** shows the configured screensaver or blanks the display. Choose **This deck**, **All connected decks**, or a specific deck. Sleep actions imported from Elgato can sleep all decks or be assigned to a local deck. The first key press, dial input, or touch wakes that deck and restores its brightness and layout without running a binding. You can also use **Wake deck** in the editor.
 
 Set **Settings → Runtime → Sleep deck after inactivity** to start sleep automatically after a period without deck input. The setting is saved in the workspace and runs while the editor is hidden if background operation is enabled. It defaults to **Never**.
 

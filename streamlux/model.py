@@ -29,6 +29,7 @@ from .shortcuts import (
     elgato_shortcut,
     elgato_switch_shortcuts,
 )
+from .sleep_target import ELGATO_SLEEP
 from .storage import atomic_file
 from .web_links import elgato_website
 
@@ -116,6 +117,11 @@ class Binding:
               and (config := elgato_timer(binding.settings))):
             binding.kind = "countdown"
             binding.value, binding.settings = config
+        elif binding.kind == "unavailable" and binding.value == ELGATO_SLEEP:
+            binding.kind, binding.value = "sleep_deck", ""
+            binding.settings = {"DeviceUUID": "", **binding.settings}
+            if binding.title == ELGATO_SLEEP:
+                binding.title = ""
         elif (binding.kind == "unavailable" and binding.value == ELGATO_OPEN
               and (target := elgato_open_target(binding.settings))):
             binding.kind, binding.settings = target

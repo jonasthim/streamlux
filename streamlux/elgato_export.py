@@ -56,6 +56,7 @@ from .profile_switch import (
 from .resource_assets import read_resource, resource_path, verify_resource
 from .scroll import ELGATO_WHEEL, ELGATO_WHEEL_TURNS, wheel_steps
 from .shortcuts import ELGATO_HOTKEY, ELGATO_HOTKEY_SWITCH, KEY_NAMES, QT_NAMES
+from .sleep_target import ELGATO_SLEEP, windows_sleep_target
 from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
 from .web_links import EDGE_LAUNCHER, ELGATO_WEBSITE, website_url
@@ -69,7 +70,7 @@ EXPORT_TARGETS = {layout.name: layout for layout in PREVIEWS if layout.name in D
 
 PRESET_ACTIONS = {
     "back": PROFILE + "backtoparent", "next": PAGE + "next", "previous": PAGE + "previous",
-    "sleep_deck": SYSTEM + "sleep", "stop_sound": SOUNDBOARD + "stopaudioplay", "toggle_panel": ELGATO_PANEL_TOGGLE,
+    "stop_sound": SOUNDBOARD + "stopaudioplay", "toggle_panel": ELGATO_PANEL_TOGGLE,
 }
 ACTION_OWNERS = {
     prefix + name: owner for prefix, owner, names in (
@@ -317,6 +318,8 @@ class ActionPackage:
             if action and binding.settings.get("audio_operation") == "toggle":
                 return self.record(action, binding, {**default_audio_settings(), "action": "mute"})
             raise ValueError("Share a mute toggle for the default audio device, or a full default-device volume dial")
+        if kind == "sleep_deck":
+            return self.record(ELGATO_SLEEP, binding, {"DeviceUUID": windows_sleep_target(binding.settings)})
         if kind in PRESET_ACTIONS:
             return self.record(PRESET_ACTIONS[kind], binding)
         if (kind, value) in MEDIA.values():
