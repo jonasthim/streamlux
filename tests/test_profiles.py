@@ -26,29 +26,38 @@ from streamlux.importer import (
     SYSTEM,
     read_profiles,
 )
-from streamlux.infobar import NEO_CLOCK
+from streamlux.infobar import NEO_CLOCK, NEO_PAGINATION
 from streamlux.model import Binding, Store, Workspace
 from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH
 
 
 class ProfilesTest(unittest.TestCase):
-    def test_imports_neo_clocks_and_round_trips_the_optional_infobar(self):
-        fixtures = (("Neo", {"24HourFormat": False}, "12h"),
-                    ("{Invalid}", {"standardTime": False}, "24h"))
+    def test_imports_and_persists_neo_infobar_actions(self):
+        plugin = "fixture.neo.status"
+        fixtures = (
+            ("Neo", NEO_CLOCK, {"24HourFormat": False}, Binding(
+                "clock", value="Local", settings={"24HourFormat": False, "clock_format": "12h"})),
+            ("{Invalid}", NEO_CLOCK, {"standardTime": False}, Binding(
+                "clock", value="Local", settings={"standardTime": False, "clock_format": "24h"})),
+            ("Neo", NEO_PAGINATION, {"layout": "example", "theme": "light"},
+             Binding("page_indicator", settings={"layout": "example", "theme": "light"})),
+            ("Neo", plugin, {"test": 8}, Binding("plugin", "Sample", plugin, settings={"test": 8})),
+            ("{Invalid}", plugin, {"test": 8}, None),
+        )
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "Neo.streamDeckProfile"
             with zipfile.ZipFile(path, "w") as archive:
-                for index, (controller, settings, _) in enumerate(fixtures):
+                for index, (controller, action, settings, _) in enumerate(fixtures):
                     archive.writestr(f"{index}.sdProfile/manifest.json", json.dumps({
                         "Name": str(index), "Device": {"Model": "20GBJ9901"}, "Controllers": [
-                            {"Type": controller, "Actions": {"1,0": {"UUID": NEO_CLOCK, "Settings": settings}}},
+                            {"Type": controller, "Actions": {"1,0": {
+                                "UUID": action, "Name": "Sample", "Settings": settings}}},
                             {"Type": "Keypad", "Actions": {"0,0": {"UUID": PAGE + "next"}}}],
                     }))
             profiles = read_profiles(path)
-            for profile, (_, settings, mode) in zip(profiles, fixtures, strict=True):
+            for profile, (_, _, _, expected) in zip(profiles, fixtures, strict=True):
                 self.assertEqual(list(profile.page.keys), ["0,0"])
-                self.assertEqual(profile.page.infobar, Binding(
-                    "clock", value="Local", settings={**settings, "clock_format": mode}))
+                self.assertEqual(profile.page.infobar, expected)
             store = Store(Path(temp) / "workspace.json")
             store.save(Workspace(profiles=profiles))
             self.assertEqual([p.page.infobar for p in store.load().profiles], [p.page.infobar for p in profiles])

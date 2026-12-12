@@ -2,9 +2,11 @@
 
 import argparse
 import io
+import json
 import sys
 import tempfile
 import time
+import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty, Queue
@@ -65,11 +67,66 @@ class NeoTransport:
         self.reports.put(bytes(14))
 
 
+def install_fixture(store):
+    from PIL import Image
+
+    from streamlux.plugins import install
+
+    source = store.plugins.parent / "fixture.streamDeckPlugin"
+    pixels = io.BytesIO()
+    Image.new("RGB", (18, 18), "#5b34dd").save(pixels, format="PNG")
+    layout = {"id": "status", "controller": "Neo", "items": [
+        {"type": "pixmap", "key": "icon", "rect": [4, 5, 18, 18]},
+        {"type": "text", "key": "label", "rect": [27, 4, 170, 20], "font": {"size": 15}, "alignment": "left"},
+        {"type": "bar", "key": "progress", "rect": [4, 33, 120, 10], "bar_fill_c": "#41c6a9"},
+        {"type": "gbar", "key": "level", "rect": [142, 30, 80, 14], "bar_fill_c": "yellow"},
+    ]}
+    with zipfile.ZipFile(source, "w") as archive:
+        root = "fixture.neo.sdPlugin/"
+        archive.writestr(root + "manifest.json", json.dumps({
+            "Name": "Streamlux Neo fixture",
+            "UUID": "fixture.neo",
+            "CodePath": "plugin.mjs",
+            "SDKVersion": 3,
+            "Software": {"MinimumVersion": "7.6"},
+            "Actions": [{"Name": "Neo Status Fixture", "UUID": "fixture.neo.status", "Controllers": ["Neo"]}],
+        }))
+        archive.writestr(root + "status.json", json.dumps(layout))
+        archive.writestr(root + "icon.png", pixels.getvalue())
+        archive.writestr(root + "plugin.mjs", """
+            const args = process.argv.slice(2);
+            const options = Object.fromEntries(args.filter((_, n) => n % 2 === 0)
+                .map((key, n) => [key, args[n * 2 + 1]]));
+            const ws = new WebSocket('ws://127.0.0.1:' + options['-port']);
+            const send = (event, context, payload) => ws.send(JSON.stringify({event, context, payload}));
+            ws.onopen = () => ws.send(JSON.stringify({
+                event: options['-registerEvent'], uuid: options['-pluginUUID']
+            }));
+            ws.onmessage = ({ data }) => {
+                const { context, event, payload } = JSON.parse(data);
+                if (event === 'willAppear' && payload.controller === 'Neo') {
+                    send('setFeedbackLayout', context, {layout: 'status.json'});
+                    send('setFeedback', context, {
+                        label: {value: payload.settings.label, color: '#ffffff'},
+                        icon: 'icon.png', progress: 75, level: 50
+                    });
+                    send('setSettings', context, {...payload.settings, controller: payload.controller});
+                }
+                if (event === 'willDisappear') {
+                    send('setFeedback', context, {label: 'Late update', progress: 0});
+                    send('setGlobalSettings', context, {retired: context});
+                }
+            };
+        """)
+    install(source, store.plugins)
+
+
 def exercise(path, desktop, compact):
     from PIL import Image
     from StreamDeck.Devices.StreamDeckNeo import StreamDeckNeo
 
     from streamlux.hardware import DeviceIdentity, Hardware
+    from streamlux.infobar import INFOBAR_ADDRESS, INFOBAR_LAYOUT_SIZE
     from streamlux.model import Binding, Page, Store, Workspace
     from streamlux.ui import Application, GLib, Gtk
 
@@ -87,7 +144,9 @@ def exercise(path, desktop, compact):
     second, folder = Page("Media"), Page("Links", parent=home.id)
     home.keys["0,0"] = Binding("page", folder.name, folder.id)
     workspace.profile.pages.extend((second, folder))
-    Store(path).save(workspace)
+    store = Store(path)
+    store.save(workspace)
+    install_fixture(store)
     app = Application(SimpleNamespace(config=path, preview=False, background=False))
     with patch("streamlux.ui.Hardware", side_effect=hardware):
         app.register(None)
@@ -116,6 +175,11 @@ def exercise(path, desktop, compact):
             assert image.size == (248, 58)
             return image.getbbox() is not None
 
+    def open_infobar():
+        win.editor_infobar.get_parent().emit("clicked")
+        editor = next(w for w in Gtk.Window.list_toplevels() if w.get_title() == "Neo Infobar")
+        return editor, editor.get_content_area().get_first_child().get_first_child()
+
     try:
         wait_until(lambda: win.hardware.deck is original and first.screen is not None and enabled(first, 9))
         assert win.layout.infobar and not enabled(first, 8) and visible_image(first)
@@ -139,10 +203,7 @@ def exercise(path, desktop, compact):
 
         with patch("streamlux.clocks.clock_now") as now:
             now.return_value = datetime(2026, 12, 12, 19, 34, tzinfo=UTC)
-            win.editor_infobar.get_parent().emit("clicked")
-            editor = next(w for w in Gtk.Window.list_toplevels() if w.get_title() == "Neo Infobar")
-            content = editor.get_content_area().get_first_child()
-            mode = content.get_first_child()
+            editor, mode = open_infobar()
             fields = mode.get_next_sibling()
             zone = fields.get_first_child().get_next_sibling()
             format_picker = zone.get_next_sibling()
@@ -186,7 +247,44 @@ def exercise(path, desktop, compact):
         assert win.deck_page.id == home.id
         moved.tap(9)
         wait_until(lambda: win.deck_page.id == second.id and enabled(moved, 8) and not enabled(moved, 9))
-        print(f"{desktop}: Neo reports paged and left a folder, redrew an edited clock, slept and recovered after reconnect")
+
+        editor, mode = open_infobar()
+        mode.set_selected(2)
+        editor.response(Gtk.ResponseType.OK)
+        wait_until(lambda: panel.infobar.reading.position_only and panel.infobar.reading.title == "2 / 2")
+        assert store.load().profile.page.infobar.kind == "page_indicator"
+
+        editor, mode = open_infobar()
+        mode.set_selected(3)
+        settings = mode.get_next_sibling().get_next_sibling().get_first_child().get_next_sibling()
+        settings.set_text("[]")
+        editor.response(Gtk.ResponseType.OK)
+        assert editor.get_visible() and win.page.infobar.kind == "page_indicator"
+        settings.set_text('{"label": "Recording"}')
+        editor.response(Gtk.ResponseType.OK)
+
+        slot_address = ("infobar", INFOBAR_ADDRESS)
+        wait_until(lambda: panel.infobar.reading.frame and win.page.infobar.settings.get("controller") == "Neo")
+        assert win.editor_infobar.reading.frame == panel.infobar.reading.frame
+        pixels = Image.frombytes("RGB", INFOBAR_LAYOUT_SIZE, panel.infobar.reading.frame)
+        assert pixels.getpixel((12, 12)) == (91, 52, 221)
+        assert any(red > 220 for red, _green, _blue in pixels.crop((27, 4, 197, 24)).getdata())
+        assert pixels.getpixel((75, 38)) == (65, 198, 169) and pixels.getpixel((110, 38)) == (64, 64, 68)
+        assert pixels.getpixel((181, 43)) == (255, 255, 0)
+        assert store.load().profile.page.infobar.settings == {"label": "Recording", "controller": "Neo"}
+        with Image.open(io.BytesIO(moved.screen)) as native:
+            red, green, blue = native.rotate(180).getpixel((20, 16))
+            assert blue > 180 and red < 130 and green < 110
+        previous = win.plugins.slots[slot_address].context
+        assert not win.plugins.event(*slot_address, "keyDown")
+        panel.buttons["touch_point", 0].emit("clicked")
+        wait_until(lambda: panel.infobar.reading.frame is None
+                   and win.workspace.plugin_settings.get("fixture.neo", {}).get("retired") == previous)
+        assert slot_address not in win.plugins.slots
+        moved.tap(9)
+        wait_until(lambda: panel.infobar.reading.frame is not None and slot_address in win.plugins.slots)
+        assert win.plugins.slots[slot_address].context != previous
+        print(f"{desktop}: Neo reports paged, updated the clock and SDK layouts, slept and recovered after reconnect")
     finally:
         app.close_application()
 

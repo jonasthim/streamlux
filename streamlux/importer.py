@@ -19,7 +19,7 @@ from .actions import (
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
-from .infobar import import_infobar_clock
+from .infobar import import_infobar
 from .model import (
     KEY_GESTURES,
     MAX_DIAL_LAYERS,
@@ -454,9 +454,9 @@ def read_profiles(path, image_dir=None, *, sound_dir=None):
                                 x, y = map(int, coordinate.split(","))
                                 page.keys[f"{x},{y}"] = _action(action, member.parent, root, archive, image_dir,
                                                                 images, keypad=True)
-                    elif (kind in {"Neo", "Infobar"} or (neo and kind == "{Invalid}")) and (
-                            clock := import_infobar_clock(actions)):
-                        page.infobar = clock
+                    elif ((kind in {"Neo", "Infobar"} or (neo and kind == "{Invalid}" and page.infobar is None))
+                          and (infobar := import_infobar(actions, legacy=kind == "{Invalid}"))):
+                        page.infobar = infobar
                 pages[page_id] = page
 
             order = [profile_folder(i) for i in metadata.get("Pages", [])]

@@ -13,6 +13,7 @@ from . import clocks, countdowns
 from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, switch_next
 from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_reading, audio_title
+from .infobar import INFOBAR_LAYOUT_SIZE
 from .model import DIAL_MODES
 
 WHEEL_SIDE_FRACTION = .22
@@ -200,19 +201,25 @@ def paint_infobar(size, reading):
     if reading is None:
         return image
     width, height = size
+    if reading.frame is not None:
+        frame = Image.frombytes("RGB", INFOBAR_LAYOUT_SIZE, reading.frame)
+        frame.thumbnail(size, Image.Resampling.LANCZOS)
+        image.paste(frame, ((width - frame.width) // 2, (height - frame.height) // 2))
+        return image
     draw = ImageDraw.Draw(image)
     title_font, caption_font = font(min(23, height // 2)), font(min(13, height // 4))
     position = f"{reading.position}/{reading.count}"
     badge_width = draw.textlength(position, font=caption_font) + 10
-    content_width = width - badge_width - 64
+    content_width = width - (0 if reading.position_only else badge_width) - 64
     draw.text((30, height * .32), fit(draw, reading.title, content_width, title_font),
               fill="#f4f4f5", font=title_font, anchor="lm")
     draw.text((31, height * .76), fit(draw, reading.caption, content_width, caption_font),
               fill="#a1a1aa", font=caption_font, anchor="lm")
-    draw.rounded_rectangle((width - 30 - badge_width, height * .29, width - 27, height * .71),
-                           radius=6, fill="#23332c")
-    draw.text((width - 29 - badge_width / 2, height / 2), position, fill="#8fe0be",
-              font=caption_font, anchor="mm")
+    if not reading.position_only:
+        draw.rounded_rectangle((width - 30 - badge_width, height * .29, width - 27, height * .71),
+                               radius=6, fill="#23332c")
+        draw.text((width - 29 - badge_width / 2, height / 2), position, fill="#8fe0be",
+                  font=caption_font, anchor="mm")
     for x, symbol, action in ((13, "↑" if reading.left == "back" else "‹", reading.left),
                                (width - 13, "›", reading.right)):
         draw.text((x, height / 2), symbol, fill="#d5ee85" if action else "#36363b", font=title_font, anchor="mm")

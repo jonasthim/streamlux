@@ -226,8 +226,8 @@ def read_profiles(data, *, strict=False):
             infobar = page.get("infobar")
             if infobar is not None:
                 infobar = Binding.from_data(infobar, child=True)
-                if infobar.kind != "clock":
-                    raise ValueError("Invalid Infobar clock")
+                if infobar.kind not in {"clock", "page_indicator", "plugin"}:
+                    raise ValueError("Invalid Infobar action")
             pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks, infobar))
         if strict and (not pages or len({page.id for page in pages}) != len(pages)):
             raise ValueError("Each profile must contain pages with unique identifiers")

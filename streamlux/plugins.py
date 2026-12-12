@@ -13,14 +13,19 @@ from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 import gi
+from PIL import Image
 
 gi.require_version("Soup", "3.0")
 from gi.repository import Gio, GLib, Soup
 
 from .importer import MAX_IMAGE, store_image
+from .infobar import INFOBAR_ADDRESS
+from .infobar_layout import InfobarLayout
 from .inspector import Inspector, inspector_entry
 
 PLUGIN_SUFFIX = ".sdPlugin"
+CONTROLLERS = {"keys": "Keypad", "dials": "Encoder", "infobar": "Neo"}
+MAX_LAYOUT_SIZE = 128 * 1024
 
 
 def plugin_path(root, filename):
@@ -89,21 +94,24 @@ class Slot:
     address: tuple
     binding: object
     plugin: Plugin
-    keypad: bool
+    controller: str
     device: str
     context: str = field(default_factory=lambda: str(uuid4()))
     title: str | None = None
     image: str | None = None
     pressed_by: set = field(default_factory=set)
     state: int = 0
+    layout: InfobarLayout | None = None
+    frame: bytes | None = None
 
 
 class PluginHost:
-    def __init__(self, directory, workspace, save, redraw, report):
+    def __init__(self, directory, workspace, save, redraw, report, *, redraw_infobar=None):
         self.directory = directory
         self.workspace = workspace
         self.save = save
         self.redraw = redraw
+        self.redraw_infobar = redraw_infobar or redraw
         self.report = report
         self.actions = {}
         self.slots = {}
@@ -123,10 +131,13 @@ class PluginHost:
         for action in plugin.actions:
             self.actions.setdefault(action, plugin)
 
+    def supports(self, group, action):
+        plugin = self.actions.get(action)
+        return plugin is not None and CONTROLLERS[group] in plugin.actions[action].get("Controllers", ["Keypad"])
+
     def choices(self, group):
-        controller = "Keypad" if group == "keys" else "Encoder"
         return [(action, p.actions[action].get("Name") or action) for action, p in self.actions.items()
-                if controller in p.actions[action].get("Controllers", ["Keypad"])]
+                if self.supports(group, action)]
 
     def _listen(self):
         if self.server:
@@ -241,11 +252,11 @@ class PluginHost:
     def _device_info(device, layout):
         rows, cols = layout.rows, layout.columns
         name = layout.name.lower()
-        device_type = next((value for model, value in (("plus xl", 13), ("+ xl", 13), ("neo", 9),
+        device_type = next((value for model, value in (("plus xl", 13), ("+ xl", 13),
                                                        ("studio", 10), ("galleon", 12), ("mini", 1),
                                                        ("xl", 2)) if model in name),
                            7 if layout.dials else 0)
-        return {"id": device, "name": layout.name, "type": device_type,
+        return {"id": device, "name": layout.name, "type": 9 if layout.infobar else device_type,
                 "size": {"columns": cols, "rows": rows}}
 
     def _exited(self, process, result, plugin):
@@ -272,6 +283,9 @@ class PluginHost:
                 for slot in self.slots.values():
                     if slot.plugin is plugin:
                         slot.pressed_by.clear()
+                        if slot.controller == "Neo":
+                            slot.layout = slot.frame = None
+                            self.redraw_infobar()
 
     def _message(self, connection, encoding, data):
         if encoding != Soup.WebsocketDataType.TEXT:
@@ -341,16 +355,45 @@ class PluginHost:
                 self.redraw()
             elif event == "setState" and isinstance(payload.get("state"), int):
                 slot.state = payload["state"]
+            elif slot.controller == "Neo" and event in {"setFeedbackLayout", "setFeedback"}:
+                self._infobar_feedback(slot, event, payload)
             elif event in {"showAlert", "showOk"}:
                 self.report(f"{slot.binding.title or slot.binding.value} "
                             f"{'reported an error' if event == 'showAlert' else 'completed'}",
                             event == "showAlert")
-        except (KeyError, OSError, TypeError, ValueError, binascii.Error) as error:
+        except (KeyError, OSError, TypeError, ValueError, binascii.Error,
+                Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
             self.report(f"Plugin message could not be applied. {error}", True)
+
+    def _infobar_feedback(self, slot, event, payload):
+        if event == "setFeedbackLayout":
+            path = plugin_path(slot.plugin.root, payload["layout"])
+            with path.open("rb") as handle:
+                data = handle.read(MAX_LAYOUT_SIZE + 1)
+            if len(data) > MAX_LAYOUT_SIZE:
+                raise ValueError("Infobar layout exceeds the size limit")
+            layout = InfobarLayout(json.loads(data))
+        elif slot.layout is not None:
+            layout = slot.layout.with_feedback(payload)
+        else:
+            return
+        if layout is slot.layout:
+            return
+        frame = layout.render(lambda value: self._image_data(slot.plugin, value))
+        slot.layout = layout
+        if frame != slot.frame:
+            slot.frame = frame
+            self.redraw_infobar()
 
     def _image(self, plugin, image):
         if not image or not isinstance(image, str):
             return None
+        data = self._image_data(plugin, image)
+        directory = Path(self.images.name)
+        return str(directory / store_image(directory, data))
+
+    @staticmethod
+    def _image_data(plugin, image):
         if image.startswith("data:"):
             if not re.match(r"^data:image/(png|jpeg|webp|gif|bmp);base64,", image):
                 raise ValueError("Plugin images must use PNG, JPEG, WebP, GIF or BMP")
@@ -358,8 +401,9 @@ class PluginHost:
         else:
             with plugin_path(plugin.root, image).open("rb") as handle:
                 data = handle.read(MAX_IMAGE + 1)
-        directory = Path(self.images.name)
-        return str(directory / store_image(directory, data))
+        if len(data) > MAX_IMAGE:
+            raise ValueError("Images must be at most 8 MB")
+        return data
 
     @staticmethod
     def _send(plugin, body):
@@ -368,12 +412,12 @@ class PluginHost:
 
     def _action_message(self, slot, event, *, request_id=None, **extra):
         group, address = slot.address
-        if group == "keys":
+        if group in {"keys", "infobar"}:
             x, y = map(int, address.split(","))
         else:
             x, y = int(address.split(":")[0]), 0
         payload = {"coordinates": {"column": x, "row": y},
-                   "settings": slot.binding.settings, "controller": "Keypad" if slot.keypad else "Encoder",
+                   "settings": slot.binding.settings, "controller": slot.controller,
                    "isInMultiAction": False, "resources": {}, "state": slot.state, **extra}
         body = {"event": event, "action": slot.binding.value, "context": slot.context,
                 "device": slot.device, "payload": payload}
@@ -387,7 +431,7 @@ class PluginHost:
     def _retire(self, slot):
         if slot.pressed_by:
             slot.pressed_by.clear()
-            self._emit(slot, "keyUp" if slot.keypad else "dialUp")
+            self._emit(slot, "keyUp" if slot.controller == "Keypad" else "dialUp")
         self._emit(slot, "willDisappear")
 
     def _sync_devices(self, plugin):
@@ -409,6 +453,10 @@ class PluginHost:
         visible = {}
         key_actions = {action for action, _ in self.choices("keys")}
         dial_actions = {action for action, _ in self.choices("dials")}
+        infobar = page.infobar
+        if (layout.infobar and infobar and infobar.kind == "plugin"
+                and self.supports("infobar", infobar.value)):
+            visible["infobar", INFOBAR_ADDRESS] = (infobar, "Neo", device)
         for group, bindings in (("keys", page.keys), ("dials", page.visible_dials())):
             for address, binding in bindings.items():
                 if binding.kind != "plugin":
@@ -429,11 +477,11 @@ class PluginHost:
                     stack = page.dial_stacks.get(index)
                     keypad = stack is not None and stack.wheel
                 if target is not None and binding.value in (key_actions if keypad else dial_actions):
-                    visible[group, address] = (binding, keypad, target)
+                    visible[group, address] = (binding, "Keypad" if keypad else "Encoder", target)
 
         for address, previous in list(self.slots.items()):
-            binding, keypad, target = visible.get(address, (None, False, None))
-            if (binding is not previous.binding or keypad != previous.keypad or target != previous.device
+            binding, controller, target = visible.get(address, (None, None, None))
+            if (binding is not previous.binding or controller != previous.controller or target != previous.device
                     or devices.get(target) != self.devices.get(previous.device)):
                 if self.inspector and self.inspector.slot is previous:
                     self.close_inspector()
@@ -443,11 +491,11 @@ class PluginHost:
             self.devices = devices
             for plugin in {id(plugin): plugin for plugin in self.actions.values()}.values():
                 self._sync_devices(plugin)
-        for address, (binding, keypad, target) in visible.items():
+        for address, (binding, controller, target) in visible.items():
             if address in self.slots:
                 continue
             plugin = self.actions[binding.value]
-            slot = Slot(address, binding, plugin, keypad, target)
+            slot = Slot(address, binding, plugin, controller, target)
             self.slots[address] = slot
             if plugin.socket:
                 self._emit(slot, "willAppear")
@@ -461,8 +509,12 @@ class PluginHost:
         return replace(binding, title=slot.title if slot.title is not None else binding.title,
                        image=slot.image if slot.image is not None else binding.image)
 
+    def infobar_frame(self, binding):
+        slot = self.slots.get(("infobar", INFOBAR_ADDRESS))
+        return slot.frame if slot and slot.binding is binding else None
+
     def event(self, group, address, event, *, source=None, **data):
-        if slot := self.slots.get((group, address)):
+        if (slot := self.slots.get((group, address))) and slot.controller != "Neo":
             down = event in {"keyDown", "dialDown"}
             up = event in {"keyUp", "dialUp"}
             if (down and source in slot.pressed_by) or (up and source not in slot.pressed_by):
@@ -488,10 +540,10 @@ class PluginHost:
         return False
 
     def tap(self, group, address):
-        if not (slot := self.slots.get((group, address))):
+        if not (slot := self.slots.get((group, address))) or slot.controller == "Neo":
             return False
         if not slot.pressed_by:
-            prefix = "key" if slot.keypad else "dial"
+            prefix = "key" if slot.controller == "Keypad" else "dial"
             self.event(group, address, prefix + "Down")
             self.event(group, address, prefix + "Up")
         return True

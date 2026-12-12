@@ -53,7 +53,7 @@ from .hardware import (
     paint_clock,
 )
 from .importer import MAX_IMAGE, read_profiles, store_image
-from .infobar import read_infobar, sibling_pages
+from .infobar import INFOBAR_ADDRESS, read_infobar, sibling_pages
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
@@ -249,7 +249,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.key_gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True))
         self.register_shortcuts()
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
-                                  self.redraw_plugin, self.flash)
+                                  self.redraw_plugin, self.flash, redraw_infobar=self.redraw_infobar)
         self.plugin_redraw = None
         self.connect("notify::visible", self.update_audio_monitor)
         self.views.connect("notify::visible-child-name", self.update_audio_monitor)
@@ -715,7 +715,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.plugins.sync(page, sdk_device, fitted)
         deck_visible = self.hardware.deck is not None or self.panel is not None
         self.deck_has_clock = deck_visible and (
-            (fitted.infobar and page.infobar is not None)
+            (fitted.infobar and page.infobar is not None and page.infobar.kind == "clock")
             or any(binding.kind == "clock" for binding in (*page.keys.values(), *page.visible_dials().values())))
         self.update_clock_timer()
         self.update_audio_monitor()
@@ -774,7 +774,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.schedule_sync()
 
     def update_clock_timer(self):
-        if self.clock_widgets or self.deck_has_clock or (self.editor_infobar is not None and self.page.infobar):
+        if self.clock_widgets or self.deck_has_clock or (
+                self.editor_infobar is not None and self.page.infobar and self.page.infobar.kind == "clock"):
             if self.clock_source is None:
                 self.clock_source = GLib.timeout_add_seconds(1, self.tick_clocks)
         elif self.clock_source is not None:
@@ -784,7 +785,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def refresh_clock_widgets(self, now=None):
         now = now or clocks.clock_now()
         if self.editor_infobar is not None:
-            self.editor_infobar.sync(read_infobar(self.profile, self.page, now=now))
+            self.editor_infobar.sync(self.page_infobar(self.profile, self.page, now))
         for binding, face, caption, size in self.clock_widgets:
             reading = clocks.clock_reading(binding, now)
             if isinstance(face, Gtk.Picture):
@@ -2114,48 +2115,83 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.add_css_class("streamlux")
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dialog.add_button("Save Infobar", Gtk.ResponseType.OK).add_css_class("accent")
+        if page is self.deck_page and self.plugins.has_inspector("infobar", INFOBAR_ADDRESS):
+            dialog.add_button("Open plugin settings", Gtk.ResponseType.APPLY)
         content = box(True, 8, "dialog-body")
         dialog.get_content_area().append(content)
-        mode = Gtk.DropDown.new_from_strings(["Profile and page", "World clock"])
-        mode.set_selected(int(existing is not None))
+        displays = [("default", "", "Profile and page"), ("clock", "", "World clock"),
+                    ("page_indicator", "", "Page number")]
+        choices = self.plugins.choices("infobar")
+        if existing and existing.kind == "plugin" and not any(existing.value == action for action, _ in choices):
+            choices.append((existing.value, f"{existing.title or existing.value} (not installed)"))
+        displays.extend(("plugin", action, name) for action, name in choices)
+        mode = Gtk.DropDown.new_from_strings([name for _, _, name in displays])
+        selected = next((index for index, (kind, action, _) in enumerate(displays)
+                         if existing and existing.kind == kind and (kind != "plugin" or existing.value == action)), 0)
+        mode.set_selected(selected)
         mode.update_property([Gtk.AccessibleProperty.LABEL], ["Infobar display"])
         content.append(mode)
         fields = box(True, 7)
         content.append(fields)
         fields.append(label("Time zone", "field-label"))
-        zone = Gtk.Entry(text=existing.value if existing else clocks.LOCAL,
+        existing_clock = existing if existing and existing.kind == "clock" else None
+        zone = Gtk.Entry(text=existing_clock.value if existing_clock else clocks.LOCAL,
                          placeholder_text="Local or Europe/Stockholm")
         zone.update_property([Gtk.AccessibleProperty.LABEL], ["Time zone"])
         fields.append(zone)
         format_picker = Gtk.DropDown.new_from_strings(["24-hour", "12-hour"])
-        format_picker.set_selected(int(existing is not None and clocks.clock_format(existing.settings) == "12h"))
+        format_picker.set_selected(int(existing_clock is not None and clocks.clock_format(existing_clock.settings) == "12h"))
         format_picker.update_property([Gtk.AccessibleProperty.LABEL], ["Clock format"])
         fields.append(format_picker)
-        fields.set_visible(mode.get_selected() == 1)
-        mode.connect("notify::selected", lambda picker, _: fields.set_visible(picker.get_selected() == 1))
+        plugin_fields = box(True, 7)
+        plugin_fields.append(label("Plugin settings (JSON)", "field-label"))
+        settings_entry = Gtk.Entry()
+        settings_entry.update_property([Gtk.AccessibleProperty.LABEL], ["Plugin settings (JSON)"])
+        plugin_fields.append(settings_entry)
+        content.append(plugin_fields)
         error_text = Gtk.Label(xalign=0, wrap=True, visible=False, css_classes=["event-error"])
         content.append(error_text)
 
+        def display_changed(picker, *_):
+            kind, action, _ = displays[picker.get_selected()]
+            fields.set_visible(kind == "clock")
+            plugin_fields.set_visible(kind == "plugin")
+            if kind == "plugin":
+                settings = existing.settings if existing and existing.kind == kind and existing.value == action else {}
+                settings_entry.set_text(json.dumps(settings))
+            error_text.set_visible(False)
+
         def finish(_, response):
             if response == Gtk.ResponseType.OK:
-                clock = None
-                if mode.get_selected() == 1:
-                    try:
+                kind, action, title = displays[mode.get_selected()]
+                settings = dict(existing.settings) if existing and existing.kind == kind else {}
+                try:
+                    if kind == "clock":
                         zones = clocks.parse_zones(zone.get_text())
                         if len(zones) != 1:
                             raise ValueError("Choose one time zone for the Infobar")
-                    except ValueError as error:
-                        error_text.set_text(str(error))
-                        error_text.set_visible(True)
-                        return
-                    settings = dict(existing.settings) if existing else {}
-                    settings["clock_format"] = ("24h", "12h")[format_picker.get_selected()]
-                    clock = Binding("clock", value=zones[0], settings=settings)
+                        action = zones[0]
+                        settings["clock_format"] = ("24h", "12h")[format_picker.get_selected()]
+                    elif kind == "plugin":
+                        settings = json.loads(settings_entry.get_text())
+                        if not isinstance(settings, dict):
+                            raise ValueError("Plugin settings must be a JSON object")
+                        if existing and existing.value == action:
+                            title = existing.title
+                except ValueError as error:
+                    error_text.set_text(str(error))
+                    error_text.set_visible(True)
+                    return
                 before = self.workspace.snapshot()
-                page.infobar = clock
+                page.infobar = (None if kind == "default" else
+                                Binding(kind, title if kind == "plugin" else "", action, settings=settings))
                 self.commit_edit("change Neo Infobar", before, "Infobar saved")
+            elif response == Gtk.ResponseType.APPLY:
+                self.launch_inspector("infobar", INFOBAR_ADDRESS)
             dialog.destroy()
 
+        mode.connect("notify::selected", display_changed)
+        display_changed(mode)
         dialog.connect("response", finish)
         dialog.present()
 
@@ -2548,8 +2584,16 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         self.route_control(group, index, mode, value, held)
 
+    def page_infobar(self, profile, page, now=None):
+        binding = page.infobar
+        reading = read_infobar(profile, page, mixer=self.mixer is not None and profile is self.mixer.profile,
+                               now=now, frame=self.plugins.infobar_frame(binding))
+        if binding and binding.kind == "plugin" and not self.plugins.supports("infobar", binding.value):
+            return replace(reading, caption="Neo plugin action unavailable")
+        return reading
+
     def deck_infobar(self, now=None):
-        return read_infobar(self.deck_profile, self.deck_page, mixer=self.mixer is not None, now=now)
+        return self.page_infobar(self.deck_profile, self.deck_page, now)
 
     def activate_touch_point(self, index):
         if not self.layout.infobar or index not in (0, 1):
@@ -3041,6 +3085,11 @@ class MainWindow(Gtk.ApplicationWindow):
     def redraw_plugin(self):
         if self.plugin_redraw is None:
             self.plugin_redraw = GLib.idle_add(self.flush_plugin_redraw)
+
+    def redraw_infobar(self):
+        if self.editor_infobar is not None:
+            self.editor_infobar.sync(self.page_infobar(self.profile, self.page))
+        self.schedule_sync()
 
     def flush_plugin_redraw(self):
         self.plugin_redraw = None
