@@ -759,7 +759,11 @@ class MainWindow(Gtk.ApplicationWindow):
         card.append(self.saver_fit)
         brightness = box(spacing=10)
         brightness.append(label("Idle brightness (%)", "field-label"))
-        self.saver_brightness = Gtk.SpinButton.new_with_range(0, 100, 1)
+        self.saver_brightness = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.saver_brightness.set_size_request(155, -1)
+        self.saver_brightness.set_draw_value(True)
+        self.saver_brightness.set_value_pos(Gtk.PositionType.RIGHT)
+        self.saver_brightness.set_digits(0)
         self.saver_brightness.update_property([Gtk.AccessibleProperty.LABEL], ["Idle brightness percent"])
         self.saver_brightness_handler = self.saver_brightness.connect("value-changed",
                                                                       self.change_screensaver_settings)
@@ -796,13 +800,15 @@ class MainWindow(Gtk.ApplicationWindow):
         if artwork is None:
             self.saver_preview.set_paintable(None)
             self.saver_status.set_text(self.saver_error or "Blank display")
+            self.saver_status.set_visible(True)
             return
         preview = artwork.frames[0].copy()
         preview.thumbnail((280, 115))
         with BytesIO() as data:
             preview.save(data, format="PNG")
             self.saver_preview.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(data.getvalue())))
-        self.saver_status.set_text("Animated GIF" if len(artwork.frames) > 1 else "Still image")
+        self.saver_status.set_text("Animated GIF" if len(artwork.frames) > 1 else "")
+        self.saver_status.set_visible(len(artwork.frames) > 1)
 
     def choose_screensaver(self, path):
         try:
@@ -816,7 +822,7 @@ class MainWindow(Gtk.ApplicationWindow):
         selected = self.saver_fit.get_selected()
         if self.saver_artwork is not None and selected < len(SCREENSAVER_FITS):
             settings = replace(self.workspace.screensaver, fit=SCREENSAVER_FITS[selected],
-                               brightness=self.saver_brightness.get_value_as_int())
+                               brightness=round(self.saver_brightness.get_value()))
             self.apply_screensaver(settings, self.saver_artwork)
 
     def apply_screensaver(self, settings, artwork):
