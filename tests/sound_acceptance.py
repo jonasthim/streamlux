@@ -409,8 +409,9 @@ def exercise_applications(work, win, wait_until, children):
     def feedback(text):
         key = panel.buttons[("keys", 0)]
         dial = panel.buttons[("dials", 0)]
-        return (text in key.get_tooltip_text() and text in dial.get_child().get_label()
-                and any(face.get_text() == text for _, face in win.audio_widgets))
+        lines = text.replace(" · ", "\n")
+        return (text in key.get_tooltip_text() and dial.get_child().get_label().startswith(lines)
+                and any(face.get_text() == lines for _, face in win.audio_widgets))
 
     win.pick("keys", "0,0")
     combo = next(children(win.editor, Gtk.DropDown))

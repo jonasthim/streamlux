@@ -707,8 +707,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def refresh_audio_widgets(self):
         for binding, face in self.audio_widgets:
             reading = audio_reading(binding, self.audio_monitor.readings)
-            if face.get_text() != reading.summary:
-                face.set_text(reading.summary)
+            if face.get_text() != reading.lines:
+                face.set_text(reading.lines)
                 face.set_tooltip_text(reading.summary)
                 face.set_css_classes(["audio-level", reading.color])
 

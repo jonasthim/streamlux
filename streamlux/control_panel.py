@@ -293,7 +293,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         dial_label = middle.get_child()
         if audio:
             name = audio_title(binding)
-            caption = f"{audio.summary}\n{name}" if binding.show_title else audio.summary
+            caption = f"{audio.lines}\n{name}" if binding.show_title else audio.lines
             dial_label.set_label(caption)
             dial_label.set_css_classes(["audio-level", audio.color])
             name = f"{name} · {audio.summary}"

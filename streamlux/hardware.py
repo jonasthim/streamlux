@@ -161,7 +161,11 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None):
     if audio:
         if binding.image:
             draw.rectangle((0, height * .2, width, height if binding.show_title else height * .8), fill="#111113")
-        face = font(max(9, int((width - 7) / max(3, len(audio.text) * .57))))
+        size = max(9, round(width * .29))
+        face = font(size)
+        length = draw.textlength(audio.text, font=face)
+        if length > width - 7:
+            face = font(max(9, int(size * (width - 7) / length)))
         center = height * (.38 if audio.detail else .45 if binding.show_title else .5)
         draw.text((width / 2, center), fit(draw, audio.text, width - 6, face),
                   fill=foreground, font=face, anchor="mm")

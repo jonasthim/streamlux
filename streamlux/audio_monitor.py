@@ -27,6 +27,10 @@ class AudioReading:
     def summary(self):
         return f"{self.text} · {self.detail}" if self.detail else self.text
 
+    @property
+    def lines(self):
+        return f"{self.text}\n{self.detail}" if self.detail else self.text
+
 
 CHECKING = AudioReading("Checking…")
 NO_PLAYBACK = AudioReading("No playback")
