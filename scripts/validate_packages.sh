@@ -157,6 +157,10 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/scroll_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$repo/tests/browser_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$repo/tests/browser_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/sound_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$repo/tests/sound_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
@@ -193,6 +197,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "close the selected application's X11 windows, respect its close veto, and keep another application open",
                                  "install GNOME integration from the GTK editor",
                                  "paste multiline Unicode and preserve clipboard formats on X11",
+                                 "reassign an imported browser, deliver the exact URL in a sequence, and switch to System default",
                                  "render a mouse wheel key, scroll in four directions with a simulated Plus, and clear the held dial state on reconnect",
                                  "cancel delayed deck input and clipboard submission after losing a USB session",
                                  "switch and reconnect simulated USB devices on X11 and Wayland",

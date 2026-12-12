@@ -8,6 +8,7 @@ from .actions import ACTIONS, APPLICATION_ACTIONS, brightness_percent, signed_st
 from .applications import ApplicationField
 from .audio_devices import AUDIO_KINDS
 from .audio_editor import AudioField
+from .browser_editor import BrowserField
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import KEY_GESTURES, MAX_STEPS, Binding
@@ -16,6 +17,7 @@ from .scroll_editor import ScrollField
 from .sequence import SEQUENCE_KINDS, delay_ms
 from .sound_editor import SoundField
 from .text_editor import TextField
+from .web_links import website_url
 
 
 class SequenceEditor(Gtk.Dialog):
@@ -93,6 +95,8 @@ class SequenceEditor(Gtk.Dialog):
                     control.connect("clicked", lambda _, i=index, amount=offset: self.reorder(i, amount))
             value = Gtk.Entry(text=binding.value, hexpand=True)
             row.append(value)
+            browser = BrowserField(binding.settings if binding.kind == "url" else {})
+            row.append(browser)
             path_buttons = self.owner.path_buttons(value)
             row.append(path_buttons)
             text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
@@ -149,6 +153,7 @@ class SequenceEditor(Gtk.Dialog):
 
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
                            app=application, destination=target, checkbox=wait, available=actions, text_field=text,
+                           browser_field=browser,
                            scroll_field=scroll, sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
                            source_caption=original_caption, source=original, switch=profile_switch,
                            plugin_box=plugin_fields, plugin_input=plugin_settings, previous=binding,
@@ -158,6 +163,7 @@ class SequenceEditor(Gtk.Dialog):
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
                 entry.set_visible(bool(caption)
                                   and kind not in APPLICATION_ACTIONS | {"page", "paste_text", "sound", "window_layout"})
+                browser_field.show_for_website(kind == "url")
                 files.set_visible(kind == "file")
                 show_original = kind in APPLICATION_ACTIONS | {"file"} and bool(source.get_text())
                 source_caption.set_visible(show_original)
@@ -188,13 +194,13 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, profile_switch, state_picker, plugin_settings))
+                                scroll, layout, profile_switch, browser, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             profile_switch, state_picker, plugin_settings) in self.fields:
+             profile_switch, browser, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
@@ -209,7 +215,11 @@ class SequenceEditor(Gtk.Dialog):
                 state = state_picker.get_selected() if state_picker.get_visible() else base.multi_state
                 steps.append(replace(base, value=action, settings=settings, multi_state=state))
                 continue
-            if kind == "paste_text":
+            if kind == "url":
+                if validate:
+                    argument = website_url(argument)
+                action_settings = browser.read(validate=validate)
+            elif kind == "paste_text":
                 argument, action_settings = text.read(validate=validate)
             elif kind == "scroll":
                 argument, action_settings = scroll.read()

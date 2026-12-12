@@ -1,7 +1,8 @@
 import os
 import shlex
 from pathlib import PureWindowsPath
-from urllib.parse import urlsplit
+
+from .web_links import website_url
 
 # label, icon, color, value label
 ACTIONS = {
@@ -155,10 +156,7 @@ def command(binding, direction):
     """Resolve a local desktop action to an argument vector."""
     kind, value = binding.kind, binding.value.strip()
     if kind == "url":
-        target = urlsplit(value)
-        if target.scheme not in {"https", "http"} or not target.netloc:
-            raise ValueError("Enter a full HTTP or HTTPS website URL")
-        args = ["xdg-open", value]
+        args = ["xdg-open", website_url(value)]
     elif kind == "command":
         args = shlex.split(value)
         if not args:

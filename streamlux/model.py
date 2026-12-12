@@ -29,6 +29,7 @@ from .shortcuts import (
     elgato_switch_shortcuts,
 )
 from .storage import atomic_file
+from .web_links import elgato_website
 
 HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
@@ -124,6 +125,11 @@ class Binding:
               and (config := elgato_close_settings(binding.settings))):
             binding.kind, binding.value, binding.settings = "close_app", "", config
             if binding.title in {"Close", ELGATO_CLOSE}:
+                binding.title = ""
+        elif (binding.kind == "url" and binding.settings.get("path") == binding.value
+              and (website := elgato_website(binding.settings))):
+            binding.kind, binding.value, binding.settings = website
+            if binding.kind == "app" and binding.title == "Website":
                 binding.title = ""
         elif binding.kind in {"plugin", "unavailable"} and binding.value == ELGATO_PANEL_TOGGLE:
             binding.dial_keypad = False

@@ -57,6 +57,7 @@ from .shortcuts import (
     elgato_switch_shortcuts,
 )
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
+from .web_links import ELGATO_WEBSITE, elgato_website
 
 MAX_MANIFEST = 4 * 1024 * 1024
 MAX_IMAGE = 8 * 1024 * 1024
@@ -194,8 +195,10 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     binding = Binding("plugin", str(title), action, settings=settings,
                       show_title=state.get("ShowTitle", True), folder_exit_ms=elgato_exit_delay(raw.get("AutoExit")))
     target = settings.get("ProfileUUID")
-    if action == SYSTEM + "website" and settings.get("openInBrowser", True):
-        binding.kind, binding.value = "url", str(settings.get("path", ""))
+    if action == ELGATO_WEBSITE and (website := elgato_website(settings)):
+        binding.kind, binding.value, binding.settings = website
+        if binding.kind == "app":
+            binding.title = str(state.get("Title") or "")
     elif action == ELGATO_CLOCK and (config := elgato_clock(settings)):
         binding.kind = "clock"
         binding.value, binding.settings = config

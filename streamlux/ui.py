@@ -35,6 +35,7 @@ from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
 from .backup import export_backup, restore_backup, store_media
+from .browser_editor import BrowserField
 from .deck_runtime import DeckRuntime
 from .device_check import CHECK_MODELS, TEST_BRIGHTNESS, DeviceCheck
 from .elgato_export import (
@@ -121,6 +122,7 @@ from .soundboard import Soundboard, local_sound
 from .storage import atomic_file
 from .text_editor import TextField
 from .text_paste import DEFAULT_PASTE, TextPaste
+from .web_links import browser_target, website_url
 from .window_layout import WindowActions
 
 
@@ -2303,6 +2305,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value_caption)
         value = Gtk.Entry(text=first_face.value, activates_default=False)
         self.editor.append(value)
+        browser = BrowserField(binding.settings if binding.kind == "url" else {})
+        self.editor.append(browser)
         path_buttons = self.path_buttons(value)
         self.editor.append(path_buttons)
         clock_caption = label("Clock face", "field-label")
@@ -2518,6 +2522,7 @@ class MainWindow(Gtk.ApplicationWindow):
             value_caption.set_visible(bool(value_label))
             value.set_visible(bool(value_label)
                               and kind not in APPLICATION_ACTIONS | {"page", "paste_text", "sound", "window_layout"})
+            browser.show_for_website(kind == "url")
             text.set_visible(kind == "paste_text")
             scroll.set_visible(kind == "scroll")
             sound.set_visible(kind == "sound")
@@ -2606,7 +2611,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash("Enter or choose an OBS scene", True)
                 return
             action_settings = None
-            if kind == "paste_text":
+            if kind == "url":
+                try:
+                    argument = website_url(argument)
+                    action_settings = browser.read(validate=True)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+            elif kind == "paste_text":
                 try:
                     argument, action_settings = text.read(validate=True)
                 except ValueError as error:
@@ -4437,6 +4449,14 @@ class MainWindow(Gtk.ApplicationWindow):
             if not app.launch([], self.get_display().get_app_launch_context()):
                 raise ValueError(f"Could not launch {app.get_display_name()}")
             self.flash(f"Launch requested for {app.get_display_name()}")
+            return None
+        if binding.kind == "url" and (browser_id := browser_target(binding.settings)):
+            browser = desktop_application(browser_id)
+            if browser is None or not browser.supports_uris():
+                raise ValueError("The chosen browser is unavailable. Edit the binding to select a browser.")
+            if not browser.launch_uris([website_url(binding.value)], self.get_display().get_app_launch_context()):
+                raise ValueError(f"Could not open the website in {browser.get_display_name()}")
+            self.flash(f"Website requested in {browser.get_display_name()}")
             return None
         if binding.kind in {"unavailable", "plugin", "key_gestures"}:
             raise ValueError(f"Action unavailable on Linux · {binding.value}")

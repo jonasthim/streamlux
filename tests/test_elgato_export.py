@@ -31,6 +31,27 @@ from streamlux.shortcuts import elgato_shortcut
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_website_export_keeps_windows_sources_and_reviews_local_browser_selection(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            store = Store(root / "workspace.json")
+            windows_browser = r"C:\Program Files\Mozilla Firefox\firefox.exe"
+            page = Page("Home", keys={
+                "0,0": Binding("url", value="http://example.org", settings={"browser": windows_browser}),
+                "1,0": Binding("app", settings={"path": "microsoft-edge:", "elgato_open": True}),
+                "2,0": Binding("url", value="https://example.com", settings={"browser_id": "org.mozilla.firefox.desktop"}),
+            })
+            profile = Profile("Sites", pages=[page])
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini")
+            self.assertEqual(len(plan.omissions), 1)
+            self.assertIn("Choose System default", plan.omissions[0])
+            target = root / "Sites.streamDeckProfile"
+            plan.save(target, compatible_only=True)
+            recovered, = read_profiles(target)
+            self.assertEqual(recovered.page.keys["0,0"].settings["browser"], windows_browser)
+            self.assertEqual(recovered.page.keys["1,0"].settings["app_name"], "Microsoft Edge")
+            self.assertEqual(set(recovered.page.keys), {"0,0", "1,0"})
+
     def test_mouse_wheel_exports_only_when_the_encoder_behavior_matches(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

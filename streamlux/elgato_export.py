@@ -6,7 +6,6 @@ import re
 import zipfile
 from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from urllib.parse import urlsplit
 
 from .action_sharing import copy_control, copy_folders
 from .actions import (
@@ -55,6 +54,7 @@ from .scroll import ELGATO_WHEEL, ELGATO_WHEEL_TURNS, wheel_steps
 from .shortcuts import ELGATO_HOTKEY, ELGATO_HOTKEY_SWITCH, KEY_NAMES, QT_NAMES
 from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
+from .web_links import EDGE_LAUNCHER, ELGATO_WEBSITE, website_url
 
 ELGATO_ACTION_EXTENSION = ".streamDeckAction"
 ELGATO_PROFILE_EXTENSION = ".streamDeckProfile"
@@ -321,15 +321,20 @@ class ActionPackage:
             operation = next(index for index, pair in BRIGHTNESS.items() if pair == (kind, value))
             return self.record(ELGATO_BRIGHTNESS, binding, {"actionIdx": operation})
         if kind == "url":
-            target = urlsplit(value)
-            if target.scheme not in {"https", "http"} or not target.netloc:
-                raise ValueError("Choose an HTTP or HTTPS website for the shared key")
-            return self.record(SYSTEM + "website", binding, {"path": value, "openInBrowser": True})
+            if binding.settings.get("browser_id"):
+                raise ValueError("Choose System default before exporting this website to Windows")
+            settings = {"path": website_url(value), "openInBrowser": True}
+            if "browser_id" not in binding.settings and isinstance(binding.settings.get("browser"), str):
+                settings["browser"] = binding.settings["browser"]
+            return self.record(ELGATO_WEBSITE, binding, settings)
         if kind == "paste_text":
             return self.record(SYSTEM + "text", binding, {"pastedText": value, "isTypingMode": False,
                                                          "isSendingEnter": binding.settings.get("send_enter") is True})
         if kind in {"file", "app"}:
             original = binding.settings.get("path", "")
+            if (kind == "app" and binding.settings.get("elgato_open") is True
+                    and isinstance(original, str) and original.strip().casefold() == EDGE_LAUNCHER):
+                return self.record(ELGATO_WEBSITE, binding, {"path": EDGE_LAUNCHER, "openInBrowser": True})
             if isinstance(original, str) and PureWindowsPath(original.lstrip('"')).is_absolute():
                 return self.record(ELGATO_OPEN, binding, {"path": original})
         if kind == "hotkey" and value:
