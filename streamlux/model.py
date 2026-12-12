@@ -51,6 +51,24 @@ def uid():
     return str(uuid4())
 
 
+@dataclass(frozen=True)
+class KeyAppearance:
+    title: str = ""
+    image: str = ""
+    show_title: bool = True
+    title_style: TitleStyle | None = None
+
+    @classmethod
+    def from_data(cls, data):
+        if not isinstance(data, dict):
+            raise TypeError("Invalid key appearance")
+        fields = {**data, "title_style": TitleStyle.from_data(data.get("title_style"))}
+        face = cls(**fields)
+        if not isinstance(face.title, str) or not isinstance(face.image, str) or type(face.show_title) is not bool:
+            raise ValueError("Invalid key appearance")
+        return face
+
+
 @dataclass
 class Binding:
     kind: str = "empty"
@@ -66,11 +84,18 @@ class Binding:
     dial_keypad: bool = False
     multi_state: int = 0
     title_style: TitleStyle | None = None
+    plugin_alternate: KeyAppearance | None = None
+    plugin_initial_state: int = 0
 
     def walk(self):
         yield self
         for step in self.steps:
             yield from step.walk()
+
+    def plugin_face(self, state):
+        if self.plugin_alternate is not None and state != self.plugin_initial_state:
+            return self.plugin_alternate
+        return self
 
     @staticmethod
     def plugin_owner(fields):
@@ -84,6 +109,8 @@ class Binding:
         fields = dict(data)
         fields["resources"] = resource_map(fields.get("resources", {}), valid_reference)
         fields["title_style"] = TitleStyle.from_data(fields.get("title_style"))
+        if fields.get("plugin_alternate") is not None:
+            fields["plugin_alternate"] = KeyAppearance.from_data(fields["plugin_alternate"])
         steps = fields.pop("steps", [])
         kind = fields.get("kind")
         if (not isinstance(steps, list) or len(steps) > MAX_STEPS
@@ -103,6 +130,9 @@ class Binding:
                 or binding.dial_keypad and (not dial or binding.kind != "plugin")
                 or type(binding.multi_state) is not int or binding.multi_state not in (0, 1)
                 or binding.multi_state and (not child or binding.kind != "plugin")
+                or type(binding.plugin_initial_state) is not int or binding.plugin_initial_state not in (0, 1)
+                or binding.plugin_initial_state and binding.plugin_alternate is None
+                or binding.plugin_alternate is not None and binding.kind != "plugin"
                 or not isinstance(binding.plugin_source, dict)
                 or any(key not in {"UUID", "Name", "Version"} or not isinstance(value, str)
                        for key, value in binding.plugin_source.items())
@@ -175,6 +205,8 @@ class Binding:
                 binding.kind, binding.value, binding.title, binding.image = "hotkey_switch", "", "", ""
         if binding.kind != kind:
             binding.multi_state = 0
+            binding.plugin_alternate = None
+            binding.plugin_initial_state = 0
         if (face_kind := SWITCH_FACE_KINDS.get(binding.kind)) and (
                 child or len(binding.steps) != 2 or any(step.kind != face_kind for step in binding.steps)):
             raise ValueError(f"{ACTIONS[binding.kind][0]} requires two {face_kind} slots")

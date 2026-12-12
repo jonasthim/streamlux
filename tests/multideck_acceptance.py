@@ -96,6 +96,7 @@ def exercise(folder, desktop, compact):
     from test_hardware import Deck
 
     from streamlux.hardware import IDLE, Hardware
+    from streamlux.importer import read_profiles
     from streamlux.model import Binding, Layout, Page, Profile, Store, Workspace
     from streamlux.sequence_editor import SequenceEditor
     from streamlux.sleep_target import ALL_DECKS
@@ -124,7 +125,6 @@ def exercise(folder, desktop, compact):
     page_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Studio"})
     page_a.keys["1,0"] = sequence("Studio delayed brightness", 46)
     page_a.keys["2,0"] = Binding("page", value=extra_a.id)
-    page_a.keys["0,1"] = Binding("plugin", value=TOGGLE)
     page_a.keys["3,1"] = Binding("plugin", value=FACE)
     extra_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Source"})
     extra_a.keys["1,0"] = sequence("Source delayed brightness", 47)
@@ -137,6 +137,21 @@ def exercise(folder, desktop, compact):
     page_b.keys["0,1"] = Binding("sequence", steps=[Binding("sleep_deck")])
     page_b.dials["0:cw"] = Binding("brightness", value="2")
     store = Store(folder / "workspace.json")
+    imported = folder / "Two faces.streamDeckProfile"
+    with zipfile.ZipFile(imported, "w") as archive:
+        archive.writestr("profile.sdProfile/manifest.json", json.dumps({"Actions": {"0,1": {
+            "UUID": TOGGLE, "State": 1, "States": [
+                {"Title": "Archived off", "Image": "off.png", "ShowTitle": False,
+                 "FontSize": 15, "TitleAlignment": "top", "TitleColor": "#dd9922"},
+                {"Title": "Archived on", "Image": "on.png", "FontSize": 20, "TitleColor": "#55bdff"},
+            ],
+        }}}))
+        for name, color in (("off.png", "#e94225"), ("on.png", "#27a9ef")):
+            with io.BytesIO() as data:
+                Image.new("RGB", (72, 72), color).save(data, format="PNG")
+                archive.writestr(f"profile.sdProfile/{name}", data.getvalue())
+    recovered, = read_profiles(imported, store.images)
+    page_a.keys["0,1"] = recovered.page.keys["0,1"]
     state = Workspace(profiles=[profile_a, profile_b], multi_deck=True)
     layout = Layout("Stream Deck +", 2, 4, 4)
     for identity, profile, brightness in ((second_id, profile_b, 61), (first_id, profile_a, 35)):
@@ -275,18 +290,33 @@ def exercise(folder, desktop, compact):
         def toggle_events(context):
             return [(p["event"], p["payload"]["state"]) for p in packet_history() if p.get("context") == context]
 
-        wait_until(lambda: win.panel.rendered[4][0] == "Off" and usb_color(4)[0] > 170)
+        wait_until(lambda: toggle_events(toggle.context) == [("willAppear", 1)]
+                   and win.panel.rendered[4][0] == "Archived on" and usb_color(4)[1] > 130)
+        assert toggle.state == 1
+        win.pick("keys", "0,1")
+        face_editor = next(widget for widget in descendants(win.editor, Gtk.Expander)
+                           if widget.get_label() == "Other state appearance")
+        face_editor.set_expanded(True)
+        alternate_title = next(entry for entry in descendants(face_editor, Gtk.Entry) if entry.get_text() == "Archived off")
+        alternate_title.set_text("Edited off")
+        click(win.editor, "Save binding")
+        wait_until(lambda: toggle_events(toggle.context)[-1:] == [("titleParametersDidChange", 0)])
+        assert win.plugins.slots["keys", "0,1"] is toggle and toggle.state == 1
+        assert win.panel.rendered[4][0] == "Archived on"
+        saved_toggle = store.load().profile.page.keys["0,1"]
+        assert saved_toggle.plugin_face(0).title == "Edited off" and saved_toggle.plugin_face(1).title == "Archived on"
         first.key_callback(first, 4, True)
-        wait_until(lambda: toggle_events(toggle.context)[-1:] == [("keyDown", 1)]
-                   and win.panel.rendered[4][0] == "On" and usb_color(4)[2] > 180)
+        wait_until(lambda: toggle_events(toggle.context)[-1:] == [("keyDown", 0)] and usb_color(4)[0] > 170)
+        off = win.plugins.display("keys", "0,1", toggle.binding, hardware=True)
+        assert off.title == "Edited off" and not off.show_title and off.title_style.position == "top"
         assert toggle.pressed_by
         first.key_callback(first, 4, False)
-        wait_until(lambda: toggle_events(toggle.context)[-1:] == [("keyUp", 1)])
+        wait_until(lambda: toggle_events(toggle.context)[-1:] == [("keyUp", 0)])
         win.panel.tap("keys", 4)
-        wait_until(lambda: toggle_events(toggle.context)[-2:] == [("keyDown", 0), ("keyUp", 0)]
-                   and win.panel.rendered[4][0] == "Off" and usb_color(4)[0] > 170)
+        wait_until(lambda: toggle_events(toggle.context)[-2:] == [("keyDown", 1), ("keyUp", 1)]
+                   and win.panel.rendered[4][0] == "Archived on" and usb_color(4)[1] > 130)
         win.panel.tap("keys", 4)
-        wait_until(lambda: toggle_events(toggle.context)[-2:] == [("keyDown", 1), ("keyUp", 1)])
+        wait_until(lambda: toggle_events(toggle.context)[-2:] == [("keyDown", 0), ("keyUp", 0)])
         win.close_control_panel(win.panel)
 
         second.dial_callback(second, 0, SimpleNamespace(name="TURN"), 2)
@@ -306,13 +336,13 @@ def exercise(folder, desktop, compact):
         assert store.load().deck_assignments[first_id].page_id == extra_a.id
 
         key(first, 2)
-        wait_until(lambda: slot_title(first_id, "Studio") and usb_color(4)[2] > 180)
+        wait_until(lambda: slot_title(first_id, "Studio") and usb_color(4)[0] > 170)
         returned = win.plugins._slot("keys", "0,1", first_id)
-        assert returned.context != toggle.context and returned.state == 1
-        wait_until(lambda: toggle_events(returned.context) == [("willAppear", 1)])
+        assert returned.context != toggle.context and returned.state == 0
+        wait_until(lambda: toggle_events(returned.context) == [("willAppear", 0)])
         key(first, 2)
         wait_until(lambda: slot_title(first_id, "Source"))
-        print(f"{desktop}: toggled SDK state on USB and panel presses and restored it on page return")
+        print(f"{desktop}: rendered both imported SDK faces, edited one face and restored the live state on page return")
 
         key(second, 2)
         wait_until(lambda: slot_title(first_id, "Return"))

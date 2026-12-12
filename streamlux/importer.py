@@ -34,6 +34,7 @@ from .model import (
     PINNED_PARENT,
     Binding,
     DialStack,
+    KeyAppearance,
     Page,
     Profile,
     source_device_model,
@@ -348,6 +349,20 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.resources = resources(raw.get("Resources"))
     if binding.kind == "plugin":
         binding.plugin_source = Binding.plugin_owner(raw.get("Plugin"))
+        if len(states) == 2 and all(isinstance(item, dict) for item in states):
+            binding.plugin_initial_state = int(type(index) is int and index == 1)
+            state = states[binding.plugin_initial_state]
+            alternate = states[1 - binding.plugin_initial_state]
+            state_title = state.get("Title")
+            binding.title = state_title if isinstance(state_title, str) else ""
+            binding.show_title = state.get("ShowTitle") is not False
+            binding.title_style = TitleStyle.from_elgato(state)
+            alternate_title = alternate.get("Title")
+            binding.plugin_alternate = KeyAppearance(
+                alternate_title if isinstance(alternate_title, str) else "",
+                _state_image(alternate, parent, root, archive, image_dir, images),
+                alternate.get("ShowTitle") is not False, TitleStyle.from_elgato(alternate),
+            )
     binding.image = _state_image(state, parent, root, archive, image_dir, images)
     return binding
 

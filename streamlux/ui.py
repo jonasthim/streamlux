@@ -93,6 +93,7 @@ from .model import (
     PINNED_PARENT,
     Binding,
     DialStack,
+    KeyAppearance,
     Page,
     PluginProfileSource,
     Profile,
@@ -2528,6 +2529,7 @@ class MainWindow(Gtk.ApplicationWindow):
         kind_picker.set_selected([item[:3] for item in actions].index(current))
         self.editor.append(kind_picker)
         first_face, second_face = binding.steps if binding.kind in SWITCH_FACE_KINDS else (binding, Binding())
+        alternate_face = binding.plugin_alternate or second_face
         title_caption = label("Key title" if group == "keys" else "Action title", "field-label")
         self.editor.append(title_caption)
         title = Gtk.Entry(text=first_face.title, placeholder_text="Use action name")
@@ -2659,22 +2661,25 @@ class MainWindow(Gtk.ApplicationWindow):
         switch_fields.append(branch_fields)
         faces = Gtk.Expander(label="Shortcut titles and images")
         appearance = box(True, 7)
-        appearance.append(label("First title", "field-label"))
+        primary_appearance = box(True, 7)
+        primary_appearance.append(label("First title", "field-label"))
         first_title = Gtk.Entry(text=first_face.title, placeholder_text="Use first shortcut as title")
-        appearance.append(first_title)
+        primary_appearance.append(first_title)
         show_first_title = Gtk.CheckButton(label="Show first title", active=first_face.show_title)
-        appearance.append(show_first_title)
+        primary_appearance.append(show_first_title)
         first_appearance = TitleStyleField(first_face.title_style)
-        appearance.append(first_appearance)
-        appearance.append(self.binding_image_row(draft_image))
-        appearance.append(label("Second title", "field-label"))
-        second_title = Gtk.Entry(text=second_face.title, placeholder_text="Use shortcut as title")
+        primary_appearance.append(first_appearance)
+        primary_appearance.append(self.binding_image_row(draft_image))
+        appearance.append(primary_appearance)
+        second_caption = label("Second title", "field-label")
+        appearance.append(second_caption)
+        second_title = Gtk.Entry(text=alternate_face.title, placeholder_text="Use shortcut as title")
         appearance.append(second_title)
-        show_second_title = Gtk.CheckButton(label="Show second title", active=second_face.show_title)
+        show_second_title = Gtk.CheckButton(label="Show second title", active=alternate_face.show_title)
         appearance.append(show_second_title)
-        second_appearance = TitleStyleField(second_face.title_style)
+        second_appearance = TitleStyleField(alternate_face.title_style)
         appearance.append(second_appearance)
-        second_image = [second_face.image]
+        second_image = [alternate_face.image]
         appearance.append(self.binding_image_row(second_image, second=True))
         faces.set_child(appearance)
         switch_fields.append(faces)
@@ -2766,6 +2771,7 @@ class MainWindow(Gtk.ApplicationWindow):
             kind, action, dial_keypad, _ = actions[kind_picker.get_selected()]
             switch = kind in SWITCH_FACE_KINDS
             shortcut_switch = kind == "hotkey_switch"
+            plugin_faces = kind == "plugin" and action == binding.value and binding.plugin_alternate is not None
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
             value_caption.set_wrap(False)
@@ -2796,10 +2802,17 @@ class MainWindow(Gtk.ApplicationWindow):
             choose_scene.set_visible(kind == "obs_scene")
             record_shortcut.set_visible(kind in {"hotkey", "hotkey_switch"})
             record_shortcut.set_label("Record first shortcut" if shortcut_switch else "Record shortcut")
-            switch_fields.set_visible(switch)
+            switch_fields.set_visible(switch or plugin_faces)
             shortcut_fields.set_visible(shortcut_switch)
             branch_fields.set_visible(kind == "sequence_switch")
+            primary_appearance.set_visible(switch)
             switch_status.set_visible(binding.kind == kind and switch)
+            second_caption.set_text("Title" if plugin_faces else "Second title")
+            show_second_title.set_label("Show title" if plugin_faces else "Show second title")
+            title_caption.set_text("Starting state title" if plugin_faces else ("Key title" if group == "keys" else "Action title"))
+            if plugin_faces:
+                faces.set_label("Other state appearance")
+                second_title.set_placeholder_text("Use action name")
             if switch:
                 action_label = "shortcut" if shortcut_switch else "sequence"
                 switch_status.set_text(f"Next {action_label} {switch_next(binding) + 1} of 2")
@@ -3020,9 +3033,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
             before = self.workspace.snapshot()
             exit_delay = folder_exit_field.read() if folder_exit_field.get_visible() else binding.folder_exit_ms
-            notify_title = False
-            text_changed = False
-            title_only = False
+            changed_titles = {}
+            appearance_only = False
             if switch_kind := SWITCH_FACE_KINDS.get(kind):
                 shortcuts = (argument, second_shortcut.get_text()) if kind == "hotkey_switch" else ("", "")
                 sequences = branch_steps if kind == "sequence_switch" else ([], [])
@@ -3043,26 +3055,34 @@ class MainWindow(Gtk.ApplicationWindow):
                 same_action = (kind, argument) == (binding.kind, binding.value)
                 resources = dict(binding.resources) if same_action else {}
                 origin = dict(binding.plugin_source) if same_action else {}
+                alternate = None
+                if same_action and binding.plugin_alternate is not None:
+                    alternate = KeyAppearance(second_title.get_text().strip(), second_image[0],
+                                              show_second_title.get_active(), second_appearance.read())
                 updated = Binding(kind, display_title, argument, draft_image[0], settings, show_title.get_active(),
                                   steps, resources=resources, folder_exit_ms=exit_delay, plugin_source=origin,
-                                  dial_keypad=dial_keypad, title_style=title_appearance.read())
+                                  dial_keypad=dial_keypad, title_style=title_appearance.read(),
+                                  plugin_alternate=alternate,
+                                  plugin_initial_state=binding.plugin_initial_state if same_action else 0)
                 if updated == binding:
                     return
                 if same_action and kind == "plugin":
-                    text_changed = updated.title != binding.title
-                    notify_title = (text_changed or updated.show_title != binding.show_title
-                                    or updated.title_style != binding.title_style)
-                    if notify_title:
-                        title_only = replace(binding, title=updated.title, show_title=updated.show_title,
-                                             title_style=updated.title_style) == updated
-                        if title_only:
-                            binding.title = updated.title
-                            binding.show_title = updated.show_title
-                            binding.title_style = updated.title_style
-                            updated = binding
+                    for state in ((0, 1) if alternate is not None else (None,)):
+                        old, new = binding.plugin_face(state), updated.plugin_face(state)
+                        if (old.title, old.show_title, old.title_style) != (new.title, new.show_title, new.title_style):
+                            changed_titles[state] = old.title != new.title
+                    names = ("title", "show_title", "title_style", "plugin_alternate")
+                    edits = {name: getattr(updated, name) for name in names}
+                    same_alt_image = alternate is None or alternate.image == binding.plugin_alternate.image
+                    appearance_only = same_alt_image and replace(binding, **edits) == updated
+                    if appearance_only:
+                        for attribute, appearance in edits.items():
+                            setattr(binding, attribute, appearance)
+                        updated = binding
                 source[binding_address] = updated
-            if self.commit_edit("edit binding", before, f"{name} saved", preserve_inputs=title_only) and notify_title:
-                self.plugins.notify_title_changed(updated, text_changed=text_changed)
+            if self.commit_edit("edit binding", before, f"{name} saved", preserve_inputs=appearance_only):
+                for state, text_changed in changed_titles.items():
+                    self.plugins.notify_title_changed(updated, text_changed=text_changed, state=state)
 
         kind_picker.connect("notify::selected", visibility)
         def update_draft(*_):

@@ -30,6 +30,9 @@ class TitleStyle:
         return cls.from_data({"position": state.get("TitleAlignment"), "size": state.get("FontSize"),
                               "color": state.get("TitleColor")})
 
-    def elgato_fields(self):
+    def elgato_fields(self, *, include_defaults=True):
+        if not include_defaults:
+            fields = {"TitleAlignment": self.position, "FontSize": self.size, "TitleColor": self.color}
+            return {key: value for key, value in fields.items() if value is not None}
         return {"TitleAlignment": self.position or "middle", "FontSize": self.size or 12,
                 "TitleColor": self.color or "#ffffff"}

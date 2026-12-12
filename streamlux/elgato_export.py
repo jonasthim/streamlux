@@ -216,7 +216,7 @@ class ActionPackage:
             raise ValueError("Action package manifest exceeds the size limit")
         self.add(path, payload)
 
-    def state(self, face):
+    def state(self, face, *, include_style_defaults=True):
         image = ""
         if face.image:
             if not re.fullmatch(r"[0-9a-f]{64}\.png", face.image):
@@ -227,7 +227,7 @@ class ActionPackage:
             image = f"Images/{face.image}"
             self.add(self.page_path / image, data)
         return {"Title": face.title, "Image": image, "ShowTitle": face.show_title,
-                **(face.title_style or TitleStyle()).elgato_fields()}
+                **(face.title_style or TitleStyle()).elgato_fields(include_defaults=include_style_defaults)}
 
     def attach(self, filename, data):
         reference = uid()
@@ -271,9 +271,12 @@ class ActionPackage:
             data = read_resource(resource_path(self.store.resources, reference))
             verify_resource(reference, data)
             resources[key] = self.attach(PurePosixPath(reference).name, data)
-        record = self.record(binding.value, binding, binding.settings, plugin=owner, resources=resources or None)
-        if multi:
-            record["State"] = binding.multi_state
+        states = None
+        if binding.plugin_alternate is not None:
+            states = [self.state(binding.plugin_face(index), include_style_defaults=False) for index in (0, 1)]
+        record = self.record(binding.value, binding, binding.settings, plugin=owner, resources=resources or None,
+                             states=states)
+        record["State"] = binding.multi_state if multi else binding.plugin_initial_state
         return record
 
     def sound(self, binding):

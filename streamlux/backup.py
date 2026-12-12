@@ -49,10 +49,11 @@ def assets(workspace):
                 if (item.kind not in ACTIONS and item.kind != "delay"
                         and not (id(item) in infobars and item.kind == "page_indicator")):
                     raise ValueError(f"Unknown action kind {item.kind!r}")
-                if item.image:
-                    if not IMAGE_ID.fullmatch(item.image):
+                alternate_image = item.plugin_alternate.image if item.plugin_alternate is not None else ""
+                for image in filter(None, (item.image, alternate_image)):
+                    if not IMAGE_ID.fullmatch(image):
                         raise ValueError("Workspace contains an invalid image reference")
-                    names["images"].add(item.image)
+                    names["images"].add(image)
                 if item.kind in {"sound", "countdown"} and (sound := item.settings.get("sound_asset")):
                     if not isinstance(sound, str) or not SOUND_ID.fullmatch(sound):
                         raise ValueError("Workspace contains an invalid sound reference")

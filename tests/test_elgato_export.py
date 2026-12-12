@@ -14,7 +14,7 @@ from streamlux.actions import (
     focus_existing_window,
     hold_to_close,
 )
-from streamlux.backup import store_media
+from streamlux.backup import export_backup, read_backup, store_media
 from streamlux.countdowns import write_chime
 from streamlux.elgato_export import (
     export_elgato_action,
@@ -29,7 +29,15 @@ from streamlux.importer import (
     read_profiles,
     store_image,
 )
-from streamlux.model import PINNED_PARENT, Binding, DialStack, Page, Profile, Store
+from streamlux.model import (
+    PINNED_PARENT,
+    Binding,
+    DialStack,
+    Page,
+    Profile,
+    Store,
+    Workspace,
+)
 from streamlux.resource_assets import store_resource
 from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import elgato_shortcut
@@ -39,6 +47,54 @@ from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_two_state_plugin_faces_round_trip_through_backup_and_windows_shares(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            original = Store(root / "original" / "workspace.json")
+            source = root / "Source.streamDeckProfile"
+            style = (TitleStyle("top", 17, "#ff6040"), TitleStyle("bottom", 12, "#66bb77"))
+            artwork = {"idle.png": (220, 22, 36), "live.png": (36, 36, 220)}
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({"Actions": {"0,0": {
+                    "UUID": "fixture.toggle.key", "Plugin": {"UUID": "fixture.toggle"}, "Name": "Toggle",
+                    "State": 1, "Settings": {"target": 3}, "States": [
+                        {"Title": "Idle", "Image": "idle.png", "ShowTitle": False, **style[0].elgato_fields()},
+                        {"Title": "Live", "Image": "live.png", "ShowTitle": True, **style[1].elgato_fields()},
+                    ],
+                }}}))
+                for name, rgb in artwork.items():
+                    image = BytesIO()
+                    Image.new("RGB", (72, 72), rgb).save(image, format="PNG")
+                    archive.writestr(f"profile.sdProfile/{name}", image.getvalue())
+            profile, = read_profiles(source, original.images)
+            binding = profile.page.keys["0,0"]
+            self.assertEqual(binding.plugin_initial_state, 1)
+            self.assertEqual(binding.settings, {"target": 3})
+            self.assertEqual(binding.multi_state, 0)
+            for index, (title, rgb) in enumerate(zip(("Idle", "Live"), artwork.values(), strict=True)):
+                face = binding.plugin_face(index)
+                self.assertEqual((face.title, face.show_title, face.title_style), (title, index == 1, style[index]))
+                with Image.open(original.images / face.image) as image:
+                    self.assertEqual(image.convert("RGB").getpixel((0, 0)), rgb)
+
+            backup = root / "Workspace.zip"
+            export_backup(backup, Workspace(profiles=[profile]), original.images)
+            restored, media = read_backup(backup)
+            self.assertEqual(set(media), {binding.plugin_face(index).image for index in (0, 1)})
+            self.assertEqual(restored.profile.page.keys["0,0"], binding)
+            recipient = Store(root / "recipient" / "workspace.json")
+            store_media(recipient, media)
+            windows_profile = root / "Export.streamDeckProfile"
+            prepare_elgato_profile(recipient, restored.profile, "Stream Deck Mini").save(windows_profile)
+            reimported, = read_profiles(windows_profile, recipient.images)
+            self.assertEqual(reimported.page.keys["0,0"], binding)
+
+            windows_action = root / "Toggle.streamDeckAction"
+            export_elgato_action(windows_action, recipient, restored.profile, restored.profile.page, "keys", "0,0")
+            placement, _, shared_media = prepare_action(windows_action, Page("New page"), "keys", "0,0")
+            self.assertEqual(placement.keys["0,0"], binding)
+            self.assertEqual(shared_media, media)
+
     def test_title_appearance_follows_individual_faces_through_compatible_archives(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

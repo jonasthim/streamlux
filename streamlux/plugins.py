@@ -223,7 +223,7 @@ class Slot:
     layout: FeedbackLayout | None = None
     frame: bytes | None = None
     hardware_frame: bytes | None = None
-    title_change_pending: bool = False
+    title_change_pending: set[int | None] = field(default_factory=set)
 
     def face(self, hardware=False):
         return self.faces.get((self.state, hardware)) or FeedbackFace()
@@ -231,6 +231,11 @@ class Slot:
     @property
     def title(self):
         return self.face().title
+
+    def saved_face(self, state=None):
+        if len(self.defaults) == 1:
+            state = self.binding.plugin_initial_state
+        return self.binding.plugin_face(self.state if state is None else state)
 
 
 class PluginHost:
@@ -469,35 +474,46 @@ class PluginHost:
                 if include_inspector and self.inspector and self.inspector.slot is slot:
                     self.inspector.send(self._action_message(slot, "didReceiveSettings"))
 
-    def notify_title_changed(self, binding, *, text_changed):
+    def notify_title_changed(self, binding, *, text_changed, state=None):
         redraw = False
         for slot in self._slots.values():
             if slot.binding is not binding:
                 continue
+            if len(slot.defaults) == 1 and state not in (None, binding.plugin_initial_state):
+                continue
+            target = state if len(slot.defaults) == 2 else None
             if text_changed:
-                for face in slot.faces.values():
-                    redraw |= face.title is not None
-                    face.title = None
-                if slot.controller == "Encoder" and slot.layout is not None:
+                for (face_state, _), face in slot.faces.items():
+                    if target in (None, face_state):
+                        redraw |= face.title is not None
+                        face.title = None
+                if slot.controller == "Encoder" and slot.layout is not None and target in (None, slot.state):
                     self._show_feedback(slot, slot.layout.with_feedback({"title": self._dial_title(slot)}), force=True)
-            self._send_title_parameters(slot)
+            self._send_title_parameters(slot, target)
         if redraw:
             self.redraw()
 
-    def _send_title_parameters(self, slot):
-        binding = slot.binding
-        style = binding.title_style or TitleStyle()
-        title = slot.title if slot.title is not None else binding.title or slot.defaults[slot.state].title or ""
+    def _send_title_parameters(self, slot, state=None):
+        index = slot.state if state is None else state
+        saved = slot.saved_face(index)
+        style = saved.title_style or TitleStyle()
+        override = slot.faces.get((index, False))
+        title = saved.title or slot.defaults[index].title or ""
+        if override is not None and override.title is not None:
+            title = override.title
         packet = self._action_message(
-            slot, "titleParametersDidChange", title=title,
+            slot, "titleParametersDidChange", title=title, state=index,
             titleParameters={"fontFamily": "DejaVu Sans", "fontSize": style.size or 12,
-                             "fontStyle": "Regular", "fontUnderline": False, "showTitle": binding.show_title,
+                             "fontStyle": "Regular", "fontUnderline": False, "showTitle": saved.show_title,
                              "titleAlignment": style.position or "bottom", "titleColor": style.color or "#ffffff"},
         )
         packet["payload"].pop("isInMultiAction")
-        if len(self.state_names(binding.value)) < 2:
+        if len(self.state_names(slot.binding.value)) < 2:
             packet["payload"].pop("state")
-        slot.title_change_pending = not self._send(slot.plugin, packet)
+        if self._send(slot.plugin, packet):
+            slot.title_change_pending.discard(state)
+        else:
+            slot.title_change_pending.add(state)
 
     def _set_resources(self, slot, payload, *, inspector):
         paths = resource_map(payload, lambda value: isinstance(value, str) and bool(value))
@@ -586,8 +602,8 @@ class PluginHost:
                         if slot.plugin is plugin:
                             self._initialize_feedback(slot)
                             self._emit(slot, "willAppear")
-                            if slot.title_change_pending:
-                                self._send_title_parameters(slot)
+                            for state in tuple(slot.title_change_pending):
+                                self._send_title_parameters(slot, state)
                     if self.inspector and self.inspector.slot.plugin is plugin and self.inspector.socket:
                         self._emit(self.inspector.slot, "propertyInspectorDidAppear")
                     self.application_monitor.subscribe(plugin.identity, plugin.monitored_applications,
@@ -709,9 +725,10 @@ class PluginHost:
 
     @staticmethod
     def _dial_title(slot):
-        if not slot.binding.show_title:
+        saved = slot.saved_face()
+        if not saved.show_title:
             return ""
-        return slot.binding.title or slot.defaults[slot.state].title or slot.plugin.actions[slot.binding.value].get("Name") or ""
+        return saved.title or slot.defaults[slot.state].title or slot.plugin.actions[slot.binding.value].get("Name") or ""
 
     def _load_feedback(self, slot, reference):
         options = self.encoder_options(slot)
@@ -788,7 +805,7 @@ class PluginHost:
                 item = layout.items.get("title", {})
                 if item.get("type") == "text":
                     if face.title is not None:
-                        overlay["title"] = face.title if slot.binding.show_title else ""
+                        overlay["title"] = face.title if slot.saved_face().show_title else ""
                     elif "value" not in item:
                         overlay["title"] = self._dial_title(slot)
                 if face.image and layout.items.get("icon", {}).get("type") == "pixmap":
@@ -981,8 +998,10 @@ class PluginHost:
                 continue
             plugin = self.actions[binding.value]
             slot = Slot(address, binding, plugin, controller, target, view, defaults=self.default_faces(plugin, binding.value))
-            if (saved := self._action_states.get(id(binding))) and address[0] != "multi":
-                slot.state = saved[1].get(view, 0)
+            if len(slot.defaults) == 2 and address[0] != "multi":
+                slot.state = binding.plugin_initial_state
+                if saved := self._action_states.get(id(binding)):
+                    slot.state = saved[1].get(view, slot.state)
             self._slots[view, address] = slot
             if plugin.socket:
                 self._initialize_feedback(slot)
@@ -995,9 +1014,10 @@ class PluginHost:
         if not slot or slot.binding is not binding:
             return binding
         face, default = slot.face(hardware), slot.defaults[slot.state]
-        return replace(binding, title=face.title if face.title is not None else binding.title or default.title or "",
-                       image=face.image or binding.image or default.image or "",
-                       show_title=binding.show_title and face.title != "")
+        saved = slot.saved_face()
+        return replace(binding, title=face.title if face.title is not None else saved.title or default.title or "",
+                       image=face.image or saved.image or default.image or "", title_style=saved.title_style,
+                       show_title=saved.show_title and face.title != "")
 
     def feedback_frame(self, group, address, binding, *, view=None, hardware=False):
         slot = self._slot(group, address, view)
