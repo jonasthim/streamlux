@@ -4818,8 +4818,6 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def sync_usb_view(self, view):
         transport = view.hardware
-        if not transport.deck:
-            return
         check = self.device_check if self.checking_device(view) else None
         if check is not None and not transport.owns_input(check.session):
             return
