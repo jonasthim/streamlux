@@ -35,10 +35,12 @@ from .resource_assets import (
     resource_path,
     store_resource,
 )
+from .sequence import MULTI_ACTION_KINDS
 
 PLUGIN_SUFFIX = ".sdPlugin"
 PROFILE_SUFFIX = ".streamDeckProfile"
-CONTROLLERS = {"keys": "Keypad", "dials": "Encoder", "infobar": "Neo"}
+CONTROLLERS = {"keys": "Keypad", "dials": "Encoder", "infobar": "Neo", "gestures": "Keypad", "multi": "Keypad"}
+ACTION_FLAGS = {"gestures": "SupportedInKeyLogicActions", "multi": "SupportedInMultiActions"}
 MAX_LAYOUT_SIZE = 128 * 1024
 
 
@@ -229,6 +231,8 @@ class PluginHost:
         self.actions = {}
         self.identities = set()
         self._slots = {}
+        self._visible = {}
+        self._running = ()
         self.selected_device = ""
         self.connections = set()
         self.server = None
@@ -259,11 +263,22 @@ class PluginHost:
 
     def supports(self, group, action):
         plugin = self.actions.get(action)
-        return plugin is not None and CONTROLLERS[group] in plugin.actions[action].get("Controllers", ["Keypad"])
+        if plugin is None:
+            return False
+        definition = plugin.actions[action]
+        return (CONTROLLERS[group] in definition.get("Controllers", ["Keypad"])
+                and definition.get(ACTION_FLAGS.get(group), True) is not False)
 
     def choices(self, group):
         return [(action, p.actions[action].get("Name") or action) for action, p in self.actions.items()
                 if self.supports(group, action)]
+
+    def state_names(self, action):
+        plugin = self.actions.get(action)
+        states = plugin.actions[action].get("States") if plugin is not None else None
+        if not isinstance(states, list) or not all(isinstance(state, dict) for state in states):
+            return []
+        return [str(state.get("Name") or f"State {index + 1}") for index, state in enumerate(states[:2])]
 
     def _listen(self):
         if self.server:
@@ -679,13 +694,16 @@ class PluginHost:
 
     def _action_message(self, slot, event, *, request_id=None, **extra):
         group, address = slot.address
-        if group in {"keys", "infobar", "gestures"}:
-            x, y = map(int, address.partition(":")[0].split(","))
+        payload = {"settings": slot.binding.settings, "controller": slot.controller,
+                   "isInMultiAction": group == "multi", "resources": self.resource_paths(slot.binding),
+                   "state": slot.state, **extra}
+        if group == "multi":
+            if event in {"keyDown", "keyUp"}:
+                payload["userDesiredState"] = slot.binding.multi_state if len(self.state_names(slot.binding.value)) > 1 else 0
         else:
-            x, y = int(address.split(":")[0]), 0
-        payload = {"coordinates": {"column": x, "row": y},
-                   "settings": slot.binding.settings, "controller": slot.controller,
-                   "isInMultiAction": False, "resources": self.resource_paths(slot.binding), "state": slot.state, **extra}
+            head = address.partition(":")[0]
+            x, y = map(int, head.split(",")) if group in {"keys", "infobar", "gestures"} else (int(head), 0)
+            payload["coordinates"] = {"column": x, "row": y}
         body = {"event": event, "action": slot.binding.value, "context": slot.context,
                 "device": slot.device, "payload": payload}
         if request_id is not None:
@@ -724,7 +742,8 @@ class PluginHost:
             visible["infobar", INFOBAR_ADDRESS] = (infobar, "Neo", device)
         for group, bindings in (("keys", page.keys), ("dials", page.visible_dials())):
             for address, binding in bindings.items():
-                if binding.kind != "plugin" and (group != "keys" or binding.kind != "key_gestures"):
+                multi = binding.kind in MULTI_ACTION_KINDS
+                if not multi and binding.kind != "plugin" and (group != "keys" or binding.kind != "key_gestures"):
                     continue
                 keypad = group == "keys"
                 if group == "keys":
@@ -738,20 +757,26 @@ class PluginHost:
                     index, _, mode = address.partition(":")
                     stack = page.dial_stacks.get(index)
                     keypad = binding.dial_keypad or (stack is not None and stack.wheel)
-                    if (mode not in {"press", "cw", "ccw"} or mode != "press" and not keypad
+                    if (mode not in {"press", "cw", "ccw"} or mode != "press" and not (keypad or multi)
                             or not index.isdecimal() or len(index) > 2):
                         continue
                     target = next((name for name, grid in devices.items() if int(index) < grid.dials), None)
                 if target is None:
                     continue
-                if binding.kind == "key_gestures":
+                if multi:
+                    visible.update(self.multi_actions(binding.walk(), target))
+                elif binding.kind == "key_gestures":
                     for index, step in enumerate(binding.steps):
-                        if step.kind == "plugin" and step.value in key_actions:
+                        if step.kind == "plugin" and self.supports("gestures", step.value):
                             visible["gestures", f"{address}:{index}"] = (step, "Keypad", target)
                 elif binding.value in (key_actions if keypad else dial_actions):
                     visible[group, address] = (binding, "Keypad" if keypad else "Encoder", target)
 
         return visible
+
+    def multi_actions(self, steps, target):
+        return {("multi", str(id(step))): (step, "Keypad", target) for step in steps
+                if step.kind == "plugin" and self.supports("multi", step.value)}
 
     def sync(self, page, device, layout, *, controls=None, additional=()):
         self.selected_device = device
@@ -764,6 +789,22 @@ class PluginHost:
             devices.update(surfaces)
             visible.update({(view, address): assignment
                             for address, assignment in self.visible_actions(active_page, view, surfaces).items()})
+        self._visible = visible
+        self.sync_slots(devices)
+
+    def set_running_actions(self, running):
+        self._running = running
+        self.sync_slots(self.devices)
+
+    def sync_slots(self, devices):
+        visible = self._visible.copy()
+        for view, steps in self._running:
+            if view in devices:
+                for address, assignment in self.multi_actions(steps, view).items():
+                    existing = self._slots.get((view, address))
+                    if existing is not None and existing.device in devices:
+                        assignment = (existing.binding, existing.controller, existing.device)
+                    visible.setdefault((view, address), assignment)
         for address, previous in list(self._slots.items()):
             binding, controller, target = visible.get(address, (None, None, None))
             if (binding is not previous.binding or controller != previous.controller or target != previous.device
@@ -848,6 +889,20 @@ class PluginHost:
 
     def has_pressed_actions(self, view):
         return any(slot.view == view and slot.pressed_by for slot in self._slots.values())
+
+    def multi_step(self, binding, view, retry):
+        address = str(id(binding))
+        slot = self._slot("multi", address, view)
+        if slot is None:
+            raise ValueError(f"{binding.title or binding.value} requires a plugin that supports Multi Actions")
+        if not slot.plugin.process and not retry:
+            self._start(slot.plugin)
+        if not slot.plugin.process:
+            raise ValueError(f"{binding.title or binding.value} could not start its plugin")
+        socket = slot.plugin.socket
+        if not socket or socket.get_state() != Soup.WebsocketState.OPEN:
+            return False
+        return self.tap("multi", address, view=view, notify=False)
 
     def close(self):
         self.application_monitor.close()

@@ -70,6 +70,8 @@ On GNOME Wayland, use **Settings → Application profiles → Install GNOME inte
 
 An **Action sequence** runs ordered actions and waits. Choose whether a launched program should exit before proceeding. The activity panel records each step. The dock offers a stop control while a sequence runs. A failed awaited step stops the sequence.
 
+Sequences, sequence switches, and random actions can use compatible keypad plugins. Choose a plugin in the step editor and select its state if it offers two. Streamlux continues after sending the SDK events. Add a delay after a plugin step if the next action depends on its external effect.
+
 Open **On-screen controls** from the editor toolbar, press **Ctrl+Shift+K**, or use the Streamlux launcher’s **Open on-screen controls** action. The window follows the active deck profile and page and runs your keys and dials with or without a USB deck. The editor can stay hidden while the controls are open.
 
 The editor and on-screen controls expand to fit assignments across every page of the profile. You can edit and run the extra controls from a larger imported profile while using a smaller USB deck. **Settings → Device preview** includes Plus XL and Studio layouts for starting a new profile.

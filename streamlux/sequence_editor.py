@@ -61,7 +61,7 @@ class SequenceEditor(Gtk.Dialog):
         if not self.steps:
             hint = "Add an action to the list." if self.choices else "Add an action or a wait."
             self.rows.append(Gtk.Label(label=hint, xalign=0))
-        plugins = self.owner.plugins.choices("keys") if self.gestures else []
+        plugins = self.owner.plugins.choices("gestures" if self.gestures else "multi")
         for index, binding in enumerate(self.steps):
             row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             row.add_css_class("settings-card")
@@ -125,6 +125,10 @@ class SequenceEditor(Gtk.Dialog):
             plugin_fields.append(Gtk.Label(label="Plugin settings (JSON)", xalign=0, css_classes=["field-label"]))
             plugin_settings = Gtk.Entry()
             plugin_fields.append(plugin_settings)
+            state_caption = Gtk.Label(label="Plugin state", xalign=0, css_classes=["field-label"])
+            plugin_fields.append(state_caption)
+            state_picker = Gtk.DropDown()
+            plugin_fields.append(state_picker)
             row.append(plugin_fields)
             destinations = self.owner.profile.pages
             page_ids = [page.id for page in destinations]
@@ -143,7 +147,8 @@ class SequenceEditor(Gtk.Dialog):
                            app=application, destination=target, checkbox=wait, available=actions, text_field=text,
                            sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
                            source_caption=original_caption, source=original, switch=profile_switch,
-                           plugin_box=plugin_fields, plugin_input=plugin_settings, previous=binding):
+                           plugin_box=plugin_fields, plugin_input=plugin_settings, previous=binding,
+                           state_title=state_caption, state_control=state_picker):
                 kind, action, _ = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
@@ -164,24 +169,30 @@ class SequenceEditor(Gtk.Dialog):
                 destination.set_visible(kind == "page")
                 switch.set_visible(kind == "switch_profile")
                 checkbox.set_visible(kind == "command" and not self.gestures)
-                plugin_box.set_visible(self.gestures and kind == "plugin")
+                plugin_box.set_visible(kind == "plugin")
                 if kind == "plugin":
                     plugin_input.set_text(json.dumps(previous.settings if action == previous.value else {}))
+                    names = self.owner.plugins.state_names(action) if not self.gestures else []
+                    state_title.set_visible(len(names) > 1)
+                    state_control.set_visible(len(names) > 1)
+                    if len(names) > 1:
+                        state_control.set_model(Gtk.StringList.new(names))
+                        state_control.set_selected(previous.multi_state if action == previous.value else 0)
 
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                layout, profile_switch, plugin_settings))
+                                layout, profile_switch, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, layout,
-             profile_switch, plugin_settings) in self.fields:
+             profile_switch, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
-            if self.gestures and kind == "plugin":
+            if kind == "plugin":
                 try:
                     settings = json.loads(plugin_settings.get_text())
                     if not isinstance(settings, dict):
@@ -189,7 +200,8 @@ class SequenceEditor(Gtk.Dialog):
                 except (TypeError, ValueError) as error:
                     raise ValueError("Plugin settings must be a JSON object") from error
                 base = binding if action == binding.value and binding.kind == "plugin" else Binding("plugin", name)
-                steps.append(replace(base, value=action, settings=settings))
+                state = state_picker.get_selected() if state_picker.get_visible() else base.multi_state
+                steps.append(replace(base, value=action, settings=settings, multi_state=state))
                 continue
             if kind == "paste_text":
                 argument, action_settings = text.read(validate=validate)

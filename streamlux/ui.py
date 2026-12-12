@@ -259,7 +259,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.add_css_class("streamlux")
         self.set_size_request(940, 640)
         self.build()
-        self.sequences = Sequences(self.dispatch_action, self.flash, self.update_sequences)
+        self.sequences = Sequences(self.dispatch_action, self.flash, self.update_sequences,
+                                   plugin_step=lambda binding, run, retry: self.plugins.multi_step(
+                                       binding, (run.device or self.deck_view).sdk_id, retry))
         self.register_shortcuts()
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
                                   self.redraw_plugin, self.flash, redraw_feedback=self.redraw_feedback,
@@ -543,6 +545,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def update_sequences(self):
         self.stop_sequences.set_visible(bool(self.sequences.active))
+        self.plugins.set_running_actions([((run.device or self.deck_view).sdk_id, run.steps)
+                                          for run in self.sequences.active.values()])
 
     def show_view(self, name):
         self.views.set_visible_child_name(name)

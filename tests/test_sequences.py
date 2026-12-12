@@ -61,6 +61,27 @@ class SequenceTests(unittest.TestCase):
         self.assertFalse(actions)
         self.assertFalse(completed)
 
+    def test_plugin_connection_wait_preserves_order_and_can_be_canceled(self):
+        events = []
+        plugin = Binding("plugin", value="fixture.step")
+        sequence = Binding("sequence", steps=[plugin, Binding("brightness")])
+
+        def wait_for_plugin(binding, _run, retry):
+            self.assertIs(binding, plugin)
+            events.append("retry" if retry else "connect")
+            return retry
+
+        runner = Sequences(lambda binding, *_args, **_kwargs: events.append(binding.kind),
+                           lambda *_: None, lambda: None, plugin_step=wait_for_plugin)
+        runner.start("macro", sequence, 1)
+        self.wait_until(lambda: not runner.active)
+        self.assertEqual(events, ["connect", "retry", "brightness"])
+        runner.start("macro", sequence, 1)
+        self.wait_until(lambda: events[-1] == "connect")
+        runner.stop()
+        self.assertEqual(events, ["connect", "retry", "brightness", "connect"])
+        self.assertFalse(runner.active)
+
     def wait_until(self, predicate):
         context = GLib.MainContext.default()
         deadline = time.monotonic() + 2

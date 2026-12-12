@@ -287,9 +287,16 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         if not groups:
             binding.kind = "unavailable"
         else:
-            branches = [[_action(item, parent, root, archive, image_dir, images, child=True, resources=resources)
-                         for item in branch]
-                        for branch in groups]
+            branches = []
+            for group in groups:
+                steps = []
+                for item in group:
+                    step = _action(item, parent, root, archive, image_dir, images, child=True, resources=resources)
+                    if step.kind == "plugin":
+                        desired = item.get("State")
+                        step.multi_state = int(type(desired) is int and desired == 1)
+                    steps.append(step)
+                branches.append(steps)
             binding.kind, binding.value = ("random_action" if action == MULTI_RANDOM else "sequence"), ""
             if switch:
                 binding.kind, binding.title = "sequence_switch", ""

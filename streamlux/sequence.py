@@ -4,6 +4,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from random import choice
+from time import monotonic
 
 from gi.repository import Gio, GLib
 
@@ -16,6 +17,8 @@ from .text_paste import PasteDelivery
 from .window_layout import WindowRequest
 
 STEP_LIMIT_MS = 30_000
+PLUGIN_CONNECT_TIMEOUT = 5
+MULTI_ACTION_KINDS = {"sequence", "sequence_switch", "random_action"}
 SEQUENCE_KINDS = ("app", "window_layout", "command", "hotkey", "paste_text", "sound", "stop_sound", "url", "file", "delay",
                   "play", "prev_track", "next_track",
                   "media_stop", "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
@@ -56,10 +59,11 @@ class Run:
 
 
 class Sequences:
-    def __init__(self, dispatch, report, changed):
+    def __init__(self, dispatch, report, changed, *, plugin_step=None):
         self.dispatch = dispatch
         self.report = report
         self.changed = changed
+        self.plugin_step = plugin_step
         self.active = {}
 
     def start(self, key, binding, direction, *, deck=False, available=None, on_complete=None, panel=None, device=None):
@@ -71,7 +75,8 @@ class Sequences:
             self.report(message, True)
             return
         name = binding.title or "Sequence"
-        run = Run(name, deepcopy(binding.steps), direction, deck, available, on_complete, panel, device)
+        steps = [step if step.kind == "plugin" else deepcopy(step) for step in binding.steps]
+        run = Run(name, steps, direction, deck, available, on_complete, panel, device)
         self.active[key] = run
         self.changed()
         self.report(f"{name} started", False)
@@ -97,6 +102,8 @@ class Sequences:
         try:
             if binding.kind == "delay":
                 run.source = GLib.timeout_add(delay_ms(binding.value), self.advance, key, run)
+            elif binding.kind == "plugin" and self.plugin_step is not None:
+                self.deliver_plugin(key, run, binding, monotonic() + PLUGIN_CONNECT_TIMEOUT)
             elif binding.kind in SEQUENCE_KINDS:
                 wait = (binding.kind in MIXER_ACTIONS
                         or binding.kind in (*OBS_ACTIONS, "hotkey", "paste_text", "sound", "window_layout")
@@ -123,6 +130,24 @@ class Sequences:
                     run.source = GLib.idle_add(self.advance, key, run)
             else:
                 raise ValueError(f"{label} is unavailable in this sequence")
+        except (OSError, ValueError, GLib.Error) as error:
+            self.finish(key, run, f"{run.name} stopped at step {run.position}. {error}", True)
+        return False
+
+    def deliver_plugin(self, key, run, binding, deadline, retry=False):
+        if self.active.get(key) is not run:
+            return False
+        run.source = None
+        if run.available is not None and not run.available():
+            self.finish(key, run, f"{run.name} canceled because its input is no longer available", True)
+            return False
+        try:
+            if self.plugin_step(binding, run, retry):
+                run.source = GLib.idle_add(self.advance, key, run)
+            elif monotonic() < deadline:
+                run.source = GLib.timeout_add(50, self.deliver_plugin, key, run, binding, deadline, True)
+            else:
+                raise ValueError("The plugin did not connect")
         except (OSError, ValueError, GLib.Error) as error:
             self.finish(key, run, f"{run.name} stopped at step {run.position}. {error}", True)
         return False

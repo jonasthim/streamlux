@@ -210,12 +210,14 @@ class ActionPackage:
             record["AutoExit"] = auto_exit(binding.folder_exit_ms)
         return record
 
-    def plugin_record(self, binding, controller):
+    def plugin_record(self, binding, controller, *, multi=False):
         plugin = self.plugins.get(binding.value)
         if plugin is not None:
             definition = plugin.actions[binding.value]
             if controller not in definition.get("Controllers", ["Keypad"]):
                 raise ValueError(f"{binding.title or binding.value} has no {controller} action")
+            if multi and definition.get("SupportedInMultiActions") is False:
+                raise ValueError(f"{binding.title or binding.value} does not support Multi Actions")
             owner = {"UUID": plugin.identity, "Name": plugin.identity, "Version": plugin.version}
         else:
             owner = binding.plugin_source
@@ -226,7 +228,10 @@ class ActionPackage:
             data = read_resource(resource_path(self.store.resources, reference))
             verify_resource(reference, data)
             resources[key] = self.attach(PurePosixPath(reference).name, data)
-        return self.record(binding.value, binding, binding.settings, plugin=owner, resources=resources or None)
+        record = self.record(binding.value, binding, binding.settings, plugin=owner, resources=resources or None)
+        if multi:
+            record["State"] = binding.multi_state
+        return record
 
     def sound(self, binding):
         asset = binding.settings.get("sound_asset", "")
@@ -244,12 +249,12 @@ class ActionPackage:
         settings["outputType"] = ""
         return self.record(SOUNDBOARD + "playaudio", binding, settings, resources={"file": self.attach(asset, data)})
 
-    def action(self, binding, current, *, controller="Keypad"):
+    def action(self, binding, current, *, controller="Keypad", multi=False):
         kind, value = binding.kind, binding.value
         if kind == "empty":
             return None
         if kind == "plugin":
-            return self.plugin_record(binding, controller)
+            return self.plugin_record(binding, controller, multi=multi)
         if kind == "sound":
             return self.sound(binding)
         if kind == "clock":
@@ -318,7 +323,7 @@ class ActionPackage:
             raise ValueError("Elgato Random Action uses the full list on every draw")
         switch = binding.kind == "sequence_switch"
         branches = binding.steps if switch else [binding]
-        children = [{"Actions": [self.action(item, current) for item in branch.steps]} for branch in branches]
+        children = [{"Actions": [self.action(item, current, multi=True) for item in branch.steps]} for branch in branches]
         if not any(group["Actions"] for group in children):
             raise ValueError("Add at least one action to the sequence before exporting")
         if any(item is None for group in children for item in group["Actions"]):

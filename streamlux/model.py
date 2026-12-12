@@ -55,6 +55,7 @@ class Binding:
     folder_exit_ms: int | None = None
     plugin_source: dict[str, str] = field(default_factory=dict)
     dial_keypad: bool = False
+    multi_state: int = 0
 
     def walk(self):
         yield self
@@ -84,6 +85,8 @@ class Binding:
                 or not isinstance(binding.settings, dict) or not isinstance(binding.show_title, bool)
                 or not isinstance(binding.dial_keypad, bool)
                 or binding.dial_keypad and (not dial or binding.kind != "plugin")
+                or type(binding.multi_state) is not int or binding.multi_state not in (0, 1)
+                or binding.multi_state and (not child or binding.kind != "plugin")
                 or not isinstance(binding.plugin_source, dict)
                 or any(key not in {"UUID", "Name", "Version"} or not isinstance(value, str)
                        for key, value in binding.plugin_source.items())
@@ -124,6 +127,8 @@ class Binding:
                     cls("hotkey", title, second, binding.image, show_title=binding.show_title),
                 ]
                 binding.kind, binding.value, binding.title, binding.image = "hotkey_switch", "", "", ""
+        if binding.kind != kind:
+            binding.multi_state = 0
         if (face_kind := SWITCH_FACE_KINDS.get(binding.kind)) and (
                 child or len(binding.steps) != 2 or any(step.kind != face_kind for step in binding.steps)):
             raise ValueError(f"{ACTIONS[binding.kind][0]} requires two {face_kind} slots")

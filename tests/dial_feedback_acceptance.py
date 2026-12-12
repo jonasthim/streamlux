@@ -1,4 +1,4 @@
-"""Verify dial SDK feedback and input using the Stream Deck Plus USB driver."""
+"""Verify dial feedback and composite SDK controls through the Stream Deck Plus USB driver."""
 
 import argparse
 import io
@@ -27,7 +27,10 @@ def install_fixture(store):
             "CodePath": "plugin.mjs", "Software": {"MinimumVersion": "7.6"},
             "Actions": [{"Name": "Meter", "UUID": "fixture.dial.meter", "Controllers": ["Encoder"],
                          "Encoder": {"layout": "$B1", "Icon": "meter", "background": "backdrop"}},
-                        {"Name": "Automation", "UUID": "fixture.dial.automation", "Controllers": ["Keypad"]}],
+                        {"Name": "Automation", "UUID": "fixture.dial.automation", "Controllers": ["Keypad"],
+                         "States": [{"Name": "Off"}, {"Name": "On"}]},
+                        {"Name": "Standalone", "UUID": "fixture.dial.standalone", "Controllers": ["Keypad"],
+                         "SupportedInMultiActions": False}],
         }))
         archive.writestr(root + "alternate.json", json.dumps(layout))
         for name, width, height, shade in (("meter", 36, 36, "#6144e0"), ("backdrop", 200, 100, "#302608"),
@@ -50,9 +53,12 @@ def install_fixture(store):
             ws.onmessage = ({ data }) => {
                 const { context, event, payload } = JSON.parse(data);
                 if (payload?.controller === 'Keypad') {
-                    keyEvents.push({ context, event, trigger: payload.settings.trigger, coordinates: payload.coordinates });
+                    keyEvents.push({ context, event, trigger: payload.settings.trigger, coordinates: payload.coordinates,
+                        inSequence: payload.isInMultiAction, desiredState: payload.userDesiredState });
                     send('setGlobalSettings', context, {keyEvents});
                     if (event === 'willAppear') send('setTitle', context, {title: 'SDK ' + payload.settings.trigger});
+                    if (payload.isInMultiAction && event === 'keyUp')
+                        send('setSettings', context, { ...payload.settings, delivered: true });
                     return;
                 }
                 if (event === 'willAppear' && payload.controller === 'Encoder') {
@@ -92,28 +98,25 @@ def install_fixture(store):
     install(source, store.plugins)
 
 
-def trigger_share(path):
+def action_share(path, controller, action):
     root = "Profiles/action.sdProfile"
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("package.json", json.dumps({"FormatVersion": 1, "RequiredPlugins": ["fixture.dial"]}))
         archive.writestr(root + "/manifest.json", json.dumps({"Pages": {"Pages": ["ROOT"]}}))
         archive.writestr(root + "/Profiles/ROOT/manifest.json", json.dumps({"Controllers": [
-            {"Type": "Encoder", "Actions": {"0,0": {"UUID": "com.elgato.streamdeck.keys.adaptor",
-             "Actions": [{"UUID": "fixture.dial.automation", "Settings": {"trigger": trigger}}
-                         for trigger in ("left", "press", "right")]}}},
+            {"Type": controller, "Actions": {"0,0": action}},
         ]}))
 
 
-def gesture_share(path):
-    root = "Profiles/action.sdProfile"
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("package.json", json.dumps({"FormatVersion": 1, "RequiredPlugins": ["fixture.dial"]}))
-        archive.writestr(root + "/manifest.json", json.dumps({"Pages": {"Pages": ["ROOT"]}}))
-        archive.writestr(root + "/Profiles/ROOT/manifest.json", json.dumps({"Controllers": [
-            {"Type": "Keypad", "Actions": {"0,0": {"UUID": "com.elgato.streamdeck.keys.logic",
-             "Actions": [{"UUID": "fixture.dial.automation", "Settings": {"trigger": trigger}}
-                         for trigger in ("single", "double", "hold")]}}},
-        ]}))
+def automation(trigger, state=0):
+    return {"UUID": "fixture.dial.automation", "Settings": {"trigger": trigger}, "State": state}
+
+
+def controls(container):
+    child = container.get_first_child()
+    while child is not None:
+        yield child
+        child = child.get_next_sibling()
 
 
 def exercise_gestures(win, store, transport, wait_until, events):
@@ -123,7 +126,8 @@ def exercise_gestures(win, store, transport, wait_until, events):
     from streamlux.ui import Gtk
 
     share = store.path.parent / "gestures.streamDeckAction"
-    gesture_share(share)
+    action_share(share, "Keypad", {"UUID": "com.elgato.streamdeck.keys.logic",
+                                 "Actions": [automation(trigger) for trigger in ("single", "double", "hold")]})
     home = win.deck_page.id
     location = "1,0"
     win.import_shared_action(share, win.profile, win.page, "keys", location)
@@ -167,21 +171,17 @@ def exercise_gestures(win, store, transport, wait_until, events):
     placed, _, _ = prepare_action(exported, Page("Target"), "keys", "0,0")
     assert [step.settings["trigger"] for step in placed.keys["0,0"].steps] == list(triggers)
 
-    def controls():
-        child = win.editor.get_first_child()
-        while child is not None:
-            yield child
-            child = child.get_next_sibling()
-
     win.pick("keys", location)
-    next(child for child in controls() if isinstance(child, Gtk.Button) and child.get_label() == "Edit gestures").emit("clicked")
+    next(child for child in controls(win.editor) if isinstance(child, Gtk.Button)
+         and child.get_label() == "Edit gestures").emit("clicked")
     dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Edit key gestures")
     _, choices, picker, *_, settings = dialog.fields[1]
     picker.set_selected(next(i for i, choice in enumerate(choices) if choice[0] == "empty"))
     picker.set_selected(next(i for i, choice in enumerate(choices) if choice[2] == "Automation"))
     settings.set_text('{"trigger":"edited"}')
     dialog.response(Gtk.ResponseType.OK)
-    next(child for child in controls() if isinstance(child, Gtk.Button) and child.get_label() == "Save binding").emit("clicked")
+    next(child for child in controls(win.editor) if isinstance(child, Gtk.Button)
+         and child.get_label() == "Save binding").emit("clicked")
     saved = store.load().profile.page.keys[location].steps[1]
     assert (saved.value, saved.settings) == ("fixture.dial.automation", {"trigger": "edited"})
     wait_until(lambda: events("edited"))
@@ -195,6 +195,72 @@ def exercise_gestures(win, store, transport, wait_until, events):
     panel.close()
     wait_until(lambda: events("hold")[-1][0] == "keyUp")
     assert win.deck_page.id == home
+
+
+def exercise_multi_actions(win, store, transport, wait_until, events):
+    from streamlux.action_sharing import prepare_action
+    from streamlux.elgato_export import export_elgato_action
+    from streamlux.model import Page
+    from streamlux.ui import Gtk
+
+    def install(suffix, coord, groups):
+        path = store.path.parent / f"{suffix}.streamDeckAction"
+        action_share(path, "Keypad", {"UUID": f"com.elgato.streamdeck.multiactions.{suffix}",
+                                     "Actions": [{"Actions": group} for group in groups]})
+        win.import_shared_action(path, win.profile, win.page, "keys", coord)
+
+    origin = win.deck_page.id
+    delay = {"UUID": "com.elgato.streamdeck.multiactions.delay", "Settings": {"delay": 100}}
+    install("routine", "2,0", [[automation("first", 1), delay, {"UUID": "com.elgato.streamdeck.page.next"},
+                                automation("second"), delay]])
+    saved = win.deck_page.keys["2,0"]
+    assert [step.multi_state for step in saved.steps if step.kind == "plugin"] == [1, 0]
+    wait_until(lambda: events("first") and events("second"))
+    transport.key(2)
+    wait_until(lambda: not win.sequences.active and len(events("second")) == 4)
+    assert win.deck_page.id != origin
+    packets = win.workspace.plugin_settings["fixture.dial"]["keyEvents"]
+    steps = [packet for packet in packets if packet.get("trigger") in {"first", "second"}
+             and packet["event"] in {"keyDown", "keyUp"}]
+    assert [(packet["trigger"], packet["event"], packet["desiredState"]) for packet in steps] == [
+        ("first", "keyDown", 1), ("first", "keyUp", 1), ("second", "keyDown", 0), ("second", "keyUp", 0)]
+    assert all(packet["inSequence"] and "coordinates" not in packet for packet in steps)
+    assert {packet["context"] for packet in steps} == {events("first")[0][1], events("second")[0][1]}
+    assert saved.steps[0].settings.get("delivered") and saved.steps[3].settings.get("delivered")
+    transport.key(0)
+    wait_until(lambda: win.deck_page.id == origin)
+
+    exported = store.path.parent / "exported-multi.streamDeckAction"
+    export_elgato_action(exported, store, win.profile, win.page, "keys", "2,0", plugins=win.plugins.actions)
+    placed, _, _ = prepare_action(exported, Page("Recipient"), "keys", "0,0")
+    assert placed.keys["0,0"].steps[0].multi_state == 1
+    assert placed.keys["0,0"].steps[0].settings["delivered"]
+
+    install("routine2", "3,0", [[automation("first-state")], [automation("second-state", 1)]])
+    row, col = divmod(4, win.hardware.layout.columns)
+    install("random", f"{col},{row}", [[automation("random")]])
+    wait_until(lambda: all(events(name) for name in ("first-state", "second-state", "random")))
+    transport.key(3)
+    wait_until(lambda: win.deck_page.keys["3,0"].settings.get("sequence_next") == 1 and len(events("first-state")) == 3)
+    transport.key(3)
+    wait_until(lambda: win.deck_page.keys["3,0"].settings.get("sequence_next") == 0 and len(events("second-state")) == 3)
+    transport.key(4)
+    wait_until(lambda: len(events("random")) == 3 and not win.sequences.active)
+
+    win.pick("keys", "2,0")
+    next(child for child in controls(win.editor) if isinstance(child, Gtk.Button)
+         and child.get_label() == "Edit 5 steps").emit("clicked")
+    dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Edit action sequence")
+    _, choices, picker, *_, state, settings = dialog.fields[0]
+    assert not any(name == "Standalone" for _, _, name in choices)
+    assert choices[picker.get_selected()][2] == "Automation" and state.get_selected() == 1
+    state.set_selected(0)
+    settings.set_text('{"trigger":"authored"}')
+    dialog.response(Gtk.ResponseType.OK)
+    next(child for child in controls(win.editor) if isinstance(child, Gtk.Button)
+         and child.get_label() == "Save binding").emit("clicked")
+    edited = store.load().profile.page.keys["2,0"].steps[0]
+    assert (edited.value, edited.multi_state, edited.settings) == ("fixture.dial.automation", 0, {"trigger": "authored"})
 
 
 def exercise(path, desktop, compact, xl):
@@ -359,7 +425,8 @@ def exercise(path, desktop, compact, xl):
         assert panel.dial_feedback[dial][1].frame is not None
 
         share = path.parent / "triggers.streamDeckAction"
-        trigger_share(share)
+        action_share(share, "Encoder", {"UUID": "com.elgato.streamdeck.keys.adaptor",
+                                        "Actions": [automation(trigger) for trigger in ("left", "press", "right")]})
         win.import_shared_action(share, win.profile, win.page, "dials", dial_address)
         for mode in DIAL_MODES:
             assert win.deck_page.dial_binding(dial, mode).dial_keypad
@@ -403,14 +470,8 @@ def exercise(path, desktop, compact, xl):
         placed, _, _ = prepare_action(exported, Page("Target"), "dials", "1:press")
         assert [placed.dial_binding(1, mode).settings["trigger"] for mode in DIAL_MODES] == ["press", "right", "left"]
 
-        def editor_children():
-            child = win.editor.get_first_child()
-            while child is not None:
-                yield child
-                child = child.get_next_sibling()
-
         def keypad_choice():
-            for child in editor_children():
+            for child in controls(win.editor):
                 if isinstance(child, Gtk.DropDown):
                     choices = child.get_model()
                     names = [choices.get_string(i) for i in range(choices.get_n_items())]
@@ -425,12 +486,13 @@ def exercise(path, desktop, compact, xl):
         win.pick("dials", f"{spare}:ccw")
         picker, index = keypad_choice()
         picker.set_selected(index)
-        save = next(child for child in editor_children() if isinstance(child, Gtk.Button) and child.get_label() == "Save binding")
+        save = next(child for child in controls(win.editor) if isinstance(child, Gtk.Button) and child.get_label() == "Save binding")
         save.emit("clicked")
         assigned = store.load().profile.page.dial_binding(spare, "ccw")
         assert assigned and assigned.dial_keypad and assigned.value == "fixture.dial.automation"
         exercise_gestures(win, store, transport, wait_until, events)
-        print(f"{desktop}: {deck.deck_type()} routed dial triggers and keypad plugin gestures")
+        exercise_multi_actions(win, store, transport, wait_until, events)
+        print(f"{desktop}: {deck.deck_type()} routed dial triggers, keypad gestures and Multi Action plugin steps")
     finally:
         app.close_application()
 
