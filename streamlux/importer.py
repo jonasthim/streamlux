@@ -276,7 +276,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                 slot = Binding()
                 if isinstance(raw_child, dict) and raw_child.get("UUID"):
                     slot = _action(raw_child, parent, root, archive, image_dir, images, child=True, resources=resources)
-                    if slot.kind in {"plugin", "delay"}:
+                    if slot.kind == "delay":
                         slot.kind = "unavailable"
                 binding.steps.append(slot)
         else:

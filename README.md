@@ -82,7 +82,7 @@ An **Action sequence switch** alternates between two sequences on a key or a dia
 
 A **Random action** draws one item from an editable list on each key press or dial press or tap. Turn on **Avoid repeating the last choice** to exclude the last successfully run item when the list has at least two choices. Streamlux saves that choice with the binding.
 
-**Key gestures** assigns a native action to a press, double press, or hold on one key. Use **Edit gestures** to assign the slots and **Run gesture** to try a saved slot. The single press runs on release, with a 250 ms wait when a double press is assigned. A hold runs at 550 ms. Changing the page or losing the deck cancels pending gestures.
+**Key gestures** assigns a native action or keypad plugin to a press, double press, or hold on one key. Use **Edit gestures** to assign each slot and **Run gesture** to try a saved slot. The single press runs on release, with a 250 ms wait when a double press is assigned. A hold starts at 550 ms. A held plugin receives its release when you lift your finger, change pages, or lose the deck. Reimport older Elgato Key Logic actions to recover their plugin assignments.
 
 **Launch application** lets you search the applications in your desktop menu, select one, and save it on a key or dial. It is also available in action sequences and key gestures. **Run program** takes an executable and arguments, with shell-style quoting for spaces. File and website actions use `xdg-open`. Playback uses `playerctl` with MPRIS players. Volume and mute use WirePlumber's `wpctl`.
 

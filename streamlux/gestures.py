@@ -17,10 +17,15 @@ class Press:
     timer: int | None = None
     folder_exit_ms: int | None = None
 
+    def action(self, index):
+        action = self.actions[index]
+        return action if self.folder_exit_ms is None else replace(action, folder_exit_ms=self.folder_exit_ms)
+
 
 class KeyGestures:
-    def __init__(self, dispatch, *, schedule=GLib.timeout_add, remove=GLib.source_remove):
+    def __init__(self, dispatch, *, plugin_event=None, schedule=GLib.timeout_add, remove=GLib.source_remove):
         self.dispatch = dispatch
+        self.plugin_event = plugin_event
         self.schedule = schedule
         self.remove = remove
         self.pending = {}
@@ -39,7 +44,10 @@ class KeyGestures:
                 press.timer = self.schedule(HOLD_MS, self._timed, address, press, 2)
         elif press and press.phase != "between":
             self._clear_timer(press)
-            if press.phase == "second":
+            if press.phase == "held":
+                del self.pending[address]
+                self.plugin_event(address, 2, press.action(2), "keyUp")
+            elif press.phase == "second":
                 self._finish(address, press, 1)
             elif press.actions[1].kind != "empty":
                 press.phase = "between"
@@ -50,16 +58,22 @@ class KeyGestures:
     def _timed(self, address, press, index):
         if self.pending.get(address) is press:
             press.timer = None
-            self._finish(address, press, index)
+            if (index == 2 and self.plugin_event and press.actions[index].kind == "plugin"
+                    and (press.available is None or press.available())):
+                press.phase = "held"
+                self.plugin_event(address, index, press.action(index), "keyDown")
+            else:
+                self._finish(address, press, index)
         return False
 
     def _finish(self, address, press, index):
         del self.pending[address]
-        action = press.actions[index]
+        action = press.action(index)
         if action.kind != "empty" and (press.available is None or press.available()):
-            if press.folder_exit_ms is not None:
-                action = replace(action, folder_exit_ms=press.folder_exit_ms)
-            self.dispatch(action, 1, ("keys", address))
+            if action.kind == "plugin" and self.plugin_event:
+                self.plugin_event(address, index, action, "tap")
+            else:
+                self.dispatch(action, 1, ("keys", address))
 
     def _clear_timer(self, press):
         if press.timer is not None:
@@ -67,6 +81,8 @@ class KeyGestures:
             press.timer = None
 
     def cancel(self):
-        for press in self.pending.values():
+        for address, press in self.pending.items():
             self._clear_timer(press)
+            if press.phase == "held":
+                self.plugin_event(address, 2, press.action(2), "keyUp", notify=False)
         self.pending.clear()

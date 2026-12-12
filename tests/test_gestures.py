@@ -65,3 +65,22 @@ class GestureTest(unittest.TestCase):
         self.press(False, "1,0")
         self.assertEqual(len(self.events), 1)
         self.assertEqual(self.timers, {})
+
+    def test_plugin_hold_keeps_its_context_pressed_until_release_or_cancel(self):
+        events = []
+        self.gestures.plugin_event = lambda address, index, action, event, notify=True: events.append(
+            (address, index, action.folder_exit_ms, event, notify))
+        self.binding.folder_exit_ms = 500
+        self.binding.steps[2] = Binding("plugin", value="fixture.gesture.hold")
+        self.press(True)
+        self.fire(HOLD_MS)
+        self.assertEqual(events, [("0,0", 2, 500, "keyDown", True)])
+        self.press(False)
+        self.assertEqual(events[-1], ("0,0", 2, 500, "keyUp", True))
+        self.press(True)
+        self.fire(HOLD_MS)
+        self.gestures.cancel()
+        self.press(False)
+        self.assertEqual(events[-2:], [("0,0", 2, 500, "keyDown", True), ("0,0", 2, 500, "keyUp", False)])
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.gestures.pending, {})

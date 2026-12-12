@@ -679,8 +679,8 @@ class PluginHost:
 
     def _action_message(self, slot, event, *, request_id=None, **extra):
         group, address = slot.address
-        if group in {"keys", "infobar"}:
-            x, y = map(int, address.split(","))
+        if group in {"keys", "infobar", "gestures"}:
+            x, y = map(int, address.partition(":")[0].split(","))
         else:
             x, y = int(address.split(":")[0]), 0
         payload = {"coordinates": {"column": x, "row": y},
@@ -724,7 +724,7 @@ class PluginHost:
             visible["infobar", INFOBAR_ADDRESS] = (infobar, "Neo", device)
         for group, bindings in (("keys", page.keys), ("dials", page.visible_dials())):
             for address, binding in bindings.items():
-                if binding.kind != "plugin":
+                if binding.kind != "plugin" and (group != "keys" or binding.kind != "key_gestures"):
                     continue
                 keypad = group == "keys"
                 if group == "keys":
@@ -742,7 +742,13 @@ class PluginHost:
                             or not index.isdecimal() or len(index) > 2):
                         continue
                     target = next((name for name, grid in devices.items() if int(index) < grid.dials), None)
-                if target is not None and binding.value in (key_actions if keypad else dial_actions):
+                if target is None:
+                    continue
+                if binding.kind == "key_gestures":
+                    for index, step in enumerate(binding.steps):
+                        if step.kind == "plugin" and step.value in key_actions:
+                            visible["gestures", f"{address}:{index}"] = (step, "Keypad", target)
+                elif binding.value in (key_actions if keypad else dial_actions):
                     visible[group, address] = (binding, "Keypad" if keypad else "Encoder", target)
 
         return visible
@@ -793,7 +799,7 @@ class PluginHost:
         slot = self._slot(group, address, view)
         return slot.frame if slot and slot.binding is binding else None
 
-    def event(self, group, address, event, *, source=None, view=None, notify=True, **data):
+    def event(self, group, address, event, *, source=None, view=None, notify=True, completion_binding=None, **data):
         if (slot := self._slot(group, address, view)) and slot.controller != "Neo":
             if group == "dials" and slot.controller == "Keypad":
                 if event in {"dialRotate", "touchTap"}:
@@ -821,11 +827,12 @@ class PluginHost:
                 data["pressed"] = bool(slot.pressed_by)
             self._emit(slot, event, **data)
             if notify and self.action_used is not None and (up or event in {"dialRotate", "touchTap"}):
-                self.action_used(slot.view, slot.binding, source)
+                self.action_used(slot.view, completion_binding or slot.binding, source)
             return True
         return False
 
-    def tap(self, group, address, *, view=None, source=None, notify=True, count=1, keypad_only=False):
+    def tap(self, group, address, *, view=None, source=None, notify=True, count=1, keypad_only=False,
+            completion_binding=None):
         if (not (slot := self._slot(group, address, view)) or slot.controller == "Neo"
                 or keypad_only and slot.controller != "Keypad"):
             return False
@@ -835,7 +842,8 @@ class PluginHost:
                 self.event(group, address, prefix + "Down", view=view, source=source)
                 if source not in slot.pressed_by:
                     break
-                self.event(group, address, prefix + "Up", view=view, source=source, notify=notify and index == count - 1)
+                self.event(group, address, prefix + "Up", view=view, source=source,
+                           notify=notify and index == count - 1, completion_binding=completion_binding)
         return True
 
     def has_pressed_actions(self, view):

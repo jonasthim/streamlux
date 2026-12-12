@@ -91,7 +91,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.rendered = {}
         self.held = set()
         self.countdown_presses = {}
-        self.gestures = KeyGestures(lambda *args: owner.trigger(*args, deck=True, panel=self))
+        self.gestures = KeyGestures(lambda *args: owner.trigger(*args, deck=True, panel=self),
+                                    plugin_event=lambda *args, **kwargs: owner.gesture_plugin(*args, panel=self, **kwargs))
         self.connect("close-request", self.close_panel)
 
         header = Gtk.HeaderBar()

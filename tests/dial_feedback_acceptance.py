@@ -50,7 +50,7 @@ def install_fixture(store):
             ws.onmessage = ({ data }) => {
                 const { context, event, payload } = JSON.parse(data);
                 if (payload?.controller === 'Keypad') {
-                    keyEvents.push({ context, event, trigger: payload.settings.trigger });
+                    keyEvents.push({ context, event, trigger: payload.settings.trigger, coordinates: payload.coordinates });
                     send('setGlobalSettings', context, {keyEvents});
                     if (event === 'willAppear') send('setTitle', context, {title: 'SDK ' + payload.settings.trigger});
                     return;
@@ -102,6 +102,99 @@ def trigger_share(path):
              "Actions": [{"UUID": "fixture.dial.automation", "Settings": {"trigger": trigger}}
                          for trigger in ("left", "press", "right")]}}},
         ]}))
+
+
+def gesture_share(path):
+    root = "Profiles/action.sdProfile"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("package.json", json.dumps({"FormatVersion": 1, "RequiredPlugins": ["fixture.dial"]}))
+        archive.writestr(root + "/manifest.json", json.dumps({"Pages": {"Pages": ["ROOT"]}}))
+        archive.writestr(root + "/Profiles/ROOT/manifest.json", json.dumps({"Controllers": [
+            {"Type": "Keypad", "Actions": {"0,0": {"UUID": "com.elgato.streamdeck.keys.logic",
+             "Actions": [{"UUID": "fixture.dial.automation", "Settings": {"trigger": trigger}}
+                         for trigger in ("single", "double", "hold")]}}},
+        ]}))
+
+
+def exercise_gestures(win, store, transport, wait_until, events):
+    from streamlux.action_sharing import prepare_action
+    from streamlux.elgato_export import export_elgato_action
+    from streamlux.model import Page
+    from streamlux.ui import Gtk
+
+    share = store.path.parent / "gestures.streamDeckAction"
+    gesture_share(share)
+    home = win.deck_page.id
+    location = "1,0"
+    win.import_shared_action(share, win.profile, win.page, "keys", location)
+    triggers = ("single", "double", "hold")
+    wait_until(lambda: all(events(name) for name in triggers))
+    identities = [events(name)[0][1] for name in triggers]
+    assert len(set(identities)) == 3
+    packets = win.workspace.plugin_settings["fixture.dial"]["keyEvents"]
+    assert all(packet["coordinates"] == {"column": 1, "row": 0}
+               for packet in packets if packet["context"] in identities)
+
+    transport.key(1)
+    wait_until(lambda: len(events("single")) == 3)
+    transport.key(1)
+    transport.key(1)
+    wait_until(lambda: len(events("double")) == 3)
+    for name, identity in zip(triggers[:2], identities, strict=False):
+        assert events(name) == [(event, identity) for event in ("willAppear", "keyDown", "keyUp")]
+
+    transport.key(1, pressed=True)
+    wait_until(lambda: len(events("hold")) == 2)
+    hold = identities[2]
+    assert events("hold")[-1] == ("keyDown", hold)
+    assert win.plugins.slots["gestures", f"{location}:2"].pressed_by
+    transport.key(1, pressed=False)
+    wait_until(lambda: events("hold")[-1] == ("keyUp", hold))
+
+    transport.key(1, pressed=True)
+    wait_until(lambda: len(events("hold")) == 4)
+    win.navigate("next", deck=True)
+    wait_until(lambda: len(events("hold")) == 6)
+    assert events("hold")[-3:] == [(event, hold) for event in ("keyDown", "keyUp", "willDisappear")]
+    assert [event for event, _ in events("single")] == ["willAppear", "keyDown", "keyUp", "willDisappear"]
+    transport.key(1, pressed=False)
+    transport.key(0)
+    wait_until(lambda: win.deck_page.id == home and len(events("hold")) == 7)
+    assert events("hold")[-1][1] != hold
+
+    exported = store.path.parent / "exported-gestures.streamDeckAction"
+    export_elgato_action(exported, store, win.profile, win.page, "keys", location, plugins=win.plugins.actions)
+    placed, _, _ = prepare_action(exported, Page("Target"), "keys", "0,0")
+    assert [step.settings["trigger"] for step in placed.keys["0,0"].steps] == list(triggers)
+
+    def controls():
+        child = win.editor.get_first_child()
+        while child is not None:
+            yield child
+            child = child.get_next_sibling()
+
+    win.pick("keys", location)
+    next(child for child in controls() if isinstance(child, Gtk.Button) and child.get_label() == "Edit gestures").emit("clicked")
+    dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Edit key gestures")
+    _, choices, picker, *_, settings = dialog.fields[1]
+    picker.set_selected(next(i for i, choice in enumerate(choices) if choice[0] == "empty"))
+    picker.set_selected(next(i for i, choice in enumerate(choices) if choice[2] == "Automation"))
+    settings.set_text('{"trigger":"edited"}')
+    dialog.response(Gtk.ResponseType.OK)
+    next(child for child in controls() if isinstance(child, Gtk.Button) and child.get_label() == "Save binding").emit("clicked")
+    saved = store.load().profile.page.keys[location].steps[1]
+    assert (saved.value, saved.settings) == ("fixture.dial.automation", {"trigger": "edited"})
+    wait_until(lambda: events("edited"))
+    transport.key(1)
+    transport.key(1)
+    wait_until(lambda: [event for event, _ in events("edited")] == ["willAppear", "keyDown", "keyUp"])
+
+    panel = win.panel
+    panel.key_pressed(SimpleNamespace(set_state=lambda *_: None), 1, 0, 0, 1)
+    wait_until(lambda: events("hold")[-1][0] == "keyDown")
+    panel.close()
+    wait_until(lambda: events("hold")[-1][0] == "keyUp")
+    assert win.deck_page.id == home
 
 
 def exercise(path, desktop, compact, xl):
@@ -156,11 +249,12 @@ def exercise(path, desktop, compact, xl):
             report[6:10] = x.to_bytes(2, "little") + y.to_bytes(2, "little")
             self.reports.put(bytes(report))
 
-        def key(self, index):
+        def key(self, index, *, pressed=None):
             report = bytearray(report_size)
-            report[4 + index] = 1
+            report[4 + index] = int(pressed is not False)
             self.reports.put(bytes(report))
-            self.reports.put(bytes(report_size))
+            if pressed is None:
+                self.reports.put(bytes(report_size))
 
     transport = PlusTransport("fixture-plus")
     deck = model(transport)
@@ -335,7 +429,8 @@ def exercise(path, desktop, compact, xl):
         save.emit("clicked")
         assigned = store.load().profile.page.dial_binding(spare, "ccw")
         assert assigned and assigned.dial_keypad and assigned.value == "fixture.dial.automation"
-        print(f"{desktop}: {deck.deck_type()} preserved encoder feedback and routed independent keypad turn, press and tap actions")
+        exercise_gestures(win, store, transport, wait_until, events)
+        print(f"{desktop}: {deck.deck_type()} routed dial triggers and keypad plugin gestures")
     finally:
         app.close_application()
 

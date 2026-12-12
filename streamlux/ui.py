@@ -276,7 +276,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def create_deck_view(self):
         hardware = Hardware(GLib.idle_add, lambda *args: self.on_hardware(*args, device=view))
-        gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True, device=view))
+        gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True, device=view),
+                               plugin_event=lambda *args, **kwargs: self.gesture_plugin(*args, device=view, **kwargs))
         view = DeckRuntime(hardware, gestures)
         return view
 
@@ -2275,15 +2276,24 @@ class MainWindow(Gtk.ApplicationWindow):
             popover = Gtk.Popover()
             options = box(True, 4)
             popover.set_child(options)
-            for gesture_label, action in zip(KEY_GESTURES, binding.steps, strict=True):
-                def run_gesture(_, action=action):
+            for index, (gesture_label, action) in enumerate(zip(KEY_GESTURES, binding.steps, strict=True)):
+                location = ("gestures", f"{address}:{index}") if action.kind == "plugin" else (group, address)
+
+                def run_gesture(_, action=action, location=location):
                     popover.popdown()
-                    self.test_action(group, address, action)
+                    self.test_action(*location, action)
 
                 option = button(gesture_label, run_gesture, "quiet")
                 option.set_sensitive(action.kind not in {"empty", "unavailable"}
                                      and (action.kind not in {"app", "file"} or bool(action.value)))
                 options.append(option)
+                if (action.kind == "plugin" and self.page is self.deck_page
+                        and self.plugins.has_inspector(*location)):
+                    def inspect_gesture(_, location=location):
+                        popover.popdown()
+                        self.launch_inspector(*location)
+
+                    options.append(button(f"Settings for {gesture_label.lower()}", inspect_gesture, "quiet"))
             menu.set_popover(popover)
             toolbar.append(menu)
         else:
@@ -3619,6 +3629,17 @@ class MainWindow(Gtk.ApplicationWindow):
         view = next((view for view in self.active_deck_views() if view.sdk_id == sdk_id), None)
         if view is not None and (complete := self.folder_action_started(view, binding, panel)):
             complete()
+
+    def gesture_plugin(self, address, index, action, event, *, device=None, panel=None, notify=True):
+        view = (device or self.deck_view).sdk_id
+        slot = f"{address}:{index}"
+        options = {"view": view, "source": panel, "notify": notify, "completion_binding": action}
+        if event == "tap":
+            handled = self.plugins.tap("gestures", slot, **options)
+        else:
+            handled = self.plugins.event("gestures", slot, event, **options)
+        if not handled and event != "keyUp":
+            self.flash("Install a compatible keypad plugin to run this gesture", True)
 
     def test_action(self, group, address, binding):
         if binding.kind == "plugin":

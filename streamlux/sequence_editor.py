@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from dataclasses import replace
 
@@ -60,6 +61,7 @@ class SequenceEditor(Gtk.Dialog):
         if not self.steps:
             hint = "Add an action to the list." if self.choices else "Add an action or a wait."
             self.rows.append(Gtk.Label(label=hint, xalign=0))
+        plugins = self.owner.plugins.choices("keys") if self.gestures else []
         for index, binding in enumerate(self.steps):
             row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             row.add_css_class("settings-card")
@@ -68,12 +70,15 @@ class SequenceEditor(Gtk.Dialog):
             caption = Gtk.Label(label=KEY_GESTURES[index] if self.gestures else str(index + 1), xalign=0)
             caption.add_css_class("field-label")
             header.append(caption)
-            kinds = list(self.kinds)
-            if binding.kind not in kinds:
-                kinds.append(binding.kind)
-            names = [ACTIONS.get(k, ("Imported action",))[0] for k in kinds]
+            actions = [(kind, "", ACTIONS[kind][0]) for kind in self.kinds]
+            actions.extend(("plugin", action, name) for action, name in plugins)
+            current = (binding.kind, binding.value if binding.kind == "plugin" else "")
+            selection = next((i for i, item in enumerate(actions) if item[:2] == current), len(actions))
+            if selection == len(actions):
+                actions.append((*current, binding.title or ACTIONS.get(binding.kind, ("Imported action",))[0]))
+            names = [action[2] for action in actions]
             pick = Gtk.DropDown.new_from_strings(names)
-            pick.set_selected(kinds.index(binding.kind))
+            pick.set_selected(selection)
             pick.set_hexpand(True)
             header.append(pick)
             if not self.gestures:
@@ -116,6 +121,11 @@ class SequenceEditor(Gtk.Dialog):
             original = Gtk.Entry(text=original_target if isinstance(original_target, str) else "", editable=False)
             row.append(original_caption)
             row.append(original)
+            plugin_fields = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            plugin_fields.append(Gtk.Label(label="Plugin settings (JSON)", xalign=0, css_classes=["field-label"]))
+            plugin_settings = Gtk.Entry()
+            plugin_fields.append(plugin_settings)
+            row.append(plugin_fields)
             destinations = self.owner.profile.pages
             page_ids = [page.id for page in destinations]
             target = Gtk.DropDown.new_from_strings([page.name for page in destinations])
@@ -130,10 +140,11 @@ class SequenceEditor(Gtk.Dialog):
             row.append(wait)
 
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
-                           app=application, destination=target, checkbox=wait, available=kinds, text_field=text,
+                           app=application, destination=target, checkbox=wait, available=actions, text_field=text,
                            sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
-                           source_caption=original_caption, source=original, switch=profile_switch):
-                kind = available[combo.get_selected()]
+                           source_caption=original_caption, source=original, switch=profile_switch,
+                           plugin_box=plugin_fields, plugin_input=plugin_settings, previous=binding):
+                kind, action, _ = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
                 entry.set_visible(bool(caption) and kind not in {"app", "page", "paste_text", "sound", "window_layout"})
@@ -153,20 +164,33 @@ class SequenceEditor(Gtk.Dialog):
                 destination.set_visible(kind == "page")
                 switch.set_visible(kind == "switch_profile")
                 checkbox.set_visible(kind == "command" and not self.gestures)
+                plugin_box.set_visible(self.gestures and kind == "plugin")
+                if kind == "plugin":
+                    plugin_input.set_text(json.dumps(previous.settings if action == previous.value else {}))
 
             pick.connect("notify::selected", visibility)
             visibility()
-            self.fields.append((binding, kinds, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                layout, profile_switch))
+            self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
+                                layout, profile_switch, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for (binding, kinds, pick, value, application, target, page_ids, wait, text, sound, audio, layout,
-             profile_switch) in self.fields:
-            kind = kinds[pick.get_selected()]
+        for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, layout,
+             profile_switch, plugin_settings) in self.fields:
+            kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
+            if self.gestures and kind == "plugin":
+                try:
+                    settings = json.loads(plugin_settings.get_text())
+                    if not isinstance(settings, dict):
+                        raise TypeError
+                except (TypeError, ValueError) as error:
+                    raise ValueError("Plugin settings must be a JSON object") from error
+                base = binding if action == binding.value and binding.kind == "plugin" else Binding("plugin", name)
+                steps.append(replace(base, value=action, settings=settings))
+                continue
             if kind == "paste_text":
                 argument, action_settings = text.read(validate=validate)
             elif kind == "sound":
