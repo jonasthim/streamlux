@@ -166,6 +166,43 @@ def main():
         def editor_button(parent, title):
             return next(item for item in descendants(parent, Gtk.Button) if item.get_label() == title)
 
+        def check_action_sharing(win):
+            from gi.repository import Gio
+
+            share = directory / "playback.streamlux-action"
+
+            def choose(title, patterns, action, **_):
+                assert title in {"Export action", "Import action"}
+                assert "*.streamlux-action" in patterns
+                action(share)
+
+            def share_menu(label):
+                menu = next(item for item in descendants(win.editor, Gtk.MenuButton)
+                            if item.get_label() == "Share action")
+                editor_button(menu.get_popover(), label).emit("clicked")
+
+            win.pick("keys", "0,0")
+            with patch.object(win, "pick_file", side_effect=choose):
+                share_menu("Export action")
+                assert share.is_file()
+                win.pick("dials", "1:press")
+                share_menu("Import action")
+                assert win.activity[-1] == ("Action import failed. This share belongs on a key", True)
+                win.pick("keys", "1,1")
+                share_menu("Import action")
+            assert win.page.keys["1,1"].title == "Playback"
+            win.change_history(True)
+            assert win.page.keys["1,1"].title == "Elgato SDK"
+
+            key = next(item for item in descendants(win.console, Gtk.Button)
+                       if (item.get_tooltip_text() or "").startswith("Key 6 ·"))
+            drop = next(controller for controller in key.observe_controllers()
+                        if isinstance(controller, Gtk.DropTarget) and Gdk.FileList.__gtype__ in controller.get_gtypes())
+            assert drop.emit("drop", Gdk.FileList.new_from_list([Gio.File.new_for_path(str(share))]), 0.0, 0.0)
+            assert Store(path).load().profile.page.keys["1,1"].title == "Playback"
+            win.change_history(True)
+            assert win.page.keys["1,1"].title == "Elgato SDK"
+
         def check_original(parent, target):
             assert any(entry.get_visible() and not entry.get_editable() and entry.get_text() == target
                        for entry in descendants(parent, Gtk.Entry))
@@ -393,6 +430,9 @@ def main():
                 assert win.page.keys["0,0"].title == "Playback"
                 assert win.page.keys["3,1"].title == "Playback"
                 complete.add("edit, undo, redo, move and copy")
+
+                check_action_sharing(win)
+                complete.add("export, import and drop shared actions with undo")
 
                 win.on_hardware("keys", 6, "press", True)
                 assert win.page.name == "Web"
@@ -653,8 +693,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 13:
-            raise RuntimeError(f"Expected 13 desktop workflows, completed {len(complete)}")
+        if len(complete) != 14:
+            raise RuntimeError(f"Expected 14 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

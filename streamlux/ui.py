@@ -18,6 +18,7 @@ from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
+from .action_sharing import ACTION_EXTENSION, export_action, prepare_action
 from .actions import (
     ACTIONS,
     SWITCH_FACE_KINDS,
@@ -32,7 +33,7 @@ from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
-from .backup import export_backup, restore_backup
+from .backup import export_backup, restore_backup, store_media
 from .deck_runtime import DeckRuntime
 from .folder_exit import can_exit_folder
 from .folder_exit_editor import FolderExitField
@@ -990,14 +991,16 @@ class MainWindow(Gtk.ApplicationWindow):
         if mode == "none":
             return
         path = binding.settings.get("timer_file") if mode == "custom" else ""
-        if not isinstance(path, str) or not path:
+        asset = binding.settings.get("sound_asset") if mode == "custom" else ""
+        if not asset and (not isinstance(path, str) or not path):
             if self.countdown_audio is None:
                 self.countdown_audio = TemporaryDirectory(prefix="streamlux-chime-")
             chime = Path(self.countdown_audio.name) / "chime.wav"
             if not chime.exists():
                 countdowns.write_chime(chime)
             path = str(chime)
-        clip = Binding("sound", binding.title or "Timer alarm", path, settings={"actionType": 2})
+        clip = Binding("sound", binding.title or "Timer alarm", path or "",
+                       settings={"actionType": 2, "sound_asset": asset or ""})
         delivery = self.soundboard.play(clip, ("countdown", id(binding)))
         if delivery is not None:
             delivery.callback = lambda error: self.flash(f"Timer alarm could not play. {error}", True) if error else None
@@ -1672,6 +1675,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 dial.update_property([Gtk.AccessibleProperty.LABEL], [details])
                 if self.selection[0] == "dials" and self.dial_index == i:
                     dial.add_css_class("selected")
+                self.accept_action_drop(dial, "dials", f"{i}:press")
                 strip.append(dial)
         if self.clock_widgets or self.editor_infobar is not None:
             self.refresh_clock_widgets()
@@ -1733,7 +1737,27 @@ class MainWindow(Gtk.ApplicationWindow):
         drop = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
         drop.connect("drop", lambda _, value, x, y: self.drop_key(value, address))
         item.add_controller(drop)
+        self.accept_action_drop(item, group, address)
         return item
+
+    def accept_action_drop(self, widget, group, address):
+        file_list = getattr(Gdk, "FileList", None)
+        if self.profile.readonly or file_list is None:
+            return
+        target = Gtk.DropTarget.new(file_list, Gdk.DragAction.COPY)
+
+        def drop(_, value, _x, _y):
+            files = value.get_files()
+            if len(files) != 1 or not (path := files[0].get_path()):
+                return False
+            path = Path(path)
+            if path.suffix.casefold() not in {ACTION_EXTENSION, ".streamdeckaction"}:
+                return False
+            self.import_shared_action(path, self.profile, self.page, group, address)
+            return True
+
+        target.connect("drop", drop)
+        widget.add_controller(target)
 
     def drop_key(self, payload, target):
         try:
@@ -2081,7 +2105,9 @@ class MainWindow(Gtk.ApplicationWindow):
         timer_alarm = Gtk.DropDown.new_from_strings(["Chime", "Silent", "Audio file"])
         timer_alarm.set_selected(countdowns.ALARM_MODES.index(countdowns.alarm_mode(binding.settings)))
         self.editor.append(timer_alarm)
-        timer_file = Gtk.Entry(text=str(binding.settings.get("timer_file") or ""), placeholder_text="Local audio file")
+        alarm_asset = binding.settings.get("sound_asset", "") if binding.kind == "countdown" else ""
+        timer_file = Gtk.Entry(text=str(binding.settings.get("timer_file") or ""),
+                               placeholder_text="Embedded alarm" if alarm_asset else "Local audio file")
         self.editor.append(timer_file)
         timer_choose = button("Choose audio file", lambda _: self.pick_file(
             "Choose timer alert", [f"*{extension}" for extension in EXTENSIONS],
@@ -2254,6 +2280,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if not inherited:
             toolbar.append(button("Clear binding", lambda _: self.clear_binding(), "quiet", "edit-delete-symbolic"))
         self.editor.append(toolbar)
+        self.editor.append(self.action_sharing_menu(group, address))
         if group == "keys" and binding.kind == "empty":
             self.editor.append(button("Create folder on this key",
                                       lambda _: self.new_folder(address), "quiet"))
@@ -2421,18 +2448,27 @@ class MainWindow(Gtk.ApplicationWindow):
                 action_settings = {"clock_format": clocks.FORMATS[clock_face.get_selected()], "clock_selected": index}
             elif kind == "countdown":
                 mode = countdowns.ALARM_MODES[timer_alarm.get_selected()]
+                embedded = ""
                 try:
                     argument = str(countdowns.duration_seconds(argument))
                     path = ""
                     if mode == "custom":
                         selected_path = timer_file.get_text().strip()
-                        if not selected_path or not Path(selected_path).expanduser().is_file():
+                        if selected_path:
+                            if not Path(selected_path).expanduser().is_file():
+                                raise ValueError("Choose a local audio file for the timer")
+                            path = str(local_sound(selected_path, None, self.store.sounds))
+                        elif alarm_asset:
+                            local_sound("", alarm_asset, self.store.sounds)
+                            embedded = alarm_asset
+                        else:
                             raise ValueError("Choose a local audio file for the timer")
-                        path = str(local_sound(selected_path, None, self.store.sounds))
                 except (OSError, ValueError) as error:
                     self.flash(str(error), True)
                     return
                 action_settings = {"timer_alarm": mode, "timer_file": path}
+                if embedded:
+                    action_settings["sound_asset"] = embedded
             elif kind in {"hotkey", "hotkey_switch"}:
                 try:
                     parse_shortcut(argument)
@@ -2954,6 +2990,72 @@ class MainWindow(Gtk.ApplicationWindow):
 
         self.pick_file("Export Streamlux workspace", ["*.streamlux"], write,
                        save_name="streamlux-workspace.streamlux")
+
+    def action_sharing_menu(self, group, address):
+        profile, page = self.profile, self.page
+        menu = Gtk.MenuButton(label="Share action")
+        menu.add_css_class("quiet")
+        popover = Gtk.Popover()
+        options = box(True, 4)
+        popover.set_child(options)
+        menu.set_popover(popover)
+
+        def choose_export(_):
+            popover.popdown()
+
+            def write(path):
+                if path.suffix.casefold() != ACTION_EXTENSION:
+                    self.flash(f"Use the {ACTION_EXTENSION} extension to save a shared action", True)
+                    return
+                try:
+                    export_action(path, self.store, profile, page, group, address)
+                except (OSError, ValueError, TypeError) as error:
+                    self.flash(f"Action export failed. {error}", True)
+                else:
+                    self.flash(f"Action exported to {path}")
+
+            self.pick_file("Export action", [f"*{ACTION_EXTENSION}"], write, save_name=f"shared{ACTION_EXTENSION}")
+
+        def choose_import(_):
+            popover.popdown()
+            self.pick_file("Import action", [f"*{ACTION_EXTENSION}", "*.streamDeckAction", "*.streamdeckaction"],
+                           lambda path: self.import_shared_action(path, profile, page, group, address))
+
+        load = button("Import action", choose_import, "quiet")
+        options.append(load)
+        export = button("Export action", choose_export, "quiet")
+        if group == "keys":
+            binding = profile.key_binding(page, address)
+            export.set_sensitive(binding is not None and binding.kind != "empty")
+        else:
+            export.set_sensitive(self.editor_dial_source().has_dial(self.dial_index))
+        options.append(export)
+        return menu
+
+    def import_shared_action(self, path, profile, page, group, address):
+        if self.profile is not profile or self.page is not page or profile.readonly:
+            self.flash("Return to the page where you chose to import this action", True)
+            return
+        try:
+            control, folders, media = prepare_action(path, page, group, address)
+            store_media(self.store, media)
+        except (OSError, TypeError, KeyError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+            self.flash(f"Action import failed. {error}", True)
+            return
+        before = self.workspace.snapshot()
+        if group == "dials":
+            index = address.partition(":")[0]
+            page.clear_dial(index)
+            page.dials.update(control.dials)
+            page.dial_stacks.update(control.dial_stacks)
+            self.dial_index, self.dial_mode = int(index), "press"
+            self.dial_layer_selection = None
+            address = f"{index}:press"
+        else:
+            page.keys.update(control.keys)
+        profile.pages.extend(folders)
+        self.selection = group, address
+        self.commit_edit("import action", before, "Action imported")
 
     def restore_workspace(self):
         def confirm(path):

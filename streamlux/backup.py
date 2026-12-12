@@ -44,7 +44,7 @@ def assets(workspace):
                     if not IMAGE_ID.fullmatch(item.image):
                         raise ValueError("Workspace contains an invalid image reference")
                     names["images"].add(item.image)
-                if item.kind == "sound" and (sound := item.settings.get("sound_asset")):
+                if item.kind in {"sound", "countdown"} and (sound := item.settings.get("sound_asset")):
                     if not isinstance(sound, str) or not SOUND_ID.fullmatch(sound):
                         raise ValueError("Workspace contains an invalid sound reference")
                     names["sounds"].add(sound)
@@ -74,9 +74,9 @@ def asset_checks(names):
             yield folder, name, limit, verify
 
 
-def export_backup(path, workspace, image_dir):
+def export_backup(path, workspace, image_dir, *, format_name=FORMAT, media=None):
     names = assets(workspace)
-    manifest = json.dumps({"format": FORMAT, "workspace": workspace.to_data(include_history=False)},
+    manifest = json.dumps({"format": format_name, "workspace": workspace.to_data(include_history=False)},
                           ensure_ascii=False, indent=2).encode()
     if len(manifest) > MAX_WORKSPACE:
         raise ValueError("Workspace exceeds the backup manifest limit")
@@ -85,7 +85,9 @@ def export_backup(path, workspace, image_dir):
         archive.writestr("workspace.json", manifest)
         for folder, name, limit, verify in asset_checks(names):
             directory = image_dir.with_name(folder) if folder != "images" else image_dir
-            if folder == RESOURCE_DIRECTORY:
+            if media is not None and name in media:
+                data = media[name]
+            elif folder == RESOURCE_DIRECTORY:
                 data = read_resource(resource_path(directory, name))
             else:
                 with (directory / name).open("rb") as handle:
@@ -97,7 +99,7 @@ def export_backup(path, workspace, image_dir):
             archive.writestr(f"{folder}/{name}", data)
 
 
-def read_backup(path):
+def read_backup(path, *, format_name=FORMAT):
     with zipfile.ZipFile(path) as archive:
         files = archive.infolist()
         names = {member.filename for member in files}
@@ -108,8 +110,9 @@ def read_backup(path):
         if member.file_size > MAX_WORKSPACE:
             raise ValueError("Workspace backup manifest is too large")
         manifest = json.loads(archive.read(member))
-        if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
-            raise ValueError("This archive is not a Streamlux workspace backup")
+        if not isinstance(manifest, dict) or manifest.get("format") != format_name:
+            expected = "workspace backup" if format_name == FORMAT else "shared action"
+            raise ValueError(f"Expected a Streamlux {expected}")
         workspace = Workspace.from_data(manifest["workspace"], backup=True)
         expected = list(asset_checks(assets(workspace)))
         if names != {"workspace.json", *(f"{folder}/{name}" for folder, name, _, _ in expected)}:
@@ -125,6 +128,16 @@ def read_backup(path):
     return workspace, media
 
 
+def store_media(store, media):
+    for name, data in media.items():
+        if valid_reference(name):
+            target = resource_path(store.resources, name)
+        else:
+            target = (store.sounds if SOUND_ID.fullmatch(name) else store.images) / name
+        with atomic_file(target, "wb") as handle:
+            handle.write(data)
+
+
 def restore_backup(path, store, current):
     workspace, media = read_backup(path)
     if Path(path).resolve() == store.path.resolve():
@@ -134,12 +147,6 @@ def restore_backup(path, store, current):
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     recovery = store.path.parent / "backups" / f"before-restore-{timestamp}.streamlux"
     export_backup(recovery, current, store.images)
-    for name, data in media.items():
-        if valid_reference(name):
-            target = resource_path(store.resources, name)
-        else:
-            target = (store.sounds if SOUND_ID.fullmatch(name) else store.images) / name
-        with atomic_file(target, "wb") as handle:
-            handle.write(data)
+    store_media(store, media)
     store.save(workspace)
     return workspace, recovery
