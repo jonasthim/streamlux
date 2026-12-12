@@ -1,6 +1,7 @@
 """Verify simultaneous USB decks, independent input routing, and SDK views."""
 
 import argparse
+import io
 import json
 import sys
 import tempfile
@@ -13,10 +14,12 @@ from unittest.mock import patch
 PLUGIN = "fixture.multideck"
 ACTION = PLUGIN + ".key"
 RETURN = PLUGIN + ".return"
+FACE = PLUGIN + ".face"
 
 
 def install_fixture(store, target):
     from bundled_profiles_acceptance import bundled_profile
+    from PIL import Image
 
     from streamlux.plugins import install
 
@@ -25,9 +28,16 @@ def install_fixture(store, target):
         root = PLUGIN + ".sdPlugin/"
         archive.writestr(root + "manifest.json", json.dumps({
             "Name": "Simultaneous Decks", "UUID": PLUGIN, "CodePath": "plugin.mjs",
-            "Actions": [{"Name": "Deck counter", "UUID": ACTION}, {"Name": "Return", "UUID": RETURN}],
+            "Actions": [{"Name": "Deck counter", "UUID": ACTION}, {"Name": "Return", "UUID": RETURN},
+                        {"Name": "Face", "UUID": FACE, "DisableAutomaticStates": True, "States": [
+                            {"Title": "Idle", "Image": "inactive"}, {"Title": "Ready", "Image": "fallback"},
+                        ]}],
             "Profiles": [{"Name": "Extra", "DeviceType": 7, "AutoInstall": False}],
         }))
+        for name, color in (("inactive", "#dd3222"), ("fallback", "#1322ef"), ("hardware", "#22cc55")):
+            with io.BytesIO() as data:
+                Image.new("RGB", (72, 72), color).save(data, format="PNG")
+                archive.writestr(root + name + ".png", data.getvalue())
         archive.writestr(root + "Extra.streamDeckProfile", bundled_profile("Extra controls", [
             ("Temporary", {"0,0": {"UUID": RETURN, "States": [{"Title": "Return"}]}}),
         ]))
@@ -42,6 +52,20 @@ def install_fixture(store, target):
             socket.onopen = () => send({event: options['-registerEvent'], uuid: options['-pluginUUID']});
             socket.onmessage = ({ data }) => {
                 const { event, action, context, payload, device } = JSON.parse(data);
+                if (action?.endsWith('.face')) {
+                    if (event === 'willAppear') {
+                        send({event: 'setTitle', context, payload: {title: 'USB ready', state: 1, target: 1}});
+                        send({event: 'setTitle', context, payload: {title: 'Panel ready', state: 1, target: 2}});
+                        send({event: 'setImage', context, payload: {image: 'hardware.png', state: 1, target: 1}});
+                        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72">'
+                            + '<rect width="72" height="72" fill="#eed322"/></svg>';
+                        send({event: 'setImage', context, payload: {image: svg, state: 1, target: 2}});
+                        send({event: 'setSettings', context, payload: {ready: true}});
+                    } else if (event === 'keyDown') {
+                        send({event: 'setState', context, payload: {state: 1 - payload.state}});
+                    }
+                    return;
+                }
                 if (event === 'willAppear' || event === 'willDisappear' || event === 'keyDown' || event === 'keyUp'
                     || event === 'titleParametersDidChange'
                     || event === 'deviceDidDisconnect' || event === 'deviceDidConnect') {
@@ -64,6 +88,7 @@ def install_fixture(store, target):
 
 
 def exercise(folder, desktop, compact):
+    from PIL import Image
     from test_hardware import Deck
 
     from streamlux.hardware import IDLE, Hardware
@@ -95,6 +120,7 @@ def exercise(folder, desktop, compact):
     page_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Studio"})
     page_a.keys["1,0"] = sequence("Studio delayed brightness", 46)
     page_a.keys["2,0"] = Binding("page", value=extra_a.id)
+    page_a.keys["3,1"] = Binding("plugin", value=FACE)
     extra_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Source"})
     extra_a.keys["1,0"] = sequence("Source delayed brightness", 47)
     extra_a.keys["2,0"] = Binding("page", value=page_a.id)
@@ -215,6 +241,30 @@ def exercise(folder, desktop, compact):
         assert win.plugins.slots["keys", "0,0"] is studio_slot and not studio_slot.pressed_by
         assert win.plugins._slot("keys", "0,0", second_id) is office_slot and slot_title(second_id, "Office!")
         print(f"{desktop}: delivered title edits on the existing SDK device and held-input context")
+
+        def usb_color():
+            with Image.open(io.BytesIO(first.key_images[7])) as frame:
+                return frame.convert("RGB").getpixel((36, 36))
+
+        def panel_color():
+            image = Image.frombytes("RGB", (96, 96), win.panel.rendered[7][2])
+            return image.getpixel((48, 48))
+
+        face_slot = win.plugins.slots["keys", "3,1"]
+        wait_until(lambda: face_slot.binding.settings.get("ready") and 7 in first.key_images)
+        win.open_control_panel()
+        wait_until(lambda: 7 in win.panel.rendered)
+        assert face_slot.state == 0 and win.panel.rendered[7][0] == "Idle"
+        assert usb_color()[0] > 170 and panel_color()[0] > 170
+        key(first, 7)
+        wait_until(lambda: face_slot.state == 1 and win.panel.rendered[7][0] == "Panel ready" and usb_color()[1] > 140)
+        assert usb_color()[0] < 80 and panel_color()[0] > 190 and panel_color()[1] > 170
+        assert win.plugins.display("keys", "3,1", face_slot.binding, hardware=True).title == "USB ready"
+        assert win.plugins.slots["keys", "3,1"] is face_slot
+        win.panel.tap("keys", 7)
+        wait_until(lambda: face_slot.state == 0 and win.panel.rendered[7][0] == "Idle" and usb_color()[0] > 170)
+        win.close_control_panel(win.panel)
+        print(f"{desktop}: switched SDK state and rendered separate USB and software faces")
 
         second.dial_callback(second, 0, SimpleNamespace(name="TURN"), 2)
         wait_until(lambda: ("brightness", 65) in second.writes)

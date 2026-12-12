@@ -15,6 +15,47 @@ from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_encoder_keeps_hardware_and_software_canvas_feedback_separate(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            plugin_dir = root / "sample.canvas.sdPlugin"
+            plugin_dir.mkdir()
+            action = "sample.canvas.dial"
+            (plugin_dir / "manifest.json").write_text(json.dumps({
+                "Actions": [{"Name": "Canvas", "UUID": action, "Controllers": ["Encoder"], "Encoder": {"layout": "$X1"}}],
+                "CodePath": "plugin.mjs",
+            }))
+            (plugin_dir / "plugin.mjs").touch()
+            host = PluginHost(root, Workspace(), lambda: None, lambda: None, lambda *_: None)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            plugin.socket = Mock()
+            plugin.socket.get_state.return_value = Soup.WebsocketState.OPEN
+            binding = Binding("plugin", "Canvas", action)
+            page = Page("Studio", dials={"0:press": binding})
+            host.sync(page, "preview", PREVIEWS[0])
+            slot = host.slots["dials", "0:press"]
+
+            def receive(event, **payload):
+                message = {"event": event, "context": slot.context, "payload": payload}
+                host._message(plugin.socket, Soup.WebsocketDataType.TEXT, GLib.Bytes.new(json.dumps(message).encode()))
+
+            default = host.feedback_frame("dials", "0:press", binding, hardware=True)
+            receive("setTitle", title="Software", target=2)
+            software = host.feedback_frame("dials", "0:press", binding)
+            self.assertNotEqual(software, default)
+            self.assertEqual(host.feedback_frame("dials", "0:press", binding, hardware=True), default)
+            receive("setImage", image='<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
+                                      '<rect width="32" height="32" fill="#33ccaa"/></svg>', target=1)
+            hardware = host.feedback_frame("dials", "0:press", binding, hardware=True)
+            self.assertNotEqual(hardware, default)
+            self.assertEqual(host.feedback_frame("dials", "0:press", binding), software)
+            receive("setTitle", target=2)
+            self.assertEqual(host.feedback_frame("dials", "0:press", binding), default)
+            receive("setImage", target=1)
+            self.assertEqual(host.feedback_frame("dials", "0:press", binding, hardware=True), default)
+
     def test_title_edit_before_registration_follows_appearance_on_the_same_context(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

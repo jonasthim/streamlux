@@ -201,6 +201,12 @@ def install(archive_path, destination, *, registered=()):
 
 
 @dataclass
+class FeedbackFace:
+    title: str | None = None
+    image: str | None = None
+
+
+@dataclass
 class Slot:
     address: tuple
     binding: object
@@ -209,13 +215,21 @@ class Slot:
     device: str
     view: str
     context: str = field(default_factory=lambda: str(uuid4()))
-    title: str | None = None
-    image: str | None = None
+    faces: dict[tuple[int, bool], FeedbackFace] = field(default_factory=dict)
+    defaults: tuple[FeedbackFace, ...] = ()
     pressed_by: set = field(default_factory=set)
     state: int = 0
     layout: FeedbackLayout | None = None
     frame: bytes | None = None
+    hardware_frame: bytes | None = None
     title_change_pending: bool = False
+
+    def face(self, hardware=False):
+        return self.faces.get((self.state, hardware)) or FeedbackFace()
+
+    @property
+    def title(self):
+        return self.face().title
 
 
 class PluginHost:
@@ -235,6 +249,7 @@ class PluginHost:
         self._slots = {}
         self._visible = {}
         self._running = ()
+        self._default_faces = {}
         self.selected_device = ""
         self.connections = set()
         self.server = None
@@ -281,6 +296,30 @@ class PluginHost:
         if not isinstance(states, list) or not all(isinstance(state, dict) for state in states):
             return []
         return [str(state.get("Name") or f"State {index + 1}") for index, state in enumerate(states[:2])]
+
+    def default_faces(self, plugin, action):
+        if action in self._default_faces:
+            return self._default_faces[action]
+        states = plugin.actions[action].get("States")
+        faces = []
+        if isinstance(states, list):
+            for state in states[:2]:
+                state = state if isinstance(state, dict) else {}
+                title, reference = state.get("Title"), state.get("Image")
+                image = None
+                if isinstance(reference, str) and reference:
+                    try:
+                        pixels = file_pixmap(plugin.root, reference, (256, 256))
+                        with BytesIO() as data:
+                            pixels.save(data, format="PNG")
+                            root = Path(self.images.name)
+                            image = str(root / store_image(root, data.getvalue()))
+                    except (OSError, GLib.Error, ValueError, Image.DecompressionBombError,
+                            Image.DecompressionBombWarning):
+                        pass
+                faces.append(FeedbackFace(title if isinstance(title, str) else None, image))
+        self._default_faces[action] = tuple(faces) or (FeedbackFace(),)
+        return self._default_faces[action]
 
     def _listen(self):
         if self.server:
@@ -434,10 +473,11 @@ class PluginHost:
             if slot.binding is not binding:
                 continue
             if text_changed:
-                redraw |= slot.title is not None
-                slot.title = None
+                for face in slot.faces.values():
+                    redraw |= face.title is not None
+                    face.title = None
                 if slot.controller == "Encoder" and slot.layout is not None:
-                    self._show_feedback(slot, slot.layout.with_feedback({"title": self._dial_title(slot)}))
+                    self._show_feedback(slot, slot.layout.with_feedback({"title": self._dial_title(slot)}), force=True)
             self._send_title_parameters(slot)
         if redraw:
             self.redraw()
@@ -445,7 +485,7 @@ class PluginHost:
     def _send_title_parameters(self, slot):
         binding = slot.binding
         style = binding.title_style or TitleStyle()
-        title = slot.title if slot.title is not None else binding.title
+        title = slot.title if slot.title is not None else binding.title or slot.defaults[slot.state].title or ""
         packet = self._action_message(
             slot, "titleParametersDidChange", title=title,
             titleParameters={"fontFamily": "DejaVu Sans", "fontSize": style.size or 12,
@@ -522,7 +562,7 @@ class PluginHost:
                     if slot.plugin is plugin:
                         slot.pressed_by.clear()
                         if slot.layout is not None:
-                            slot.layout = slot.frame = None
+                            slot.layout = slot.frame = slot.hardware_frame = None
                             self.redraw_feedback()
 
     def _message(self, connection, encoding, data):
@@ -603,16 +643,13 @@ class PluginHost:
                 slot.binding.settings = payload
                 self.save()
                 self.notify_settings(slot.binding, origin=slot)
-            elif event == "setTitle":
-                slot.title = str(payload["title"])[:120] if "title" in payload else None
-                if slot.controller == "Encoder" and slot.layout is not None:
-                    self._show_feedback(slot, slot.layout.with_feedback({"title": self._dial_title(slot)}))
-                self.redraw()
-            elif event == "setImage":
-                slot.image = self._image(slot, payload.get("image"))
-                self.redraw()
-            elif event == "setState" and isinstance(payload.get("state"), int):
-                slot.state = payload["state"]
+            elif event in {"setTitle", "setImage"}:
+                self._set_face(slot, "title" if event == "setTitle" else "image", payload)
+            elif event == "setState":
+                state = payload.get("state")
+                if type(state) is int and 0 <= state < len(slot.defaults) and state != slot.state:
+                    slot.state = state
+                    self._redraw_face(slot)
             elif slot.controller in {"Encoder", "Neo"} and event in {"setFeedbackLayout", "setFeedback"}:
                 self._feedback(slot, event, payload)
             elif event in {"showAlert", "showOk"}:
@@ -627,13 +664,42 @@ class PluginHost:
         options = slot.plugin.actions[slot.binding.value].get("Encoder")
         return options if slot.controller == "Encoder" and isinstance(options, dict) else {}
 
+    def _set_face(self, slot, field, payload):
+        state = payload.get("state")
+        target = payload.get("target", 0)
+        if type(target) is not int or target not in {0, 1, 2}:
+            raise ValueError("Invalid plugin feedback target")
+        states = range(len(slot.defaults))
+        if state is not None:
+            if type(state) is not int or state not in {0, 1}:
+                raise ValueError("Invalid plugin feedback state")
+            if len(slot.defaults) > 1:
+                states = (state,)
+        value = payload.get(field)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"Expected a plugin {field}")
+        if field == "image":
+            value = self._image(slot, value)
+        elif value is not None:
+            value = value[:120]
+        surfaces = (False, True) if target == 0 else (target == 1,)
+        for index in states:
+            for hardware in surfaces:
+                face = slot.faces.setdefault((index, hardware), FeedbackFace())
+                setattr(face, field, value)
+        if slot.state in states:
+            self._redraw_face(slot)
+
+    def _redraw_face(self, slot):
+        if slot.controller == "Encoder" and slot.layout is not None:
+            self._show_feedback(slot, slot.layout, force=True)
+        self.redraw()
+
     @staticmethod
     def _dial_title(slot):
         if not slot.binding.show_title:
             return ""
-        if slot.title is not None:
-            return slot.title
-        return slot.binding.title or slot.plugin.actions[slot.binding.value].get("Name") or ""
+        return slot.binding.title or slot.defaults[slot.state].title or slot.plugin.actions[slot.binding.value].get("Name") or ""
 
     def _load_feedback(self, slot, reference):
         options = self.encoder_options(slot)
@@ -649,8 +715,6 @@ class PluginHost:
         layout = FeedbackLayout(source, slot.controller)
         if slot.controller == "Encoder":
             defaults = {}
-            if layout.items.get("title", {}).get("type") == "text" and "value" not in layout.items["title"]:
-                defaults["title"] = self._dial_title(slot)
             icon = options.get("Icon")
             if (isinstance(icon, str) and icon and layout.items.get("icon", {}).get("type") == "pixmap"
                     and "value" not in layout.items["icon"] and image_path(slot.plugin.root, icon).is_file()):
@@ -668,57 +732,98 @@ class PluginHost:
                 self.report(f"Plugin layout could not be loaded. {error}", True)
 
     def _feedback(self, slot, event, payload):
+        cleared_override = False
         if event == "setFeedbackLayout":
             reference = payload.get("layout")
             if not isinstance(reference, str) or not reference:
                 raise ValueError("Expected a feedback layout ID or file")
             layout = self._load_feedback(slot, reference)
         elif slot.layout is not None:
+            if slot.controller == "Encoder":
+                for (state, _), face in slot.faces.items():
+                    if state != slot.state:
+                        continue
+                    if "title" in payload and face.title is not None:
+                        face.title = None
+                        cleared_override = True
+                    if "icon" in payload and face.image is not None:
+                        face.image = None
+                        cleared_override = True
             layout = slot.layout.with_feedback(payload)
         elif slot.controller == "Encoder":
             layout = self._load_feedback(slot, "$X1").with_feedback(payload)
         else:
             return
-        self._show_feedback(slot, layout)
+        self._show_feedback(slot, layout, force=cleared_override)
 
-    def _show_feedback(self, slot, layout):
-        if layout is slot.layout:
+    def _show_feedback(self, slot, layout, *, force=False):
+        if not force and layout is slot.layout:
             return
         background = self.encoder_options(slot).get("background")
         if not isinstance(background, str) or not background or not image_path(slot.plugin.root, background).is_file():
             background = None
-        def pixmap(value, size):
-            attached = self.attached_path(slot.binding, value)
-            if attached is not None:
-                return file_pixmap(self.resources, str(attached), size)
-            return feedback_pixmap(slot.plugin, value, size)
+        def render(face):
+            def pixmap(value, size):
+                if face.image and value == face.image:
+                    return file_pixmap(Path(self.images.name), Path(value).name, size)
+                attached = self.attached_path(slot.binding, value)
+                if attached is not None:
+                    return file_pixmap(self.resources, str(attached), size)
+                return feedback_pixmap(slot.plugin, value, size)
 
-        frame = layout.render(pixmap, background=background)
+            overlay = {}
+            if slot.controller == "Encoder":
+                item = layout.items.get("title", {})
+                if item.get("type") == "text":
+                    if face.title is not None:
+                        overlay["title"] = face.title if slot.binding.show_title else ""
+                    elif "value" not in item:
+                        overlay["title"] = self._dial_title(slot)
+                if face.image and layout.items.get("icon", {}).get("type") == "pixmap":
+                    overlay["icon"] = face.image
+            return layout.with_feedback(overlay).render(pixmap, background=background)
+
+        software, hardware = slot.face(), slot.face(hardware=True)
+        frame = render(software)
+        hardware_frame = frame if software == hardware else render(hardware)
         slot.layout = layout
-        if frame != slot.frame:
-            slot.frame = frame
+        if (frame, hardware_frame) != (slot.frame, slot.hardware_frame):
+            slot.frame, slot.hardware_frame = frame, hardware_frame
             self.redraw_feedback()
 
     def _image(self, slot, image):
         if not image or not isinstance(image, str):
             return None
         attached = self.attached_path(slot.binding, image)
-        data = read_resource(attached, MAX_IMAGE) if attached else self._image_data(slot.plugin, image)
+        if attached:
+            data = read_resource(attached, MAX_IMAGE)
+        else:
+            data, svg = self._image_data(slot.plugin, image)
+            if svg:
+                pixels = decode_image(data, (512, 512), svg=True)
+                with BytesIO() as output:
+                    pixels.save(output, format="PNG")
+                    data = output.getvalue()
         directory = Path(self.images.name)
         return str(directory / store_image(directory, data))
 
     @staticmethod
     def _image_data(plugin, image):
-        if image.startswith("data:"):
-            if not re.match(r"^data:image/(png|jpeg|webp|gif|bmp);base64,", image):
-                raise ValueError("Plugin images must use PNG, JPEG, WebP, GIF or BMP")
+        if image.lstrip().startswith("<svg"):
+            data, svg = image.encode(), True
+        elif image.startswith("data:"):
+            if not re.match(r"^data:image/(png|jpeg|webp|gif|bmp|svg\+xml);base64,", image):
+                raise ValueError("Plugin images must use PNG, JPEG, WebP, GIF, BMP or SVG")
+            svg = image.startswith("data:image/svg+xml;")
             data = base64.b64decode(image.split(",", 1)[1], validate=True)
         else:
-            with plugin_path(plugin.root, image).open("rb") as handle:
+            file = image_path(plugin.root, image)
+            svg = file.suffix.casefold() == ".svg"
+            with file.open("rb") as handle:
                 data = handle.read(MAX_IMAGE + 1)
         if len(data) > MAX_IMAGE:
             raise ValueError("Images must be at most 8 MB")
-        return data
+        return data, svg
 
     @staticmethod
     def _send(plugin, body):
@@ -863,7 +968,7 @@ class PluginHost:
             if (view, address) in self._slots:
                 continue
             plugin = self.actions[binding.value]
-            slot = Slot(address, binding, plugin, controller, target, view)
+            slot = Slot(address, binding, plugin, controller, target, view, defaults=self.default_faces(plugin, binding.value))
             self._slots[view, address] = slot
             if plugin.socket:
                 self._initialize_feedback(slot)
@@ -871,16 +976,20 @@ class PluginHost:
             elif not plugin.process:
                 self._start(plugin)
 
-    def display(self, group, address, binding, *, view=None):
+    def display(self, group, address, binding, *, view=None, hardware=False):
         slot = self._slot(group, address, view)
         if not slot or slot.binding is not binding:
             return binding
-        return replace(binding, title=slot.title if slot.title is not None else binding.title,
-                       image=slot.image if slot.image is not None else binding.image)
+        face, default = slot.face(hardware), slot.defaults[slot.state]
+        return replace(binding, title=face.title if face.title is not None else binding.title or default.title or "",
+                       image=face.image or binding.image or default.image or "",
+                       show_title=binding.show_title and face.title != "")
 
-    def feedback_frame(self, group, address, binding, *, view=None):
+    def feedback_frame(self, group, address, binding, *, view=None, hardware=False):
         slot = self._slot(group, address, view)
-        return slot.frame if slot and slot.binding is binding else None
+        if slot and slot.binding is binding:
+            return slot.hardware_frame if hardware else slot.frame
+        return None
 
     def event(self, group, address, event, *, source=None, view=None, notify=True, completion_binding=None, **data):
         if (slot := self._slot(group, address, view)) and slot.controller != "Neo":

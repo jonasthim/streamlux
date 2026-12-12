@@ -4170,9 +4170,9 @@ class MainWindow(Gtk.ApplicationWindow):
         held = panel.countdown_presses.pop((group, index), None) if mode == "press" and not value else None
         self.route_control(group, index, mode, value, held, panel=panel)
 
-    def dial_feedback(self, page, index, *, device=None):
+    def dial_feedback(self, page, index, *, device=None, hardware=False):
         return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"),
-                                           view=device.sdk_id if device else None)
+                                           view=device.sdk_id if device else None, hardware=hardware)
 
     def deck_dial_binding(self, index, mode):
         profile, page = self.deck_position(self.deck_view)
@@ -5044,15 +5044,15 @@ class MainWindow(Gtk.ApplicationWindow):
             profile, current = self.deck_position(view)
             page = profile.visible_page(current)
             display = replace(page,
-                              keys={k: self.plugins.display("keys", k, b, view=sdk_id)
+                              keys={k: self.plugins.display("keys", k, b, view=sdk_id, hardware=True)
                                     for k, b in page.keys.items()})
-            display_dials = {k: self.plugins.display("dials", k, b, view=sdk_id)
+            display_dials = {k: self.plugins.display("dials", k, b, view=sdk_id, hardware=True)
                              for k, b in page.visible_dials().items()}
             brightness = self.deck_brightness(view)
             transport.sync(display, brightness, self.store.images, display_dials=display_dials,
                            timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
                            infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,
-                           dial_frames={index: self.dial_feedback(page, index, device=view)
+                           dial_frames={index: self.dial_feedback(page, index, device=view, hardware=True)
                                         for index in range(transport.layout.dials)})
             if check is not None:
                 self.observe_device_frame(transport, brightness)
