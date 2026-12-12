@@ -10,12 +10,10 @@ import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 MONITOR = "fixture.lifecycle.monitor"
 OTHER = "fixture.lifecycle.other"
-NATIVE = "streamlux-lifecycle-native"
-WINDOWS = "Streamlux-Lifecycle-Camera.exe"
-PRIVATE = "streamlux-lifecycle-private"
 
 
 def make_plugin(path, identity, applications):
@@ -63,8 +61,13 @@ def exercise(folder, desktop, compact):
     from streamlux.plugins import install
     from streamlux.ui import Application, GLib
 
+    unique = uuid4().hex[:12]
+    native_name = f"streamlux-lifecycle-native-{unique}"
+    windows_name = f"Streamlux-Lifecycle-Camera-{unique}.exe"
+    camera_name = windows_name.casefold().removesuffix(".exe")
+    private_name = f"streamlux-lifecycle-private-{unique}"
     executables = {}
-    for label in (NATIVE, WINDOWS.casefold().removesuffix(".exe"), PRIVATE):
+    for label in (native_name, camera_name, private_name):
         executable = folder / label
         shutil.copy2(shutil.which("sleep"), executable)
         executables[label] = executable
@@ -77,8 +80,8 @@ def exercise(folder, desktop, compact):
     workspace.profile.pages.append(another_page)
     store.save(workspace)
     for identity, monitored in (
-        (MONITOR, {"linux": [NATIVE, NATIVE], "windows": [WINDOWS], "mac": [PRIVATE]}),
-        (OTHER, {"linux": [PRIVATE]}),
+        (MONITOR, {"linux": [native_name, native_name], "windows": [windows_name], "mac": [private_name]}),
+        (OTHER, {"linux": [private_name]}),
     ):
         archive = folder / (identity + ".streamDeckPlugin")
         make_plugin(archive, identity, monitored)
@@ -95,7 +98,7 @@ def exercise(folder, desktop, compact):
         process.terminate()
         process.wait(timeout=4)
 
-    first = run(NATIVE)
+    first = run(native_name)
     app = Application(SimpleNamespace(config=store.path, preview=True, background=False))
     try:
         app.register(None)
@@ -128,13 +131,14 @@ def exercise(folder, desktop, compact):
 
         launched, terminated = "applicationDidLaunch", "applicationDidTerminate"
         wait_until(lambda: title(MONITOR, "0,0") == "1 running")
-        assert history(MONITOR) == [packet(launched, NATIVE)]
+        assert history(MONITOR) == [packet(launched, native_name)]
         assert history(OTHER) == []
-        second = run(NATIVE)
-        camera = run(WINDOWS.casefold().removesuffix(".exe"))
-        private = run(PRIVATE)
+        second = run(native_name)
+        camera = run(camera_name)
+        private = run(private_name)
         wait_until(lambda: title(MONITOR, "0,0") == "2 running" and title(OTHER, "1,0") == "1 running")
-        assert history(MONITOR) == [packet(launched, NATIVE), packet(launched, WINDOWS)]
+        expected_launches = [packet(launched, native_name), packet(launched, windows_name)]
+        assert history(MONITOR) == expected_launches
         monitor = win.plugins.actions[MONITOR + ".status"]
 
         # A plugin keeps monitoring after its action leaves the visible page.
@@ -143,13 +147,13 @@ def exercise(folder, desktop, compact):
         original_socket = monitor.socket
         stop(first)
         stop(private)
-        wait_until(lambda: history(OTHER) == [packet(launched, PRIVATE), packet(terminated, PRIVATE)])
-        assert history(MONITOR) == [packet(launched, NATIVE), packet(launched, WINDOWS)]
+        wait_until(lambda: history(OTHER) == [packet(launched, private_name), packet(terminated, private_name)])
+        assert history(MONITOR) == expected_launches
         stop(second)
         wait_until(lambda: len(history(MONITOR)) == 3)
         stop(camera)
         wait_until(lambda: len(history(MONITOR)) == 4)
-        assert history(MONITOR)[2:] == [packet(terminated, NATIVE), packet(terminated, WINDOWS)]
+        assert history(MONITOR)[2:] == [packet(terminated, native_name), packet(terminated, windows_name)]
         assert monitor.socket is original_socket
         win.choose_page(win.profile.pages[0])
         wait_until(lambda: title(MONITOR, "0,0") == "0 running" and title(OTHER, "1,0") == "0 running")
