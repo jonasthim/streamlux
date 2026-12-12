@@ -174,6 +174,19 @@ class PluginTest(unittest.TestCase):
                              [("keyDown", physical), ("dialRotate", virtual), ("keyUp", physical)])
             self.assertEqual(inputs[1]["payload"]["coordinates"], {"column": 5, "row": 0})
 
+            host._closed(plugin.socket)
+            plugin.token = "launch-token"
+            host.sync(page, physical, base, controls=fitted)
+            connection = Mock()
+            connection.get_state.return_value = Soup.WebsocketState.OPEN
+            host._message(connection, Soup.WebsocketDataType.TEXT, GLib.Bytes.new(
+                json.dumps({"event": "registerPlugin", "uuid": plugin.token}).encode()))
+            packets = [json.loads(call.args[0]) for call in connection.send_text.call_args_list]
+            self.assertEqual([(p["event"], p["device"]) for p in packets], [
+                ("deviceDidConnect", virtual), ("willAppear", physical),
+                ("willAppear", virtual), ("willAppear", virtual),
+            ])
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_node_plugin_registers_renders_and_receives_key_events(self):
         workspace = Workspace()

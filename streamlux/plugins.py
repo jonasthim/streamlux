@@ -41,6 +41,7 @@ class Plugin:
     process: Gio.Subprocess | None = None
     socket: Soup.WebsocketConnection | None = None
     token: str = ""
+    devices: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, root):
@@ -143,6 +144,7 @@ class PluginHost:
             self._listen()
             plugin.token = uuid4().hex
             info = self.registration_info(plugin)
+            plugin.devices = self.devices
             launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
             launcher.set_cwd(str(plugin.root))
             plugin.process = launcher.spawnv([
@@ -285,6 +287,7 @@ class PluginHost:
                 plugin = next((p for p in self.actions.values() if p.token and p.token == token), None)
                 if event == "registerPlugin" and plugin and not plugin.socket:
                     plugin.socket = connection
+                    self._sync_devices(plugin)
                     for slot in self.slots.values():
                         if slot.plugin is plugin:
                             self._emit(slot, "willAppear")
@@ -387,6 +390,18 @@ class PluginHost:
             self._emit(slot, "keyUp" if slot.keypad else "dialUp")
         self._emit(slot, "willDisappear")
 
+    def _sync_devices(self, plugin):
+        if not plugin.socket or plugin.socket.get_state() != Soup.WebsocketState.OPEN:
+            return
+        for name, grid in plugin.devices.items():
+            if self.devices.get(name) != grid:
+                self._send(plugin, {"event": "deviceDidDisconnect", "device": name})
+        for name, grid in self.devices.items():
+            if plugin.devices.get(name) != grid:
+                self._send(plugin, {"event": "deviceDidConnect", "device": name,
+                                    "deviceInfo": self._device_info(name, grid)})
+        plugin.devices = self.devices
+
     def sync(self, page, device, layout, *, controls=None):
         devices = {device: layout}
         if controls is not None:
@@ -425,17 +440,9 @@ class PluginHost:
                 self._retire(previous)
                 del self.slots[address]
         if self.devices != devices:
-            plugins = {id(plugin): plugin for plugin in self.actions.values()}.values()
-            for name, grid in self.devices.items():
-                if devices.get(name) != grid:
-                    for plugin in plugins:
-                        self._send(plugin, {"event": "deviceDidDisconnect", "device": name})
-            for name, grid in devices.items():
-                if self.devices.get(name) != grid:
-                    for plugin in plugins:
-                        self._send(plugin, {"event": "deviceDidConnect", "device": name,
-                                            "deviceInfo": self._device_info(name, grid)})
             self.devices = devices
+            for plugin in {id(plugin): plugin for plugin in self.actions.values()}.values():
+                self._sync_devices(plugin)
         for address, (binding, keypad, target) in visible.items():
             if address in self.slots:
                 continue
