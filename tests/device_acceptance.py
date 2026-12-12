@@ -27,7 +27,7 @@ def exercise(directory, desktop, compact):
     from test_hardware import Deck
 
     from streamlux.hardware import IDLE, Hardware
-    from streamlux.model import Binding, Page
+    from streamlux.model import Binding, Page, Store
     from streamlux.ui import Application, GLib, Gtk
 
     original = Deck("usb-1", "fixture-A")
@@ -157,6 +157,35 @@ def exercise(directory, desktop, compact):
     win.wake_button.emit("clicked")
     wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 74)
     print(f"{desktop}: slept the deck, woke without firing bindings and restored the updated brightness")
+
+    win.deck_idle_picker.set_selected(1)
+    assert Store(win.store.path).load().deck_idle_minutes == 1
+    first = win.deck_idle_source
+    due_in = context.find_source_by_id(first).get_ready_time() - GLib.get_monotonic_time()
+    assert 58_000_000 < due_in < 62_000_000, due_in
+    win.refresh_deck()
+    assert win.deck_idle_source == first
+    other.key_callback(other, 7, True)
+    other.key_callback(other, 7, False)
+    wait_until(lambda: win.deck_idle_source != first)
+    assert context.find_source_by_id(first) is None
+    idle = win.deck_idle_source
+    win.background_switch.set_active(True)
+    win.close()
+    assert not win.get_visible() and win.deck_idle_source == idle
+    context.find_source_by_id(idle).set_ready_time(0)
+    wait_until(lambda: win.hardware.sleeping and win.hardware.last_brightness == 0)
+    assert win.deck_idle_source is None and black(other.strip)
+    other.key_callback(other, 1, True)
+    other.key_callback(other, 1, False)
+    wait_until(lambda: not win.hardware.sleeping and win.deck_idle_source is not None)
+    assert win.workspace.brightness == 74
+    app.activate()
+    win.background_switch.set_active(False)
+    idle = win.deck_idle_source
+    win.deck_idle_picker.set_selected(0)
+    assert win.deck_idle_source is None and context.find_source_by_id(idle) is None
+    print(f"{desktop}: saved the idle interval, reset on input, slept in the background and canceled when disabled")
 
     sleep()
     win.device_picker.set_selected(win.picker_ids.index(IDLE))

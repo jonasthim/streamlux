@@ -18,6 +18,10 @@ class HistoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "workspace.json")
             workspace = Workspace()
+            legacy = workspace.to_data()
+            del legacy["deck_idle_minutes"]
+            store.path.write_text(json.dumps(legacy))
+            self.assertEqual(store.load().deck_idle_minutes, 0)
             before = workspace.snapshot()
             workspace.profile.page.keys["0,0"] = Binding("url", "Docs", "https://example.org")
             workspace.record("edit binding", before)
@@ -42,7 +46,7 @@ class BackupTests(unittest.TestCase):
             base = Path(tmp)
             store = Store(base / "original" / "workspace.json")
             target = Store(base / "new" / "workspace.json")
-            source = Workspace(brightness=28)
+            source = Workspace(brightness=28, deck_idle_minutes=15)
             source.profile.name = "Source"
             image = BytesIO()
             Image.new("RGB", (4, 4), "red").save(image, format="PNG")
@@ -67,6 +71,7 @@ class BackupTests(unittest.TestCase):
             self.assertEqual((target.images / name).read_bytes(), (store.images / name).read_bytes())
             self.assertEqual((target.sounds / sound).read_bytes(), (store.sounds / sound).read_bytes())
             self.assertEqual(result.plugin_settings, source.plugin_settings)
+            self.assertEqual(result.deck_idle_minutes, 15)
             self.assertEqual(result.undo, [])
 
     def test_invalid_archive_preserves_current_workspace(self):

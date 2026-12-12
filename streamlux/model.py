@@ -10,6 +10,7 @@ HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
 MAX_STEPS = 32
 KEY_GESTURES = ("Press", "Double press", "Hold")
+DECK_IDLE_MINUTES = (0, 1, 5, 15, 30, 60)
 
 
 def uid():
@@ -113,6 +114,7 @@ class Workspace:
     redo: list[dict] = field(default_factory=list)
     keep_running: bool = False
     follow_applications: bool = False
+    deck_idle_minutes: int = 0
 
     @property
     def profile(self):
@@ -154,7 +156,7 @@ class Workspace:
     def to_data(self, *, include_history=True):
         data = {"version": 1, "brightness": self.brightness, **self.snapshot(),
                 "plugin_settings": self.plugin_settings, "keep_running": self.keep_running,
-                "follow_applications": self.follow_applications}
+                "follow_applications": self.follow_applications, "deck_idle_minutes": self.deck_idle_minutes}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -166,14 +168,16 @@ class Workspace:
         profiles = read_profiles(data["profiles"], strict=backup)
         profile_id = data["profile_id"]
         brightness = data["brightness"]
+        idle = data.get("deck_idle_minutes", 0)
         global_settings = data.get("plugin_settings", {})
         if (type(brightness) is not int or not 0 <= brightness <= 100
-                or not isinstance(profile_id, str) or not isinstance(global_settings, dict)):
+                or not isinstance(profile_id, str) or not isinstance(global_settings, dict)
+                or type(idle) is not int or idle not in DECK_IDLE_MINUTES):
             raise ValueError("Invalid workspace settings")
         return cls(brightness, profiles, profile_id, global_settings,
                    [] if backup else read_history(data.get("undo", [])),
                    [] if backup else read_history(data.get("redo", [])),
-                   data.get("keep_running") is True, data.get("follow_applications") is True)
+                   data.get("keep_running") is True, data.get("follow_applications") is True, idle)
 
 
 @contextmanager

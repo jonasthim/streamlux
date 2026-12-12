@@ -32,7 +32,16 @@ from .importer import MAX_IMAGE, read_profiles, store_image
 from .keyboard import Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
-from .model import KEY_GESTURES, Binding, Page, Profile, Store, Workspace, uid
+from .model import (
+    DECK_IDLE_MINUTES,
+    KEY_GESTURES,
+    Binding,
+    Page,
+    Profile,
+    Store,
+    Workspace,
+    uid,
+)
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
 from .sequence import Sequences
@@ -133,6 +142,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_handler = None
         self.device_selection_source = None
         self.sync_source = None
+        self.deck_idle_source = None
         self.note_source = None
         self.clipboard = None
         self.drag_token = uid()
@@ -405,6 +415,14 @@ class MainWindow(Gtk.ApplicationWindow):
                                                 active=self.workspace.keep_running)
         self.background_switch.connect("toggled", self.toggle_background)
         runtime.append(self.background_switch)
+        runtime.append(label("Sleep deck after inactivity", "field-label"))
+        self.deck_idle_picker = Gtk.DropDown.new_from_strings(
+            ("Never", "1 minute", "5 minutes", "15 minutes", "30 minutes", "1 hour"))
+        self.deck_idle_picker.update_property([Gtk.AccessibleProperty.LABEL], ["Sleep deck after inactivity"])
+        self.deck_idle_picker.set_halign(Gtk.Align.START)
+        self.deck_idle_picker.set_selected(DECK_IDLE_MINUTES.index(self.workspace.deck_idle_minutes))
+        self.deck_idle_handler = self.deck_idle_picker.connect("notify::selected", self.change_deck_idle)
+        runtime.append(self.deck_idle_picker)
         quit_button = button("Quit Streamlux", lambda _: self.app.close_application(), "quiet")
         quit_button.set_halign(Gtk.Align.START)
         runtime.append(quit_button)
@@ -522,6 +540,7 @@ class MainWindow(Gtk.ApplicationWindow):
         device_changed = self.hardware.session is not self.deck_session
         if device_changed:
             self.wake_release = None
+            self.arm_deck_idle()
         if profile_changed or device_changed:
             self.key_gestures.cancel()
             self.sequences.stop(deck_only=True)
@@ -844,6 +863,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if selected not in {AUTO, IDLE} and selected not in self.hardware.options:
             self.fill_devices(self.device_options)
             self.flash("That deck is no longer available", True)
+            self.arm_deck_idle()
             return GLib.SOURCE_REMOVE
         self.restore_sleeping_deck()
         previous_layout = self.layout
@@ -1560,6 +1580,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.plugins.workspace = restored
         self.brightness.set_value(restored.brightness)
         self.background_switch.set_active(restored.keep_running)
+        self.deck_idle_picker.handler_block(self.deck_idle_handler)
+        self.deck_idle_picker.set_selected(DECK_IDLE_MINUTES.index(restored.deck_idle_minutes))
+        self.deck_idle_picker.handler_unblock(self.deck_idle_handler)
+        self.arm_deck_idle()
         self.linked_pages.clear()
         self.profile_follow.set_active(restored.follow_applications)
         self.refresh()
@@ -1674,15 +1698,17 @@ class MainWindow(Gtk.ApplicationWindow):
             if not value:
                 self.wake_release = None
             return
+        activity = index in {"SHORT", "LONG", "DRAG"} if group == "touch" else bool(value)
         if self.hardware.sleeping:
-            wake = (index in {"SHORT", "LONG", "DRAG"} if group == "touch" else bool(value))
-            if wake:
+            if activity:
                 if mode == "press":
                     self.wake_release = (group, index)
                 self.set_deck_sleep(False)
                 return
             if mode != "press":
                 return
+        elif activity or mode == "press":
+            self.arm_deck_idle()
         if isinstance(self.focus_watcher, X11Focus):
             self.focus_watcher.poll()
         if self.monitor_input:
@@ -1732,10 +1758,34 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self.hardware.deck or self.hardware.sleeping == sleeping:
             return
         self.hardware.sleeping = sleeping
+        self.arm_deck_idle()
         self.wake_button.set_visible(sleeping)
         self.key_gestures.cancel()
         self.schedule_sync()
         self.flash("Deck asleep" if sleeping else "Deck awake")
+
+    def change_deck_idle(self, picker, _):
+        selected = picker.get_selected()
+        if selected >= len(DECK_IDLE_MINUTES):
+            return
+        self.workspace.deck_idle_minutes = DECK_IDLE_MINUTES[selected]
+        self.save()
+        self.arm_deck_idle()
+
+    def arm_deck_idle(self):
+        if self.deck_idle_source is not None:
+            GLib.source_remove(self.deck_idle_source)
+            self.deck_idle_source = None
+        session = self.hardware.session
+        minutes = self.workspace.deck_idle_minutes
+        if minutes and not self.hardware.sleeping and self.hardware.owns_input(session):
+            self.deck_idle_source = GLib.timeout_add_seconds(minutes * 60, self.sleep_idle_deck, session)
+
+    def sleep_idle_deck(self, session):
+        self.deck_idle_source = None
+        if self.device_selection_source is None and self.hardware.owns_input(session):
+            self.set_deck_sleep(True)
+        return GLib.SOURCE_REMOVE
 
     def restore_sleeping_deck(self):
         if not self.hardware.sleeping or not self.hardware.owns_input(self.hardware.session):
@@ -2022,7 +2072,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.obs.close()
         self.key_gestures.cancel()
         self.plugins.close()
-        for source in (self.tick_source, self.sync_source, self.note_source, self.plugin_redraw,
+        for source in (self.tick_source, self.sync_source, self.deck_idle_source, self.note_source, self.plugin_redraw,
                        self.device_selection_source):
             if source:
                 GLib.source_remove(source)
