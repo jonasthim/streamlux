@@ -50,8 +50,9 @@ def audio_reading(binding, readings):
 
 
 def audio_title(binding):
-    label = binding.settings.get("audio_label")
-    return binding.title or (label if isinstance(label, str) and label else "Application audio")
+    label = binding.title.strip() or binding.settings.get("audio_label")
+    text = " ".join(label.split()) if isinstance(label, str) else ""
+    return text or "Application audio"
 
 
 def summarize_application(application):

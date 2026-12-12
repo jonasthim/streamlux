@@ -1,7 +1,8 @@
 import unittest
 
 from streamlux.audio_devices import PlaybackStream, playback_applications
-from streamlux.audio_monitor import AudioReading, summarize_application
+from streamlux.audio_monitor import AudioReading, audio_title, summarize_application
+from streamlux.model import Binding
 
 
 class PlaybackApplicationsTest(unittest.TestCase):
@@ -43,3 +44,6 @@ class PlaybackApplicationsTest(unittest.TestCase):
                           "info": {"props": props, "params": {"Props": [mixer]}}})
         reading = summarize_application(playback_applications(graph)["id:org.streamlux.Player"])
         self.assertEqual(reading, AudioReading("Some muted", "amber", "50–70%"))
+
+    def test_audio_title_flattens_multiline_binding_labels(self):
+        self.assertEqual(audio_title(Binding("audio_app", "Music\nplayer")), "Music player")
