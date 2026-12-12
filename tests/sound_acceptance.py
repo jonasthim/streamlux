@@ -556,6 +556,9 @@ def exercise_mixer(work, win, wait_until):
         assert error is None, error
         return str(applications[target].streams[0].id)
 
+    def feedback(text):
+        return text in panel.buttons[("keys", 0)].get_tooltip_text()
+
     press(7)
     wait_until(lambda: win.mixer is not None and win.deck_page.name == "No apps playing audio")
     assert win.page is home and win.panel is None
@@ -573,9 +576,10 @@ def exercise_mixer(work, win, wait_until):
         wpctl("set-volume", first_id, "40%")
         wpctl("set-mute", first_id, "0")
         deck.dial_callback(deck, 0, SimpleNamespace(name="TURN"), 2)
-        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("50%"))
+        wait_until(lambda: feedback("50%"))
         deck.touch_callback(deck, SimpleNamespace(name="SHORT"), {"x": 75, "y": 20})
-        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("Muted\n50%"))
+        wait_until(lambda: feedback("Muted · 50%")
+                   and panel.buttons[("dials", 0)].get_child().get_label() == "Unmute")
         assert wpctl("get-volume", first_id) == "Volume: 0.50 [MUTED]"
 
         for tag in ("Apple", "Blue", "Cyan", "Gold"):
@@ -589,21 +593,21 @@ def exercise_mixer(work, win, wait_until):
         second_id = stream_id(second_target)
         wpctl("set-volume", second_id, "60%")
         panel.buttons[("ccw", 0)].emit("clicked")
-        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("55%"))
+        wait_until(lambda: feedback("55%"))
         assert wpctl("get-volume", first_id) == "Volume: 0.50 [MUTED]"
 
         panel.pages["previous"].emit("clicked")
         wait_until(lambda: panel.title_text.get_label().endswith("1 of 2"))
         first.terminate()
         first.wait(timeout=5)
-        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("No playback"))
+        wait_until(lambda: feedback("No playback"))
         assert win.deck_page.dials["0:press"].settings["audio_target"] == first_target
         playback.enter_context(player("First"))
         wait_until(lambda: first_target in win.audio_monitor.applications)
         renewed = stream_id(first_target)
         wpctl("set-volume", renewed, "43%")
         wpctl("set-mute", renewed, "0")
-        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("43%"))
+        wait_until(lambda: feedback("43%"))
         press(6)
         wait_until(lambda: win.mixer is None and win.deck_page is home and not panel.pages["back"].get_sensitive())
         assert win.store.path.read_bytes() == workspace

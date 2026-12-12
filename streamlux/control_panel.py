@@ -296,11 +296,16 @@ class ControlPanel(Gtk.ApplicationWindow):
         readings = self.owner.audio_monitor.readings
         audio = audio_reading(binding, readings)
         middle = self.buttons[("dials", index)]
-        middle.set_size_request(-1, 56 if audio and binding.show_title else -1)
+        mixer = self.owner.mixer is not None
+        middle.set_size_request(-1, 56 if audio and binding.show_title and not mixer else -1)
         dial_label = middle.get_child()
         if audio:
             name = audio_title(binding)
-            caption = f"{audio.lines}\n{name}" if binding.show_title else audio.lines
+            if mixer:
+                # The matching key already shows the application, volume, and mute state.
+                caption = "Unmute" if audio.text == "Muted" else "Mute"
+            else:
+                caption = f"{audio.lines}\n{name}" if binding.show_title else audio.lines
             dial_label.set_label(caption)
             dial_label.set_css_classes(["audio-level", audio.color])
             name = f"{name} · {audio.summary}"
