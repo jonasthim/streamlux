@@ -33,10 +33,26 @@ jobs:
           "$RUNNER_TEMP/streamlux-test/bin/python" -m unittest discover -s tests -v
       - name: Build candidate from this commit
         run: python3 scripts/package_release.py --tools "$RUNNER_TEMP/streamlux-tools" --out "$RUNNER_TEMP/streamlux-candidate"
-      - name: Install and remove the exact Debian package
+      - name: Upgrade an installed Debian workspace from RC 12
         run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/upgrade-config" XDG_DATA_HOME="$RUNNER_TEMP/upgrade-data"
+          previous="$RUNNER_TEMP/streamlux-rc12.deb"
+          curl --fail --location --silent --show-error --retry 2 -o "$previous" \
+            https://github.com/jonasthim/streamlux/releases/download/v1.0.0-rc.12/streamlux_1.0.0-rc.12_all.deb
+          printf '4cc8d607622e077b5345d2629272468eec5b0e51c0a520c7746c3211fdfaf8a1  %s\n' "$previous" | sha256sum --check
+          sudo apt-get install -y --no-install-recommends "$previous"
+          test "$(streamlux --version)" = "Streamlux 1.0.0rc12"
+          python3 -I tests/upgrade_acceptance.py before "$RUNNER_TEMP/upgrade.json"
+          streamlux --install-desktop
+          previous_entry="$XDG_DATA_HOME/applications/dev.streamlux.Streamlux.desktop"
+          cp "$previous_entry" "$RUNNER_TEMP/old-desktop-entry"
           sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/streamlux-candidate/"*.deb
           streamlux --version
+          python3 -I tests/upgrade_acceptance.py after "$RUNNER_TEMP/upgrade.json"
+          streamlux --install-desktop
+          test ! -e "$previous_entry"
+          cmp "$RUNNER_TEMP/old-desktop-entry" "$XDG_DATA_HOME/streamlux/launcher-backups"/previous-*/dev.streamlux.Streamlux.desktop
+          desktop-file-validate /usr/share/applications/dev.streamlux.Streamlux.desktop
           test -f /usr/lib/udev/rules.d/70-streamlux.rules
           sudo dpkg --remove streamlux
           test ! -e /usr/bin/streamlux

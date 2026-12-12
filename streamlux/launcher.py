@@ -1,15 +1,54 @@
 """Register an unpacked release or AppImage in the current user's app menu."""
 
 import os
+import tempfile
 from pathlib import Path
 
 from gi.repository import GLib
 
-from .model import atomic_file
+from .storage import atomic_file
 
 DESKTOP_NAME = "dev.streamlux.Streamlux"
+PORTABLE_NAME = DESKTOP_NAME + ".Portable"
+NATIVE_LAUNCHER = Path("/usr/bin/streamlux")
 GROUP = "Desktop Entry"
 MARKER = "X-Streamlux-Managed"
+
+
+def owned_launcher(path, local_share=None):
+    if path.is_symlink() or not path.is_file():
+        return False
+    entry = GLib.KeyFile.new()
+    try:
+        entry.load_from_file(str(path), GLib.KeyFileFlags.NONE)
+        if MARKER in entry.get_keys(GROUP)[0]:
+            return entry.get_boolean(GROUP, MARKER)
+        if local_share is not None:
+            legacy = str(local_share / "streamlux/launch")
+            return (entry.get_string(GROUP, "TryExec") == legacy
+                    and entry.get_string(GROUP, "Exec") == f'"{legacy}"'
+                    and entry.get_string(GROUP, "Name") == "Streamlux"
+                    and entry.get_string(GROUP, "Icon") == DESKTOP_NAME
+                    and entry.get_string(GROUP, "StartupWMClass") == DESKTOP_NAME)
+    except GLib.Error:
+        return False
+    return False
+
+
+def archive_launcher(path, local_share):
+    backups = local_share / "streamlux/launcher-backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="previous-", dir=backups))
+    backup = directory / path.name
+    try:
+        path.rename(backup)
+    except FileNotFoundError:
+        directory.rmdir()
+        return None
+    except OSError:
+        directory.rmdir()
+        raise
+    return backup
 
 
 def install_desktop():
@@ -22,18 +61,25 @@ def install_desktop():
         raise ValueError("Make the Streamlux launcher executable first.")
     share = packaged_launcher.parent.parent / "share"
     local_share = Path(GLib.get_user_data_dir())
-    relative_entry = Path("applications") / f"{DESKTOP_NAME}.desktop"
-    relative_icon = Path("icons/hicolor/scalable/apps") / f"{DESKTOP_NAME}.svg"
-    target = local_share / relative_entry
+    applications = Path("applications")
+    icons = Path("icons/hicolor/scalable/apps")
+    native_entry = applications / f"{DESKTOP_NAME}.desktop"
+    previous = local_share / native_entry
+    recognized = owned_launcher(previous, local_share)
+    if not os.environ.get("APPIMAGE") and executable == NATIVE_LAUNCHER:
+        if (previous.exists() or previous.is_symlink()) and not recognized:
+            raise ValueError(f"{previous} is a custom launcher. Move it before restoring the installed entry.")
+        system_entry = share / native_entry
+        if not system_entry.is_file():
+            raise ValueError("The installed Streamlux desktop entry is missing.")
+        return system_entry, archive_launcher(previous, local_share) if recognized else None
+
+    target = local_share / applications / f"{PORTABLE_NAME}.desktop"
+    if (target.exists() or target.is_symlink()) and not owned_launcher(target):
+        raise ValueError(f"{target} already exists. Move it before registering this copy.")
     entry = GLib.KeyFile.new()
     try:
-        if target.is_symlink():
-            raise ValueError(f"{target} already exists. Move it before registering this copy.")
-        if target.exists():
-            entry.load_from_file(str(target), GLib.KeyFileFlags.NONE)
-            if MARKER not in entry.get_keys(GROUP)[0] or not entry.get_boolean(GROUP, MARKER):
-                raise ValueError(f"{target} already exists. Move it before registering this copy.")
-        entry.load_from_file(str(share / relative_entry), GLib.KeyFileFlags.KEEP_TRANSLATIONS)
+        entry.load_from_file(str(share / native_entry), GLib.KeyFileFlags.KEEP_TRANSLATIONS)
     except GLib.Error as error:
         raise ValueError(error.message) from error
 
@@ -41,11 +87,13 @@ def install_desktop():
                       for char in str(executable))
     entry.set_string(GROUP, "Exec", f'"{escaped}"')
     entry.set_string(GROUP, "TryExec", str(executable))
+    entry.set_string(GROUP, "Name", "Streamlux (Portable)")
+    entry.set_string(GROUP, "Icon", PORTABLE_NAME)
     for action, option in (("Controls", "--panel"), ("Mixer", "--mixer")):
         entry.set_string(f"Desktop Action {action}", "Exec", f'"{escaped}" {option}')
     entry.set_boolean(GROUP, MARKER, True)
-    with atomic_file(local_share / relative_icon, "wb") as icon:
-        icon.write((share / relative_icon).read_bytes())
+    with atomic_file(local_share / icons / f"{PORTABLE_NAME}.svg", "wb") as icon:
+        icon.write((share / icons / f"{DESKTOP_NAME}.svg").read_bytes())
     with atomic_file(target, "w") as launcher:
         launcher.write(entry.to_data()[0])
-    return target
+    return target, archive_launcher(previous, local_share) if recognized else None

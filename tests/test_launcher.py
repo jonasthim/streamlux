@@ -1,0 +1,58 @@
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from streamlux import launcher
+
+
+class LauncherTests(unittest.TestCase):
+    def setUp(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.data = work / "data"
+        self.legacy = self.data / "applications" / f"{launcher.DESKTOP_NAME}.desktop"
+        self.legacy.parent.mkdir(parents=True)
+        packaging = Path(__file__).resolve().parents[1] / "packaging"
+        binary = work / "package/usr/bin/streamlux"
+        binary.parent.mkdir(parents=True)
+        shutil.copyfile(packaging / "streamlux", binary)
+        binary.chmod(0o755)
+        share = binary.parent.parent / "share"
+        icons = share / "icons/hicolor/scalable/apps"
+        icons.mkdir(parents=True)
+        self.system_entry = share / "applications" / self.legacy.name
+        self.system_entry.parent.mkdir()
+        shutil.copyfile(packaging / self.legacy.name, self.system_entry)
+        shutil.copyfile(packaging / f"{launcher.DESKTOP_NAME}.svg", icons / f"{launcher.DESKTOP_NAME}.svg")
+        self.enterContext(patch.dict(os.environ, {"STREAMLUX_LAUNCHER": str(binary)}, clear=True))
+        self.enterContext(patch.object(launcher.GLib, "get_user_data_dir", return_value=str(self.data)))
+        self.binary = binary
+
+    def test_portable_reregistration_migrates_the_old_managed_entry(self):
+        contents = self.system_entry.read_text().replace("Type=Application\n",
+                                                         "Type=Application\nX-Streamlux-Managed=true\n")
+        self.legacy.write_text(contents)
+        target, backup = launcher.install_desktop()
+        self.assertEqual(target.name, "dev.streamlux.Streamlux.Portable.desktop")
+        self.assertEqual(backup.read_text(), contents)
+        self.assertFalse(self.legacy.exists())
+        self.assertIn("Name=Streamlux (Portable)", target.read_text())
+        self.assertEqual(launcher.install_desktop(), (target, None))
+
+    def test_installed_launcher_recovers_the_known_legacy_bootstrap_but_preserves_custom_entries(self):
+        with patch.object(launcher, "NATIVE_LAUNCHER", self.binary):
+            user_script = self.data / "streamlux/launch"
+            original = (f'[Desktop Entry]\nType=Application\nName=Streamlux\nIcon={launcher.DESKTOP_NAME}\n'
+                        f'StartupWMClass={launcher.DESKTOP_NAME}\nExec="{user_script}"\nTryExec={user_script}\n')
+            self.legacy.write_text(original)
+            path, backup = launcher.install_desktop()
+            self.assertEqual(path, self.system_entry)
+            self.assertEqual(backup.read_text(), original)
+            self.assertFalse(self.legacy.exists())
+            self.legacy.write_text(original.replace(str(user_script), "/usr/bin/custom-streamlux"))
+            custom = self.legacy.read_bytes()
+            with self.assertRaisesRegex(ValueError, "custom launcher"):
+                launcher.install_desktop()
+            self.assertEqual(self.legacy.read_bytes(), custom)

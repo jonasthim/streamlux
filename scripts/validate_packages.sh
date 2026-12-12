@@ -52,25 +52,29 @@ for format in portable appimage; do
     fi
     XDG_DATA_HOME="$data_home" "${invoke[@]}" --install-desktop
     XDG_DATA_HOME="$data_home" "${invoke[@]}" --install-desktop
-    desktop-file-validate "$data_home/applications/dev.streamlux.Streamlux.desktop"
-    XDG_DATA_HOME="$data_home" /usr/bin/python3 - "$launcher" <<'PY'
+    desktop-file-validate "$data_home/applications/dev.streamlux.Streamlux.Portable.desktop"
+    XDG_DATA_HOME="$data_home" XDG_DATA_DIRS="$scratch/deb/usr/share" PATH="$scratch/deb/usr/bin:$PATH" \
+        /usr/bin/python3 - "$launcher" <<'PY'
 import shlex
 import sys
 from pathlib import Path
 
 from gi.repository import Gio, GLib
 
-info = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.desktop")
+info = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.Portable.desktop")
 assert info is not None and info.should_show()
+assert info.get_name() == "Streamlux (Portable)"
 assert shlex.split(info.get_commandline()) == [sys.argv[1]]
 assert info.get_string("TryExec") == sys.argv[1]
-assert (Path(GLib.get_user_data_dir()) / "icons/hicolor/scalable/apps/dev.streamlux.Streamlux.svg").is_file()
+assert (Path(GLib.get_user_data_dir()) / "icons/hicolor/scalable/apps/dev.streamlux.Streamlux.Portable.svg").is_file()
 keyfile = GLib.KeyFile.new()
-entry = Path(GLib.get_user_data_dir()) / "applications/dev.streamlux.Streamlux.desktop"
+entry = Path(GLib.get_user_data_dir()) / "applications/dev.streamlux.Streamlux.Portable.desktop"
 keyfile.load_from_file(str(entry), GLib.KeyFileFlags.NONE)
 assert "Controls" in info.list_actions()
 assert shlex.split(keyfile.get_string("Desktop Action Controls", "Exec")) == [sys.argv[1], "--panel"]
 assert shlex.split(keyfile.get_string("Desktop Action Mixer", "Exec")) == [sys.argv[1], "--mixer"]
+native = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.desktop")
+assert native is not None and native.get_commandline() == "streamlux"
 PY
 done
 python_for_desktop=${STREAMLUX_TEST_PYTHON:-/usr/bin/python3}
@@ -217,7 +221,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "discover and page through app mixer controls and return to the saved deck profile"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version",
                               "build the Arch recipe from its pinned binary",
-                              "register portable and AppImage launchers"],
+                              "register portable and AppImage launchers alongside the native desktop entry"],
            "physical_events": "outside of hosted desktop tests"}
 (Path(output) / "ACCEPTANCE.json").write_text(json.dumps(receipt, indent=2) + "\n")
 PY

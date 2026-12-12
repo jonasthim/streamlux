@@ -15,15 +15,17 @@ def main():
     parser.add_argument("--mixer", action="store_true", help="Open the application mixer")
     parser.add_argument("--config", type=Path, help="Use a separate workspace JSON file")
     parser.add_argument("--list-devices", action="store_true", help="List supported connected decks")
-    parser.add_argument("--install-desktop", action="store_true", help="Add a per-user launcher for this package")
+    parser.add_argument("--install-desktop", action="store_true", help="Register this copy in the application menu")
     args = parser.parse_args()
     if args.install_desktop:
         from .launcher import install_desktop
         try:
-            path = install_desktop()
+            path, backup = install_desktop()
         except (OSError, ValueError) as error:
             parser.exit(1, f"Could not add Streamlux to the application menu. {error}\n")
-        print(f"Streamlux launcher saved to {path}")
+        print(f"Streamlux menu entry is available at {path}")
+        if backup is not None:
+            print(f"Previous menu entry saved to {backup}")
         return 0
     if args.list_devices:
         from StreamDeck.DeviceManager import DeviceManager
