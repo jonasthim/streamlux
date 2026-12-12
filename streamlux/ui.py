@@ -1623,10 +1623,10 @@ class MainWindow(Gtk.ApplicationWindow):
             for i in range(layout.dials):
                 page = visible_page
                 stack = page.dial_stacks.get(str(i))
-                binding = next((b for mode in DIAL_MODES if (b := page.dial_binding(i, mode)) and b.kind != "empty"),
-                               Binding())
+                mode, binding = next(((mode, b) for mode in DIAL_MODES
+                                      if (b := page.dial_binding(i, mode)) and b.kind != "empty"), ("press", Binding()))
                 if binding.kind == "plugin":
-                    binding = self.plugins.display("dials", f"{i}:press", binding)
+                    binding = self.plugins.display("dials", f"{i}:{mode}", binding)
                 dial = button("", lambda _, index=i: self.choose_dial(index), "dial")
                 dial.set_hexpand(True)
                 dial_text = box(True, 5)
@@ -1654,10 +1654,19 @@ class MainWindow(Gtk.ApplicationWindow):
                         dial_text.append(label(f"{state + 1}/2", "dial-mark", .5))
                     text.set_text(switch_face_title(face))
                     text.set_visible(face.show_title)
+                elif binding.dial_keypad:
+                    path = self.store.images / binding.image
+                    if binding.image and path.is_file():
+                        graphic = Gtk.Image.new_from_file(str(path))
+                        graphic.set_pixel_size(26)
+                    else:
+                        graphic = label("◉", "dial-mark", .5)
+                    dial_text.append(graphic)
+                    text.set_visible(binding.show_title)
                 else:
                     dial_text.append(label("◉", "dial-mark", .5))
                 dial_text.append(text)
-                if binding.kind == "plugin" and not (stack and stack.wheel):
+                if binding.kind == "plugin" and mode == "press" and not binding.dial_keypad and not (stack and stack.wheel):
                     picture = DialFeedbackPicture()
                     face = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
                     face.add_named(dial_text, "caption")
@@ -1799,21 +1808,24 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         group, _ = self.selection
         stack = self.editor_dial_source().dial_stacks.get(str(self.dial_index)) if group == "dials" else None
-        plugin_group = "keys" if stack and stack.wheel else group
+        dial_keypad = False
         if self.clipboard.kind == "key_gestures" and group != "keys":
             self.flash("Key gestures require a keypad key", True)
             return
-        if self.clipboard.kind == "plugin" and (
-            (group == "dials" and self.dial_mode != "press")
-            or self.clipboard.value not in {key for key, _ in self.plugins.choices(plugin_group)}
-        ):
-            self.flash("This plugin action cannot run on the selected control", True)
-            return
+        if self.clipboard.kind == "plugin":
+            action = self.clipboard.value
+            dial_keypad = (group == "dials" and not (stack and stack.wheel)
+                           and (self.clipboard.dial_keypad or self.dial_mode != "press"
+                                or not self.plugins.supports("dials", action)))
+            plugin_group = "keys" if dial_keypad or stack and stack.wheel else group
+            if not self.plugins.supports(plugin_group, action):
+                self.flash("This plugin action cannot run on the selected control", True)
+                return
         before = self.workspace.snapshot()
         source, address = self.binding_target()
         if group == "keys":
             source = self.page.keys
-        source[address] = deepcopy(self.clipboard)
+        source[address] = replace(deepcopy(self.clipboard), dial_keypad=dial_keypad)
         self.commit_edit("paste binding", before)
 
     def editing_layer(self, stack):
@@ -2071,19 +2083,23 @@ class MainWindow(Gtk.ApplicationWindow):
             self.dial_layer_controls(stack)
 
         self.editor.append(label("Action", "field-label"))
-        actions = [(k, "", model[0]) for k, model in ACTIONS.items()
+        actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
                    and (group == "keys" or k != "key_gestures")
                    and (group == "keys" or self.dial_mode == "press"
                         or (k not in SWITCH_FACE_KINDS and k not in {"random_action", "audio_mixer"}))]
         if group == "keys" or self.dial_mode == "press":
             plugin_group = "keys" if wheel else group
-            actions.extend(("plugin", action, name) for action, name in self.plugins.choices(plugin_group))
-        current = (binding.kind, binding.value if binding.kind in {"plugin", "unavailable"} else "")
-        if current not in [item[:2] for item in actions]:
+            actions.extend(("plugin", action, False, name) for action, name in self.plugins.choices(plugin_group))
+        if group == "dials" and not wheel:
+            actions.extend(("plugin", action, True, f"{name} · Keypad")
+                           for action, name in self.plugins.choices("keys"))
+        current = (binding.kind, binding.value if binding.kind in {"plugin", "unavailable"} else "",
+                   binding.dial_keypad and not wheel)
+        if current not in [item[:3] for item in actions]:
             actions.append((*current, ACTIONS[binding.kind][0]))
-        kind_picker = Gtk.DropDown.new_from_strings([item[2] for item in actions])
-        kind_picker.set_selected([item[:2] for item in actions].index(current))
+        kind_picker = Gtk.DropDown.new_from_strings([item[3] for item in actions])
+        kind_picker.set_selected([item[:3] for item in actions].index(current))
         self.editor.append(kind_picker)
         first_face, second_face = binding.steps if binding.kind in SWITCH_FACE_KINDS else (binding, Binding())
         title_caption = label("Key title" if group == "keys" else "Action title", "field-label")
@@ -2287,7 +2303,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                       lambda _: self.new_folder(address), "quiet"))
 
         def visibility(*_):
-            kind, action, _ = actions[kind_picker.get_selected()]
+            kind, action, dial_keypad, _ = actions[kind_picker.get_selected()]
             switch = kind in SWITCH_FACE_KINDS
             shortcut_switch = kind == "hotkey_switch"
             value_label = ACTIONS[kind][3]
@@ -2337,8 +2353,9 @@ class MainWindow(Gtk.ApplicationWindow):
             folder_exit_field.set_visible(bool(show_folder_exit))
             title_caption.set_visible(not switch and kind != "empty")
             title.set_visible(not switch and kind != "empty")
-            image_row.set_visible(not switch and group == "keys" and kind not in {"clock", "countdown", "empty"})
-            show_title.set_visible(not switch and group == "keys" and kind != "empty")
+            key_face = group == "keys" or dial_keypad
+            image_row.set_visible(not switch and key_face and kind not in {"clock", "countdown", "empty"})
+            show_title.set_visible(not switch and key_face and kind != "empty")
             sequence_button.set_visible(kind in {"sequence", "random_action"})
             avoid_repeat.set_visible(kind == "random_action")
             show_step_count()
@@ -2359,7 +2376,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 value_caption.set_visible(True)
 
         def save_binding():
-            kind, action, _ = actions[kind_picker.get_selected()]
+            kind, action, dial_keypad, _ = actions[kind_picker.get_selected()]
             if kind == "empty":
                 self.clear_binding()
                 return
@@ -2530,12 +2547,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 origin = dict(binding.plugin_source) if same_action else {}
                 source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
                                                   settings, show_title.get_active(), steps, resources=resources,
-                                                  folder_exit_ms=exit_delay, plugin_source=origin)
+                                                  folder_exit_ms=exit_delay, plugin_source=origin, dial_keypad=dial_keypad)
             self.commit_edit("edit binding", before, f"{name} saved")
 
         kind_picker.connect("notify::selected", visibility)
         def update_draft(*_):
-            kind, action, _ = actions[kind_picker.get_selected()]
+            kind, action, _, _ = actions[kind_picker.get_selected()]
             default_argument = "60" if kind == "countdown" else ""
             value.set_text(first_face.value if kind == binding.kind else default_argument)
             plugin_settings.set_text(json.dumps(binding.settings) if action == binding.value else "{}")
@@ -3434,8 +3451,12 @@ class MainWindow(Gtk.ApplicationWindow):
             self.plugin_dial_touch(index, position, hold=hold, panel=panel)
 
     def plugin_dial_touch(self, index, position, *, hold, device=None, panel=None):
-        return self.plugins.event("dials", f"{index}:press", "touchTap", tapPos=list(position), hold=hold,
-                                  view=device.sdk_id if device else None, source=panel)
+        address = f"{index}:press"
+        view = device.sdk_id if device else None
+        if not hold and self.plugins.tap("dials", address, view=view, source=panel, keypad_only=True):
+            return True
+        return self.plugins.event("dials", address, "touchTap", tapPos=list(position), hold=hold,
+                                  view=view, source=panel)
 
     def route_control(self, group, index, mode, value, held, *, panel=None, device=None):
         view = device or self.deck_view
@@ -3465,10 +3486,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             binding = stack.active.get("press")
         elif mode == "turn":
-            if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value, source=panel, view=sdk_id):
-                return
             turn = "cw" if value > 0 else "ccw"
             address = f"{index}:{turn}"
+            if self.plugins.tap(group, address, view=sdk_id, source=panel, count=abs(value), keypad_only=True):
+                return
+            if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value, source=panel, view=sdk_id):
+                return
             binding = page.dial_binding(index, turn)
             if binding is None and (press := page.dial_binding(index, "press")) and press.kind == "clock":
                 binding, address = press, f"{index}:press"
@@ -3605,7 +3628,8 @@ class MainWindow(Gtk.ApplicationWindow):
             if group == "dials" and self.editor_dial_source().dial_binding(self.dial_index, self.dial_mode) is not binding:
                 self.flash("Activate this dial layer to run its plugin action", True)
                 return
-            self.plugins.tap(group, address, notify=False)
+            if not self.plugins.tap(group, address, notify=False):
+                self.flash("This plugin action cannot run on the selected control", True)
         else:
             self.trigger(binding, -1 if group == "dials" and address.endswith(":ccw") else 1,
                          (group, address))

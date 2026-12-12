@@ -331,7 +331,7 @@ class ActionPackage:
         if not bindings:
             return None
         press = bindings.get("press")
-        if len(bindings) == 1 and press and press.kind == "plugin":
+        if len(bindings) == 1 and press and press.kind == "plugin" and not press.dial_keypad:
             return self.action(press, current, controller="Encoder")
         if set(bindings) == set(DIAL_MODES):
             clockwise, counterclockwise = bindings["cw"], bindings["ccw"]

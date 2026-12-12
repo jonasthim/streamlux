@@ -408,12 +408,10 @@ class ControlPanel(Gtk.ApplicationWindow):
 
     def update_dial(self, index, page):
         stack = page.dial_stacks.get(str(index))
-        bindings = {mode: page.dial_binding(index, mode) for mode in DIAL_MODES}
-        press = bindings["press"]
+        bindings = {mode: self.owner.plugins.display("dials", f"{index}:{mode}", binding)
+                    for mode in DIAL_MODES if (binding := page.dial_binding(index, mode)) is not None}
+        press = bindings.get("press")
         binding = next((b for b in bindings.values() if b and b.kind != "empty"), None)
-        if binding:
-            mode = next(mode for mode, value in bindings.items() if value is binding)
-            binding = self.owner.plugins.display("dials", f"{index}:{mode}", binding)
         name = binding.title or ACTIONS[binding.kind][0] if binding else f"Dial {index + 1}"
         readings = self.owner.audio_monitor.readings
         audio = audio_reading(binding, readings)
@@ -440,12 +438,15 @@ class ControlPanel(Gtk.ApplicationWindow):
         middle.update_property([Gtk.AccessibleProperty.LABEL], [press_name])
         for mode, direction in (("ccw", "left"), ("cw", "right")):
             turn = self.buttons[(mode, index)]
+            turning = bindings.get(mode)
             turn.set_sensitive(
-                bool(bindings[mode] and bindings[mode].kind != "empty") or bool(stack and stack.wheel)
-                or bool(press and press.kind in {"plugin", "clock"}))
+                bool(turning and turning.kind != "empty") or bool(stack and stack.wheel)
+                or bool(press and (press.kind == "clock" or press.kind == "plugin" and not press.dial_keypad)))
             detail = f"Turn dial {index + 1} {direction}"
-            if status := audio_reading(bindings[mode], readings):
-                detail += f" · {audio_title(bindings[mode])} · {status.summary}"
+            if status := audio_reading(turning, readings):
+                detail += f" · {audio_title(turning)} · {status.summary}"
+            elif turning and turning.dial_keypad:
+                detail += f" · {turning.title or ACTIONS[turning.kind][0]}"
             turn.set_tooltip_text(detail)
             turn.update_property([Gtk.AccessibleProperty.LABEL], [detail])
 

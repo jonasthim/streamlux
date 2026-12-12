@@ -54,6 +54,7 @@ class Binding:
     resources: dict[str, str] = field(default_factory=dict)
     folder_exit_ms: int | None = None
     plugin_source: dict[str, str] = field(default_factory=dict)
+    dial_keypad: bool = False
 
     def walk(self):
         yield self
@@ -81,6 +82,8 @@ class Binding:
         ])
         if (not all(isinstance(s, str) for s in (binding.kind, binding.title, binding.value, binding.image))
                 or not isinstance(binding.settings, dict) or not isinstance(binding.show_title, bool)
+                or not isinstance(binding.dial_keypad, bool)
+                or binding.dial_keypad and (not dial or binding.kind != "plugin")
                 or not isinstance(binding.plugin_source, dict)
                 or any(key not in {"UUID", "Name", "Version"} or not isinstance(value, str)
                        for key, value in binding.plugin_source.items())

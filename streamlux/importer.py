@@ -322,7 +322,7 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
                 continue
             binding = _action(action, parent, root, archive, image_dir, images, resources=resources)
             if binding.kind == "plugin":
-                binding.kind = "unavailable"
+                binding.dial_keypad = True
             elif mode == "ccw" and binding.kind in {"brightness", "volume"}:
                 binding.value = str(-int(binding.value))
             yield mode, binding

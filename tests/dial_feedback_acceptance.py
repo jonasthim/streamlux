@@ -26,7 +26,8 @@ def install_fixture(store):
             "Name": "Streamlux dial fixture", "UUID": "fixture.dial", "SDKVersion": 3,
             "CodePath": "plugin.mjs", "Software": {"MinimumVersion": "7.6"},
             "Actions": [{"Name": "Meter", "UUID": "fixture.dial.meter", "Controllers": ["Encoder"],
-                         "Encoder": {"layout": "$B1", "Icon": "meter", "background": "backdrop"}}],
+                         "Encoder": {"layout": "$B1", "Icon": "meter", "background": "backdrop"}},
+                        {"Name": "Automation", "UUID": "fixture.dial.automation", "Controllers": ["Keypad"]}],
         }))
         archive.writestr(root + "alternate.json", json.dumps(layout))
         for name, width, height, shade in (("meter", 36, 36, "#6144e0"), ("backdrop", 200, 100, "#302608"),
@@ -42,11 +43,18 @@ def install_fixture(store):
             const ws = new WebSocket('ws://127.0.0.1:' + options['-port']);
             const send = (event, context, payload) => ws.send(JSON.stringify({event, context, payload}));
             const states = new Map();
+            const keyEvents = [];
             ws.onopen = () => ws.send(JSON.stringify({
                 event: options['-registerEvent'], uuid: options['-pluginUUID']
             }));
             ws.onmessage = ({ data }) => {
                 const { context, event, payload } = JSON.parse(data);
+                if (payload?.controller === 'Keypad') {
+                    keyEvents.push({ context, event, trigger: payload.settings.trigger });
+                    send('setGlobalSettings', context, {keyEvents});
+                    if (event === 'willAppear') send('setTitle', context, {title: 'SDK ' + payload.settings.trigger});
+                    return;
+                }
                 if (event === 'willAppear' && payload.controller === 'Encoder') {
                     states.set(context, {level: payload.settings.level ?? 35,
                         column: payload.coordinates.column, mode: 'meter'});
@@ -84,15 +92,29 @@ def install_fixture(store):
     install(source, store.plugins)
 
 
+def trigger_share(path):
+    root = "Profiles/action.sdProfile"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("package.json", json.dumps({"FormatVersion": 1, "RequiredPlugins": ["fixture.dial"]}))
+        archive.writestr(root + "/manifest.json", json.dumps({"Pages": {"Pages": ["ROOT"]}}))
+        archive.writestr(root + "/Profiles/ROOT/manifest.json", json.dumps({"Controllers": [
+            {"Type": "Encoder", "Actions": {"0,0": {"UUID": "com.elgato.streamdeck.keys.adaptor",
+             "Actions": [{"UUID": "fixture.dial.automation", "Settings": {"trigger": trigger}}
+                         for trigger in ("left", "press", "right")]}}},
+        ]}))
+
+
 def exercise(path, desktop, compact, xl):
     from PIL import Image
     from StreamDeck.Devices.StreamDeckPlus import StreamDeckPlus
     from StreamDeck.Devices.StreamDeckPlusXL import StreamDeckPlusXL
     from usb_fixture import ReportTransport
 
+    from streamlux.action_sharing import prepare_action
+    from streamlux.elgato_export import export_elgato_action
     from streamlux.hardware import DIAL_LAYOUT_SIZE, DeviceIdentity, Hardware
-    from streamlux.model import Binding, Page, Store, Workspace
-    from streamlux.ui import Application, GLib
+    from streamlux.model import DIAL_MODES, Binding, Page, Store, Workspace
+    from streamlux.ui import Application, GLib, Gtk
 
     model = StreamDeckPlusXL if xl else StreamDeckPlus
     report_size = 64 if xl else 14
@@ -241,7 +263,79 @@ def exercise(path, desktop, compact, xl):
         wait_until(lambda: win.deck_page.id == home.id and panel.dial_feedback[dial][0].get_visible())
         assert win.plugins.slots[address].context != previous
         assert panel.dial_feedback[dial][1].frame is not None
-        print(f"{desktop}: {deck.deck_type()} SDK preset and custom feedback matched live turns, presses and taps")
+
+        share = path.parent / "triggers.streamDeckAction"
+        trigger_share(share)
+        win.import_shared_action(share, win.profile, win.page, "dials", dial_address)
+        for mode in DIAL_MODES:
+            assert win.deck_page.dial_binding(dial, mode).dial_keypad
+
+        def events(trigger):
+            return [(item["event"], item["context"]) for item in
+                    win.workspace.plugin_settings.get("fixture.dial", {}).get("keyEvents", [])
+                    if item.get("trigger") == trigger]
+
+        wait_until(lambda: all(events(name) for name in ("left", "press", "right")))
+        left_context, press_context, right_context = (events(name)[0][1] for name in ("left", "press", "right"))
+        assert len({left_context, press_context, right_context}) == 3
+        assert all(win.plugins.slots["dials", f"{dial}:{mode}"].controller == "Keypad" for mode in DIAL_MODES)
+        wait_until(lambda: panel.buttons["cw", dial].get_tooltip_text().endswith("SDK right"))
+        transport.turn(dial, -2)
+        transport.turn(dial, 3)
+        wait_until(lambda: len(events("left")) == 5 and len(events("right")) == 7)
+        for name, identity, repeats in (("left", left_context, 2), ("right", right_context, 3)):
+            assert events(name) == [("willAppear", identity), *(("keyDown", identity), ("keyUp", identity)) * repeats]
+        transport.press(dial, True)
+        wait_until(lambda: events("press")[-1] == ("keyDown", press_context))
+        transport.press(dial, False)
+        wait_until(lambda: events("press")[-1] == ("keyUp", press_context))
+        transport.touch(left + 123, 43)
+        wait_until(lambda: len(events("press")) == 5)
+        panel.buttons["dials", dial].emit("clicked")
+        wait_until(lambda: len(events("press")) == 7)
+        transport.press(dial, True)
+        wait_until(lambda: len(events("press")) == 8)
+        transport.key(0)
+        wait_until(lambda: events("press")[-1] == ("willDisappear", press_context))
+        assert events("press")[-3:] == [("keyDown", press_context), ("keyUp", press_context),
+                                         ("willDisappear", press_context)]
+        transport.press(dial, False)
+        transport.key(0)
+        wait_until(lambda: win.deck_page.id == home.id and len(events("press")) == 11)
+        assert events("press")[-1][1] != press_context
+
+        exported = path.parent / "exported.streamDeckAction"
+        export_elgato_action(exported, store, win.profile, win.page, "dials", dial_address, plugins=win.plugins.actions)
+        placed, _, _ = prepare_action(exported, Page("Target"), "dials", "1:press")
+        assert [placed.dial_binding(1, mode).settings["trigger"] for mode in DIAL_MODES] == ["press", "right", "left"]
+
+        def editor_children():
+            child = win.editor.get_first_child()
+            while child is not None:
+                yield child
+                child = child.get_next_sibling()
+
+        def keypad_choice():
+            for child in editor_children():
+                if isinstance(child, Gtk.DropDown):
+                    choices = child.get_model()
+                    names = [choices.get_string(i) for i in range(choices.get_n_items())]
+                    if "Automation · Keypad" in names:
+                        return child, names.index("Automation · Keypad")
+            raise AssertionError("Keypad plugin action is missing from the dial editor")
+
+        win.pick("dials", f"{dial}:cw")
+        picker, index = keypad_choice()
+        assert picker.get_selected() == index
+        spare = (dial + 1) % model.DIAL_COUNT
+        win.pick("dials", f"{spare}:ccw")
+        picker, index = keypad_choice()
+        picker.set_selected(index)
+        save = next(child for child in editor_children() if isinstance(child, Gtk.Button) and child.get_label() == "Save binding")
+        save.emit("clicked")
+        assigned = store.load().profile.page.dial_binding(spare, "ccw")
+        assert assigned and assigned.dial_keypad and assigned.value == "fixture.dial.automation"
+        print(f"{desktop}: {deck.deck_type()} preserved encoder feedback and routed independent keypad turn, press and tap actions")
     finally:
         app.close_application()
 

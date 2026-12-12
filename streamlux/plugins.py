@@ -736,11 +736,12 @@ class PluginHost:
                     target = next((name for name, grid in devices.items() if x < grid.columns and y < grid.rows), None)
                 else:
                     index, _, mode = address.partition(":")
-                    if mode != "press" or not index.isdecimal() or len(index) > 2:
+                    stack = page.dial_stacks.get(index)
+                    keypad = binding.dial_keypad or (stack is not None and stack.wheel)
+                    if (mode not in {"press", "cw", "ccw"} or mode != "press" and not keypad
+                            or not index.isdecimal() or len(index) > 2):
                         continue
                     target = next((name for name, grid in devices.items() if int(index) < grid.dials), None)
-                    stack = page.dial_stacks.get(index)
-                    keypad = stack is not None and stack.wheel
                 if target is not None and binding.value in (key_actions if keypad else dial_actions):
                     visible[group, address] = (binding, "Keypad" if keypad else "Encoder", target)
 
@@ -794,6 +795,10 @@ class PluginHost:
 
     def event(self, group, address, event, *, source=None, view=None, notify=True, **data):
         if (slot := self._slot(group, address, view)) and slot.controller != "Neo":
+            if group == "dials" and slot.controller == "Keypad":
+                if event in {"dialRotate", "touchTap"}:
+                    return False
+                event = {"dialDown": "keyDown", "dialUp": "keyUp"}.get(event, event)
             down = event in {"keyDown", "dialDown"}
             up = event in {"keyUp", "dialUp"}
             if (down and source in slot.pressed_by) or (up and source not in slot.pressed_by):
@@ -820,13 +825,17 @@ class PluginHost:
             return True
         return False
 
-    def tap(self, group, address, *, view=None, notify=True):
-        if not (slot := self._slot(group, address, view)) or slot.controller == "Neo":
+    def tap(self, group, address, *, view=None, source=None, notify=True, count=1, keypad_only=False):
+        if (not (slot := self._slot(group, address, view)) or slot.controller == "Neo"
+                or keypad_only and slot.controller != "Keypad"):
             return False
         if not slot.pressed_by:
             prefix = "key" if slot.controller == "Keypad" else "dial"
-            self.event(group, address, prefix + "Down", view=view)
-            self.event(group, address, prefix + "Up", view=view, notify=notify)
+            for index in range(count):
+                self.event(group, address, prefix + "Down", view=view, source=source)
+                if source not in slot.pressed_by:
+                    break
+                self.event(group, address, prefix + "Up", view=view, source=source, notify=notify and index == count - 1)
         return True
 
     def has_pressed_actions(self, view):

@@ -457,6 +457,15 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
         stack = page.dial_stacks.get(str(i))
         subtitle = (f"Layer {stack.selected + 1}/{len(stack.layers)}"
                     if stack and stack.show_indicator else f"Dial {i + 1}")
+        if any(action and action.dial_keypad for action in bindings) and not (stack and stack.wheel):
+            turns = []
+            for mode, arrow in (("ccw", "‹"), ("cw", "›")):
+                action = display_dials.get(f"{i}:{mode}")
+                if action and action.kind != "empty":
+                    turns.append(f"{arrow} {action.title or ACTIONS[action.kind][0]}")
+            subtitle = "  ".join(turns) or subtitle
+            if binding.dial_keypad and not binding.show_title:
+                label = ""
         if i:
             draw.line((i * section, 16, i * section, height - 16), fill="#323238", width=2)
         center = (i + .5) * section
@@ -497,7 +506,7 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
             subtitle = f"{status} · {subtitle}" if stack and stack.wheel else status
             label = switch_face_title(face) if face.show_title else ""
             binding = face
-        show_image = bool(binding and ((stack and stack.wheel) or switch)
+        show_image = bool(binding and ((stack and stack.wheel) or switch or binding.dial_keypad)
                           and binding.kind != "countdown"
                           and binding.image and image_dir is not None)
         if (reading and reading.mode == "analog") or show_image:
