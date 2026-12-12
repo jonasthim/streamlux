@@ -157,6 +157,8 @@ def check_x11_focus(panel, work, wait_until):
     lib = ctypes.CDLL("libX11.so.6")
     xtest = ctypes.CDLL("libXtst.so.6")
     pointer = ctypes.c_void_p
+    xid = ctypes.c_ulong
+    xid_pointer = ctypes.POINTER(xid)
     lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
     lib.XOpenDisplay.restype = pointer
     lib.XCloseDisplay.argtypes = [pointer]
@@ -166,6 +168,9 @@ def check_x11_focus(panel, work, wait_until):
                                          ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
                                          ctypes.POINTER(ctypes.c_ulong)]
     lib.XSync.argtypes = [pointer, ctypes.c_int]
+    lib.XQueryTree.argtypes = [pointer, xid, xid_pointer, xid_pointer, ctypes.POINTER(xid_pointer),
+                               ctypes.POINTER(ctypes.c_uint)]
+    lib.XFree.argtypes = [pointer]
     xtest.XTestFakeMotionEvent.argtypes = [pointer, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
     xtest.XTestFakeButtonEvent.argtypes = [pointer, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
     display = lib.XOpenDisplay(None)
@@ -193,7 +198,15 @@ def check_x11_focus(panel, work, wait_until):
         lib.XSync(display, 0)
         wait_until(receipt.exists)
         assert receipt.read_text() == "Ctrl+F7"
-        assert session.input_focus() == target, (session.input_focus(), target)
+        focused = session.input_focus()
+        if focused != target:
+            # GTK can direct X input to its child focus window.
+            root, parent, children, count = xid(), xid(), xid_pointer(), ctypes.c_uint()
+            assert lib.XQueryTree(display, focused, ctypes.byref(root), ctypes.byref(parent),
+                                  ctypes.byref(children), ctypes.byref(count))
+            if children:
+                lib.XFree(children)
+            assert parent.value == target, (focused, parent.value, target)
         aim(panel.layout.columns)
         assert xtest.XTestFakeButtonEvent(display, 1, 1, 0)
         lib.XSync(display, 0)
