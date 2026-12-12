@@ -12,6 +12,7 @@ from StreamDeck.Transport.Transport import TransportError
 from . import clocks, countdowns
 from .actions import ACTIONS, COLORS
 from .model import DIAL_MODES
+from .shortcuts import switch_face_title, switch_next
 
 WHEEL_SIDE_FRACTION = .22
 
@@ -114,6 +115,14 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None):
         return paint_countdown(size, binding, timer or countdowns.idle_reading(binding))
     width, height = size
     label, _, color, _ = ACTIONS[binding.kind]
+    if binding.kind == "hotkey_switch":
+        state = switch_next(binding)
+        face = binding.steps[state]
+        symbol = str(state + 1)
+        label = switch_face_title(face)
+        binding = face
+    else:
+        symbol = SYMBOLS[binding.kind]
     background, foreground = COLORS[color]
     image = Image.new("RGB", size, background)
     if binding.image:
@@ -125,7 +134,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None):
             pass
     draw = ImageDraw.Draw(image)
     if not binding.image:
-        draw.text((width / 2, height * .37), SYMBOLS[binding.kind], fill=foreground,
+        draw.text((width / 2, height * .37), symbol, fill=foreground,
                   font=font(max(12, width // 3)), anchor="mm")
     if binding.show_title:
         face = font(max(9, width // 7))
@@ -339,7 +348,16 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
             timer = timer_frames.get(id(binding)) or countdowns.idle_reading(binding)
             label, subtitle = timer.text, timer.caption(binding)
             foreground = COLORS["mint" if timer.status == "finished" else "amber"][1]
-        show_image = bool(stack and stack.wheel and binding and binding.kind != "countdown"
+        switch = binding and binding.kind == "hotkey_switch"
+        if switch:
+            state = switch_next(binding)
+            face = binding.steps[state]
+            status = f"Shortcut {state + 1}/2"
+            subtitle = f"{status} · {subtitle}" if stack and stack.wheel else status
+            label = switch_face_title(face) if face.show_title else ""
+            binding = face
+        show_image = bool(binding and ((stack and stack.wheel) or switch)
+                          and binding.kind != "countdown"
                           and binding.image and image_dir is not None)
         if (reading and reading.mode == "analog") or show_image:
             size = max(1, int(min(title_width, height * .38)))

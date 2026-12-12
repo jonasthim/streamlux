@@ -1,5 +1,6 @@
 import json
 import zipfile
+from collections import deque
 from copy import deepcopy
 from dataclasses import replace
 from io import BytesIO
@@ -52,6 +53,7 @@ from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
 from .sequence import Sequences
 from .sequence_editor import SequenceEditor
+from .shortcuts import switch_face_title, switch_next
 from .sound_assets import EXTENSIONS
 from .sound_editor import SoundField
 from .soundboard import Soundboard, local_sound
@@ -177,6 +179,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.countdown_audio = None
         self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
+        self.pending_switches = {}
         self.text_paste = TextPaste(self.keyboard)
         self.paste_from_deck = False
         self.soundboard = Soundboard(self.store.sounds, self.flash, self.update_soundboard)
@@ -1147,6 +1150,18 @@ class MainWindow(Gtk.ApplicationWindow):
                     dial_text.append(self.clock_widget(binding, text, size=28))
                 elif binding.kind == "countdown":
                     dial_text.append(self.countdown_widget(binding, text))
+                elif binding.kind == "hotkey_switch":
+                    state = switch_next(binding)
+                    face = binding.steps[state]
+                    face_path = self.store.images / face.image
+                    if face.image and face_path.is_file():
+                        image = Gtk.Image.new_from_file(str(face_path))
+                        image.set_pixel_size(26)
+                        dial_text.append(image)
+                    else:
+                        dial_text.append(label(f"{state + 1}/2", "dial-mark", .5))
+                    text.set_text(switch_face_title(face))
+                    text.set_visible(face.show_title)
                 else:
                     dial_text.append(label("◉", "dial-mark", .5))
                 dial_text.append(text)
@@ -1168,6 +1183,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def make_key(self, binding, group, address, number):
         kind, icon, color, _ = ACTIONS[binding.kind]
+        switch_state = switch_next(binding) if binding.kind == "hotkey_switch" else None
+        if switch_state is not None:
+            face = binding.steps[switch_state]
+            binding = replace(binding, title=switch_face_title(face), image=face.image, show_title=face.show_title)
         item = button("", lambda _: self.pick(group, address), "key")
         item.add_css_class(color)
         item.set_tooltip_text(f"Key {number} · {binding.title or kind}")
@@ -1179,9 +1198,12 @@ class MainWindow(Gtk.ApplicationWindow):
         content.set_halign(Gtk.Align.FILL)
         if binding.kind not in {"clock", "countdown"}:
             path = self.store.images / binding.image
-            graphic = (Gtk.Image.new_from_file(str(path)) if binding.image and path.is_file()
-                       else Gtk.Image.new_from_icon_name(icon))
-            graphic.set_pixel_size(24)
+            if switch_state is not None and not (binding.image and path.is_file()):
+                graphic = label(str(switch_state + 1), "dial-mark", .5)
+            else:
+                graphic = (Gtk.Image.new_from_file(str(path)) if binding.image and path.is_file()
+                           else Gtk.Image.new_from_icon_name(icon))
+                graphic.set_pixel_size(24)
             content.append(graphic)
         title = None
         if binding.kind != "empty" and binding.show_title:
@@ -1395,6 +1417,22 @@ class MainWindow(Gtk.ApplicationWindow):
         text = "Select action on deck" if stack.wheel else "Activate layer"
         self.editor.append(button(text, lambda _: self.activate_dial_layer(stack, selected), "quiet"))
 
+    def binding_image_row(self, draft, *, second=False):
+        row = box(spacing=8)
+        caption = label("Custom icon" if draft[0] else "Default icon", "subtle")
+        caption.set_hexpand(True)
+        row.append(caption)
+        pick = button("Choose image", lambda _: self.choose_image(draft, caption),
+                      "quiet", "image-x-generic-symbolic")
+        remove = button("Remove image", lambda _: self.remove_image(draft, caption),
+                        "quiet", "edit-clear-symbolic")
+        if second:
+            pick.update_property([Gtk.AccessibleProperty.LABEL], ["Choose second image"])
+            remove.update_property([Gtk.AccessibleProperty.LABEL], ["Remove second image"])
+        row.append(pick)
+        row.append(remove)
+        return row
+
     def build_editor(self):
         clear(self.editor)
         group, address = self.selection
@@ -1428,7 +1466,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
         self.editor.append(label("Action", "field-label"))
         actions = [(k, "", model[0]) for k, model in ACTIONS.items()
-                   if k not in {"plugin", "unavailable", "delay"} and (group == "keys" or k != "key_gestures")]
+                   if k not in {"plugin", "unavailable", "delay"}
+                   and (group == "keys" or k != "key_gestures")
+                   and (group == "keys" or self.dial_mode == "press" or k != "hotkey_switch")]
         if group == "keys" or self.dial_mode == "press":
             plugin_group = "keys" if wheel else group
             actions.extend(("plugin", action, name) for action, name in self.plugins.choices(plugin_group))
@@ -1438,13 +1478,14 @@ class MainWindow(Gtk.ApplicationWindow):
         kind_picker = Gtk.DropDown.new_from_strings([item[2] for item in actions])
         kind_picker.set_selected([item[:2] for item in actions].index(current))
         self.editor.append(kind_picker)
+        first_face, second_face = binding.steps if binding.kind == "hotkey_switch" else (binding, Binding())
         title_caption = label("Key title" if group == "keys" else "Action title", "field-label")
         self.editor.append(title_caption)
-        title = Gtk.Entry(text=binding.title, placeholder_text="Use action name")
+        title = Gtk.Entry(text=first_face.title, placeholder_text="Use action name")
         self.editor.append(title)
         value_caption = label("", "field-label")
         self.editor.append(value_caption)
-        value = Gtk.Entry(text=binding.value, activates_default=False)
+        value = Gtk.Entry(text=first_face.value, activates_default=False)
         self.editor.append(value)
         path_buttons = self.path_buttons(value)
         self.editor.append(path_buttons)
@@ -1501,20 +1542,36 @@ class MainWindow(Gtk.ApplicationWindow):
         target.set_selected(page_ids.index(binding.value) if binding.value in page_ids
                             else Gtk.INVALID_LIST_POSITION)
         self.editor.append(target)
-        show_title = Gtk.CheckButton(label="Show title on key", active=binding.show_title)
+        show_title = Gtk.CheckButton(label="Show title on key", active=first_face.show_title)
         self.editor.append(show_title)
-        draft_image = [binding.image]
-        image_row = box(spacing=8)
-        image_label = label("Custom icon" if binding.image else "Default icon", "subtle")
-        image_label.set_hexpand(True)
-        image_row.append(image_label)
-        image_pick = button("Choose image", lambda _: self.choose_image(draft_image, image_label),
-                            "quiet", "image-x-generic-symbolic")
-        image_row.append(image_pick)
-        image_clear = button("Remove image", lambda _: self.remove_image(draft_image, image_label),
-                             "quiet", "edit-clear-symbolic")
-        image_row.append(image_clear)
+        draft_image = [first_face.image]
+        image_row = self.binding_image_row(draft_image)
         self.editor.append(image_row)
+        switch_fields = box(True, 7)
+        switch_fields.append(label("Second shortcut", "field-label"))
+        second_shortcut = Gtk.Entry(text=second_face.value, placeholder_text="Ctrl+Shift+R")
+        switch_fields.append(second_shortcut)
+        switch_fields.append(button("Record second shortcut", lambda _: self.record_shortcut(second_shortcut), "quiet"))
+        faces = Gtk.Expander(label="Shortcut titles and images")
+        appearance = box(True, 7)
+        appearance.append(label("First title", "field-label"))
+        first_title = Gtk.Entry(text=first_face.title, placeholder_text="Use first shortcut as title")
+        appearance.append(first_title)
+        show_first_title = Gtk.CheckButton(label="Show first title", active=first_face.show_title)
+        appearance.append(show_first_title)
+        appearance.append(self.binding_image_row(draft_image))
+        appearance.append(label("Second title", "field-label"))
+        second_title = Gtk.Entry(text=second_face.title, placeholder_text="Use shortcut as title")
+        appearance.append(second_title)
+        show_second_title = Gtk.CheckButton(label="Show second title", active=second_face.show_title)
+        appearance.append(show_second_title)
+        second_image = [second_face.image]
+        appearance.append(self.binding_image_row(second_image, second=True))
+        faces.set_child(appearance)
+        switch_fields.append(faces)
+        switch_status = label("", "subtle")
+        switch_fields.append(switch_status)
+        self.editor.append(switch_fields)
         draft_steps = [binding.steps if binding.kind == "sequence" else []]
         draft_gestures = [binding.steps if binding.kind == "key_gestures" else [Binding() for _ in KEY_GESTURES]]
 
@@ -1576,6 +1633,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def visibility(*_):
             kind, action, _ = actions[kind_picker.get_selected()]
+            switch = kind == "hotkey_switch"
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
             value_caption.set_wrap(False)
@@ -1585,7 +1643,8 @@ class MainWindow(Gtk.ApplicationWindow):
             sound.set_visible(kind == "sound")
             audio.set_visible(kind == "audio_device")
             layout_picker.set_visible(kind == "window_layout")
-            value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "clock": "Local, Europe/Stockholm",
+            value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "hotkey_switch": "Ctrl+Shift+S",
+                                        "clock": "Local, Europe/Stockholm",
                                         "file": "Choose a local file or folder"}.get(kind))
             path_buttons.set_visible(kind == "file")
             clock_caption.set_visible(kind == "clock")
@@ -1597,16 +1656,21 @@ class MainWindow(Gtk.ApplicationWindow):
             timer_choose.set_visible(custom_alarm)
             timer_reset.set_visible(kind == "countdown" and binding.kind == "countdown")
             choose_scene.set_visible(kind == "obs_scene")
-            record_shortcut.set_visible(kind == "hotkey")
+            record_shortcut.set_visible(kind in {"hotkey", "hotkey_switch"})
+            record_shortcut.set_label("Record first shortcut" if switch else "Record shortcut")
+            switch_fields.set_visible(switch)
+            switch_status.set_visible(binding.kind == "hotkey_switch")
+            if switch:
+                switch_status.set_text(f"Next shortcut {switch_next(binding) + 1} of 2")
             application.set_visible(kind == "app")
             show_original = kind in {"file", "app"} and bool(original.get_text())
             original_caption.set_visible(show_original)
             original.set_visible(show_original)
             target.set_visible(kind == "page")
-            title_caption.set_visible(kind != "empty")
-            title.set_visible(kind != "empty")
-            image_row.set_visible(group == "keys" and kind not in {"clock", "countdown", "empty"})
-            show_title.set_visible(group == "keys" and kind != "empty")
+            title_caption.set_visible(not switch and kind != "empty")
+            title.set_visible(not switch and kind != "empty")
+            image_row.set_visible(not switch and group == "keys" and kind not in {"clock", "countdown", "empty"})
+            show_title.set_visible(not switch and group == "keys" and kind != "empty")
             sequence_button.set_visible(kind == "sequence")
             gestures_button.set_visible(kind == "key_gestures")
             settings_caption.set_visible(kind == "plugin")
@@ -1640,6 +1704,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash("Enter or choose an OBS scene", True)
                 return
             action_settings = None
+            switch_steps = None
             if kind == "paste_text":
                 try:
                     argument, action_settings = text.read(validate=True)
@@ -1712,12 +1777,22 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.flash(str(error), True)
                     return
                 action_settings = {"timer_alarm": mode, "timer_file": path}
-            elif kind == "hotkey":
+            elif kind in {"hotkey", "hotkey_switch"}:
                 try:
                     parse_shortcut(argument)
+                    if kind == "hotkey_switch":
+                        parse_shortcut(second_shortcut.get_text())
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
+                if kind == "hotkey_switch":
+                    switch_steps = [
+                        Binding("hotkey", first_title.get_text().strip(), argument, draft_image[0],
+                                show_title=show_first_title.get_active()),
+                        Binding("hotkey", second_title.get_text().strip(), second_shortcut.get_text(), second_image[0],
+                                show_title=show_second_title.get_active()),
+                    ]
+                    argument = ""
             elif kind in {"plugin", "unavailable"}:
                 argument = action
             elif not ACTIONS[kind][3]:
@@ -1739,22 +1814,26 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.flash("Plugin settings must be a JSON object", True)
                     return
             before = self.workspace.snapshot()
-            steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0]}.get(kind, [])
-            source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
-                                              settings, show_title.get_active(), steps)
+            if switch_steps is not None:
+                source[binding_address] = Binding(kind, settings=settings, steps=switch_steps)
+            else:
+                steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0]}.get(kind, [])
+                source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
+                                                  settings, show_title.get_active(), steps)
             self.commit_edit("edit binding", before, f"{name} saved")
 
         kind_picker.connect("notify::selected", visibility)
         def update_draft(*_):
             kind, action, _ = actions[kind_picker.get_selected()]
             default_argument = "60" if kind == "countdown" else ""
-            value.set_text(binding.value if kind == binding.kind else default_argument)
+            value.set_text(first_face.value if kind == binding.kind else default_argument)
             plugin_settings.set_text(json.dumps(binding.settings) if action == binding.value else "{}")
 
         kind_picker.connect("notify::selected", update_draft)
         timer_alarm.connect("notify::selected", visibility)
         title.connect("activate", lambda _: save_binding())
         value.connect("activate", lambda _: save_binding())
+        second_shortcut.connect("activate", lambda _: save_binding())
         self.refresh_binding_controls = visibility
         visibility()
 
@@ -2315,6 +2394,62 @@ class MainWindow(Gtk.ApplicationWindow):
             return lambda: self.device_selection_source is None and self.hardware.owns_input(session)
         return None
 
+    def run_shortcut_switch(self, binding, *, deck):
+        guard = self.deck_input_guard() if deck else None
+        identity = id(binding)
+        if (pending := self.pending_switches.get(identity)) is not None:
+            if len(pending) >= 16:
+                raise ValueError("Wait for the queued shortcuts to finish")
+            pending.append(guard)
+            return
+        pending = self.pending_switches[identity] = deque([guard])
+
+        def exists():
+            return any(item is binding for profile in self.workspace.profiles for page in profile.pages
+                       for item in page.bindings())
+
+        def send_next():
+            while pending and pending[0] is not None and not pending[0]():
+                pending.popleft()
+            if not pending or not exists():
+                self.pending_switches.pop(identity, None)
+                return
+            pending.popleft()
+            state = switch_next(binding)
+
+            def finish(error):
+                if error is not None:
+                    self.pending_switches.pop(identity, None)
+                    self.shortcut_finished(error)
+                    return
+                if exists():
+                    binding.settings["shortcut_next"] = 1 - state
+                    saved = self.save()
+                    self.build_console()
+                    self.schedule_sync()
+                    if self.refresh_binding_controls is not None:
+                        self.refresh_binding_controls()
+                    if saved:
+                        self.shortcut_finished(None)
+                send_next()
+
+            try:
+                if self.text_paste.active is not None:
+                    raise ValueError("Wait for the text paste to finish")
+                shortcut = binding.steps[state].value
+                if not shortcut:
+                    raise ValueError(f"Assign shortcut {state + 1} before running this switch")
+                delivery = self.keyboard.send(shortcut, 1)
+            except (OSError, ValueError, GLib.Error) as error:
+                finish(str(error))
+                return
+            if delivery is None:
+                finish(None)
+            else:
+                delivery.callback = finish
+
+        send_next()
+
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None):
         if binding.kind == "countdown":
             self.update_countdowns()
@@ -2354,6 +2489,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind in OBS_ACTIONS:
             request = self.run_obs(binding)
             return request if wait else None
+        if binding.kind == "hotkey_switch":
+            self.run_shortcut_switch(binding, deck=deck)
+            return None
         if binding.kind == "hotkey":
             if self.text_paste.active is not None:
                 raise ValueError("Wait for the text paste to finish")

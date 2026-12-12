@@ -109,6 +109,7 @@ def main():
         from streamlux.backup import export_backup
         from streamlux.gestures import HOLD_MS
         from streamlux.model import Binding, Store
+        from streamlux.shortcuts import switch_next
         from streamlux.ui import Application, Gdk, Gtk
 
         app = Application(SimpleNamespace(config=path, preview=True, background=False))
@@ -201,6 +202,31 @@ def main():
             assert file_binding.value == str(local_file) and file_binding.settings["path"] == FOREIGN_FILE
             win.on_hardware("keys", 5, "press", True)
 
+        def assign_switch(win):
+            win.pick("dials", "3:press")
+            for choices in descendants(win.editor, Gtk.DropDown):
+                models = choices.get_model()
+                kinds = [models.get_string(index) for index in range(models.get_n_items())]
+                if "Keyboard shortcut switch" in kinds:
+                    choices.set_selected(kinds.index("Keyboard shortcut switch"))
+                    break
+            else:
+                raise AssertionError("Keyboard shortcut switch is missing from the dial editor")
+            next(descendants(win.editor, Gtk.Expander)).set_expanded(True)
+            entries = {item.get_placeholder_text(): item for item in descendants(win.editor, Gtk.Entry)
+                       if item.get_visible()}
+            entries["Ctrl+Shift+S"].set_text("F7")
+            entries["Ctrl+Shift+R"].set_text("undefined-shortcut")
+            editor_button(win.editor, "Save binding").emit("clicked")
+            assert "3:press" not in win.page.dials
+            entries["Ctrl+Shift+R"].set_text("F8")
+            entries["Use shortcut as title"].set_text("Second shortcut title")
+            editor_button(win.editor, "Save binding").emit("clicked")
+            binding = Store(path).load().profile.page.dials["3:press"]
+            assert binding.kind == "hotkey_switch" and switch_next(binding) == 0
+            assert [face.value for face in binding.steps] == ["F7", "F8"]
+            assert binding.steps[1].title == "Second shortcut title"
+
         def finish_shortcut():
             win = app.window
             win.pick("keys", "2,0")
@@ -236,11 +262,31 @@ def main():
             saved = Store(path).load().profile.page.keys
             assert saved["2,0"].value == "RightCtrl+RightShift"
             assert (saved["2,1"].kind, saved["2,1"].value) == ("hotkey", "KP_Divide")
+            assign_switch(win)
             if args.desktop == "wayland":
                 assert win.shortcut_access.get_text() == "Desktop keyboard control is off"
                 win.on_hardware("keys", 2, "press", True)
                 assert win.activity[-1] == (
                     "Allow keyboard control in Streamlux Settings before running a shortcut", True)
+                win.on_hardware("dials", 3, "press", True)
+                assert switch_next(win.page.dials["3:press"]) == 0
+                assert win.activity[-1] == (
+                    "Allow keyboard control in Streamlux Settings before running a shortcut", True)
+                first, second, third = (SimpleNamespace(callback=None) for _ in range(3))
+                with patch.object(win.keyboard, "send", side_effect=[first, second, third]) as send:
+                    win.on_hardware("dials", 3, "press", True)
+                    win.on_hardware("dials", 3, "press", True)
+                    assert send.call_count == 1 and switch_next(win.page.dials["3:press"]) == 0
+                    first.callback(None)
+                    send.assert_called_with("F8", 1)
+                    assert switch_next(Store(path).load().profile.page.dials["3:press"]) == 1
+                    second.callback("Test delivery failed")
+                    assert switch_next(win.page.dials["3:press"]) == 1
+                    win.on_hardware("dials", 3, "press", True)
+                    send.assert_called_with("F8", 1)
+                    third.callback(None)
+                    assert switch_next(Store(path).load().profile.page.dials["3:press"]) == 0
+                complete.add("queue shortcut switch input and preserve its state on failure")
                 complete.add("save shortcut and require Wayland permission")
                 app.close_application()
                 return
@@ -275,6 +321,13 @@ def main():
                     win.keyboard.send("Ctrl+Shift+S", 1)
                     win.on_hardware("keys", 2, "press", True)
                     win.on_hardware("keys", 6, "press", True)
+                    win.on_hardware("dials", 3, "press", True)
+                    assert switch_next(Store(path).load().profile.page.dials["3:press"]) == 1
+                    win.on_hardware("dials", 3, "press", False)
+                    win.on_hardware("dials", 3, "press", True)
+                    assert switch_next(Store(path).load().profile.page.dials["3:press"]) == 0
+                except AssertionError as error:
+                    errors.append(error)
                 finally:
                     x11.XCloseDisplay(display)
                 GLib.timeout_add(100, received)
@@ -284,9 +337,12 @@ def main():
                 try:
                     mask = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
                     assert any(key == Gdk.KEY_S and state & mask == mask for key, state in events), events
-                    assert [key for key, _ in events][-3:] == [Gdk.KEY_Control_R, Gdk.KEY_Shift_R, Gdk.KEY_KP_Divide]
-                    assert released[-3:] == [Gdk.KEY_Shift_R, Gdk.KEY_Control_R, Gdk.KEY_KP_Divide], released
+                    assert [key for key, _ in events][-5:] == [
+                        Gdk.KEY_Control_R, Gdk.KEY_Shift_R, Gdk.KEY_KP_Divide, Gdk.KEY_F7, Gdk.KEY_F8]
+                    assert released[-5:] == [
+                        Gdk.KEY_Shift_R, Gdk.KEY_Control_R, Gdk.KEY_KP_Divide, Gdk.KEY_F7, Gdk.KEY_F8], released
                     assert win.activity[-1] == ("Keyboard shortcut sent", False)
+                    complete.add("alternate shortcuts and persist the next state")
                     complete.add("deliver shortcut to a focused X11 window")
                 except AssertionError as error:
                     errors.append(error)
@@ -455,8 +511,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 10:
-            raise RuntimeError(f"Expected 10 desktop workflows, completed {len(complete)}")
+        if len(complete) != 11:
+            raise RuntimeError(f"Expected 11 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

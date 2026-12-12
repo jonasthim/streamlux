@@ -28,7 +28,12 @@ from .model import (
     Page,
     Profile,
 )
-from .shortcuts import ELGATO_HOTKEY, elgato_shortcut
+from .shortcuts import (
+    ELGATO_HOTKEY,
+    ELGATO_HOTKEY_SWITCH,
+    elgato_shortcut,
+    elgato_switch_shortcuts,
+)
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 
 MAX_MANIFEST = 4 * 1024 * 1024
@@ -114,12 +119,33 @@ def _manifest(archive, member):
     return value
 
 
+def _state_image(state, parent, root, archive, image_dir, images):
+    image = state.get("Image")
+    if not isinstance(image, str) or not image or image_dir is None:
+        return ""
+    relative = PurePosixPath(image.replace("\\", "/"))
+    if relative.is_absolute() or ".." in relative.parts:
+        return ""
+    for candidate in (parent / relative, root / relative):
+        if str(candidate) in images:
+            return images[str(candidate)]
+        try:
+            saved = store_image(image_dir, _read(archive, candidate, MAX_IMAGE))
+        except (KeyError, OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+            continue
+        images[str(candidate)] = saved
+        return saved
+    return ""
+
+
 def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False):
     action = str(raw.get("UUID", ""))
     settings = raw.get("Settings") or {}
     states = raw.get("States") or []
+    states = states if isinstance(states, list) else []
     index = raw.get("State", 0)
     state = states[index] if isinstance(index, int) and 0 <= index < len(states) else {}
+    state = state if isinstance(state, dict) else {}
     title = state.get("Title") or raw.get("Name") or action
     binding = Binding("plugin", str(title), action, settings=settings,
                       show_title=state.get("ShowTitle", True))
@@ -145,6 +171,15 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     elif action == ELGATO_HOTKEY:
         shortcut = elgato_shortcut(settings, "press")
         binding.kind, binding.value = ("hotkey", shortcut) if shortcut else ("unavailable", action)
+    elif action == ELGATO_HOTKEY_SWITCH and not child and any(shortcuts := elgato_switch_shortcuts(settings)):
+        binding.kind, binding.value, binding.title = "hotkey_switch", "", ""
+        binding.settings = {**settings, "shortcut_next": int(type(index) is int and index == 1)}
+        for i, shortcut in enumerate(shortcuts):
+            face = states[i] if i < len(states) and isinstance(states[i], dict) else {}
+            binding.steps.append(Binding("hotkey", str(face.get("Title") or ""), shortcut,
+                                         _state_image(face, parent, root, archive, image_dir, images),
+                                         show_title=face.get("ShowTitle") is not False))
+        return binding
     elif action == SYSTEM + "text":
         content = settings.get("text", settings.get("pastedText"))
         typing = settings.get("typing_mode", settings.get("isTypingMode"))
@@ -218,21 +253,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.kind, binding.value = "delay", str(settings["delay"])
     elif action.startswith("com.elgato.streamdeck."):
         binding.kind = "unavailable"
-    image = state.get("Image")
-    if isinstance(image, str) and image and image_dir is not None:
-        relative = PurePosixPath(image.replace("\\", "/"))
-        if not relative.is_absolute() and ".." not in relative.parts:
-            for candidate in (parent / relative, root / relative):
-                if str(candidate) in images:
-                    binding.image = images[str(candidate)]
-                    break
-                try:
-                    binding.image = store_image(image_dir, _read(archive, candidate, MAX_IMAGE))
-                except (KeyError, OSError, ValueError, Image.DecompressionBombError,
-                        Image.DecompressionBombWarning):
-                    continue
-                images[str(candidate)] = binding.image
-                break
+    binding.image = _state_image(state, parent, root, archive, image_dir, images)
     return binding
 
 
@@ -301,7 +322,8 @@ def _dial_stack(raw, parent, root, archive, image_dir, images):
         if not isinstance(item, dict) or not item.get("UUID"):
             layers.append({})
         elif wheel:
-            layers.append({"press": _action(item, parent, root, archive, image_dir, images, child=True)})
+            layers.append({"press": _action(item, parent, root, archive, image_dir, images,
+                                            child=item.get("UUID") != ELGATO_HOTKEY_SWITCH)})
         else:
             layers.append(dict(_dial_bindings(item, parent, root, archive, image_dir, images)))
     return DialStack(layers, selected, settings.get("ShowStackIcon") is not False,

@@ -1,3 +1,4 @@
+import io
 import json
 import tempfile
 import unittest
@@ -5,9 +6,13 @@ import zipfile
 from dataclasses import asdict
 from pathlib import Path
 
+from PIL import Image
+
 from streamlux.actions import ELGATO_BRIGHTNESS, ELGATO_OPEN, command
+from streamlux.backup import export_backup, read_backup
 from streamlux.clocks import ELGATO_CLOCK
 from streamlux.countdowns import ELGATO_TIMER
+from streamlux.hardware import paint_key
 from streamlux.importer import (
     ACTION_WHEEL,
     ADAPTOR,
@@ -19,6 +24,7 @@ from streamlux.importer import (
     read_profiles,
 )
 from streamlux.model import Binding, Store, Workspace
+from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH, switch_next
 
 
 class ProfilesTest(unittest.TestCase):
@@ -400,7 +406,8 @@ class ProfilesTest(unittest.TestCase):
                         }},
                         {"Type": "Encoder", "Actions": {
                             "0,0": hotkey(Hotkeys=[{"KeyModifiers": 2, "QTKeyCode": 90},
-                                                   {"KeyModifiers": 3, "QTKeyCode": 90}]),
+                                                   {"KeyModifiers": 3, "QTKeyCode": 90},
+                                                   {"KeyModifiers": 0, "QTKeyCode": 0x01000004}]),
                             "1,0": hotkey(press={"key": "Return"}, rotate_left={"key": "Up"},
                                           rotate_right={"key": "Down"}),
                             "2,0": hotkey(press={"modifiers": ["RAlt"]}, rotate_left={"modifiers": ["LCtrl"]}),
@@ -418,7 +425,8 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual({key for key, binding in page.keys.items() if binding.kind == "unavailable"},
                          {"1,0", "2,1", "0,2"})
         self.assertEqual({name: binding.value for name, binding in page.dials.items()}, {
-            "0:ccw": "Ctrl+z", "0:cw": "Shift+Ctrl+z", "1:press": "Return", "1:ccw": "Up", "1:cw": "Down",
+            "0:press": "Return", "0:ccw": "Ctrl+z", "0:cw": "Shift+Ctrl+z", "1:press": "Return", "1:ccw": "Up",
+            "1:cw": "Down",
             "2:press": "RightAlt", "2:ccw": "LeftCtrl", "3:ccw": "comma",
         })
         old_import = {"kind": "unavailable", "value": SYSTEM + "hotkey", "settings": {"Hotkeys": [legacy_comma]}}
@@ -426,6 +434,53 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual((recovered.kind, recovered.value, recovered.settings), ("hotkey", "comma",
                                                                               old_import["settings"]))
         self.assertEqual(Binding.from_data(old_import, dial=True).kind, "unavailable")
+
+    def test_hotkey_switch_restores_both_faces_and_legacy_slots_from_backup(self):
+        manifest = {"Actions": {
+            "0,0": {"UUID": ELGATO_HOTKEY_SWITCH, "State": 1,
+                    "Settings": {"state1": {"key": "F7"}, "state2": {"modifiers": ["RCtrl"]}},
+                    "States": [{"Title": "Connect", "Image": "connect.png"},
+                               {"Title": "Disconnect", "Image": "disconnect.png", "ShowTitle": False}]},
+            "1,0": {"UUID": ELGATO_HOTKEY_SWITCH,
+                    "Settings": {"Hotkeys": [{"QTKeyCode": 65, "KeyModifiers": 2}, {"QTKeyCode": 66}]}},
+            "2,0": {"UUID": ELGATO_HOTKEY_SWITCH,
+                    "Settings": {"Hotkeys": [{"QTKeyCode": 65}, {"QTKeyCode": 66}], "state1": None}},
+        }}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Switch.streamDeckProfile"
+            store = Store(Path(temp) / "workspace.json")
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps(manifest))
+                for name, color in (("connect", "teal"), ("disconnect", "red")):
+                    image = io.BytesIO()
+                    Image.new("RGB", (72, 72), color).save(image, format="PNG")
+                    archive.writestr(f"profile.sdProfile/{name}.png", image.getvalue())
+            profile, = read_profiles(path, image_dir=store.images)
+            binding = profile.page.keys["0,0"]
+            self.assertEqual(binding.kind, "hotkey_switch")
+            self.assertEqual(switch_next(binding), 1)
+            self.assertEqual([(face.title, face.value, face.show_title) for face in binding.steps],
+                             [("Connect", "F7", True), ("Disconnect", "RightCtrl", False)])
+            self.assertNotEqual(binding.steps[0].image, binding.steps[1].image)
+            self.assertEqual(paint_key((72, 72), binding, store.images).getpixel((36, 36)), (255, 0, 0))
+            binding.settings["shortcut_next"] = 0
+            self.assertEqual(paint_key((72, 72), binding, store.images).getpixel((36, 36)), (0, 128, 128))
+            binding.settings["shortcut_next"] = 1
+            self.assertEqual([step.value for step in profile.page.keys["1,0"].steps], ["Ctrl+a", "b"])
+            self.assertEqual([step.value for step in profile.page.keys["2,0"].steps], ["", "b"])
+
+            old = Binding("unavailable", "Hotkey Switch", ELGATO_HOTKEY_SWITCH,
+                          binding.steps[0].image, manifest["Actions"]["0,0"]["Settings"])
+            profile.page.keys["3,0"] = old
+            workspace = Workspace(profiles=[profile], profile_id=profile.id)
+            backup = Path(temp) / "portable.streamlux"
+            export_backup(backup, workspace, store.images)
+            restored, media = read_backup(backup)
+            self.assertEqual(restored.profile.page.keys["0,0"], binding)
+            self.assertEqual(set(media), {face.image for face in binding.steps})
+            migrated = restored.profile.page.keys["3,0"]
+            self.assertEqual((migrated.kind, switch_next(migrated)), ("hotkey_switch", 0))
+            self.assertEqual([step.image for step in migrated.steps], [old.image, old.image])
 
     def test_store_preserves_action_settings_and_navigation(self):
         with tempfile.TemporaryDirectory() as temp:

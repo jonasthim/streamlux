@@ -16,7 +16,12 @@ from .actions import (
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
-from .shortcuts import ELGATO_HOTKEY, elgato_shortcut
+from .shortcuts import (
+    ELGATO_HOTKEY,
+    ELGATO_HOTKEY_SWITCH,
+    elgato_shortcut,
+    elgato_switch_shortcuts,
+)
 
 HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
@@ -77,6 +82,18 @@ class Binding:
         elif (binding.kind == "unavailable" and binding.value == ELGATO_HOTKEY
               and (shortcut := elgato_shortcut(binding.settings, "press", dial=dial))):
             binding.kind, binding.value = "hotkey", shortcut
+        elif not child and binding.kind == "unavailable" and binding.value == ELGATO_HOTKEY_SWITCH:
+            first, second = elgato_switch_shortcuts(binding.settings)
+            if first or second:
+                title = "" if binding.title in {"Hotkey Switch", ELGATO_HOTKEY_SWITCH} else binding.title
+                binding.steps = [
+                    cls("hotkey", title, first, binding.image, show_title=binding.show_title),
+                    cls("hotkey", title, second, binding.image, show_title=binding.show_title),
+                ]
+                binding.kind, binding.value, binding.title, binding.image = "hotkey_switch", "", "", ""
+        if binding.kind == "hotkey_switch" and (child or len(binding.steps) != 2 or
+                                                 any(step.kind != "hotkey" for step in binding.steps)):
+            raise ValueError("A keyboard shortcut switch requires two shortcut slots")
         return binding
 
 

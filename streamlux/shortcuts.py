@@ -1,6 +1,7 @@
 """Names and Elgato profile mappings for keyboard shortcuts."""
 
 ELGATO_HOTKEY = "com.elgato.streamdeck.system.hotkey"
+ELGATO_HOTKEY_SWITCH = "com.elgato.streamdeck.system.hotkeyswitch"
 MODIFIERS = {
     "Ctrl": "Control_L", "Shift": "Shift_L", "Alt": "Alt_L", "Super": "Super_L",
     "LeftCtrl": "Control_L", "LeftShift": "Shift_L", "LeftAlt": "Alt_L", "LeftSuper": "Super_L",
@@ -79,10 +80,10 @@ def elgato_shortcut(settings, mode, *, dial=False):
         return "+".join((*modifiers, key)) if key else ""
 
     slots = settings.get("Hotkeys")
-    # The legacy profile fixtures establish the two rotation slots.
-    if not isinstance(slots, list) or (dial and mode == "press"):
+    if not isinstance(slots, list):
         return ""
-    index = {"press": 0, "rotate_left": 0, "rotate_right": 1}[mode]
+    # Encoder presses follow the two rotation slots in the legacy array.
+    index = {"press": 2 if dial else 0, "rotate_left": 0, "rotate_right": 1, "state1": 0, "state2": 1}[mode]
     if index >= len(slots) or not isinstance(slots[index], dict):
         return ""
     slot = slots[index]
@@ -108,3 +109,16 @@ def elgato_shortcut(settings, mode, *, dial=False):
                                                   (4, "KeyOption", "Alt"), (8, "KeyCmd", "Super"))
                  if flags & bit or slot.get(field) is True]
     return "+".join((*modifiers, key)) if key else ""
+
+
+def elgato_switch_shortcuts(settings):
+    return elgato_shortcut(settings, "state1"), elgato_shortcut(settings, "state2")
+
+
+def switch_next(binding):
+    state = binding.settings.get("shortcut_next")
+    return int(type(state) is int and state == 1)
+
+
+def switch_face_title(face):
+    return face.title or face.value or "Unassigned shortcut"

@@ -30,6 +30,7 @@ def exercise(directory, desktop, compact):
     from streamlux.backup import export_backup, read_backup
     from streamlux.hardware import IDLE, Hardware
     from streamlux.model import Binding, Page, Store
+    from streamlux.shortcuts import switch_next
     from streamlux.ui import Application, GLib, Gtk
 
     original = Deck("usb-1", "fixture-A")
@@ -450,6 +451,23 @@ def exercise(directory, desktop, compact):
     restored, _ = read_backup(backup)
     assert restored.profile.page.keys["2,1"] == timer
     print(f"{desktop}: edited a countdown, paused and resumed it, expired in the background and reset by holding")
+
+    switch = Binding("hotkey_switch", steps=[Binding("hotkey", "Connect", "F7"), Binding("hotkey", "Disconnect", "F8")])
+    win.deck_page.keys["1,1"] = switch
+    win.refresh()
+    win.sync_deck()
+    before_switch = other.key_images[5]
+    with patch.object(win.keyboard, "send", return_value=None) as send:
+        other.key_callback(other, 5, True)
+        other.key_callback(other, 5, False)
+        wait_until(lambda: switch_next(switch) == 1 and other.key_images[5] != before_switch)
+        send.assert_called_once_with("F7", 1)
+        other.key_callback(other, 5, True)
+        other.key_callback(other, 5, False)
+        wait_until(lambda: switch_next(switch) == 0 and other.key_images[5] == before_switch)
+        send.assert_called_with("F8", 1)
+        assert send.call_count == 2
+    print(f"{desktop}: advanced the active shortcut and redrew its face on the simulated deck")
 
     print(f"{desktop}: canceled disconnected deck actions, kept editor runs, switched devices and recovered touch and display")
     win.on_hardware("dials", 2, "turn", -1)
