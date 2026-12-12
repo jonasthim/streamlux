@@ -1,3 +1,3 @@
 """Streamlux for Linux."""
 
-__version__ = "1.0.0rc68"
+__version__ = "1.0.0rc69"

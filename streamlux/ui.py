@@ -3020,6 +3020,9 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
             before = self.workspace.snapshot()
             exit_delay = folder_exit_field.read() if folder_exit_field.get_visible() else binding.folder_exit_ms
+            notify_title = False
+            text_changed = False
+            title_only = False
             if switch_kind := SWITCH_FACE_KINDS.get(kind):
                 shortcuts = (argument, second_shortcut.get_text()) if kind == "hotkey_switch" else ("", "")
                 sequences = branch_steps if kind == "sequence_switch" else ([], [])
@@ -3040,11 +3043,26 @@ class MainWindow(Gtk.ApplicationWindow):
                 same_action = (kind, argument) == (binding.kind, binding.value)
                 resources = dict(binding.resources) if same_action else {}
                 origin = dict(binding.plugin_source) if same_action else {}
-                source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
-                                                  settings, show_title.get_active(), steps, resources=resources,
-                                                  folder_exit_ms=exit_delay, plugin_source=origin, dial_keypad=dial_keypad,
-                                                  title_style=title_appearance.read())
-            self.commit_edit("edit binding", before, f"{name} saved")
+                updated = Binding(kind, display_title, argument, draft_image[0], settings, show_title.get_active(),
+                                  steps, resources=resources, folder_exit_ms=exit_delay, plugin_source=origin,
+                                  dial_keypad=dial_keypad, title_style=title_appearance.read())
+                if updated == binding:
+                    return
+                if same_action and kind == "plugin":
+                    text_changed = updated.title != binding.title
+                    notify_title = (text_changed or updated.show_title != binding.show_title
+                                    or updated.title_style != binding.title_style)
+                    if notify_title:
+                        title_only = replace(binding, title=updated.title, show_title=updated.show_title,
+                                             title_style=updated.title_style) == updated
+                        if title_only:
+                            binding.title = updated.title
+                            binding.show_title = updated.show_title
+                            binding.title_style = updated.title_style
+                            updated = binding
+                source[binding_address] = updated
+            if self.commit_edit("edit binding", before, f"{name} saved", preserve_inputs=title_only) and notify_title:
+                self.plugins.notify_title_changed(updated, text_changed=text_changed)
 
         kind_picker.connect("notify::selected", visibility)
         def update_draft(*_):
@@ -4928,7 +4946,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.status.set_tooltip_text(text)
         return False
 
-    def commit_edit(self, description, before, message=None):
+    def commit_edit(self, description, before, message=None, *, preserve_inputs=False):
         protected = {p["id"]: p for p in before["profiles"] if (p.get("plugin_source") or {}).get("readonly")}
         if protected:
             for profile in self.workspace.snapshot()["profiles"]:
@@ -4940,7 +4958,7 @@ class MainWindow(Gtk.ApplicationWindow):
                     return False
         if self.workspace.record(description, before):
             saved = self.save()
-            self.refresh()
+            self.refresh(preserve_inputs=preserve_inputs)
             if saved and message:
                 self.flash(message)
         return True

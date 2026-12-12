@@ -36,6 +36,7 @@ from .resource_assets import (
     store_resource,
 )
 from .sequence import MULTI_ACTION_KINDS
+from .title_style import TitleStyle
 
 PLUGIN_SUFFIX = ".sdPlugin"
 PROFILE_SUFFIX = ".streamDeckProfile"
@@ -214,6 +215,7 @@ class Slot:
     state: int = 0
     layout: FeedbackLayout | None = None
     frame: bytes | None = None
+    title_change_pending: bool = False
 
 
 class PluginHost:
@@ -426,6 +428,35 @@ class PluginHost:
                 if include_inspector and self.inspector and self.inspector.slot is slot:
                     self.inspector.send(self._action_message(slot, "didReceiveSettings"))
 
+    def notify_title_changed(self, binding, *, text_changed):
+        redraw = False
+        for slot in self._slots.values():
+            if slot.binding is not binding:
+                continue
+            if text_changed:
+                redraw |= slot.title is not None
+                slot.title = None
+                if slot.controller == "Encoder" and slot.layout is not None:
+                    self._show_feedback(slot, slot.layout.with_feedback({"title": self._dial_title(slot)}))
+            self._send_title_parameters(slot)
+        if redraw:
+            self.redraw()
+
+    def _send_title_parameters(self, slot):
+        binding = slot.binding
+        style = binding.title_style or TitleStyle()
+        title = slot.title if slot.title is not None else binding.title
+        packet = self._action_message(
+            slot, "titleParametersDidChange", title=title,
+            titleParameters={"fontFamily": "DejaVu Sans", "fontSize": style.size or 12,
+                             "fontStyle": "Regular", "fontUnderline": False, "showTitle": binding.show_title,
+                             "titleAlignment": style.position or "bottom", "titleColor": style.color or "#ffffff"},
+        )
+        packet["payload"].pop("isInMultiAction")
+        if len(self.state_names(binding.value)) < 2:
+            packet["payload"].pop("state")
+        slot.title_change_pending = not self._send(slot.plugin, packet)
+
     def _set_resources(self, slot, payload, *, inspector):
         paths = resource_map(payload, lambda value: isinstance(value, str) and bool(value))
         managed = set(self.resource_paths(slot.binding).values()) if inspector else set()
@@ -513,6 +544,8 @@ class PluginHost:
                         if slot.plugin is plugin:
                             self._initialize_feedback(slot)
                             self._emit(slot, "willAppear")
+                            if slot.title_change_pending:
+                                self._send_title_parameters(slot)
                     if self.inspector and self.inspector.slot.plugin is plugin and self.inspector.socket:
                         self._emit(self.inspector.slot, "propertyInspectorDidAppear")
                     self.application_monitor.subscribe(plugin.identity, plugin.monitored_applications,
@@ -691,6 +724,8 @@ class PluginHost:
     def _send(plugin, body):
         if plugin.socket and plugin.socket.get_state() == Soup.WebsocketState.OPEN:
             plugin.socket.send_text(json.dumps(body))
+            return True
+        return False
 
     def _action_message(self, slot, event, *, request_id=None, **extra):
         group, address = slot.address

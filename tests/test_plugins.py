@@ -11,9 +11,61 @@ from streamlux.feedback_layout import FeedbackLayout, encoder_preset
 from streamlux.hardware import PREVIEWS, fit_profile
 from streamlux.model import Binding, DialStack, Page, Workspace
 from streamlux.plugins import GLib, PluginHost, Soup, install
+from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_title_edit_before_registration_follows_appearance_on_the_same_context(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            plugin_dir = root / "sample.titles.sdPlugin"
+            plugin_dir.mkdir()
+            action = "sample.titles.key"
+            (plugin_dir / "manifest.json").write_text(json.dumps({
+                "Actions": [{"Name": "Titles", "UUID": action, "States": [{"Name": "Idle"}, {"Name": "Live"}]}],
+                "CodePath": "plugin.mjs",
+            }))
+            (plugin_dir / "plugin.mjs").touch()
+            host = PluginHost(root, Workspace(), lambda: None, lambda: None, lambda *_: None)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            plugin.token = "title-fixture"
+            binding = Binding("plugin", "Original", action, settings={"slot": 4})
+            page = Page("Studio", keys={"1,0": binding})
+            host.sync(page, "preview", PREVIEWS[0])
+            slot = host.slots["keys", "1,0"]
+            slot.state = 1
+            binding.title = "Updated"
+            binding.show_title = False
+            binding.title_style = TitleStyle("top", 19, "#aabbcc")
+            host.notify_title_changed(binding, text_changed=True)
+            self.assertTrue(slot.title_change_pending)
+
+            socket = Mock()
+            socket.get_state.return_value = Soup.WebsocketState.OPEN
+
+            def receive(packet):
+                host._message(socket, Soup.WebsocketDataType.TEXT, GLib.Bytes.new(json.dumps(packet).encode()))
+
+            receive({"event": "registerPlugin", "uuid": plugin.token})
+            packets = [json.loads(call.args[0]) for call in socket.send_text.call_args_list]
+            action_packets = [packet for packet in packets if packet.get("context") == slot.context]
+            self.assertEqual([packet["event"] for packet in action_packets], ["willAppear", "titleParametersDidChange"])
+            self.assertEqual(action_packets[-1], {
+                "event": "titleParametersDidChange", "action": action, "context": slot.context, "device": "preview",
+                "payload": {"settings": {"slot": 4}, "resources": {}, "controller": "Keypad", "state": 1,
+                            "coordinates": {"column": 1, "row": 0}, "title": "Updated",
+                            "titleParameters": {"fontFamily": "DejaVu Sans", "fontSize": 19,
+                                                "fontStyle": "Regular", "fontUnderline": False, "showTitle": False,
+                                                "titleAlignment": "top", "titleColor": "#aabbcc"}},
+            })
+            self.assertFalse(slot.title_change_pending)
+            calls = socket.send_text.call_count
+            receive({"event": "setTitle", "context": slot.context, "payload": {"title": "Plugin output"}})
+            self.assertEqual(slot.title, "Plugin output")
+            self.assertEqual(socket.send_text.call_count, calls)
+
     def test_public_dial_presets_keep_their_feedback_keys(self):
         preset_keys = {
             "$X1": {"title", "icon"},

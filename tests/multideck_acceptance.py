@@ -42,13 +42,16 @@ def install_fixture(store, target):
             socket.onopen = () => send({event: options['-registerEvent'], uuid: options['-pluginUUID']});
             socket.onmessage = ({ data }) => {
                 const { event, action, context, payload, device } = JSON.parse(data);
-                if (event === 'willAppear' || event === 'willDisappear' || event === 'keyDown'
+                if (event === 'willAppear' || event === 'willDisappear' || event === 'keyDown' || event === 'keyUp'
+                    || event === 'titleParametersDidChange'
                     || event === 'deviceDidDisconnect' || event === 'deviceDidConnect') {
-                    history.push({event, action, context, device});
+                    history.push({event, action, context, device, payload});
                     send({event: 'setGlobalSettings', payload: {history}});
                 }
                 if (event === 'willAppear') {
                     send({event: 'setTitle', context, payload: {title: payload.settings.title || 'Return'}});
+                } else if (event === 'titleParametersDidChange' && payload.title === 'Named Studio') {
+                    send({event: 'setTitle', context, payload: {title: 'Named Studio (SDK)'}});
                 } else if (event === 'keyDown') {
                     if (action.endsWith('.return')) send({event: 'switchToProfile', device});
                     else if (payload.settings.switch) send({event: 'switchToProfile', device: target,
@@ -68,6 +71,7 @@ def exercise(folder, desktop, compact):
     from streamlux.sequence_editor import SequenceEditor
     from streamlux.sleep_target import ALL_DECKS
     from streamlux.sleep_target_editor import SleepTargetField
+    from streamlux.title_style_editor import TitleStyleField
     from streamlux.ui import Application, GLib, Gtk
 
     first = Deck("usb-1", "fixture-first")
@@ -173,6 +177,45 @@ def exercise(folder, desktop, compact):
         assert first.key_images[0] == studio_image and win.plugins.slots["keys", "0,0"] is studio_slot
         assert any(p["event"] == "keyDown" and p["context"] == office_slot.context and p["device"] == second_id
                    for p in packet_history())
+
+        def title_events():
+            return [packet for packet in packet_history() if packet["event"] == "titleParametersDidChange"]
+
+        first.key_callback(first, 0, True)
+        wait_until(lambda: slot_title(first_id, "Studio!") and studio_slot.pressed_by)
+        win.pick("keys", "0,0")
+        style = next(descendants(win.editor, TitleStyleField))
+        style.set_expanded(True)
+        style.position.set_selected(1)
+        style.custom_size.set_active(True)
+        style.size.set_value(18)
+        style.set_color("#ff5533")
+        click(win.editor, "Save binding")
+        wait_until(lambda: len(title_events()) == 1)
+        first_event = title_events()[0]
+        assert first_event["payload"]["title"] == "Studio!"
+        assert first_event["payload"]["titleParameters"] == {
+            "fontFamily": "DejaVu Sans", "fontSize": 18, "fontStyle": "Regular", "fontUnderline": False,
+            "showTitle": True, "titleAlignment": "top", "titleColor": "#ff5533",
+        }
+        assert studio_slot.pressed_by and win.plugins.slots["keys", "0,0"] is studio_slot
+        title = next(item for item in descendants(win.editor, Gtk.Entry)
+                     if item.get_placeholder_text() == "Use action name")
+        title.set_text("Named Studio")
+        click(win.editor, "Save binding")
+        wait_until(lambda: len(title_events()) == 2 and slot_title(first_id, "Named Studio (SDK)"))
+        assert title_events()[1]["payload"]["title"] == "Named Studio"
+        assert all(packet["context"] == studio_slot.context and packet["device"] == first_id
+                   and packet["payload"]["coordinates"] == {"column": 0, "row": 0} for packet in title_events())
+        assert all("state" not in packet["payload"] for packet in title_events())
+        click(win.editor, "Save binding")
+        first.key_callback(first, 0, False)
+        wait_until(lambda: any(p["event"] == "keyUp" and p["context"] == studio_slot.context for p in packet_history()))
+        assert len(title_events()) == 2
+        assert win.plugins.slots["keys", "0,0"] is studio_slot and not studio_slot.pressed_by
+        assert win.plugins._slot("keys", "0,0", second_id) is office_slot and slot_title(second_id, "Office!")
+        print(f"{desktop}: delivered title edits on the existing SDK device and held-input context")
+
         second.dial_callback(second, 0, SimpleNamespace(name="TURN"), 2)
         wait_until(lambda: ("brightness", 65) in second.writes)
         assert win.brightness.get_value() == 35
