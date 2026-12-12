@@ -8,7 +8,7 @@ from time import monotonic
 
 from gi.repository import Gio, GLib
 
-from .actions import ACTIONS
+from .actions import ACTIONS, focus_existing_window
 from .audio_devices import MIXER_ACTIONS, AudioRequest
 from .obs import OBS_ACTIONS, ObsRequest
 from .portal_keyboard import InputDelivery
@@ -108,6 +108,7 @@ class Sequences:
             elif binding.kind in SEQUENCE_KINDS:
                 wait = (binding.kind in MIXER_ACTIONS
                         or binding.kind in (*OBS_ACTIONS, "hotkey", "paste_text", "sound", "window_layout", "close_app")
+                        or binding.kind == "app" and focus_existing_window(binding.settings)
                         or binding.settings.get("wait", binding.kind not in {"app", "url", "file"}))
                 options = {"wait": wait, "deck": run.deck, "slot": (key, run.position)}
                 if run.panel is not None:

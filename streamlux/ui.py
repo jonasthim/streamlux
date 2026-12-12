@@ -26,12 +26,18 @@ from .actions import (
     brightness_percent,
     command,
     elgato_open_app,
+    focus_existing_window,
     hold_to_close,
     signed_step,
     switch_face_title,
     switch_next,
 )
-from .applications import ApplicationChooser, ApplicationField, desktop_application
+from .applications import (
+    ApplicationChooser,
+    ApplicationField,
+    ApplicationFocusField,
+    desktop_application,
+)
 from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
@@ -2351,6 +2357,8 @@ class MainWindow(Gtk.ApplicationWindow):
         application = ApplicationField(self, binding.value if binding.kind in APPLICATION_ACTIONS else "",
                                        suggested_name=binding.settings.get("app_name", ""))
         self.editor.append(application)
+        app_focus = ApplicationFocusField(binding)
+        self.editor.append(app_focus)
         app_hold = Gtk.CheckButton(label="Hold to close this app’s windows",
                                    active=binding.kind == "app" and hold_to_close(binding.settings))
         self.editor.append(app_hold)
@@ -2565,6 +2573,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 first_title.set_placeholder_text(f"Use first {action_label} as title")
                 second_title.set_placeholder_text(f"Use {action_label} as title")
             application.set_visible(kind in APPLICATION_ACTIONS)
+            app_focus.set_visible(kind == "app")
             app_hold.set_visible(kind == "app" and group == "keys")
             force_quit.set_visible(app_hold.get_visible() and imported_app is not None
                                    and imported_app.get("long_press") == "force_kill"
@@ -2739,6 +2748,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 settings = binding.settings.copy()
             if kind == "app" and imported_app is not None:
                 settings = binding.settings.copy()
+            if kind == "app":
+                settings = {**settings, **app_focus.changes()}
             if kind == "app" and group == "keys" and app_hold.get_active() != hold_to_close(settings):
                 settings = {**settings, "hold_to_close": app_hold.get_active()}
             if kind == "close_app" and binding.settings.get("elgato_close") is True:
@@ -4204,8 +4215,9 @@ class MainWindow(Gtk.ApplicationWindow):
                                  panel=panel, device=view)
             return
         try:
-            wait = return_to_parent is not None and binding.kind in {
-                "hotkey", "paste_text", "window_layout", "scroll", "close_app"}
+            wait = return_to_parent is not None and (
+                binding.kind in {"hotkey", "paste_text", "window_layout", "scroll", "close_app"}
+                or binding.kind == "app" and focus_existing_window(binding.settings))
             delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
                                             wait=wait, after_shortcut=return_to_parent)
         except (OSError, ValueError, GLib.Error) as error:
@@ -4224,6 +4236,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.window_placed(error)
         elif kind == "close_app":
             self.window_closed(error)
+        elif kind == "app":
+            self.flash(error or "Application requested", error is not None)
         elif kind == "scroll":
             self.scroll_finished(error)
         else:
@@ -4462,9 +4476,26 @@ class MainWindow(Gtk.ApplicationWindow):
             if app is None:
                 raise ValueError(f"{binding.title or binding.value or 'Application'} is unavailable. "
                                  "Edit the binding to choose an installed application.")
-            if not app.launch([], self.get_display().get_app_launch_context()):
-                raise ValueError(f"Could not launch {app.get_display_name()}")
-            self.flash(f"Launch requested for {app.get_display_name()}")
+            def launch():
+                if not app.launch([], self.get_display().get_app_launch_context()):
+                    raise ValueError(f"Could not launch {app.get_display_name()}")
+
+            if not focus_existing_window(binding.settings):
+                launch()
+                self.flash(f"Launch requested for {app.get_display_name()}")
+                return None
+            available = panel.get_visible if panel is not None else (self.deck_input_guard(view) if deck else None)
+            request = self.window_actions.focus_or_launch(app, launch, available=available)
+            if wait:
+                return request
+
+            def report(error):
+                self.flash(error or f"Application requested for {app.get_display_name()}", error is not None)
+
+            if request is not None:
+                request.callback = report
+            else:
+                report(None)
             return None
         if binding.kind == "url" and (browser_id := browser_target(binding.settings)):
             browser = desktop_application(browser_id)

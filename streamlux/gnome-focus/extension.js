@@ -26,14 +26,20 @@ const FOCUS_INTERFACE = `
       <arg type="s" name="token" direction="in"/>
       <arg type="s" name="error" direction="out"/>
     </method>
+    <method name="FocusApplication">
+      <arg type="s" name="wayland_display" direction="in"/>
+      <arg type="s" name="desktop_id" direction="in"/>
+      <arg type="s" name="token" direction="in"/>
+      <arg type="s" name="error" direction="out"/>
+    </method>
   </interface>
 </node>`;
 
 export default class StreamluxAppProfiles extends Extension {
     enable() {
         this._tracker = Shell.WindowTracker.get_default();
-        this._closeToken = null;
-        this._closeFile = null;
+        this._windowToken = null;
+        this._windowFile = null;
         const display = GLib.getenv('WAYLAND_DISPLAY');
         if (display && display === GLib.path_get_basename(display)) {
             const file = Gio.File.new_for_path(GLib.build_filenamev([GLib.get_user_runtime_dir(),
@@ -42,10 +48,10 @@ export default class StreamluxAppProfiles extends Extension {
                 const token = GLib.uuid_string_random();
                 file.replace_contents(new TextEncoder().encode(token), null, false,
                     Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, null);
-                this._closeToken = token;
-                this._closeFile = file;
+                this._windowToken = token;
+                this._windowFile = file;
             } catch (error) {
-                console.warn(`Streamlux could not initialize GNOME close requests. ${error}`);
+                console.warn(`Streamlux could not initialize GNOME window requests. ${error}`);
             }
         }
         this._focus = Gio.DBusExportedObject.wrapJSObject(FOCUS_INTERFACE, this);
@@ -56,13 +62,13 @@ export default class StreamluxAppProfiles extends Extension {
         this._focus?.unexport();
         this._focus = null;
         this._tracker = null;
-        this._closeToken = null;
+        this._windowToken = null;
         try {
-            this._closeFile?.delete(null);
+            this._windowFile?.delete(null);
         } catch (_error) {
             // A new token will replace any stale file when the extension starts again.
         }
-        this._closeFile = null;
+        this._windowFile = null;
     }
 
     GetFocus() {
@@ -80,7 +86,7 @@ export default class StreamluxAppProfiles extends Extension {
         if (!display || display !== GLib.getenv('WAYLAND_DISPLAY')) {
             return 'GNOME window control belongs to a different display';
         }
-        if (token !== this._closeToken || Main.sessionMode.isLocked)
+        if (token !== this._windowToken || Main.sessionMode.isLocked)
             return 'GNOME did not allow the window close request';
         const app = Shell.AppSystem.get_default().lookup_app(desktopId);
         const windows = app?.get_windows().filter(w => w.get_window_type() === Meta.WindowType.NORMAL &&
@@ -90,6 +96,44 @@ export default class StreamluxAppProfiles extends Extension {
         for (const window of windows)
             window.delete(global.get_current_time());
         return '';
+    }
+
+    FocusApplicationAsync([display, desktopId, token], invocation) {
+        const reply = (error = '') => invocation.return_value(new GLib.Variant('(s)', [error]));
+        if (!display || display !== GLib.getenv('WAYLAND_DISPLAY')) {
+            reply('GNOME window control belongs to a different display');
+            return;
+        }
+        if (token !== this._windowToken || Main.sessionMode.isLocked) {
+            reply('GNOME did not allow the application focus request');
+            return;
+        }
+        const app = Shell.AppSystem.get_default().lookup_app(desktopId);
+        const windows = app?.get_windows() ?? [];
+        if (windows.includes(global.display.focus_window)) {
+            reply();
+            return;
+        }
+        const window = windows.find(w => w.get_window_type() === Meta.WindowType.NORMAL);
+        if (!window) {
+            reply('no-application-window');
+            return;
+        }
+        Main.activateWindow(window, global.get_current_time());
+        const service = this._focus;
+        const deadline = GLib.get_monotonic_time() + 1200000;
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
+            if (service !== this._focus || Main.sessionMode.isLocked) {
+                reply('GNOME canceled the application focus request');
+            } else if (app.get_windows().includes(global.display.focus_window)) {
+                reply();
+            } else if (GLib.get_monotonic_time() < deadline) {
+                return GLib.SOURCE_CONTINUE;
+            } else {
+                reply('GNOME did not activate the selected application');
+            }
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     PlaceWindowAsync([display, operation], invocation) {

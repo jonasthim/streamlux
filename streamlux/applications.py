@@ -7,6 +7,8 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, Gtk
 
+from .actions import focus_existing_window
+
 try:
     gi.require_version("GioUnix", "2.0")
     from gi.repository import GioUnix
@@ -22,6 +24,17 @@ def desktop_application(application_id):
     except TypeError:
         # Some PyGObject versions raise when the GIO constructor returns NULL.
         return None
+
+
+class ApplicationFocusField(Gtk.CheckButton):
+    def __init__(self, binding):
+        active = binding.kind == "app" and focus_existing_window(binding.settings)
+        super().__init__(label="Bring an existing window to the front", active=active)
+        self.initial = active
+
+    def changes(self):
+        active = self.get_active()
+        return {"focus_existing": active} if active != self.initial else {}
 
 
 class ApplicationChooser(Gtk.Dialog):

@@ -15,6 +15,7 @@ from .actions import (
     ELGATO_OPEN_APP,
     ELGATO_PANEL_TOGGLE,
     elgato_open_app,
+    focus_existing_window,
     hold_to_close,
     switch_next,
 )
@@ -341,10 +342,14 @@ class ActionPackage:
                 raise ValueError("This Open Application target is from another operating system")
             if "hold_to_close" in binding.settings:
                 source["long_press"] = "quit" if hold_to_close(binding.settings) else "none"
+            if "focus_existing" in binding.settings:
+                source["bring_to_front"] = focus_existing_window(binding.settings)
             return self.record(ELGATO_OPEN_APP, binding, source)
         if kind in {"file", "app"}:
             if kind == "app" and hold_to_close(binding.settings):
                 raise ValueError("Windows needs an Open Application binding for hold-to-close")
+            if kind == "app" and focus_existing_window(binding.settings):
+                raise ValueError("Windows needs an Open Application binding to bring an existing window to the front")
             original = binding.settings.get("path", "")
             if (kind == "app" and binding.settings.get("elgato_open") is True
                     and isinstance(original, str) and original.strip().casefold() == EDGE_LAUNCHER):

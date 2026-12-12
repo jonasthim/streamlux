@@ -5,7 +5,7 @@ from dataclasses import replace
 from gi.repository import Gtk
 
 from .actions import ACTIONS, APPLICATION_ACTIONS, brightness_percent, signed_step
-from .applications import ApplicationField
+from .applications import ApplicationField, ApplicationFocusField
 from .audio_devices import AUDIO_KINDS
 from .audio_editor import AudioField
 from .browser_editor import BrowserField
@@ -122,6 +122,8 @@ class SequenceEditor(Gtk.Dialog):
             application = ApplicationField(self, binding.value if binding.kind in APPLICATION_ACTIONS else "",
                                            suggested_name=binding.settings.get("app_name", ""))
             row.append(application)
+            focus = ApplicationFocusField(binding)
+            row.append(focus)
             original_target = (binding.settings.get("path") if binding.settings.get("elgato_open") is True
                                or binding.settings.get("elgato_close") is True else "")
             original_caption = Gtk.Label(label="Imported target", xalign=0)
@@ -152,7 +154,8 @@ class SequenceEditor(Gtk.Dialog):
             row.append(wait)
 
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
-                           app=application, destination=target, checkbox=wait, available=actions, text_field=text,
+                           app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
+                           text_field=text,
                            browser_field=browser,
                            scroll_field=scroll, sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
                            source_caption=original_caption, source=original, switch=profile_switch,
@@ -178,6 +181,7 @@ class SequenceEditor(Gtk.Dialog):
                 scene_picker.set_visible(kind == "obs_scene")
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind in APPLICATION_ACTIONS)
+                focus_field.set_visible(kind == "app")
                 destination.set_visible(kind == "page")
                 switch.set_visible(kind == "switch_profile")
                 checkbox.set_visible(kind == "command" and not self.gestures)
@@ -194,13 +198,13 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, profile_switch, browser, state_picker, plugin_settings))
+                                scroll, layout, profile_switch, browser, state_picker, plugin_settings, focus))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             profile_switch, browser, state_picker, plugin_settings) in self.fields:
+             profile_switch, browser, state_picker, plugin_settings, focus) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
@@ -233,6 +237,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument = application.application_id
                 if validate and not argument:
                     raise ValueError("Choose an installed application")
+                if kind == "app":
+                    action_settings = focus.changes()
             elif kind == "file" and validate and not argument.strip():
                 raise ValueError("Choose a local file or folder")
             elif kind == "page":

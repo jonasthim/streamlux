@@ -148,6 +148,13 @@ def hold_to_close(settings):
     return source is not None and source.get("long_press") == "quit"
 
 
+def focus_existing_window(settings):
+    if "focus_existing" in settings:
+        return settings["focus_existing"] is True
+    source = elgato_open_app(settings)
+    return source is not None and source.get("bring_to_front") is True
+
+
 def elgato_brightness_preset(settings):
     operation = settings.get("actionIdx")
     return ELGATO_BRIGHTNESS_PRESETS.get(operation) if type(operation) is int else None

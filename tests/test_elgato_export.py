@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image
 
 from streamlux.action_sharing import prepare_action
-from streamlux.actions import ELGATO_PANEL_TOGGLE, hold_to_close
+from streamlux.actions import ELGATO_PANEL_TOGGLE, focus_existing_window, hold_to_close
 from streamlux.backup import store_media
 from streamlux.countdowns import write_chime
 from streamlux.elgato_export import (
@@ -38,7 +38,9 @@ class ElgatoExportTests(unittest.TestCase):
             source = r"C:\Program Files\Test Viewer\viewer.exe"
             original = {"app_name": "Test Viewer", "bundle_path": source, "exec": source,
                         "bring_to_front": True, "long_press": "quit"}
-            mapped = Binding("app", value="dev.example.Viewer.desktop", settings={**original, "hold_to_close": False})
+            mapped = Binding("app", value="dev.example.Viewer.desktop", settings={
+                **original, "hold_to_close": False, "focus_existing": False,
+            })
             page = Page("Home", keys={
                 "0,0": Binding("app", settings=original),
                 "1,0": mapped,
@@ -60,8 +62,11 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(set(keys), {"0,0", "1,0", "0,1"})
             self.assertEqual(keys["0,0"].settings, {**original, "elgato_open_app": True})
             self.assertTrue(hold_to_close(keys["0,0"].settings))
+            self.assertTrue(focus_existing_window(keys["0,0"].settings))
             self.assertEqual(keys["1,0"].value, "")
-            self.assertEqual(keys["1,0"].settings, {**original, "long_press": "none", "elgato_open_app": True})
+            self.assertEqual(keys["1,0"].settings, {**original, "long_press": "none", "bring_to_front": False,
+                                                    "elgato_open_app": True})
+            self.assertFalse(focus_existing_window(keys["1,0"].settings))
             self.assertEqual(keys["0,1"].settings, {"elgato_open_app": True})
 
     def test_website_export_keeps_windows_sources_and_reviews_local_browser_selection(self):

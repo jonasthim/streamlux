@@ -1,4 +1,4 @@
-"""Place the focused window through the active desktop's own window manager."""
+"""Control windows through the active desktop's window manager."""
 
 import json
 import socket
@@ -22,6 +22,7 @@ from .x11 import X11Session
 
 LAYOUTS = {"left": "Left half", "right": "Right half", "maximize": "Maximize"}
 MAXIMIZED = ("_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ")
+NO_WINDOW = "no-application-window"
 PLACER = "dev.streamlux.WindowPlacement"
 PLACER_XML = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{PLACER}">
   <method name="Ready"><arg type="b" direction="out"/></method>
@@ -67,28 +68,63 @@ function place(ready) {
 }
 callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", place);
 """
-KWIN_CLOSE = """
+KWIN_APPLICATION = """
 function complete(message) {
     callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Result", message);
 }
+function matches(w) {
+    if (!w) return false;
+    const [target, aliases] = @TARGET@;
+    const desktop = String(w.desktopFileName || "").split("/").pop()
+        .replace(/\\.desktop$/, "").toLowerCase();
+    return desktop ? desktop === target : aliases.includes(String(w.resourceClass || "").toLowerCase());
+}
+"""
+KWIN_CLOSE = KWIN_APPLICATION + """
 function closeWindows(ready) {
     if (!ready) return;
     try {
-        const [target, aliases] = @TARGET@;
-        const matches = workspace.windowList().filter(w => {
-            if (!w.normalWindow || !w.closeable) return false;
-            const desktop = String(w.desktopFileName || "").split("/").pop()
-                .replace(/\\.desktop$/, "").toLowerCase();
-            return desktop ? desktop === target : aliases.includes(String(w.resourceClass || "").toLowerCase());
-        });
-        for (const window of matches) window.closeWindow();
-        complete(matches.length ? "" : "No closable windows were found for the selected application");
+        const windows = workspace.windowList().filter(w => w.normalWindow && w.closeable && matches(w));
+        for (const window of windows) window.closeWindow();
+        complete(windows.length ? "" : "No closable windows were found for the selected application");
     } catch (error) {
         complete("KDE could not close the selected application's windows. " + String(error));
     }
 }
 callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", closeWindows);
 """
+KWIN_FOCUS = KWIN_APPLICATION + """
+function focusWindow(ready) {
+    if (!ready) return;
+    try {
+        const window = workspace.activeWindow;
+        if (matches(window)) {
+            complete("");
+            return;
+        }
+        const windows = workspace.stackingOrder.filter(w => w.normalWindow && matches(w)).reverse();
+        const target = windows.find(w => !w.minimized && w.desktops.includes(workspace.currentDesktop))
+            || windows[0];
+        if (!target) {
+            complete(@NO_WINDOW@);
+            return;
+        }
+        function activated(window) {
+            if (matches(window)) {
+                workspace.windowActivated.disconnect(activated);
+                complete("");
+            }
+        }
+        workspace.windowActivated.connect(activated);
+        target.minimized = false;
+        workspace.activeWindow = target;
+        complete("");
+    } catch (error) {
+        complete("KDE could not bring the selected application forward. " + String(error));
+    }
+}
+callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", focusWindow);
+""".replace("@NO_WINDOW@", json.dumps(NO_WINDOW))
 
 
 def workarea(display, center):
@@ -147,21 +183,30 @@ def application_aliases(app):
     return unique
 
 
+def matches_x11(session, window, target, aliases):
+    desktop, window_class = session.window_identity(window)
+    return desktop_key(desktop) == target if desktop else window_class.casefold() in aliases
+
+
+def windows_x11(session, windows, target, aliases):
+    normal = session.atom("_NET_WM_WINDOW_TYPE_NORMAL")
+    for window in windows:
+        if matches_x11(session, window, target, aliases):
+            types = session.values(window, "_NET_WM_WINDOW_TYPE")
+            if not types or normal in types:
+                yield window
+
+
 def close_x11(display, target, aliases):
     session = X11Session(display.get_name())
     try:
         if session.atom("_NET_CLOSE_WINDOW") not in session.values(session.root, "_NET_SUPPORTED"):
             raise ValueError("The X11 window manager cannot close application windows")
-        normal = session.atom("_NET_WM_WINDOW_TYPE_NORMAL")
         graceful_close = session.atom("WM_DELETE_WINDOW")
         matched = False
-        for window in session.values(session.root, "_NET_CLIENT_LIST", length=4096):
-            desktop, window_class = session.window_identity(window)
-            matches = desktop_key(desktop) == target if desktop else window_class.casefold() in aliases
-            if not matches:
-                continue
-            types = session.values(window, "_NET_WM_WINDOW_TYPE")
-            if (types and normal not in types) or graceful_close not in session.values(window, "WM_PROTOCOLS"):
+        clients = session.values(session.root, "_NET_CLIENT_LIST", length=4096)
+        for window in windows_x11(session, clients, target, aliases):
+            if graceful_close not in session.values(window, "WM_PROTOCOLS"):
                 continue
             session.send(window, "_NET_CLOSE_WINDOW", 0, 1)
             matched = True
@@ -172,12 +217,61 @@ def close_x11(display, target, aliases):
         session.close()
 
 
+def focus_x11(display, target, aliases, new_request, launch):
+    session = X11Session(display.get_name())
+    request = None
+    try:
+        if session.atom("_NET_ACTIVE_WINDOW") not in session.values(session.root, "_NET_SUPPORTED"):
+            launch()
+            return None
+        active = session.active_window()
+        if active and matches_x11(session, active, target, aliases):
+            return None
+        stack = (session.values(session.root, "_NET_CLIENT_LIST_STACKING", length=4096)
+                 or session.values(session.root, "_NET_CLIENT_LIST", length=4096))
+        window = next(windows_x11(session, reversed(stack), target, aliases), None)
+        if window is None:
+            launch()
+            return None
+        session.send(window, "_NET_ACTIVE_WINDOW", 2, 0, active, 0, 0)
+        session.flush()
+        request = new_request()
+        deadline = GLib.get_monotonic_time() + 1_200_000
+
+        def verify():
+            nonlocal source
+            current = session.active_window()
+            if current and matches_x11(session, current, target, aliases):
+                error = None
+            elif GLib.get_monotonic_time() >= deadline:
+                error = "The X11 window manager did not activate the selected application"
+            else:
+                return GLib.SOURCE_CONTINUE
+            source = None
+            request.finish(error)
+            return GLib.SOURCE_REMOVE
+
+        def cleanup():
+            if source is not None:
+                GLib.source_remove(source)
+            session.close()
+
+        source = GLib.timeout_add(20, verify)
+        request.cleanup = cleanup
+        return request
+    finally:
+        if request is None:
+            session.close()
+
+
 class WindowRequest:
-    def __init__(self, released):
+    def __init__(self, released, *, fallback=None, available=None):
         self.callback = None
         self.released = released
         self.cleanup = None
         self.done = False
+        self.fallback = fallback
+        self.available = available
         self.timeout = GLib.timeout_add_seconds(5, self.timed_out)
 
     def timed_out(self):
@@ -194,6 +288,14 @@ class WindowRequest:
         if self.cleanup is not None:
             self.cleanup()
         self.released(self)
+        if error == NO_WINDOW and self.fallback is not None:
+            try:
+                if self.available is not None and not self.available():
+                    raise ValueError("The application request was canceled")
+                self.fallback()
+                error = None
+            except (OSError, ValueError, GLib.Error) as failure:
+                error = str(failure)
         if self.callback is not None:
             self.callback(error)
 
@@ -201,24 +303,42 @@ class WindowRequest:
         self.callback = None
         self.finish(None)
 
+    def report(self, error):
+        if self.fallback is not None and error is None:
+            # Process the desktop's focus events before a waiting sequence sends its next input.
+            GLib.idle_add(self.finish, None)
+        else:
+            self.finish(error)
+
+
+def service_missing(error):
+    return any(error.matches(Gio.dbus_error_quark(), code) for code in (
+        Gio.DBusError.SERVICE_UNKNOWN, Gio.DBusError.NAME_HAS_NO_OWNER,
+        Gio.DBusError.UNKNOWN_METHOD, Gio.DBusError.UNKNOWN_OBJECT, Gio.DBusError.UNKNOWN_INTERFACE,
+    ))
+
 
 def request_gnome(bus, display, method, argument, request):
     display_name = display.get_name()
     parameters = GLib.Variant("(ss)", (display_name, argument))
-    if method == "CloseWindows":
+    if method in {"CloseWindows", "FocusApplication"}:
         control = Path(GLib.get_user_runtime_dir()) / f"streamlux-window-{Path(display_name).name}.token"
         try:
             token = control.read_text(encoding="ascii")
         except (OSError, UnicodeError) as error:
+            if method == "FocusApplication":
+                GLib.idle_add(request.finish, NO_WINDOW)
+                return
             raise ValueError("Install or reload the Streamlux GNOME integration to close windows") from error
         parameters = GLib.Variant("(sss)", (display_name, argument, token))
 
     def received(connection, result):
         try:
             error, = connection.call_finish(result).unpack()
-        except GLib.Error:
-            error = "Install or reload the Streamlux GNOME integration for window controls"
-        request.finish(error or None)
+        except GLib.Error as failure:
+            error = (NO_WINDOW if method == "FocusApplication" and service_missing(failure)
+                     else "Install or reload the Streamlux GNOME integration for window controls")
+        request.report(error or None)
 
     bus.call(GNOME_SHELL, "/dev/streamlux/GnomeFocus", GNOME_FOCUS, method,
              parameters, GLib.VariantType.new("(s)"),
@@ -251,8 +371,9 @@ def request_kwin(bus, display, script, request):
             connection.call(dbus, "/org/freedesktop/DBus", dbus, "GetConnectionUnixProcessID",
                             GLib.Variant("(s)", (owner,)), GLib.VariantType.new("(u)"),
                             Gio.DBusCallFlags.NO_AUTO_START, 1000, None, lambda conn, res: identified(owner, conn, res))
-        except GLib.Error:
-            request.finish("Window controls need KDE Plasma or the Streamlux GNOME integration on Wayland")
+        except GLib.Error as error:
+            request.finish(NO_WINDOW if request.fallback is not None and service_missing(error)
+                           else "Window controls need KDE Plasma or the Streamlux GNOME integration on Wayland")
 
     def identified(owner, connection, result):
         if request.done:
@@ -281,10 +402,13 @@ def run_kwin(bus, owner, script, request):
         if sender != owner:
             invocation.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "Only KWin can report the window result")
         elif method == "Ready":
-            invocation.return_value(GLib.Variant("(b)", (not request.done,)))
+            ready = not request.done and (request.available is None or request.available())
+            invocation.return_value(GLib.Variant("(b)", (ready,)))
+            if not ready and not request.done:
+                request.finish("The application request was canceled")
         else:
             invocation.return_value(None)
-            request.finish(parameters.unpack()[0] or None)
+            request.report(parameters.unpack()[0] or None)
 
     source = script.replace("@BUS@", json.dumps(bus.get_unique_name())).replace("@PATH@", json.dumps(path))
     with tempfile.NamedTemporaryFile(mode="w", prefix="streamlux-window-", suffix=".js", delete=False) as file:
@@ -349,13 +473,29 @@ class WindowActions:
         script = KWIN_CLOSE.replace("@TARGET@", data)
         return self._wayland("CloseWindows", app.get_id(), script)
 
-    def _wayland(self, method, argument, script):
+    def focus_or_launch(self, app, launch, *, available=None):
+        target, aliases = desktop_key(app.get_id()), application_aliases(app)
+        backend = type(self.display).__name__.casefold()
+        if "x11" in backend:
+            return focus_x11(self.display, target, aliases, self._request, launch)
+        if "wayland" in backend:
+            data = json.dumps([target, sorted(aliases)]).replace("@", "\\u0040")
+            return self._wayland("FocusApplication", app.get_id(), KWIN_FOCUS.replace("@TARGET@", data),
+                                 fallback=launch, available=available)
+        launch()
+        return None
+
+    def _request(self, **options):
+        request = WindowRequest(self.active.discard, **options)
+        self.active.add(request)
+        return request
+
+    def _wayland(self, method, argument, script, **options):
         backend = type(self.display).__name__.casefold()
         if "wayland" not in backend:
             raise ValueError("Window controls need X11, KDE Wayland or GNOME Wayland")
         bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-        request = WindowRequest(self.active.discard)
-        self.active.add(request)
+        request = self._request(**options)
         try:
             if is_gnome_wayland(self.display):
                 request_gnome(bus, self.display, method, argument, request)
