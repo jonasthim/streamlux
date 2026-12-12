@@ -41,7 +41,8 @@ def install_desktop():
                       for char in str(executable))
     entry.set_string(GROUP, "Exec", f'"{escaped}"')
     entry.set_string(GROUP, "TryExec", str(executable))
-    entry.set_string("Desktop Action Controls", "Exec", f'"{escaped}" --panel')
+    for action, option in (("Controls", "--panel"), ("Mixer", "--mixer")):
+        entry.set_string(f"Desktop Action {action}", "Exec", f'"{escaped}" {option}')
     entry.set_boolean(GROUP, MARKER, True)
     with atomic_file(local_share / relative_icon, "wb") as icon:
         icon.write((share / relative_icon).read_bytes())

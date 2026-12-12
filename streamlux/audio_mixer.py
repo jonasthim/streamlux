@@ -1,0 +1,113 @@
+"""Build transient deck pages for the current playback applications."""
+
+from collections import Counter
+
+from .model import Binding, Page, Profile
+
+MIXER_TITLE = "Application mixer"
+
+
+def mixer_binding(target, title, operation, amount=""):
+    return Binding("audio_app", title, amount, settings={"audio_target": target, "audio_label": title,
+                                                         "audio_operation": operation})
+
+
+def mixer_step_key(binding):
+    if binding and binding.kind == "audio_app" and binding.settings.get("mixer_step_key") is True:
+        return "−" if binding.value.startswith("-") else "+"
+    return ""
+
+
+def key_groups(layout):
+    count = layout.rows * layout.columns
+    usable = max(0, count - 3)
+    if layout.dials:
+        return [(index,) for index in range(min(layout.dials, usable))]
+    return [(index, index + 1, index + 2)
+            for row in range(layout.rows)
+            for index in range(row * layout.columns, min((row + 1) * layout.columns, usable) - 2, 3)]
+
+
+class ApplicationMixer:
+    def __init__(self):
+        self.profile = Profile(MIXER_TITLE)
+        self.layout = None
+        self.roster = {}
+        self.status = None
+
+    def update(self, layout, applications, status):
+        # A slot keeps its app throughout the mixer session, including playback interruptions.
+        entries = sorted(applications.items(), key=lambda item: (item[1][0].casefold(), item[0]))
+        changed = layout != self.layout or any(self.roster.get(key) != info for key, info in entries)
+        if not changed and (self.roster or status == self.status):
+            return False
+        old_pages = self.profile.pages
+        position = old_pages.index(self.profile.page)
+        if self.layout is not None and layout != self.layout:
+            anchor = position * (len(key_groups(self.layout)) or 1)
+            position = anchor // (len(key_groups(layout)) or 1)
+        self.layout, self.status = layout, status
+        self.roster.update(entries)
+        pages = self.build_pages()
+        for index, page in enumerate(pages):
+            if index < len(old_pages):
+                previous = old_pages[index]
+                if (previous.name, previous.keys, previous.dials) == (page.name, page.keys, page.dials):
+                    pages[index] = previous
+        self.profile.pages = pages
+        self.profile.page_id = pages[min(position, len(pages) - 1)].id
+        return True
+
+    def build_pages(self):
+        layout = self.layout
+        groups = key_groups(layout)
+        capacity = len(groups) or 1
+        count = layout.rows * layout.columns
+        compact = not groups and count >= 3
+        labels = Counter(label for label, _ in self.roster.values())
+        applications = [(identity, f"{label} · {detail}" if labels[label] > 1 else label)
+                        for identity, (label, detail) in self.roster.items()]
+        total = max(1, (len(applications) + capacity - 1) // capacity)
+        pages = []
+        for position in range(total):
+            title = f"{position + 1} of {total}" if applications else self.status or "No apps playing audio"
+            page = Page(title)
+            apps = applications[position * capacity:(position + 1) * capacity]
+            previous = Binding("previous", "Previous apps") if position else Binding()
+            following = Binding("next", "Next apps") if position + 1 < total else Binding()
+            back = Binding("back", "Exit mixer")
+            if compact and apps:
+                identity, name = apps[0]
+                self.set_key(page, 0, Binding("key_gestures", "Lower · hold to exit", steps=[
+                    mixer_binding(identity, name, "adjust", "-5"), previous, back]))
+                self.set_key(page, 1, mixer_binding(identity, name, "toggle"))
+                self.set_key(page, 2, Binding("key_gestures", "Raise · hold to exit", steps=[
+                    mixer_binding(identity, name, "adjust", "5"), following, back]))
+            else:
+                for index, (keys, (identity, name)) in enumerate(zip(groups, apps)):
+                    mute = mixer_binding(identity, name, "toggle")
+                    if layout.dials:
+                        self.set_key(page, keys[0], mute)
+                        page.dials[f"{index}:press"] = mute
+                        for mode in ("cw", "ccw"):
+                            page.dials[f"{index}:{mode}"] = mixer_binding(identity, name, "adjust", "5")
+                    else:
+                        for key, amount in ((keys[0], "-5"), (keys[2], "5")):
+                            binding = mixer_binding(identity, name, "adjust", amount)
+                            binding.settings["mixer_step_key"] = True
+                            self.set_key(page, key, binding)
+                        self.set_key(page, keys[1], mute)
+                for key, binding in zip(range(max(0, count - 3), count), (previous, back, following)):
+                    if binding.kind != "empty":
+                        self.set_key(page, key, binding)
+                if not apps and count >= 3:
+                    message = self.status or "Play audio"
+                    key = 0 if count > 3 else 2
+                    self.set_key(page, key, Binding("empty", message, show_title=False,
+                                                    settings={"mixer_message": True}))
+            pages.append(page)
+        return pages
+
+    def set_key(self, page, index, binding):
+        row, column = divmod(index, self.layout.columns)
+        page.keys[f"{column},{row}"] = binding

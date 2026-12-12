@@ -11,7 +11,8 @@ from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
 from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, switch_next
-from .audio_monitor import audio_reading, audio_title
+from .audio_mixer import mixer_step_key
+from .audio_monitor import AudioReading, audio_reading, audio_title
 from .model import DIAL_MODES
 
 WHEEL_SIDE_FRACTION = .22
@@ -22,7 +23,7 @@ SYMBOLS = {
     "empty": "+", "url": "↗", "app": "↗", "window_layout": "◧", "command": "›_", "obs_scene": "▦", "obs_record": "●",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
-    "audio_app": "♪",
+    "audio_app": "♪", "audio_mixer": "≋",
     "brightness": "☀", "set_brightness": "☀", "sleep_deck": "☾", "page": "▣", "next": "→", "previous": "←",
     "back": "↑", "sequence": "≡", "random_action": "⚄", "key_gestures": "◇", "delay": "◷", "clock": "◷",
     "plugin": "◆", "unavailable": "!",
@@ -140,6 +141,11 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None):
         return paint_countdown(size, binding, timer or countdowns.idle_reading(binding))
     width, height = size
     label, _, color, _ = ACTIONS[binding.kind]
+    step = mixer_step_key(binding)
+    if step:
+        audio = None
+    elif binding.kind == "empty" and binding.settings.get("mixer_message") is True:
+        audio = AudioReading(binding.title)
     if binding.kind in SWITCH_FACE_KINDS:
         state = switch_next(binding)
         face = binding.steps[state]
@@ -147,7 +153,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None):
         label = switch_face_title(face)
         binding = face
     else:
-        symbol = SYMBOLS[binding.kind]
+        symbol = step or SYMBOLS[binding.kind]
     background, foreground = COLORS[audio.color if audio else color]
     image = Image.new("RGB", size, background)
     if binding.image:

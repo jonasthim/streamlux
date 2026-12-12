@@ -80,6 +80,9 @@ class AudioMonitor:
     def __init__(self, changed):
         self.changed = changed
         self.targets = set()
+        self.discover = False
+        self.applications = {}
+        self.status = None
         self.readings = {}
         self.entries = {}
         self.buffer = bytearray()
@@ -88,16 +91,17 @@ class AudioMonitor:
         self.startup_source = None
         self.ready = False
 
-    def watch(self, targets):
-        if targets == self.targets:
+    def watch(self, targets, *, discover=False):
+        if targets == self.targets and discover == self.discover:
             return
         self.targets = targets
-        if not targets:
+        self.discover = discover
+        if not targets and not discover:
             self.stop_process()
             if self.retry_source is not None:
                 GLib.source_remove(self.retry_source)
                 self.retry_source = None
-            self.publish({})
+            self.publish({}, {}, None)
         elif self.ready:
             self.publish_graph()
         elif self.retry_source is not None:
@@ -116,7 +120,7 @@ class AudioMonitor:
             self.disconnected()
             return GLib.SOURCE_REMOVE
         self.process = process
-        if not self.readings:
+        if self.status is None:
             self.publish_status(CHECKING)
         self.startup_source = GLib.timeout_add_seconds(5, self.startup_timeout)
         self.read(process.get_stdout_pipe(), process)
@@ -181,7 +185,7 @@ class AudioMonitor:
     def disconnected(self):
         self.stop_process()
         self.publish_status(UNAVAILABLE)
-        if self.targets:
+        if self.targets or self.discover:
             self.retry_source = GLib.timeout_add_seconds(RETRY_SECONDS, self.start)
 
     def stop_process(self):
@@ -197,12 +201,14 @@ class AudioMonitor:
 
     def publish_graph(self):
         applications = playback_applications(self.entries.values())
-        self.publish({target: summarize_application(applications.get(target)) for target in self.targets})
+        targets = self.targets | applications.keys() if self.discover else self.targets
+        roster = {target: (app.label, app.detail) for target, app in applications.items()} if self.discover else {}
+        self.publish({target: summarize_application(applications.get(target)) for target in targets}, roster, None)
 
     def publish_status(self, reading):
-        self.publish(dict.fromkeys(self.targets, reading))
+        self.publish(dict.fromkeys(self.targets, reading), {}, reading)
 
-    def publish(self, readings):
-        if readings != self.readings:
-            self.readings = readings
+    def publish(self, readings, applications, status):
+        if (readings, applications, status) != (self.readings, self.applications, self.status):
+            self.readings, self.applications, self.status = readings, applications, status
             self.changed()

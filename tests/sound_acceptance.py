@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 import wave
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -274,6 +274,7 @@ def exercise(work, runtime, desktop, compact):
     print("Soundboard editor, overlap, restart, fade, loop, stop, sequence completion and missing output passed")
     exercise_devices(win, wait_until, children)
     exercise_applications(work, win, wait_until, children)
+    exercise_mixer(work, win, wait_until)
     app.close_application()
 
 
@@ -520,6 +521,114 @@ def exercise_applications(work, win, wait_until, children):
     wait_until(lambda: win.audio_monitor.ready)
     print("Application volume and mute redrew the editor, controls, USB key and strip and recovered after monitor loss")
     print("Application audio editor, grouped dial turns and mute, sequence completion, restart and mixer isolation passed")
+
+
+def exercise_mixer(work, win, wait_until):
+    from streamlux.audio_devices import list_applications, playback_applications
+    from streamlux.hardware import PREVIEWS
+    from streamlux.model import Binding
+
+    deck = win.hardware.deck
+    win.set_deck_sleep(False)
+    home = win.page
+    home.keys["3,1"] = Binding("audio_mixer")
+    win.save()
+    win.refresh()
+    workspace = win.store.path.read_bytes()
+    clip = work / "Silent playback.wav"
+
+    def player(tag):
+        props = f'{{ application.id = org.streamlux.{tag} application.name = "Player {tag}" node.name = mixer-{tag} }}'
+        return process(["pw-play", "--target", OTHER, "-P", props, str(clip)], work / f"mixer-{tag}.log")
+
+    def press(index):
+        deck.key_callback(deck, index, True)
+        deck.key_callback(deck, index, False)
+
+    def wpctl(*args):
+        return subprocess.check_output(["wpctl", *args], text=True, timeout=5).strip()
+
+    def stream_id(target):
+        results = []
+        list_applications(lambda values, error: results.append((values, error)))
+        wait_until(lambda: bool(results))
+        applications, error = results[0]
+        assert error is None, error
+        return str(applications[target].streams[0].id)
+
+    press(7)
+    wait_until(lambda: win.mixer is not None and win.deck_page.name == "No apps playing audio")
+    assert win.page is home and win.panel is None
+    win.open_control_panel()
+    panel = win.panel
+    wait_until(lambda: panel.get_mapped() and panel.buttons[("keys", 0)].get_tooltip_text().endswith("Play audio"))
+    assert not panel.buttons[("keys", 0)].get_sensitive()
+
+    with ExitStack() as playback:
+        first = playback.enter_context(player("First"))
+        first_target = "id:org.streamlux.First"
+        wait_until(lambda: first_target in win.audio_monitor.applications and "0:press" in win.deck_page.dials)
+        assert win.deck_page.dials["0:press"].settings["audio_target"] == first_target
+        first_id = stream_id(first_target)
+        wpctl("set-volume", first_id, "40%")
+        wpctl("set-mute", first_id, "0")
+        deck.dial_callback(deck, 0, SimpleNamespace(name="TURN"), 2)
+        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("50%"))
+        deck.touch_callback(deck, SimpleNamespace(name="SHORT"), {"x": 75, "y": 20})
+        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("Muted\n50%"))
+        assert wpctl("get-volume", first_id) == "Volume: 0.50 [MUTED]"
+
+        for tag in ("Apple", "Blue", "Cyan", "Gold"):
+            playback.enter_context(player(tag))
+        wait_until(lambda: win.deck_page.name == "1 of 2" and panel.pages["next"].get_sensitive())
+        assert win.deck_page.dials["0:press"].settings["audio_target"] == first_target
+        press(7)
+        wait_until(lambda: win.deck_page.name == "2 of 2" and panel.title_text.get_label().endswith("2 of 2"))
+        second_target = win.deck_page.dials["0:press"].settings["audio_target"]
+        assert second_target != first_target
+        second_id = stream_id(second_target)
+        wpctl("set-volume", second_id, "60%")
+        panel.buttons[("ccw", 0)].emit("clicked")
+        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("55%"))
+        assert wpctl("get-volume", first_id) == "Volume: 0.50 [MUTED]"
+
+        panel.pages["previous"].emit("clicked")
+        wait_until(lambda: panel.title_text.get_label().endswith("1 of 2"))
+        first.terminate()
+        first.wait(timeout=5)
+        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("No playback"))
+        assert win.deck_page.dials["0:press"].settings["audio_target"] == first_target
+        playback.enter_context(player("First"))
+        wait_until(lambda: first_target in win.audio_monitor.applications)
+        renewed = stream_id(first_target)
+        wpctl("set-volume", renewed, "43%")
+        wpctl("set-mute", renewed, "0")
+        wait_until(lambda: panel.buttons[("dials", 0)].get_child().get_label().startswith("43%"))
+        press(6)
+        wait_until(lambda: win.mixer is None and win.deck_page is home and not panel.pages["back"].get_sensitive())
+        assert win.store.path.read_bytes() == workspace
+
+    win.hardware.close()
+    win.preview = PREVIEWS[2]
+    win.refresh()
+    wait_until(lambda: win.audio_monitor.ready and not playback_applications(win.audio_monitor.entries.values()))
+    with player("Virtual"):
+        win.mixer_button.emit("clicked")
+        target = "id:org.streamlux.Virtual"
+        wait_until(lambda: win.mixer is not None and target in win.audio_monitor.applications
+                   and panel.layout.columns == 3 and panel.pages["back"].get_sensitive())
+        assert win.deck_page.keys["1,0"].settings["audio_target"] == target
+        node = stream_id(target)
+        wpctl("set-volume", node, "30%")
+        wait_until(lambda: "30%" in panel.buttons[("keys", 1)].get_tooltip_text())
+        panel.buttons[("keys", 2)].emit("clicked")
+        wait_until(lambda: "35%" in panel.buttons[("keys", 1)].get_tooltip_text())
+        assert wpctl("get-volume", node).startswith("Volume: 0.35")
+        panel.pages["back"].emit("clicked")
+        wait_until(lambda: win.mixer is None and panel.title_text.get_label().endswith(home.name))
+    assert win.store.path.read_bytes() == workspace
+    panel.close()
+    print("Application mixer discovered and paged playback apps, retained slots, routed USB and virtual input, and restored the profile")
 
 
 if __name__ == "__main__":

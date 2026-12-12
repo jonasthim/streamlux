@@ -36,6 +36,7 @@ With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` 
 - `streamlux --background` starts with the editor hidden. Launch Streamlux again to open the editor.
 - `streamlux --list-devices` lists compatible detected devices.
 - `streamlux --panel` opens the on-screen controls.
+- `streamlux --mixer` opens the application mixer in the control window.
 - `streamlux --config /path/to/workspace.json` opens a separate workspace.
 - Running without flags opens the first detected deck. If the USB connection drops, pending gestures and sequences started from that deck are canceled. Streamlux keeps trying the selected deck and restores its images and brightness when it returns. Use the toolbar picker to choose another deck or switch to **Virtual preview**. Choose **Auto-connect** after selecting **Virtual preview** to accept the first available deck. Close other deck apps if the device is already in use. Linux must grant your desktop session access to the USB device. See the [HIDAPI setup in the Stream Deck library documentation](https://python-elgato-streamdeck.readthedocs.io/en/stable/pages/installation.html#hid-backend-setup).
 
@@ -78,6 +79,8 @@ A **Random action** draws one item from an editable list on each key press or di
 **Control application audio** adjusts or mutes a selected app’s playback streams. Start playback in the app, select it in the binding editor, and choose a volume step, fixed percentage, or mute operation. You can use the action on keys, dials, or in sequences. The saved target works again after the app restarts and resumes playback. With multiple streams, **Toggle mute** mutes them together if any is unmuted and unmutes them together when all are muted.
 
 Application audio faces show live volume and mute status in the editor, on-screen controls, and on the deck. Streams with different levels show a range. **Some muted** means the app has both muted and unmuted streams. Changes in your desktop mixer update the faces too.
+
+Open the **Application mixer** from the toolbar, the desktop launcher, or a key or dial assigned to **Open application mixer**. It finds apps with active playback streams and gives each a volume control and a mute control. On a device with dials, turn to adjust volume by five percentage points and press or tap to toggle mute. On keys-only decks, use **−**, the app key, and **+**. On a three-key Pedal, tap an outer pedal to adjust volume, double-tap it to change pages, or hold it to exit. App positions stay fixed until you exit the mixer, even if playback stops. **Exit mixer** returns to the current profile.
 
 **Place focused window** moves the active window to the left half or right half of its monitor, or maximizes it. It works on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland. On GNOME, use **Settings → Application profiles → Install GNOME integration**, then sign out and back in to load the installed extension.
 

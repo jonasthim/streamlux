@@ -19,6 +19,7 @@ from gi.repository import Gdk, GLib, Gtk
 
 from . import clocks
 from .actions import ACTIONS, SWITCH_FACE_KINDS, switch_face_title, switch_next
+from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_reading, audio_title
 from .gestures import KeyGestures
 from .hardware import paint_key
@@ -242,7 +243,10 @@ class ControlPanel(Gtk.ApplicationWindow):
         position = siblings.index(page)
         self.pages["previous"].set_sensitive(position > 0)
         self.pages["next"].set_sensitive(position + 1 < len(siblings))
-        self.pages["back"].set_sensitive(bool(page.parent))
+        self.pages["back"].set_sensitive(owner.mixer is not None or bool(page.parent))
+        back_label = "Exit application mixer" if owner.mixer is not None else "Parent page"
+        self.pages["back"].set_tooltip_text(back_label)
+        self.pages["back"].update_property([Gtk.AccessibleProperty.LABEL], [back_label])
         now = clocks.clock_now()
         for row in range(layout.rows):
             for col in range(layout.columns):
@@ -263,7 +267,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         title = (switch_face_title(face) if face is not binding else
                  (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned")
         if audio:
-            title = f"{audio_title(binding)} · {audio.summary}"
+            step = mixer_step_key(binding)
+            operation = {"−": "Lower ", "+": "Raise "}.get(step, "")
+            title = f"{operation}{audio_title(binding)} · {audio.summary}"
         enabled = binding is not None and binding.kind != "empty"
         image = paint_key((96, 96), binding, self.owner.store.images, now, timer=timer, audio=audio)
         signature = (title, enabled, image.tobytes())

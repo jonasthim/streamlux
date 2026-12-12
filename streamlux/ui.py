@@ -30,6 +30,7 @@ from .actions import (
 from .applications import ApplicationChooser, ApplicationField, desktop_application
 from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices
 from .audio_editor import AudioField
+from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
 from .backup import export_backup, restore_backup
 from .foreground import (
@@ -120,6 +121,7 @@ class Application(Gtk.Application):
         super().__init__(application_id="dev.streamlux.Streamlux",
                          flags=flags)
         self.add_main_option("panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open on-screen controls", None)
+        self.add_main_option("mixer", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open application mixer", None)
         self.args = args
         self.store = Store(args.config)
         self.load_error = None
@@ -150,10 +152,14 @@ class Application(Gtk.Application):
             self.window.present()
 
     def do_command_line(self, command_line):
-        if command_line.get_options_dict().contains("panel"):
+        options = command_line.get_options_dict()
+        if options.contains("panel") or options.contains("mixer"):
             if self.window is None:
                 self.create_editor()
-            self.window.open_control_panel()
+            if options.contains("mixer"):
+                self.window.set_application_mixer(True, show_panel=True)
+            else:
+                self.window.open_control_panel()
         else:
             self.activate()
         return 0
@@ -174,6 +180,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.workspace = workspace
         self.store = app.store
         self.panel = None
+        self.mixer = None
         self.hardware = Hardware(GLib.idle_add, self.on_hardware)
         self.device = IDLE
         self.device_options = {}
@@ -271,6 +278,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     @property
     def deck_profile(self):
+        if self.mixer is not None:
+            return self.mixer.profile
         return next((profile for profile in self.workspace.profiles if profile.id == self.linked_profile_id),
                     self.profile)
 
@@ -297,6 +306,9 @@ class MainWindow(Gtk.ApplicationWindow):
         header.pack_end(button("Search  Ctrl K", lambda _: self.quick_search(), "quiet"))
         header.pack_end(button("Open on-screen controls (Ctrl+Shift+K)", lambda _: self.open_control_panel(),
                                "quiet", "input-dialpad-symbolic"))
+        self.mixer_button = button("Open application mixer", lambda _: self.set_application_mixer(
+            self.mixer is None, show_panel=True), "quiet", "audio-volume-high-symbolic")
+        header.pack_end(self.mixer_button)
         header.pack_end(button("Rescan devices", lambda _: self.scan(now=True), "quiet", "view-refresh-symbolic"))
 
         shell = box()
@@ -476,9 +488,34 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sequences.stop(panel=panel)
         panel.dispose_controls()
         panel.destroy()
-        self.sync_deck_controls()
+        if self.mixer is not None and self.hardware.deck is None:
+            self.set_application_mixer(False)
+        else:
+            self.sync_deck_controls()
         if not self.get_visible() and not (self.workspace.keep_running or getattr(self.app.args, "background", False)):
             self.app.close_application()
+
+    def set_application_mixer(self, enabled, *, show_panel=False):
+        if enabled != (self.mixer is not None):
+            self.mixer = ApplicationMixer() if enabled else None
+            self.key_gestures.cancel()
+            self.countdown_presses.clear()
+            self.sequences.stop(deck_only=True)
+            if self.panel is not None:
+                self.panel.cancel_inputs()
+                self.sequences.stop(panel=self.panel)
+            caption = "Exit application mixer" if enabled else "Open application mixer"
+            self.mixer_button.set_tooltip_text(caption)
+            self.mixer_button.update_property([Gtk.AccessibleProperty.LABEL], [caption])
+            if enabled:
+                self.mixer_button.add_css_class("selected")
+            else:
+                self.mixer_button.remove_css_class("selected")
+            self.sync_deck_controls()
+            if self.refresh_binding_controls is not None:
+                self.refresh_binding_controls()
+        if enabled and (show_panel or self.hardware.deck is None):
+            self.open_control_panel()
 
     def build_settings(self):
         content = box(True, 16, "workspace-view")
@@ -626,7 +663,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if device_changed:
             self.wake_release = None
             self.arm_deck_idle()
-        if profile_changed or device_changed:
+        if device_changed or (profile_changed and self.mixer is None):
             self.key_gestures.cancel()
             if profile_changed and self.panel is not None:
                 self.panel.cancel_inputs()
@@ -635,12 +672,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.sequences.stop(deck_only=True)
             if self.text_paste.active is not None and (profile_changed or self.paste_from_deck):
                 self.text_paste.active.cancel()
-            self.deck_context = context
-            self.deck_session = self.hardware.session
-            self.linked_profile_id = linked.id if linked is not None else ""
-        page = self.deck_page
-        self.active_profile.set_text(f"Deck · {profile.name}" if linked is not None else profile.name)
-        self.active_profile.set_tooltip_text(f"{profile.name} · {page.name}")
+        self.deck_context = context
+        self.deck_session = self.hardware.session
+        self.linked_profile_id = linked.id if linked is not None else ""
         if self.workspace.follow_applications:
             if linked is not None:
                 status = f"Deck uses {profile.name}"
@@ -663,11 +697,15 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sync_deck_controls()
 
     def sync_deck_controls(self):
+        self.update_mixer_page()
         profile = self.deck_profile
         sdk_device = self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
         page = self.deck_page
         layout = self.layout
-        fitted = fit_profile(layout, profile)
+        fitted = layout if self.mixer is not None else fit_profile(layout, profile)
+        linked = self.linked_profile_id and self.mixer is None
+        self.active_profile.set_text(f"Deck · {profile.name}" if linked else profile.name)
+        self.active_profile.set_tooltip_text(f"{profile.name} · {page.name}")
         self.panel_context = (profile.id, page.id, fitted)
         if self.hardware.deck:
             self.plugins.sync(page, sdk_device, layout, controls=fitted if fitted != layout else None)
@@ -688,14 +726,27 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def update_audio_monitor(self, *_):
         targets = set()
+        discover = False
         if not self.app.exiting:
             if self.get_visible() and self.views.get_visible_child_name() == "deck":
                 targets.update(self.displayed_audio_targets(self.page, self.editor_layout))
             if self.panel is not None:
                 targets.update(self.displayed_audio_targets(self.deck_page, self.panel_context[2]))
+                discover = self.mixer is not None
             elif self.hardware.deck is not None and not self.hardware.sleeping:
                 targets.update(self.displayed_audio_targets(self.deck_page, self.layout))
-        self.audio_monitor.watch(targets)
+                discover = self.mixer is not None
+        self.audio_monitor.watch(targets, discover=discover)
+
+    def update_mixer_page(self):
+        if self.mixer is None:
+            return False
+        monitor = self.audio_monitor
+        status = monitor.status.text if monitor.status else None
+        changed = self.mixer.update(self.layout, monitor.applications, status)
+        if changed:
+            self.key_gestures.cancel()
+        return changed
 
     def audio_widget(self, binding):
         face = label("", "audio-level", .5)
@@ -714,7 +765,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_audio_feedback(self):
         self.refresh_audio_widgets()
-        self.schedule_sync()
+        if self.update_mixer_page():
+            self.sync_deck_controls()
+        else:
+            self.schedule_sync()
 
     def update_clock_timer(self):
         if self.clock_widgets or self.deck_has_clock:
@@ -1591,7 +1645,7 @@ class MainWindow(Gtk.ApplicationWindow):
                    if k not in {"plugin", "unavailable", "delay"}
                    and (group == "keys" or k != "key_gestures")
                    and (group == "keys" or self.dial_mode == "press"
-                        or (k not in SWITCH_FACE_KINDS and k != "random_action"))]
+                        or (k not in SWITCH_FACE_KINDS and k not in {"random_action", "audio_mixer"}))]
         if group == "keys" or self.dial_mode == "press":
             plugin_group = "keys" if wheel else group
             actions.extend(("plugin", action, name) for action, name in self.plugins.choices(plugin_group))
@@ -2563,6 +2617,9 @@ class MainWindow(Gtk.ApplicationWindow):
                          (group, address))
 
     def navigate(self, kind, value="", *, deck=False):
+        if deck and self.mixer is not None and kind == "back":
+            self.set_application_mixer(False)
+            return
         profile, current = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
         pages = profile.pages
         target = value
@@ -2574,7 +2631,11 @@ class MainWindow(Gtk.ApplicationWindow):
             if 0 <= index < len(siblings):
                 target = siblings[index].id
         if page := next((p for p in pages if p.id == target), None):
-            if deck and self.linked_profile_id:
+            if deck and self.mixer is not None:
+                profile.page_id = page.id
+                self.key_gestures.cancel()
+                self.sync_deck_controls()
+            elif deck and self.linked_profile_id:
                 self.linked_pages[profile.id] = page.id
                 self.key_gestures.cancel()
                 if self.panel is not None:
@@ -2712,6 +2773,9 @@ class MainWindow(Gtk.ApplicationWindow):
             if not self.hardware.owns_input(self.hardware.session):
                 raise ValueError("Connect a Stream Deck to use Sleep deck")
             self.set_deck_sleep(True)
+            return None
+        if binding.kind == "audio_mixer":
+            self.set_application_mixer(True)
             return None
         if binding.kind in {"page", "next", "previous", "back"}:
             self.navigate(binding.kind, binding.value, deck=deck)

@@ -70,6 +70,7 @@ entry = Path(GLib.get_user_data_dir()) / "applications/dev.streamlux.Streamlux.d
 keyfile.load_from_file(str(entry), GLib.KeyFileFlags.NONE)
 assert "Controls" in info.list_actions()
 assert shlex.split(keyfile.get_string("Desktop Action Controls", "Exec")) == [sys.argv[1], "--panel"]
+assert shlex.split(keyfile.get_string("Desktop Action Mixer", "Exec")) == [sys.argv[1], "--mixer"]
 PY
 done
 python_for_desktop=${STREAMLUX_TEST_PYTHON:-/usr/bin/python3}
@@ -151,7 +152,8 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "play and record WAV, FLAC, MP3 and M4A on a selected private PipeWire output",
                                  "adjust named outputs and the default microphone in an isolated PipeWire graph",
                                  "control an application's playback streams together and resolve them after restart",
-                                 "show external volume and mute changes in the editor, controls, USB key faces and touch strip"],
+                                 "show external volume and mute changes in the editor, controls, USB key faces and touch strip",
+                                 "discover and page through app mixer controls and return to the saved deck profile"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version",
                               "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers"],
