@@ -21,6 +21,7 @@ gi.require_version("Soup", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, Gio, GLib, Soup
 
+from .application_monitor import ApplicationMonitor, MonitoredApplications
 from .feedback_layout import ENCODER_PRESETS, FeedbackLayout, encoder_preset
 from .importer import MAX_IMAGE, normalize_image, store_image
 from .infobar import INFOBAR_ADDRESS
@@ -149,6 +150,7 @@ class Plugin:
     token: str = ""
     devices: dict = field(default_factory=dict)
     profiles: dict = field(default_factory=dict)
+    monitored_applications: MonitoredApplications = field(default_factory=MonitoredApplications)
 
     @classmethod
     def load(cls, root):
@@ -161,7 +163,8 @@ class Plugin:
             raise ValueError("Plugin has no actions")
         return cls(root, script, actions, manifest.get("UUID") or root.stem,
                    manifest.get("Version") or "1.0.0", manifest.get("PropertyInspectorPath"),
-                   profiles=BundledProfile.read(root, manifest.get("Profiles") or []))
+                   profiles=BundledProfile.read(root, manifest.get("Profiles") or []),
+                   monitored_applications=MonitoredApplications.read(manifest.get("ApplicationsToMonitor")))
 
 
 def install(archive_path, destination, *, registered=()):
@@ -228,6 +231,7 @@ class PluginHost:
         self.port = None
         self.inspector = None
         self.devices = {}
+        self.application_monitor = ApplicationMonitor()
         self.images = tempfile.TemporaryDirectory(prefix="streamlux-icons-")
         for path in sorted(directory.glob(f"*{PLUGIN_SUFFIX}")):
             try:
@@ -448,6 +452,7 @@ class PluginHost:
         for plugin in self.actions.values():
             if plugin.socket is connection:
                 plugin.socket = None
+                self.application_monitor.unsubscribe(plugin.identity)
                 for slot in self.slots.values():
                     if slot.plugin is plugin:
                         slot.pressed_by.clear()
@@ -476,6 +481,8 @@ class PluginHost:
                             self._emit(slot, "willAppear")
                     if self.inspector and self.inspector.slot.plugin is plugin and self.inspector.socket:
                         self._emit(self.inspector.slot, "propertyInspectorDidAppear")
+                    self.application_monitor.subscribe(plugin.identity, plugin.monitored_applications,
+                                                       lambda packet: self._send(plugin, packet))
                 else:
                     connection.close(Soup.WebsocketCloseCode.POLICY_VIOLATION, "Unknown plugin")
                 return
@@ -792,6 +799,7 @@ class PluginHost:
         return True
 
     def close(self):
+        self.application_monitor.close()
         self.close_inspector()
         for slot in self.slots.values():
             self._retire(slot)

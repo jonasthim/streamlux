@@ -93,6 +93,10 @@ REA 7.1.0 with Ghidra 12.2 decompiled the function at virtual address `0x1402233
 
 The function bytes have SHA-256 `214b80f20d12d09b6cedea6655cd9470afa30cd2cc67bb71ed9f36cdffbd4375`. REA imported them as a raw x86-64 range at the original address. The full PE supplies the Windows calling convention, symbols for imported functions, and read-only string data that the raw range omits.
 
+REA decompiled the lifecycle event builder at `0x14020c430`. Its status flag selects `applicationDidLaunch` at `0x141758548` or `applicationDidTerminate` at `0x141758560`. The plugin manifest reader at `0x140435080` references `ApplicationsToMonitor` at `0x14178c1f8`. The local REA evidence IDs are `ev_52b88dbec9279ceeb0fa028919516b999cf4719fb2ff56f7740dfe5dcdfc57a2` and `ev_376fa875a4311debc48fa5b7f4b5154543c6447d3c5d9de34c3863b2f793d321`.
+
+Streamlux accepts the public manifest’s `windows` executable names and a Streamlux `linux` array of native executable basenames. A Windows name can match a Wine app, a native executable with the same name or stem, or the `obs64.exe` alias for `obs`. Windows names match case-insensitively. The event payload always uses the declared name. It reports running apps when the plugin connects and sends a termination event after the last matching process exits. It samples same-user processes every second while a subscribed plugin is connected, so an app that starts and exits between samples can be missed. Monitoring is independent of window focus and the selected deck page. [Elgato app monitoring](https://docs.elgato.com/streamdeck/sdk/v1/guides/app-monitoring/) · [Elgato WebSocket lifecycle events](https://docs.elgato.com/streamdeck/sdk/references/websocket/plugin/#applicationdidlaunch)
+
 ## Linux implementation
 
 Streamlux uses GTK 4 for its interface, libsoup for loopback WebSockets, and the Python Stream Deck library for USB I/O. The Windows application supplies the compatibility evidence. Streamlux ships its own implementation, interface, and sample profile.

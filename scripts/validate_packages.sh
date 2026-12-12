@@ -104,6 +104,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$profiles_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$profiles_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+application_monitor="$repo/tests/application_monitor_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$application_monitor" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$application_monitor" "$scratch/image/squashfs-root/usr/lib/streamlux"
 focus_acceptance="$repo/tests/focus_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     bash -c '
@@ -166,6 +171,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "render Plus and Plus XL SDK dial feedback with SVG assets and route live turn, press, touch and sleep reports",
                                  "attach plugin files in the editor and exercise SDK set and get, feedback, and restore into a fresh workspace",
                                  "install bundled SDK profiles, switch to a page, return to the previous deck view, and preserve the editor selection",
+                                 "notify SDK plugins when declared applications start or their last instance stops",
                                  "blank deck displays and restore brightness on wake without triggering a binding",
                                  "persist the deck idle interval and verify sleep while the editor is hidden",
                                  "save and validate fixed brightness and exercise it on simulated keys and dials",
