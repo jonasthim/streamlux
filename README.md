@@ -52,6 +52,8 @@ An **Action sequence** runs ordered actions and waits. Choose whether a launched
 
 An **Action sequence switch** alternates between two sequences on a key or a dial's press or tap binding. Edit the two sequences independently and give each its own title and image. The switch saves the next sequence after the current one completes. A failure or cancellation keeps the current sequence selected. Steps that already ran still take effect.
 
+A **Random action** draws one item from an editable list on each key press or dial press or tap. Turn on **Avoid repeating the last choice** to exclude the last successfully run item when the list has at least two choices. Streamlux saves that choice with the binding.
+
 **Key gestures** assigns a native action to a press, double press, or hold on one key. Use **Edit gestures** to assign the slots and **Run gesture** to try a saved slot. The single press runs on release, with a 250 ms wait when a double press is assigned. A hold runs at 550 ms. Changing the page or losing the deck cancels pending gestures.
 
 **Launch application** lets you search the applications in your desktop menu, select one, and save it on a key or dial. It is also available in action sequences and key gestures. **Run program** takes an executable and arguments, with shell-style quoting for spaces. File and website actions use `xdg-open`. Playback uses `playerctl` with MPRIS players. Volume and mute use WirePlumber's `wpctl`.

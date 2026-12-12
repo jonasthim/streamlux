@@ -89,9 +89,15 @@ def import_profile(window, path):
             },
         }))
         archive.writestr(f"{root}/Profiles/mix/manifest.json", json.dumps({
-            "Name": "Mix", "Actions": {"0,0": {
-                "UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 1},
-            }},
+            "Name": "Mix", "Actions": {
+                "0,0": {"UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 1}},
+                "1,0": {"UUID": "com.elgato.streamdeck.multiactions.random",
+                        "States": [{"Title": "Random brightness"}], "Actions": [{"Actions": [
+                            {"UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 3}},
+                            {"UUID": "com.elgato.streamdeck.system.keybrightness", "Settings": {"actionIdx": 2}},
+                            {"UUID": "test.streamlux.missing"},
+                        ]}]},
+            },
         }))
     window.import_file(path)
 
@@ -521,7 +527,7 @@ def main():
                     assert not win.sequences.active and win.workspace.brightness == 25
                     assert switch_next(Store(path).load().profile.page.keys["3,1"]) == 0
                     complete.add("edit, alternate and safely cancel two independent sequences")
-                    finish_shortcut()
+                    verify_random_choices(win)
                 except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
                     errors.append(error)
                     app.close_application()
@@ -547,6 +553,74 @@ def main():
             press()
             GLib.timeout_add(200, first_finished)
 
+        def verify_random_choices(win):
+            entry = win.page
+            win.choose_page(next(page for page in win.profile.pages if page.name == "Mix"))
+            win.pick("keys", "1,0")
+            editor_button(win.editor, "Edit 3 choices").emit("clicked")
+            dialog = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Edit random choices")
+            content = dialog.get_content_area()
+            editor_button(content, "Add choice").emit("clicked")
+            dialog.response(Gtk.ResponseType.OK)
+            assert dialog.get_visible() and dialog.error.get_text() == "Choose an action for each item"
+            remove = [control for control in descendants(content, Gtk.Button)
+                      if control.get_tooltip_text() == "Remove choice"][-1]
+            remove.emit("clicked")
+            brightness = next(field for field in descendants(content, Gtk.Entry) if field.get_text() == "75")
+            brightness.set_text("60")
+            dialog.response(Gtk.ResponseType.OK)
+            next(control for control in descendants(win.editor, Gtk.CheckButton)
+                 if control.get_label() == "Avoid repeating the last choice").set_active(True)
+            editor_button(win.editor, "Save binding").emit("clicked")
+            stored = Store(path).load().profile.page.keys["1,0"]
+            assert stored.kind == "random_action" and stored.settings == {"avoid_repeat": True}
+            assert [step.value for step in stored.steps] == ["60", "100", "test.streamlux.missing"]
+
+            def press(choose_first=True):
+                with patch("streamlux.sequence.choice", side_effect=lambda indices: indices[0 if choose_first else -1]):
+                    win.on_hardware("keys", 1, "press", True)
+                    win.on_hardware("keys", 1, "press", False)
+
+            def failed_choice():
+                try:
+                    assert not win.sequences.active and win.workspace.brightness == 100
+                    assert Store(path).load().profile.page.keys["1,0"].settings["random_last"] == 1
+                    assert any("test.streamlux.missing is unavailable" in message and error
+                               for message, error in win.activity)
+                    complete.add("edit random choices, run exactly one and omit only the last completion")
+                    win.choose_page(entry)
+                    finish_shortcut()
+                except (AssertionError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
+                    errors.append(error)
+                    app.close_application()
+                return False
+
+            def second_choice():
+                try:
+                    assert not win.sequences.active and win.workspace.brightness == 100
+                    assert Store(path).load().profile.page.keys["1,0"].settings["random_last"] == 1
+                    press(choose_first=False)
+                    GLib.timeout_add(100, failed_choice)
+                except (AssertionError, KeyError) as error:
+                    errors.append(error)
+                    app.close_application()
+                return False
+
+            def first_choice():
+                try:
+                    assert not win.sequences.active and win.workspace.brightness == 60
+                    assert Store(path).load().profile.page.keys["1,0"].settings["random_last"] == 0
+                    press()
+                    GLib.timeout_add(100, second_choice)
+                except (AssertionError, KeyError) as error:
+                    errors.append(error)
+                    app.close_application()
+                return False
+
+            press()
+            GLib.timeout_add(100, first_choice)
+
         def set_size():
             if args.compact:
                 app.window.set_default_size(940, 640)
@@ -571,8 +645,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 12:
-            raise RuntimeError(f"Expected 12 desktop workflows, completed {len(complete)}")
+        if len(complete) != 13:
+            raise RuntimeError(f"Expected 13 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

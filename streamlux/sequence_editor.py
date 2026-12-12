@@ -15,8 +15,9 @@ from .text_editor import TextField
 
 
 class SequenceEditor(Gtk.Dialog):
-    def __init__(self, owner, steps, update, *, gestures=False, title=None):
-        title = title or ("Edit key gestures" if gestures else "Edit action sequence")
+    def __init__(self, owner, steps, update, *, gestures=False, choices=False, title=None):
+        if title is None:
+            title = "Edit random choices" if choices else ("Edit key gestures" if gestures else "Edit action sequence")
         super().__init__(transient_for=owner, title=title, modal=True,
                          default_width=630, default_height=460)
         self.add_css_class("streamlux")
@@ -24,10 +25,12 @@ class SequenceEditor(Gtk.Dialog):
         self.steps = deepcopy(steps)
         self.update = update
         self.gestures = gestures
+        self.choices = choices
         self.kinds = (("empty", *(kind for kind in SEQUENCE_KINDS if kind != "delay"))
-                      if gestures else SEQUENCE_KINDS)
+                      if gestures or choices else SEQUENCE_KINDS)
         self.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
-        self.add_button("Use gestures" if gestures else "Use steps", Gtk.ResponseType.OK).add_css_class("accent")
+        confirm = "Use choices" if choices else ("Use gestures" if gestures else "Use steps")
+        self.add_button(confirm, Gtk.ResponseType.OK).add_css_class("accent")
         self.connect("response", self.response_action)
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         content.add_css_class("dialog-body")
@@ -37,7 +40,7 @@ class SequenceEditor(Gtk.Dialog):
         scroll.set_child(self.rows)
         content.append(scroll)
         if not gestures:
-            add = Gtk.Button(label="Add step")
+            add = Gtk.Button(label="Add choice" if choices else "Add step")
             add.connect("clicked", self.add_step)
             add.set_halign(Gtk.Align.START)
             content.append(add)
@@ -53,7 +56,8 @@ class SequenceEditor(Gtk.Dialog):
             self.rows.remove(child)
         self.fields.clear()
         if not self.steps:
-            self.rows.append(Gtk.Label(label="Add an action or a wait.", xalign=0))
+            hint = "Add an action to the list." if self.choices else "Add an action or a wait."
+            self.rows.append(Gtk.Label(label=hint, xalign=0))
         for index, binding in enumerate(self.steps):
             row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             row.add_css_class("settings-card")
@@ -71,9 +75,10 @@ class SequenceEditor(Gtk.Dialog):
             pick.set_hexpand(True)
             header.append(pick)
             if not self.gestures:
-                for icon, tooltip, offset in (("go-up-symbolic", "Move step up", -1),
-                                              ("go-down-symbolic", "Move step down", 1),
-                                              ("edit-delete-symbolic", "Remove step", 0)):
+                item = "choice" if self.choices else "step"
+                for icon, tooltip, offset in (("go-up-symbolic", f"Move {item} up", -1),
+                                              ("go-down-symbolic", f"Move {item} down", 1),
+                                              ("edit-delete-symbolic", f"Remove {item}", 0)):
                     control = Gtk.Button(icon_name=icon, tooltip_text=tooltip)
                     header.append(control)
                     control.set_sensitive(offset == 0 or 0 <= index + offset < len(self.steps))
@@ -114,7 +119,8 @@ class SequenceEditor(Gtk.Dialog):
             target.set_selected(page_ids.index(binding.value) if binding.value in page_ids
                                 else Gtk.INVALID_LIST_POSITION)
             row.append(target)
-            wait = Gtk.CheckButton(label="Wait for the program to exit before continuing",
+            wait_label = "Wait for the program to exit" if self.choices else "Wait for the program to exit before continuing"
+            wait = Gtk.CheckButton(label=wait_label,
                                    active=binding.settings.get("wait", True))
             row.append(wait)
 
@@ -198,11 +204,13 @@ class SequenceEditor(Gtk.Dialog):
 
     def add_step(self, _):
         if len(self.steps) >= MAX_STEPS:
-            self.error.set_text(f"A sequence can contain up to {MAX_STEPS} steps")
+            message = (f"A random action can contain up to {MAX_STEPS} choices" if self.choices
+                       else f"A sequence can contain up to {MAX_STEPS} steps")
+            self.error.set_text(message)
             self.error.set_visible(True)
             return
         self.steps = self.read_steps()
-        self.steps.append(Binding("delay", value="500"))
+        self.steps.append(Binding() if self.choices else Binding("delay", value="500"))
         self.render()
 
     def reorder(self, index, offset):
@@ -215,7 +223,10 @@ class SequenceEditor(Gtk.Dialog):
     def response_action(self, _, response):
         if response == Gtk.ResponseType.OK:
             try:
-                self.update(self.read_steps(validate=True))
+                steps = self.read_steps(validate=True)
+                if self.choices and any(step.kind == "empty" for step in steps):
+                    raise ValueError("Choose an action for each item")
+                self.update(steps)
             except (OSError, ValueError) as error:
                 self.error.set_text(str(error))
                 self.error.set_visible(True)

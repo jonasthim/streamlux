@@ -64,6 +64,8 @@ class Binding:
             raise ValueError("Invalid action sequence")
         if kind == "key_gestures" and (child or len(steps) != len(KEY_GESTURES)):
             raise ValueError("Key gestures require three action slots")
+        if kind == "random_action" and child:
+            raise ValueError("A random action must be assigned directly to a control")
         allow_sequence_faces = not child and kind == "sequence_switch"
         binding = cls(**fields, steps=[
             cls.from_data(item, child=True, sequence_face=allow_sequence_faces) for item in steps

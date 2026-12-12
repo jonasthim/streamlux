@@ -59,7 +59,7 @@ from .model import (
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
-from .sequence import Sequences
+from .sequence import Sequences, random_action_index
 from .sequence_editor import SequenceEditor
 from .sound_assets import EXTENSIONS
 from .sound_editor import SoundField
@@ -1475,7 +1475,8 @@ class MainWindow(Gtk.ApplicationWindow):
         actions = [(k, "", model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
                    and (group == "keys" or k != "key_gestures")
-                   and (group == "keys" or self.dial_mode == "press" or k not in SWITCH_FACE_KINDS)]
+                   and (group == "keys" or self.dial_mode == "press"
+                        or (k not in SWITCH_FACE_KINDS and k != "random_action"))]
         if group == "keys" or self.dial_mode == "press":
             plugin_group = "keys" if wheel else group
             actions.extend(("plugin", action, name) for action, name in self.plugins.choices(plugin_group))
@@ -1604,20 +1605,32 @@ class MainWindow(Gtk.ApplicationWindow):
         switch_fields.append(switch_status)
         self.editor.append(switch_fields)
         draft_steps = [binding.steps if binding.kind == "sequence" else []]
+        draft_choices = [binding.steps if binding.kind == "random_action" else []]
         draft_gestures = [binding.steps if binding.kind == "key_gestures" else [Binding() for _ in KEY_GESTURES]]
+        avoid_repeat = Gtk.CheckButton(label="Avoid repeating the last choice",
+                                      active=binding.settings.get("avoid_repeat") is True)
 
-        def update_steps(steps):
-            draft_steps[0] = steps
-            show_step_count()
+        def edit_steps(_):
+            choices = actions[kind_picker.get_selected()][0] == "random_action"
+            draft = draft_choices if choices else draft_steps
+
+            def use_steps(steps):
+                draft[0] = steps
+                show_step_count()
+
+            SequenceEditor(self, draft[0], use_steps, choices=choices).present()
 
         def show_step_count():
-            count = len(draft_steps[0])
-            sequence_button.set_label(f"Edit {count} step{'s' if count != 1 else ''}" if count else "Add steps")
+            choices = actions[kind_picker.get_selected()][0] == "random_action"
+            count = len((draft_choices if choices else draft_steps)[0])
+            noun = "choice" if choices else "step"
+            sequence_button.set_label(f"Edit {count} {noun}{'s' if count != 1 else ''}" if count else f"Add {noun}s")
+            avoid_repeat.set_sensitive(len(draft_choices[0]) > 1)
 
-        sequence_button = button("", lambda _: SequenceEditor(self, draft_steps[0], update_steps).present(),
-                                 "quiet")
+        sequence_button = button("", edit_steps, "quiet")
         show_step_count()
         self.editor.append(sequence_button)
+        self.editor.append(avoid_repeat)
         def update_gestures(steps):
             draft_gestures[0] = steps
 
@@ -1709,7 +1722,9 @@ class MainWindow(Gtk.ApplicationWindow):
             title.set_visible(not switch and kind != "empty")
             image_row.set_visible(not switch and group == "keys" and kind not in {"clock", "countdown", "empty"})
             show_title.set_visible(not switch and group == "keys" and kind != "empty")
-            sequence_button.set_visible(kind == "sequence")
+            sequence_button.set_visible(kind in {"sequence", "random_action"})
+            avoid_repeat.set_visible(kind == "random_action")
+            show_step_count()
             gestures_button.set_visible(kind == "key_gestures")
             settings_caption.set_visible(kind == "plugin")
             plugin_settings.set_visible(kind == "plugin")
@@ -1734,6 +1749,9 @@ class MainWindow(Gtk.ApplicationWindow):
             display_title = title.get_text().strip()
             if kind == "sequence" and not draft_steps[0]:
                 self.flash("Add at least one step before saving", True)
+                return
+            if kind == "random_action" and not draft_choices[0]:
+                self.flash("Add at least one choice before saving", True)
                 return
             if kind == "sequence_switch" and not all(branch_steps):
                 self.flash("Add at least one step to each sequence before saving", True)
@@ -1834,6 +1852,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 settings = binding.settings.copy()
             if action_settings is not None:
                 settings = {**(binding.settings if binding.kind == kind else {}), **action_settings}
+            if kind == "random_action":
+                settings = settings.copy()
+                if avoid_repeat.get_active():
+                    settings["avoid_repeat"] = True
+                    if draft_choices[0] != binding.steps:
+                        settings.pop("random_last", None)
+                else:
+                    settings.pop("avoid_repeat", None)
+                    settings.pop("random_last", None)
             if kind == "plugin":
                 try:
                     if action == binding.value and plugin_settings.get_text() == initial_settings:
@@ -1860,7 +1887,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 source[binding_address] = Binding(kind, settings=binding.settings if kind == binding.kind else {},
                                                   steps=steps)
             else:
-                steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0]}.get(kind, [])
+                steps = {"sequence": draft_steps[0], "key_gestures": draft_gestures[0],
+                         "random_action": draft_choices[0]}.get(kind, [])
                 source[binding_address] = Binding(kind, display_title, argument, draft_image[0],
                                                   settings, show_title.get_active(), steps)
             self.commit_edit("edit binding", before, f"{name} saved")
@@ -2422,7 +2450,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def trigger(self, binding, direction, location=None, *, deck=False):
         profile, page = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
         key = (profile.id, page.id, location or self.selection)
-        if binding.kind in {"sequence", "sequence_switch"}:
+        if binding.kind in {"sequence", "sequence_switch", "random_action"}:
             available = self.deck_input_guard() if deck else None
             run_binding = binding
             completed = None
@@ -2434,6 +2462,15 @@ class MainWindow(Gtk.ApplicationWindow):
 
                 def completed():
                     self.update_switch_state(binding, "sequence_next", 1 - state)
+            elif binding.kind == "random_action" and binding.steps and key not in self.sequences.active:
+                index = random_action_index(binding)
+                run_binding = replace(binding, title=binding.title or ACTIONS[binding.kind][0],
+                                      steps=[binding.steps[index]])
+                if binding.settings.get("avoid_repeat") is True:
+                    def completed():
+                        if self.has_binding(binding):
+                            binding.settings["random_last"] = index
+                            self.save()
             self.sequences.start(key, run_binding, direction, deck=deck, available=available, on_complete=completed)
             return
         try:

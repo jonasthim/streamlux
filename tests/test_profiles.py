@@ -20,6 +20,7 @@ from streamlux.importer import (
     DIAL_STACK,
     KEY_LOGIC,
     MULTI,
+    MULTI_RANDOM,
     MULTI_SWITCH,
     PAGE,
     SYSTEM,
@@ -532,6 +533,29 @@ class ProfilesTest(unittest.TestCase):
             nested = Binding("sequence", steps=[binding])
             with self.assertRaises(ValueError):
                 Binding.from_data(asdict(nested))
+
+    def test_imports_random_actions_without_removing_unavailable_choices(self):
+        steps = [{"UUID": SYSTEM + "keybrightness", "Settings": {"actionIdx": 3}},
+                 {"UUID": "com.example.missing.action", "Settings": {"saved": "value"}},
+                 {"UUID": PAGE + "goto", "Settings": {"PageIndex": 1}}]
+        action = {"UUID": MULTI_RANDOM, "States": [{"Title": "Surprise"}], "Actions": [{"Actions": steps}]}
+        manifest = {"Controllers": [
+            {"Type": "Keypad", "Actions": {"0,0": action}},
+            {"Type": "Encoder", "Actions": {"0,0": action}},
+        ]}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Random.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps(manifest))
+            profile, = read_profiles(path)
+        key = profile.page.keys["0,0"]
+        self.assertEqual((key.kind, key.title, key.settings), ("random_action", "Surprise", {}))
+        self.assertEqual([(step.kind, step.value) for step in key.steps], [
+            ("set_brightness", "75"), ("plugin", "com.example.missing.action"), ("page", profile.page.id),
+        ])
+        self.assertEqual(key.steps[1].settings, {"saved": "value"})
+        self.assertEqual(profile.page.dials, {"0:press": key})
+        self.assertEqual(Binding.from_data(asdict(key)), key)
 
     def test_store_preserves_action_settings_and_navigation(self):
         with tempfile.TemporaryDirectory() as temp:

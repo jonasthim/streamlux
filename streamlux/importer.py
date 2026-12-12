@@ -44,6 +44,7 @@ PROFILE = "com.elgato.streamdeck.profile."
 PAGE = "com.elgato.streamdeck.page."
 MULTI = "com.elgato.streamdeck.multiactions."
 MULTI_SWITCH = MULTI + "routine2"
+MULTI_RANDOM = MULTI + "random"
 SOUNDBOARD = "com.elgato.streamdeck.soundboard."
 VOLUME_CONTROLLER = {
     "com.elgato.volume-controller.output-device-control": "output",
@@ -257,7 +258,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                 binding.steps.append(slot)
         else:
             binding.kind = "unavailable"
-    elif action in {MULTI + "routine", MULTI_SWITCH} and not child:
+    elif action in {MULTI + "routine", MULTI_SWITCH, MULTI_RANDOM} and not child:
         switch = action == MULTI_SWITCH
         groups = _sequence_groups(raw, 2 if switch else 1)
         if not groups:
@@ -265,7 +266,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         else:
             branches = [[_action(item, parent, root, archive, image_dir, images, child=True) for item in branch]
                         for branch in groups]
-            binding.kind, binding.value = "sequence", ""
+            binding.kind, binding.value = ("random_action" if action == MULTI_RANDOM else "sequence"), ""
             if switch:
                 binding.kind, binding.title = "sequence_switch", ""
                 binding.settings = {**settings, "sequence_next": int(type(index) is int and index == 1)}
@@ -350,7 +351,9 @@ def _dial_stack(raw, parent, root, archive, image_dir, images):
             layers.append({})
         elif wheel:
             layers.append({"press": _action(item, parent, root, archive, image_dir, images,
-                                            child=item.get("UUID") not in {ELGATO_HOTKEY_SWITCH, MULTI_SWITCH})})
+                                            child=item.get("UUID") not in {
+                                                ELGATO_HOTKEY_SWITCH, MULTI_SWITCH, MULTI_RANDOM,
+                                            })})
         else:
             layers.append(dict(_dial_bindings(item, parent, root, archive, image_dir, images)))
     return DialStack(layers, selected, settings.get("ShowStackIcon") is not False,

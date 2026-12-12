@@ -1,13 +1,28 @@
 import time
 import unittest
+from unittest.mock import patch
 
 from gi.repository import Gio, GLib
 
 from streamlux.model import Binding
-from streamlux.sequence import Sequences
+from streamlux.sequence import Sequences, random_action_index
 
 
 class SequenceTests(unittest.TestCase):
+    def test_random_draw_omits_only_the_last_completed_choice_when_requested(self):
+        binding = Binding("random_action", steps=[Binding("play"), Binding("pause"), Binding("mute")])
+        with patch("streamlux.sequence.choice", side_effect=lambda indices: indices[0]) as draw:
+            self.assertEqual(random_action_index(binding), 0)
+            self.assertEqual(list(draw.call_args.args[0]), [0, 1, 2])
+            binding.settings.update(avoid_repeat=True, random_last=0)
+            self.assertEqual(random_action_index(binding), 1)
+            self.assertEqual(list(draw.call_args.args[0]), [1, 2])
+            binding.settings["random_last"] = 20
+            self.assertEqual(random_action_index(binding), 0)
+            binding.steps = binding.steps[:1]
+            binding.settings["random_last"] = 0
+            self.assertEqual(random_action_index(binding), 0)
+
     def test_sequence_order_delay_and_failed_step(self):
         actions, reports, completed = [], [], []
 

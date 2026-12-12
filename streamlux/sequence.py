@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
+from random import choice
 
 from gi.repository import Gio, GLib
 
@@ -27,6 +28,14 @@ def delay_ms(value):
     if not 0 <= millis <= 60_000:
         raise ValueError("A delay must be between 0 and 60000 milliseconds")
     return millis
+
+
+def random_action_index(binding):
+    indices = range(len(binding.steps))
+    last = binding.settings.get("random_last")
+    if binding.settings.get("avoid_repeat") is True and len(indices) > 1 and type(last) is int:
+        return choice([index for index in indices if index != last])
+    return choice(indices)
 
 
 @dataclass
@@ -55,7 +64,8 @@ class Sequences:
             self.report(f"{self.active[key].name} is already running", True)
             return
         if not binding.steps:
-            self.report("Add at least one step to this sequence", True)
+            message = "Add at least one choice" if binding.kind == "random_action" else "Add at least one step"
+            self.report(message, True)
             return
         name = binding.title or "Sequence"
         run = Run(name, deepcopy(binding.steps), direction, deck, available, on_complete)

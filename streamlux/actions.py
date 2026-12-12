@@ -36,6 +36,7 @@ ACTIONS = {
     "back": ("Parent page", "go-up-symbolic", "amber", ""),
     "sequence": ("Action sequence", "view-list-symbolic", "amber", ""),
     "sequence_switch": ("Action sequence switch", "view-list-symbolic", "amber", ""),
+    "random_action": ("Random action", "media-playlist-shuffle-symbolic", "amber", ""),
     "key_gestures": ("Key gestures", "input-keyboard-symbolic", "mint", ""),
     "delay": ("Wait", "alarm-symbolic", "neutral", "Milliseconds"),
     "plugin": ("SDK action", "application-x-addon-symbolic", "iris", ""),
