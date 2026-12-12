@@ -290,6 +290,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         readings = self.owner.audio_monitor.readings
         audio = audio_reading(binding, readings)
         middle = self.buttons[("dials", index)]
+        middle.set_size_request(-1, 56 if audio and binding.show_title else -1)
         dial_label = middle.get_child()
         if audio:
             name = audio_title(binding)
