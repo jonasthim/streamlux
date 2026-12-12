@@ -35,6 +35,7 @@ from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
 from .backup import export_backup, restore_backup, store_media
 from .deck_runtime import DeckRuntime
+from .device_check import CHECK_MODELS, TEST_BRIGHTNESS, DeviceCheck
 from .elgato_export import (
     ELGATO_ACTION_EXTENSION,
     ELGATO_PROFILE_EXTENSION,
@@ -114,6 +115,7 @@ from .sequence_editor import SequenceEditor
 from .sound_assets import EXTENSIONS
 from .sound_editor import SoundField
 from .soundboard import Soundboard, local_sound
+from .storage import atomic_file
 from .text_editor import TextField
 from .text_paste import DEFAULT_PASTE, TextPaste
 from .window_layout import WindowActions
@@ -236,6 +238,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.drag_token = uid()
         self.activity = []
         self.monitor_input = False
+        self.device_check = None
+        self.checked_view = None
         self.focus_watcher = None
         self.focus_identity = None
         self.focus_error = ""
@@ -575,6 +579,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                           for run in self.sequences.active.values()])
 
     def show_view(self, name):
+        if name != "activity" and self.checking_device(self.deck_view):
+            self.cancel_device_check("Device check canceled when leaving Activity.")
         self.views.set_visible_child_name(name)
         for key, item in self.rail_buttons.items():
             if key == name:
@@ -852,6 +858,7 @@ class MainWindow(Gtk.ApplicationWindow):
         profile = self.deck_profile
         sdk_device = self.deck_view.sdk_id
         page = profile.visible_page(self.deck_page)
+        plugin_page = Page("Device check") if self.checking_device(self.deck_view) else page
         layout = self.layout
         fitted = layout if self.mixer is not None else fit_profile(layout, profile)
         plugin_profile = self.mixer is None and self.active_plugin_profile is not None
@@ -865,10 +872,10 @@ class MainWindow(Gtk.ApplicationWindow):
             other, current = self.deck_position(view)
             additional.append((view.sdk_id, other.visible_page(current), view.hardware.layout))
         if self.hardware.deck:
-            self.plugins.sync(page, sdk_device, layout, controls=fitted if fitted != layout else None,
+            self.plugins.sync(plugin_page, sdk_device, layout, controls=fitted if fitted != layout else None,
                               additional=additional)
         else:
-            self.plugins.sync(page, sdk_device, fitted, additional=additional)
+            self.plugins.sync(plugin_page, sdk_device, fitted, additional=additional)
         self.refresh_dial_feedback()
         deck_visible = self.hardware.deck is not None or self.panel is not None
         clock_pages = [(sdk_device, page, fitted)] if deck_visible else []
@@ -878,6 +885,7 @@ class MainWindow(Gtk.ApplicationWindow):
             for _, shown, grid in (*clock_pages, *additional))
         self.update_clock_timer()
         self.update_audio_monitor()
+        self.update_device_check()
         self.schedule_sync()
 
     @staticmethod
@@ -1219,12 +1227,120 @@ class MainWindow(Gtk.ApplicationWindow):
         monitor = Gtk.CheckButton(label="Monitor deck input")
         monitor.connect("toggled", lambda widget: setattr(self, "monitor_input", widget.get_active()))
         content.append(monitor)
+        check = box(True, 8, "settings-card")
+        check.append(label("USB device check", "section-title"))
+        self.check_prompt = label("", "subtle")
+        self.check_prompt.set_wrap(True)
+        check.append(self.check_prompt)
+        controls = box(spacing=8)
+        self.check_start = button("Start check", lambda _: self.start_device_check(), "quiet")
+        self.check_confirm = button("Confirm display", lambda _: self.confirm_device_check(), "accent")
+        self.check_stop = button("Cancel check", lambda _: self.cancel_device_check("Device check canceled."), "quiet")
+        self.check_save = button("Save test report", lambda _: self.save_device_check(), "quiet")
+        for control in (self.check_start, self.check_confirm, self.check_stop, self.check_save):
+            controls.append(control)
+        check.append(controls)
+        content.append(check)
         self.activity_rows = box(True, 6)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroll.set_child(self.activity_rows)
         scroll.set_vexpand(True)
         content.append(scroll)
         self.update_activity()
+
+    def checking_device(self, view):
+        return self.device_check is not None and self.device_check.active and view is self.checked_view
+
+    def can_check_device(self):
+        hardware = self.hardware
+        return hardware.owns_input(hardware.session) and hardware.layout.name in CHECK_MODELS and hardware.deck.is_touch()
+
+    def update_device_check(self):
+        check = self.device_check
+        active = check is not None and check.active
+        self.check_start.set_visible(not active)
+        self.check_start.set_sensitive(not active and self.can_check_device())
+        self.check_confirm.set_visible(active and check.confirmable)
+        self.check_stop.set_visible(active)
+        self.check_save.set_visible(check is not None)
+        if check is not None:
+            self.check_prompt.set_text(check.prompt)
+        elif self.can_check_device():
+            self.check_prompt.set_text("Test the keys, dials, touch strip, and USB reconnect. Deck actions pause during the check.")
+        else:
+            self.check_prompt.set_text("Connect and select a Stream Deck + or + XL.")
+
+    def start_device_check(self):
+        if not self.can_check_device() or self.checking_device(self.deck_view):
+            return
+        view = self.deck_view
+        self.restore_sleeping_deck(view)
+        view.key_gestures.cancel()
+        view.countdown_presses.clear()
+        view.wake_release = None
+        view.folder_return.cancel()
+        self.sequences.stop(device=view)
+        if self.panel is not None:
+            self.panel.cancel_inputs()
+        hardware = view.hardware
+        self.checked_view = view
+        self.device_check = DeviceCheck(hardware.layout, hardware.preference, hardware.session)
+        hardware.invalidate_outputs()
+        self.arm_deck_idle(view)
+        self.sync_deck_controls()
+
+    def observe_device_check(self):
+        check = self.device_check
+        if not self.checking_device(self.deck_view):
+            return
+        hardware = self.hardware
+        phase = check.phase
+        present = any(identity.sdk_id == check.identity for identity in hardware.identities.values())
+        session = hardware.session if hardware.owns_input(hardware.session) and self.deck_view.sdk_id == check.identity else None
+        check.observe_connection(present, session)
+        if not check.active:
+            self.device_check_finished()
+        elif phase != check.phase:
+            self.update_device_check()
+            self.schedule_sync()
+
+    def confirm_device_check(self):
+        if self.checking_device(self.deck_view) and self.device_check.confirmable:
+            self.device_check.confirm_display()
+            self.update_device_check()
+            if not self.device_check.test_pattern:
+                self.hardware.invalidate_outputs()
+                self.schedule_sync()
+
+    def cancel_device_check(self, reason):
+        if self.checking_device(self.deck_view):
+            self.device_check.cancel(reason)
+            self.device_check_finished()
+
+    def device_check_finished(self):
+        self.arm_deck_idle(self.checked_view)
+        self.sync_deck_controls()
+
+    def save_device_check(self):
+        check = self.device_check
+        if check is None:
+            return
+
+        def write(path):
+            try:
+                if path.resolve() == self.store.path.resolve() or path.suffix.casefold() != ".json":
+                    raise ValueError("Choose a separate JSON file for the test report")
+                backend = type(self.get_display()).__name__.lower()
+                desktop = "wayland" if "wayland" in backend else "x11" if "x11" in backend else "unknown"
+                with atomic_file(path, "w") as handle:
+                    json.dump(check.report(desktop), handle, indent=2)
+                    handle.write("\n")
+            except (OSError, ValueError) as error:
+                self.flash(f"Test report could not be saved. {error}", True)
+            else:
+                self.flash(f"Test report saved to {path}")
+
+        self.pick_file("Save device check report", ["*.json"], write, save_name="streamlux-device-check.json")
 
     def update_activity(self):
         clear(self.activity_rows)
@@ -1314,6 +1430,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.refresh_deck()
                 if self.note_source is None:
                     self.reset_status()
+        self.observe_device_check()
         return True
 
     def scan_other_decks(self, *, now=False):
@@ -1435,6 +1552,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash("That deck is no longer available", True)
             self.arm_deck_idle()
             return GLib.SOURCE_REMOVE
+        if self.checking_device(self.deck_view):
+            self.cancel_device_check("The selected deck changed before the check finished.")
+            self.sync_usb_view(self.deck_view)
         if not self.workspace.multi_deck:
             self.restore_sleeping_deck()
         previous_layout = self.layout
@@ -3594,6 +3714,10 @@ class MainWindow(Gtk.ApplicationWindow):
         hardware = view.hardware
         if self.device_selection_source is not None and not self.workspace.multi_deck:
             return
+        if self.checking_device(view):
+            self.device_check.capture(hardware.session, group, index, mode, value)
+            self.update_device_check()
+            return
         physical_address = group, index
         held = view.countdown_presses.pop(physical_address, None) if mode == "press" and not value else None
         if mode == "press" and view.wake_release == (group, index):
@@ -3673,6 +3797,8 @@ class MainWindow(Gtk.ApplicationWindow):
         return self.page_infobar(*self.deck_position(view), now, device=view)
 
     def activate_touch_point(self, index, *, device=None):
+        if self.checking_device(device or self.deck_view):
+            return
         layout = device.hardware.layout if device else self.layout
         if not layout.infobar or index not in (0, 1):
             return
@@ -3681,7 +3807,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.navigate(direction, deck=True, device=device)
 
     def on_panel_input(self, panel, group, index, mode, value):
-        if self.panel is not panel or not panel.get_visible() or panel.context != self.panel_context:
+        if (self.panel is not panel or not panel.get_visible() or panel.context != self.panel_context
+                or self.checking_device(self.deck_view)):
             return
         layout = panel.layout
         limit = layout.rows * layout.columns if group == "keys" else layout.dials
@@ -3699,6 +3826,8 @@ class MainWindow(Gtk.ApplicationWindow):
         return profile.dial_source(page, index).dial_binding(index, mode)
 
     def panel_dial_touch(self, panel, index, position, *, hold):
+        if self.checking_device(self.deck_view):
+            return
         profile, page = self.deck_position(self.deck_view)
         if (self.panel is panel and panel.get_visible() and panel.context == self.panel_context
                 and self.dial_feedback(profile.dial_source(page, index), index) is not None):
@@ -3826,7 +3955,8 @@ class MainWindow(Gtk.ApplicationWindow):
             view.deck_idle_source = None
         session = view.hardware.session
         minutes = self.workspace.deck_idle_minutes
-        if minutes and not view.hardware.sleeping and view.hardware.owns_input(session):
+        if (minutes and not self.checking_device(view) and not view.hardware.sleeping
+                and view.hardware.owns_input(session)):
             view.deck_idle_source = GLib.timeout_add_seconds(minutes * 60, self.sleep_idle_deck, view, session)
 
     def sleep_idle_deck(self, view, session):
@@ -4406,8 +4536,15 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def sync_usb_view(self, view):
         transport = view.hardware
+        check = self.device_check if self.checking_device(view) else None
+        if check is not None and not transport.owns_input(check.session):
+            return
         sdk_id = view.sdk_id
         try:
+            if check is not None and check.test_pattern:
+                transport.sync(check.page, TEST_BRIGHTNESS, self.store.images)
+                self.observe_device_frame(transport, TEST_BRIGHTNESS)
+                return
             profile, current = self.deck_position(view)
             page = profile.visible_page(current)
             display = replace(page,
@@ -4415,14 +4552,19 @@ class MainWindow(Gtk.ApplicationWindow):
                                     for k, b in page.keys.items()})
             display_dials = {k: self.plugins.display("dials", k, b, view=sdk_id)
                              for k, b in page.visible_dials().items()}
-            transport.sync(display, self.deck_brightness(view), self.store.images, display_dials=display_dials,
+            brightness = self.deck_brightness(view)
+            transport.sync(display, brightness, self.store.images, display_dials=display_dials,
                            timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
                            infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,
                            dial_frames={index: self.dial_feedback(page, index, device=view)
                                         for index in range(transport.layout.dials)})
+            if check is not None:
+                self.observe_device_frame(transport, brightness)
         except TransportError as error:
             transport.close()
             transport.delay_reconnect()
+            if check is not None and check.phase not in {"unplug", "reconnect"}:
+                self.cancel_device_check("The deck disconnected while Streamlux was updating its display.")
             if view is self.deck_view:
                 self.device = IDLE
                 self.fill_devices(self.device_options)
@@ -4432,9 +4574,25 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.refresh_deck()
             self.flash(f"Deck disconnected during an update. {error}", True)
         except (OSError, ValueError) as error:
+            if check is not None:
+                self.cancel_device_check("Streamlux could not update the deck display.")
             self.flash(f"Deck update failed. {error}", True)
 
+    def observe_device_frame(self, transport, brightness):
+        check = self.device_check
+        if (transport.last_brightness == brightness and transport.last_strip is not None
+                and len(transport.last) == transport.deck.key_count()):
+            phase = check.phase
+            check.frame_written(transport.session, brightness)
+            if not check.active:
+                self.device_check_finished()
+            elif phase != check.phase:
+                self.update_device_check()
+
     def close_window(self, _):
+        if self.checking_device(self.deck_view):
+            self.cancel_device_check("The window closed before the check finished.")
+            self.sync_usb_view(self.deck_view)
         background = self.workspace.keep_running or getattr(self.app.args, "background", False)
         if (background or self.panel is not None) and not self.app.exiting:
             self.set_visible(False)

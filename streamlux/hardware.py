@@ -341,13 +341,16 @@ class Hardware:
         deck, self.deck = self.deck, None
         self.session = None
         self.sleeping = False
+        self.invalidate_outputs()
+        if deck and deck.is_open():
+            deck.close()
+
+    def invalidate_outputs(self):
         self.last.clear()
         self.last_strip = None
         self.last_screen = None
         self.last_touch_colors.clear()
         self.last_brightness = None
-        if deck and deck.is_open():
-            deck.close()
 
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
              infobar=None, dial_frames=None):

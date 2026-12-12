@@ -146,6 +146,8 @@ Streamlux writes its workspace, imported media, and installed plugins under `$XD
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-The current hardware check covers the Stream Deck +, including USB writes to its keys, touch strip, and brightness. Hands-on input acceptance remains open and can be recorded through Activity. The GTK editor was tested through saving bindings, reopening saved state, navigating pages, and triggering a dial binding with simulated input. A fixture using Elgato's Node SDK 3.0.8 exercised registration, key and dial events, settings, and title updates. See [the compatibility notes](docs/compatibility.md) for the Stream Deck 8.0 analysis.
+To check a connected Stream Deck + or + XL, open **Activity → USB device check**. Follow the prompts for a key press, both dial directions, a dial press, and a short touch-strip tap. Confirm the test display, unplug the deck, and wait for Streamlux to ask you to reconnect it. Confirm the display again to restore the profile display and saved brightness. **Save test report** writes a local JSON record without the device serial or USB path.
+
+Stream Deck + hardware verification covers USB writes to the keys, touch strip, and brightness. The packaged desktop tests simulate HID input and reconnect on the + and + XL. Hands-on input and physical reconnect verification remain open. A fixture using Elgato's Node SDK 3.0.8 exercises registration, key and dial events, settings, and title updates. See [the compatibility notes](docs/compatibility.md) for the Stream Deck 8.0 analysis.
 
 Original code is available under the [MIT license](LICENSE). The bundled Inter and JetBrains Mono fonts retain their OFL notices.

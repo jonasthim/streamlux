@@ -15,6 +15,8 @@ Streamlux 1.0 uses these gates:
 | Hardware | Real input and output on the supported release model, reconnect and brightness recovery |
 | Compatibility | Shipped profile and SDK coverage documented explicitly, with pending scope called out |
 
+For a hands-on Stream Deck + or + XL run, open **Activity → USB device check**. The report records physical input events, a USB inventory change, the reopened connection, both visual confirmations, and the restored brightness. Save the JSON report after completion. Package acceptance exercises the same flow with simulated HID reports.
+
 Local development can use `scripts/fetch_release_tools.py`, `scripts/package_release.py`, and `scripts/validate_packages.sh`. The AppImage uses the exact verified Razinux runtime and its accompanying source and relink materials. No vendor application or private analysis artifacts are included. The portable builds depend on the host's Python and GTK libraries.
 
 ## Publication

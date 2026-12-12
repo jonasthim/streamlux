@@ -263,6 +263,53 @@ def exercise_multi_actions(win, store, transport, wait_until, events):
     assert (edited.value, edited.multi_state, edited.settings) == ("fixture.dial.automation", 0, {"trigger": "authored"})
 
 
+def exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left):
+    win.show_view("activity")
+    assert win.check_start.get_sensitive()
+    win.brightness.set_value(63)
+    page_id = win.deck_page.id
+    win.check_start.emit("clicked")
+    check = win.device_check
+    wait_until(lambda: check.observed.get("initial_frame_written"))
+    assert win.hardware.last_brightness == 40
+    pattern = transport.screen
+
+    transport.key(0)
+    transport.turn(dial, -1)
+    transport.turn(dial, 1)
+    transport.press(dial, True)
+    transport.press(dial, False)
+    transport.touch(left + 30, 30)
+    wait_until(lambda: win.check_confirm.get_visible())
+    assert win.deck_page.id == page_id
+    win.check_confirm.emit("clicked")
+    assert check.phase == "unplug"
+    inventory.clear()
+    win.scan(now=True)
+    wait_until(lambda: check.phase == "reconnect")
+    inventory.append(deck)
+    win.scan(now=True)
+    wait_until(lambda: check.phase == "verify_reconnected_display")
+    assert transport.screen == pattern
+    win.check_confirm.emit("clicked")
+    wait_until(lambda: check.phase == "complete")
+    assert win.hardware.last_brightness == 63 and win.workspace.brightness == 63
+    assert transport.screen != pattern
+
+    output = store.path.parent / "device-check.json"
+    with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
+        win.check_save.emit("clicked")
+    report = json.loads(output.read_text())
+    assert report["status"] == "complete"
+    assert set(report["observed"]) == {"key_press", "counterclockwise", "clockwise", "dial_press", "touch_tap",
+                                      "initial_frame_written", "initial_display_confirmed", "device_disappeared",
+                                      "same_device_reopened", "reconnected_frame_written",
+                                      "reconnected_display_confirmed", "restored_brightness"}
+    assert "fixture-plus" not in output.read_text()
+    transport.key(0)
+    wait_until(lambda: win.deck_page.id != page_id)
+
+
 def exercise(path, desktop, compact, xl):
     from PIL import Image
     from StreamDeck.Devices.StreamDeckPlus import StreamDeckPlus
@@ -324,10 +371,11 @@ def exercise(path, desktop, compact, xl):
 
     transport = PlusTransport("fixture-plus")
     deck = model(transport)
+    inventory = [deck]
 
     def hardware(dispatch, on_event):
         manager = Hardware(dispatch, on_event, identity=lambda _: DeviceIdentity(deck.id(), 0x0FD9, 0x0084, "plus"))
-        manager.manager = SimpleNamespace(enumerate=lambda: [deck])
+        manager.manager = SimpleNamespace(enumerate=lambda: inventory)
         return manager
 
     workspace = Workspace()
@@ -492,7 +540,9 @@ def exercise(path, desktop, compact, xl):
         assert assigned and assigned.dial_keypad and assigned.value == "fixture.dial.automation"
         exercise_gestures(win, store, transport, wait_until, events)
         exercise_multi_actions(win, store, transport, wait_until, events)
+        exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left)
         print(f"{desktop}: {deck.deck_type()} routed dial triggers, keypad gestures and Multi Action plugin steps")
+        print(f"{desktop}: guided check captured USB input, reconnect, display confirmation and brightness restoration")
     finally:
         app.close_application()
 
