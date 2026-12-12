@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import gi
 
@@ -13,7 +14,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
-from . import clocks
+from . import clocks, countdowns
 from .actions import ACTIONS, brightness_percent, command, signed_step
 from .applications import ApplicationChooser, ApplicationField, desktop_application
 from .audio_devices import AudioDevices
@@ -27,7 +28,7 @@ from .foreground import (
     match_profile,
     watch_focus,
 )
-from .gestures import KeyGestures
+from .gestures import HOLD_MS, KeyGestures
 from .gnome_extension import install_extension
 from .hardware import AUTO, IDLE, PREVIEWS, WHEEL_SIDE_FRACTION, Hardware, paint_clock
 from .importer import MAX_IMAGE, read_profiles, store_image
@@ -51,8 +52,9 @@ from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
 from .sequence import Sequences
 from .sequence_editor import SequenceEditor
+from .sound_assets import EXTENSIONS
 from .sound_editor import SoundField
-from .soundboard import Soundboard
+from .soundboard import Soundboard, local_sound
 from .text_editor import TextField
 from .text_paste import DEFAULT_PASTE, TextPaste
 from .window_layout import WindowActions
@@ -167,6 +169,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_has_clock = False
         self.clock_source = None
         self.clock_minute = None
+        self.countdowns = countdowns.Countdowns()
+        self.countdown_source = None
+        self.countdown_widgets = []
+        self.countdown_frames = {}
+        self.countdown_presses = {}
+        self.countdown_audio = None
         self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
         self.text_paste = TextPaste(self.keyboard)
@@ -554,6 +562,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.arm_deck_idle()
         if profile_changed or device_changed:
             self.key_gestures.cancel()
+            self.countdown_presses.clear()
             self.sequences.stop(deck_only=True)
             if self.text_paste.active is not None and (profile_changed or self.paste_from_deck):
                 self.text_paste.active.cancel()
@@ -635,6 +644,64 @@ class MainWindow(Gtk.ApplicationWindow):
             if self.deck_has_clock and not self.hardware.sleeping:
                 self.schedule_sync()
         return GLib.SOURCE_CONTINUE
+
+    def countdown_widget(self, binding, caption):
+        face = label("", "clock-time", .5)
+        self.countdown_widgets.append((binding, face, caption))
+        return face
+
+    def refresh_countdown_widgets(self):
+        for binding, face, caption in self.countdown_widgets:
+            reading = self.countdown_frames.get(id(binding)) or countdowns.idle_reading(binding)
+            face.set_text(reading.text)
+            if caption is not None:
+                caption.set_text(reading.caption(binding))
+
+    def update_countdowns(self):
+        for binding in self.countdowns.expire():
+            self.flash(f"{binding.title or 'Timer'} finished")
+            try:
+                self.play_countdown_alarm(binding)
+            except (OSError, ValueError, GLib.Error) as error:
+                self.flash(f"Timer finished. {error}", True)
+        frames = self.countdowns.frames()
+        if self.countdown_frames != frames:
+            for identity in self.countdown_frames.keys() - frames.keys():
+                self.soundboard.stop(("countdown", identity))
+            self.countdown_frames = frames
+            self.refresh_countdown_widgets()
+            if not self.hardware.sleeping:
+                self.schedule_sync()
+        if self.countdown_source is None and self.countdowns.running:
+            self.countdown_source = GLib.timeout_add(200, self.tick_countdowns)
+
+    def tick_countdowns(self):
+        self.update_countdowns()
+        if self.countdowns.running:
+            return GLib.SOURCE_CONTINUE
+        self.countdown_source = None
+        return GLib.SOURCE_REMOVE
+
+    def reset_countdown(self, binding):
+        self.countdowns.reset(binding)
+        self.update_countdowns()
+
+    def play_countdown_alarm(self, binding):
+        mode = countdowns.alarm_mode(binding.settings)
+        if mode == "none":
+            return
+        path = binding.settings.get("timer_file") if mode == "custom" else ""
+        if not isinstance(path, str) or not path:
+            if self.countdown_audio is None:
+                self.countdown_audio = TemporaryDirectory(prefix="streamlux-chime-")
+            chime = Path(self.countdown_audio.name) / "chime.wav"
+            if not chime.exists():
+                countdowns.write_chime(chime)
+            path = str(chime)
+        clip = Binding("sound", binding.title or "Timer alarm", path, settings={"actionType": 2})
+        delivery = self.soundboard.play(clip, ("countdown", id(binding)))
+        if delivery is not None:
+            delivery.callback = lambda error: self.flash(f"Timer alarm could not play. {error}", True) if error else None
 
     def keyboard_settings_card(self):
         card = box(True, 12, "settings-card")
@@ -1000,6 +1067,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 valid = self.dial_index < dials
             if not valid:
                 self.selection = ("keys", "0,0")
+        if self.countdown_frames:
+            self.countdowns.retain(binding for profile in self.workspace.profiles for page in profile.pages
+                                   for parent in page.bindings() for binding in (parent, *parent.steps)
+                                   if binding.kind == "countdown")
+            self.update_countdowns()
+        self.countdown_presses.clear()
         self.update_focus_watch()
         self.refresh_deck()
         self.build_console()
@@ -1027,6 +1100,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def build_console(self):
         self.clock_widgets.clear()
+        self.countdown_widgets.clear()
         clear(self.console)
         layout = self.layout
         grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, row_homogeneous=True)
@@ -1058,6 +1132,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 text.set_max_width_chars(13)
                 if binding.kind == "clock":
                     dial_text.append(self.clock_widget(binding, text, size=28))
+                elif binding.kind == "countdown":
+                    dial_text.append(self.countdown_widget(binding, text))
                 else:
                     dial_text.append(label("◉", "dial-mark", .5))
                 dial_text.append(text)
@@ -1073,6 +1149,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 strip.append(dial)
         if self.clock_widgets:
             self.refresh_clock_widgets()
+        if self.countdown_widgets:
+            self.refresh_countdown_widgets()
         self.update_clock_timer()
 
     def make_key(self, binding, group, address, number):
@@ -1086,7 +1164,7 @@ class MainWindow(Gtk.ApplicationWindow):
         content = box(True, 7)
         content.set_valign(Gtk.Align.CENTER)
         content.set_halign(Gtk.Align.FILL)
-        if binding.kind != "clock":
+        if binding.kind not in {"clock", "countdown"}:
             path = self.store.images / binding.image
             graphic = (Gtk.Image.new_from_file(str(path)) if binding.image and path.is_file()
                        else Gtk.Image.new_from_icon_name(icon))
@@ -1099,6 +1177,8 @@ class MainWindow(Gtk.ApplicationWindow):
             title.set_max_width_chars(11 if self.layout.columns <= 5 else 6)
         if binding.kind == "clock":
             content.append(self.clock_widget(binding, title, size=36))
+        elif binding.kind == "countdown":
+            content.append(self.countdown_widget(binding, title))
         if title is not None:
             content.append(title)
         item.set_child(content)
@@ -1358,6 +1438,19 @@ class MainWindow(Gtk.ApplicationWindow):
         clock_face = Gtk.DropDown.new_from_strings(["24-hour digital", "12-hour digital", "Analog"])
         clock_face.set_selected(clocks.FORMATS.index(clocks.clock_format(binding.settings)))
         self.editor.append(clock_face)
+        timer_caption = label("End alert", "field-label")
+        self.editor.append(timer_caption)
+        timer_alarm = Gtk.DropDown.new_from_strings(["Chime", "Silent", "Audio file"])
+        timer_alarm.set_selected(countdowns.ALARM_MODES.index(countdowns.alarm_mode(binding.settings)))
+        self.editor.append(timer_alarm)
+        timer_file = Gtk.Entry(text=str(binding.settings.get("timer_file") or ""), placeholder_text="Local audio file")
+        self.editor.append(timer_file)
+        timer_choose = button("Choose audio file", lambda _: self.pick_file(
+            "Choose timer alert", [f"*{extension}" for extension in EXTENSIONS],
+            lambda path: timer_file.set_text(str(path))), "quiet")
+        self.editor.append(timer_choose)
+        timer_reset = button("Reset timer", lambda _: self.reset_countdown(binding), "quiet")
+        self.editor.append(timer_reset)
         text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
         self.editor.append(text)
         sound = SoundField(self.store.sounds, binding.value if binding.kind == "sound" else "",
@@ -1474,13 +1567,19 @@ class MainWindow(Gtk.ApplicationWindow):
             value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "clock": "Local, Europe/Stockholm"}.get(kind))
             clock_caption.set_visible(kind == "clock")
             clock_face.set_visible(kind == "clock")
+            timer_caption.set_visible(kind == "countdown")
+            timer_alarm.set_visible(kind == "countdown")
+            custom_alarm = kind == "countdown" and countdowns.ALARM_MODES[timer_alarm.get_selected()] == "custom"
+            timer_file.set_visible(custom_alarm)
+            timer_choose.set_visible(custom_alarm)
+            timer_reset.set_visible(kind == "countdown" and binding.kind == "countdown")
             choose_scene.set_visible(kind == "obs_scene")
             record_shortcut.set_visible(kind == "hotkey")
             application.set_visible(kind == "app")
             target.set_visible(kind == "page")
             title_caption.set_visible(kind != "empty")
             title.set_visible(kind != "empty")
-            image_row.set_visible(group == "keys" and kind not in {"clock", "empty"})
+            image_row.set_visible(group == "keys" and kind not in {"clock", "countdown", "empty"})
             show_title.set_visible(group == "keys" and kind != "empty")
             sequence_button.set_visible(kind == "sequence")
             gestures_button.set_visible(kind == "key_gestures")
@@ -1570,6 +1669,20 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
                 index = binding.settings.get("clock_selected", 0) if argument == binding.value else 0
                 action_settings = {"clock_format": clocks.FORMATS[clock_face.get_selected()], "clock_selected": index}
+            elif kind == "countdown":
+                mode = countdowns.ALARM_MODES[timer_alarm.get_selected()]
+                try:
+                    argument = str(countdowns.duration_seconds(argument))
+                    path = ""
+                    if mode == "custom":
+                        selected_path = timer_file.get_text().strip()
+                        if not selected_path or not Path(selected_path).expanduser().is_file():
+                            raise ValueError("Choose a local audio file for the timer")
+                        path = str(local_sound(selected_path, None, self.store.sounds))
+                except (OSError, ValueError) as error:
+                    self.flash(str(error), True)
+                    return
+                action_settings = {"timer_alarm": mode, "timer_file": path}
             elif kind == "hotkey":
                 try:
                     parse_shortcut(argument)
@@ -1603,10 +1716,12 @@ class MainWindow(Gtk.ApplicationWindow):
         kind_picker.connect("notify::selected", visibility)
         def update_draft(*_):
             kind, action, _ = actions[kind_picker.get_selected()]
-            value.set_text(binding.value if kind == binding.kind else "")
+            default_argument = "60" if kind == "countdown" else ""
+            value.set_text(binding.value if kind == binding.kind else default_argument)
             plugin_settings.set_text(json.dumps(binding.settings) if action == binding.value else "{}")
 
         kind_picker.connect("notify::selected", update_draft)
+        timer_alarm.connect("notify::selected", visibility)
         title.connect("activate", lambda _: save_binding())
         value.connect("activate", lambda _: save_binding())
         self.refresh_binding_controls = visibility
@@ -1944,6 +2059,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def on_hardware(self, group, index, mode, value):
         if self.device_selection_source is not None:
             return
+        physical_address = group, index
+        held = self.countdown_presses.pop(physical_address, None) if mode == "press" and not value else None
         if mode == "press" and self.wake_release == (group, index):
             if not value:
                 self.wake_release = None
@@ -1978,14 +2095,17 @@ class MainWindow(Gtk.ApplicationWindow):
                 offset = x - dial * section
                 stack = self.deck_page.dial_stacks.get(str(dial))
                 if stack and stack.wheel:
-                    if index == "SHORT":
-                        self.tap_action_wheel(dial, stack, offset / section)
+                    self.tap_action_wheel(dial, stack, offset / section, hold=index == "LONG")
                     return
                 if self.plugins.event("dials", f"{dial}:press", "touchTap",
                                       tapPos=[int(offset), value["y"]], hold=index == "LONG"):
                     return
                 if index == "SHORT" and (binding := self.deck_page.dial_binding(dial, "press")):
                     self.trigger(binding, 1, ("dials", f"{dial}:press"), deck=True)
+                elif index == "LONG":
+                    binding = self.deck_page.dial_binding(dial, "press")
+                    if binding and binding.kind == "countdown":
+                        self.reset_countdown(binding)
             elif index == "DRAG" and abs(value["x"] - value["x_out"]) > 70:
                 self.navigate("next" if value["x_out"] < value["x"] else "previous", deck=True)
             return
@@ -2024,20 +2144,37 @@ class MainWindow(Gtk.ApplicationWindow):
             if self.plugins.event(group, address, "dialDown" if value else "dialUp"):
                 return
             binding = self.deck_page.dial_binding(index, "press")
+        if mode == "press" and binding and binding.kind == "countdown":
+            now = self.countdowns.clock()
+            if value:
+                self.countdown_presses.setdefault(physical_address, (binding, now))
+            elif held and held[0] is binding:
+                if now - held[1] >= HOLD_MS / 1000:
+                    self.reset_countdown(binding)
+                else:
+                    self.trigger(binding, 1, (group, address), deck=True)
+            return
         if mode == "press" and not value:
             return
         if binding:
             self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True)
 
-    def tap_action_wheel(self, dial, stack, position):
+    def tap_action_wheel(self, dial, stack, position, *, hold=False):
         if len(stack.layers) > 1:
             if position < WHEEL_SIDE_FRACTION:
-                self.activate_dial_layer(stack, (stack.selected - 1) % len(stack.layers))
+                if not hold:
+                    self.activate_dial_layer(stack, (stack.selected - 1) % len(stack.layers))
                 return
             if position >= 1 - WHEEL_SIDE_FRACTION:
-                self.activate_dial_layer(stack, (stack.selected + 1) % len(stack.layers))
+                if not hold:
+                    self.activate_dial_layer(stack, (stack.selected + 1) % len(stack.layers))
                 return
         address = f"{dial}:press"
+        if hold:
+            binding = stack.active.get("press")
+            if binding and binding.kind == "countdown":
+                self.reset_countdown(binding)
+            return
         if not self.plugins.tap("dials", address) and (binding := stack.active.get("press")):
             self.trigger(binding, 1, ("dials", address), deck=True)
 
@@ -2048,6 +2185,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.arm_deck_idle()
         self.wake_button.set_visible(sleeping)
         self.key_gestures.cancel()
+        self.countdown_presses.clear()
         self.schedule_sync()
         self.flash("Deck asleep" if sleeping else "Deck awake")
 
@@ -2137,6 +2275,14 @@ class MainWindow(Gtk.ApplicationWindow):
         return None
 
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None):
+        if binding.kind == "countdown":
+            self.update_countdowns()
+            prior = self.countdown_frames.get(id(binding))
+            if prior and prior.status == "finished":
+                self.soundboard.stop(("countdown", id(binding)))
+            self.countdowns.toggle(binding)
+            self.update_countdowns()
+            return None
         if binding.kind == "clock":
             zones = clocks.parse_zones(binding.value)
             selected = clocks.selected_zone(binding.settings, zones)
@@ -2348,7 +2494,8 @@ class MainWindow(Gtk.ApplicationWindow):
                               keys={k: self.plugins.display("keys", k, b)
                                     for k, b in page.keys.items()})
             display_dials = {k: self.plugins.display("dials", k, b) for k, b in page.visible_dials().items()}
-            self.hardware.sync(display, self.workspace.brightness, self.store.images, display_dials=display_dials)
+            self.hardware.sync(display, self.workspace.brightness, self.store.images, display_dials=display_dials,
+                               timer_frames=self.countdown_frames)
         except TransportError as error:
             self.hardware.close()
             self.hardware.delay_reconnect()
@@ -2372,6 +2519,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sequences.stop()
         self.restore_sleeping_deck()
         self.soundboard.stop()
+        if self.countdown_audio is not None:
+            self.countdown_audio.cleanup()
         self.audio_devices.clear()
         self.window_actions.close()
         self.stop_focus_watch()
@@ -2380,7 +2529,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.key_gestures.cancel()
         self.plugins.close()
         for source in (self.tick_source, self.sync_source, self.deck_idle_source, self.note_source, self.plugin_redraw,
-                       self.device_selection_source, self.clock_source):
+                       self.device_selection_source, self.clock_source, self.countdown_source):
             if source:
                 GLib.source_remove(source)
         self.hardware.close()

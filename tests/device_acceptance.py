@@ -389,6 +389,68 @@ def exercise(directory, desktop, compact):
         assert restored.profile.page.dial_stacks["2"].active["press"].value == "Asia/Tokyo"
         print(f"{desktop}: edited and rotated clocks and refreshed digital, analog and wheel displays at a minute boundary")
 
+    win.pick("keys", "2,1")
+    select_action(next(editor_fields(Gtk.DropDown)), "Countdown timer")
+    title, amount, *_ = editor_fields(Gtk.Entry)
+    title.set_text("Break")
+    amount.set_text("0")
+    editor_button("Save binding").emit("clicked")
+    assert "2,1" not in win.deck_page.keys
+    amount.set_text("5")
+    editor_button("Save binding").emit("clicked")
+    timer = win.deck_page.keys["2,1"]
+    timer_now = [100.0]
+    win.countdowns.clock = lambda: timer_now[0]
+
+    def timer_press():
+        other.key_callback(other, 6, True)
+        other.key_callback(other, 6, False)
+
+    def timer_text(text, state=None):
+        frame = win.countdown_frames.get(id(timer))
+        return (any(binding is timer and face.get_text() == text for binding, face, _ in win.countdown_widgets)
+                and (state is None or frame and frame.status == state))
+
+    timer_press()
+    wait_until(lambda: timer_text("0:05", "running") and win.countdown_source is not None)
+    initial = other.key_images[6]
+    timer_now[0] += 2.2
+    context.find_source_by_id(win.countdown_source).set_ready_time(0)
+    wait_until(lambda: timer_text("0:03", "running") and other.key_images[6] != initial)
+    timer_press()
+    wait_until(lambda: timer_text("0:03", "paused"))
+    timer_now[0] += 100
+    wait_until(lambda: win.countdown_source is None)
+    assert timer_text("0:03", "paused")
+    timer_press()
+    wait_until(lambda: timer_text("0:03", "running") and win.countdown_source is not None)
+
+    win.set_deck_sleep(True)
+    wait_until(lambda: win.hardware.sleeping and black(other.key_images[6]))
+    win.background_switch.set_active(True)
+    win.close()
+    assert not win.get_visible()
+    with patch.object(win, "play_countdown_alarm") as alarm:
+        timer_now[0] += 3
+        context.find_source_by_id(win.countdown_source).set_ready_time(0)
+        wait_until(lambda: timer_text("0:00", "finished") and win.countdown_source is None)
+        alarm.assert_called_once_with(timer)
+    assert black(other.key_images[6])
+    app.activate()
+    win.background_switch.set_active(False)
+    timer_press()
+    wait_until(lambda: not win.hardware.sleeping and not black(other.key_images[6]))
+    assert timer_text("0:00", "finished")
+    other.key_callback(other, 6, True)
+    wait_until(lambda: ("keys", 6) in win.countdown_presses)
+    timer_now[0] += 1
+    other.key_callback(other, 6, False)
+    wait_until(lambda: timer_text("0:05") and id(timer) not in win.countdown_frames)
+    export_backup(backup, win.workspace, win.store.images)
+    restored, _ = read_backup(backup)
+    assert restored.profile.page.keys["2,1"] == timer
+    print(f"{desktop}: edited a countdown, paused and resumed it, expired in the background and reset by holding")
+
     print(f"{desktop}: canceled disconnected deck actions, kept editor runs, switched devices and recovered touch and display")
     win.on_hardware("dials", 2, "turn", -1)
     assert win.dial_selection_save is not None and wheel.selected == 2

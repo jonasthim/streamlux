@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from .actions import ACTIONS, ELGATO_BRIGHTNESS, elgato_brightness_preset
 from .clocks import ELGATO_CLOCK, elgato_clock
+from .countdowns import ELGATO_TIMER, elgato_timer
 
 HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
@@ -56,6 +57,10 @@ class Binding:
             binding.value, binding.settings = config
             if binding.title in {"Clocks", ELGATO_CLOCK}:
                 binding.title = ""
+        elif (binding.kind == "unavailable" and binding.value == ELGATO_TIMER
+              and (config := elgato_timer(binding.settings))):
+            binding.kind = "countdown"
+            binding.value, binding.settings = config
         return binding
 
 

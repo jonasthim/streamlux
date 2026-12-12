@@ -26,6 +26,7 @@ ACTIONS = {
     "brightness": ("Adjust brightness", "display-brightness-symbolic", "amber", "Percent per step"),
     "set_brightness": ("Set deck brightness", "display-brightness-symbolic", "amber", "Brightness (0–100%)"),
     "clock": ("World clock", "preferences-system-time-symbolic", "mint", "Time zones (comma-separated)"),
+    "countdown": ("Countdown timer", "alarm-symbolic", "amber", "Duration (seconds)"),
     "sleep_deck": ("Sleep deck", "weather-clear-night-symbolic", "amber", ""),
     "page": ("Go to page", "folder-symbolic", "amber", "Destination"),
     "next": ("Next page", "go-next-symbolic", "amber", ""),

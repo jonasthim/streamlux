@@ -190,6 +190,18 @@ def exercise(work, runtime):
     assert recorded[0] in range(3400, 3801) and recorded[1] == 0, recorded
     print("Selected output and gain verified from recorded samples", recorded)
 
+    countdown = Binding("countdown", "Tea", "1")
+    win.page.keys["1,0"] = countdown
+    alarms = [work / "Alarm.wav", work / "Alarm-other.wav"]
+    with record(TARGET, alarms[0]), record(OTHER, alarms[1]):
+        wait_until(lambda: all(path.is_file() for path in alarms))
+        win.trigger(countdown, 1)
+        wait_until(lambda: any(clip.playing for clip in win.soundboard.clips))
+        wait_until(lambda: not win.soundboard.clips)
+    assert max(map(peak, alarms)) > 2500
+    assert win.activity.count(("Tea finished", False)) == 1
+    print("Countdown chime produced audio on the private PipeWire server")
+
     for extension, encoder in (("flac", "flacenc"), ("mp3", "lamemp3enc"), ("m4a", "avenc_aac ! mp4mux")):
         source = encode(Gst, medium, work / f"Clip.{extension}", encoder)
         capture = work / f"Capture-{extension}.wav"

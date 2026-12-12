@@ -7,6 +7,7 @@ from pathlib import Path
 
 from streamlux.actions import ELGATO_BRIGHTNESS, command
 from streamlux.clocks import ELGATO_CLOCK
+from streamlux.countdowns import ELGATO_TIMER
 from streamlux.importer import (
     ACTION_WHEEL,
     ADAPTOR,
@@ -186,6 +187,24 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual((digital.kind, digital.value, digital.settings["clock_format"]),
                          ("clock", "Europe/Berlin", "24h"))
         self.assertEqual((analog.kind, analog.value, analog.settings["clock_format"]), ("clock", "Local", "analog"))
+
+    def test_imports_silent_timer_and_retains_invalid_duration_for_reassignment(self):
+        def timer(settings):
+            return {"UUID": ELGATO_TIMER, "Settings": settings}
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Timers.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Actions": {"0,0": timer({"duration": 75, "sound": "none"}),
+                                "1,0": timer({"duration": 30, "sound": "disconnect"}),
+                                "2,0": timer({"duration": True})},
+                }))
+            profile, = read_profiles(path)
+        first, second, invalid = profile.page.keys.values()
+        self.assertEqual((first.kind, first.value, first.settings["timer_alarm"]), ("countdown", "75", "none"))
+        self.assertEqual((second.kind, second.value, second.settings["timer_alarm"]), ("countdown", "30", "chime"))
+        self.assertEqual((invalid.kind, invalid.value, invalid.settings), ("unavailable", ELGATO_TIMER, {"duration": True}))
 
     def test_imports_volume_controller_device_and_dial_slots(self):
         plugin = "com.elgato.volume-controller."

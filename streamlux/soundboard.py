@@ -232,6 +232,7 @@ class Soundboard:
         self.changed()
         return delivery
 
-    def stop(self):
+    def stop(self, slot=None):
         for clip in tuple(self.clips):
-            clip.close()
+            if slot is None or clip.slot == slot:
+                clip.close()

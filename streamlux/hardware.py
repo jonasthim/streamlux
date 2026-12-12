@@ -9,7 +9,7 @@ from StreamDeck.DeviceManager import DeviceManager
 from StreamDeck.ImageHelpers import PILHelper
 from StreamDeck.Transport.Transport import TransportError
 
-from . import clocks
+from . import clocks, countdowns
 from .actions import ACTIONS, COLORS
 from .model import DIAL_MODES
 
@@ -88,11 +88,30 @@ def paint_clock(size, binding, reading):
     return image
 
 
-def paint_key(size, binding, image_dir, now=None):
+def paint_countdown(size, binding, reading):
+    width, height = size
+    color = "mint" if reading.status == "finished" else "amber"
+    background, foreground = COLORS[color]
+    image = Image.new("RGB", size, background)
+    draw = ImageDraw.Draw(image)
+    caption = reading.caption(binding) if binding.show_title or reading.status in {"paused", "finished"} else ""
+    face = font(max(9, int((width - 7) / max(3, len(reading.text) * .57))))
+    draw.text((width / 2, height * .38 if caption else height / 2), fit(draw, reading.text, width - 6, face),
+              font=face, fill=foreground, anchor="mm")
+    if caption:
+        face = font(max(9, width // 8))
+        draw.text((width / 2, height * .77), fit(draw, caption, width - 7, face),
+                  fill="white", font=face, anchor="mm")
+    return image
+
+
+def paint_key(size, binding, image_dir, now=None, *, timer=None):
     if not binding:
         return Image.new("RGB", size, "#0d0d0f")
     if binding.kind == "clock":
         return paint_clock(size, binding, clocks.clock_reading(binding, now))
+    if binding.kind == "countdown":
+        return paint_countdown(size, binding, timer or countdowns.idle_reading(binding))
     width, height = size
     label, _, color, _ = ACTIONS[binding.kind]
     background, foreground = COLORS[color]
@@ -249,7 +268,7 @@ class Hardware:
         if deck and deck.is_open():
             deck.close()
 
-    def sync(self, page, brightness, image_dir, *, display_dials=None):
+    def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None):
         deck = self.deck
         if not deck:
             return
@@ -260,12 +279,14 @@ class Hardware:
             self.last_brightness = brightness
         key_size = deck.key_image_format()["size"]
         now = clocks.clock_now()
+        timer_frames = timer_frames or {}
         black_key = PILHelper.to_native_key_format(deck, Image.new("RGB", key_size)) if self.sleeping else None
         for index in range(deck.key_count()):
             y, x = divmod(index, self.layout.columns)
             payload = black_key
             if payload is None:
-                image = paint_key(key_size, page.keys.get(f"{x},{y}"), image_dir, now)
+                binding = page.keys.get(f"{x},{y}")
+                image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)))
                 payload = PILHelper.to_native_key_format(deck, image)
             if self.last.get(index) != payload:
                 deck.set_key_image(index, payload)
@@ -274,20 +295,22 @@ class Hardware:
         if deck.is_touch() and self.layout.dials:
             width, height = deck.touchscreen_image_format()["size"]
             strip = (Image.new("RGB", (width, height)) if self.sleeping
-                     else paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now))
+                     else paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now,
+                                      timer_frames=timer_frames))
             payload = PILHelper.to_native_touchscreen_format(deck, strip)
             if self.last_strip != payload:
                 deck.set_touchscreen_image(payload, width=width, height=height)
                 self.last_strip = payload
 
 
-def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None):
+def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None, *, timer_frames=None):
     strip = Image.new("RGB", (width, height), "#111113")
     draw = ImageDraw.Draw(strip)
     section = width / dials
     title_font = font(min(24, height // 4))
     name_font = font(min(16, height // 5))
     display_dials = page.visible_dials() if display_dials is None else display_dials
+    timer_frames = timer_frames or {}
     for i in range(dials):
         bindings = [display_dials.get(f"{i}:{mode}") for mode in DIAL_MODES]
         binding = next((b for b in bindings if b), None)
@@ -308,10 +331,16 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
                 for x, arrow in ((i * section + rail / 2, "‹"), ((i + 1) * section - rail / 2, "›")):
                     draw.text((x, height / 2), arrow, fill="#a1a1aa", font=title_font, anchor="mm")
         reading = clocks.clock_reading(binding, now) if binding and binding.kind == "clock" else None
+        foreground = "#d2f65a"
         if reading:
             label = reading.text
             subtitle = f"{reading.caption} · {subtitle}" if stack and stack.wheel else reading.caption
-        show_image = bool(stack and stack.wheel and binding and binding.image and image_dir is not None)
+        if binding and binding.kind == "countdown":
+            timer = timer_frames.get(id(binding)) or countdowns.idle_reading(binding)
+            label, subtitle = timer.text, timer.caption(binding)
+            foreground = COLORS["mint" if timer.status == "finished" else "amber"][1]
+        show_image = bool(stack and stack.wheel and binding and binding.kind != "countdown"
+                          and binding.image and image_dir is not None)
         if (reading and reading.mode == "analog") or show_image:
             size = max(1, int(min(title_width, height * .38)))
             icon_binding = replace(binding, show_title=False)
@@ -320,7 +349,7 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
             strip.paste(image, (int(center - size / 2), int(height * .07)))
             title_y, subtitle_y = height * .57, height * .82
         draw.text((center, title_y), fit(draw, label, max(title_width, 1), title_font),
-                  fill="#d2f65a", font=title_font, anchor="mm")
+                  fill=foreground, font=title_font, anchor="mm")
         draw.text((center, subtitle_y), fit(draw, subtitle, max(title_width, 1), name_font), fill="#a1a1aa",
                   font=name_font, anchor="mm")
     return strip
