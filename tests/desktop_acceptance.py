@@ -483,7 +483,7 @@ def main():
             assert (saved["2,1"].kind, saved["2,1"].value) == ("hotkey", "KP_Divide")
             assign_switch(win)
             if args.desktop == "wayland":
-                assert win.shortcut_access.get_text() == "Desktop keyboard control is off"
+                assert win.shortcut_access.get_text() == "Desktop input control is off"
                 win.on_hardware("keys", 2, "press", True)
                 assert win.activity[-1] == (
                     "Allow keyboard control in Streamlux Settings before running a shortcut", True)
