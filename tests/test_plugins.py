@@ -15,6 +15,62 @@ from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_keypad_state_switches_once_on_press_and_survives_page_changes_per_deck(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            plugin_dir = root / "sample.toggle.sdPlugin"
+            plugin_dir.mkdir()
+            action = "sample.toggle.key"
+            (plugin_dir / "manifest.json").write_text(json.dumps({
+                "Actions": [{"UUID": action, "States": [{"Title": "Idle"}, {"Title": "Live"}]}],
+                "CodePath": "plugin.mjs",
+            }))
+            (plugin_dir / "plugin.mjs").touch()
+            host = PluginHost(root, Workspace(), lambda: None, lambda: None, lambda *_: None)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            plugin.socket = Mock()
+            plugin.socket.get_state.return_value = Soup.WebsocketState.OPEN
+            binding = Binding("plugin", value=action)
+            step = Binding("plugin", value=action, multi_state=1)
+            page = Page("Studio", keys={"0,0": binding, "1,0": Binding("sequence", steps=[step])})
+            away = Page("Away")
+            other = (("second", page, PREVIEWS[0]),)
+            host.sync(page, "first", PREVIEWS[0], additional=other)
+            slot = host.slots["keys", "0,0"]
+
+            def packets(context):
+                recorded = (json.loads(call.args[0]) for call in plugin.socket.send_text.call_args_list)
+                return [packet for packet in recorded if packet.get("context") == context]
+
+            host.event("keys", "0,0", "keyDown", source="usb")
+            self.assertEqual(packets(slot.context)[-1]["payload"]["state"], 1)
+            self.assertEqual(host.display("keys", "0,0", binding).title, "Live")
+            self.assertEqual(host.display("keys", "0,0", binding, view="second").title, "Idle")
+            host.event("keys", "0,0", "keyDown", source="usb")
+            host.event("keys", "0,0", "keyDown", source="panel")
+            host.event("keys", "0,0", "keyUp", source="usb")
+            self.assertEqual([p["event"] for p in packets(slot.context)], ["willAppear", "keyDown"])
+
+            host.sync(away, "first", PREVIEWS[0], additional=other)
+            host.sync(page, "first", PREVIEWS[0], additional=other)
+            self.assertEqual([(p["event"], p["payload"]["state"]) for p in packets(slot.context)],
+                             [("willAppear", 0), ("keyDown", 1), ("keyUp", 1), ("willDisappear", 1)])
+            returned = host.slots["keys", "0,0"]
+            self.assertNotEqual(returned.context, slot.context)
+            self.assertEqual(packets(returned.context)[0]["payload"]["state"], 1)
+            host.event("keys", "0,0", "keyUp", source="panel")
+            host.tap("keys", "0,0", source="panel")
+            self.assertEqual([(p["event"], p["payload"]["state"]) for p in packets(returned.context)],
+                             [("willAppear", 1), ("keyDown", 0), ("keyUp", 0)])
+
+            multi = host.slots["multi", str(id(step))]
+            self.assertTrue(host.multi_step(step, "first", False))
+            self.assertEqual([(p["event"], p["payload"]["state"], p["payload"]["userDesiredState"])
+                              for p in packets(multi.context) if p["event"] in {"keyDown", "keyUp"}],
+                             [("keyDown", 0, 1), ("keyUp", 0, 1)])
+
     def test_encoder_keeps_hardware_and_software_canvas_feedback_separate(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

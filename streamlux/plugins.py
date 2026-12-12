@@ -13,6 +13,7 @@ from functools import lru_cache
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
+from weakref import ref
 
 import gi
 from PIL import Image, ImageOps
@@ -250,6 +251,7 @@ class PluginHost:
         self._visible = {}
         self._running = ()
         self._default_faces = {}
+        self._action_states = {}
         self.selected_device = ""
         self.connections = set()
         self.server = None
@@ -646,10 +648,7 @@ class PluginHost:
             elif event in {"setTitle", "setImage"}:
                 self._set_face(slot, "title" if event == "setTitle" else "image", payload)
             elif event == "setState":
-                state = payload.get("state")
-                if type(state) is int and 0 <= state < len(slot.defaults) and state != slot.state:
-                    slot.state = state
-                    self._redraw_face(slot)
+                self._set_state(slot, payload.get("state"))
             elif slot.controller in {"Encoder", "Neo"} and event in {"setFeedbackLayout", "setFeedback"}:
                 self._feedback(slot, event, payload)
             elif event in {"showAlert", "showOk"}:
@@ -663,6 +662,19 @@ class PluginHost:
     def encoder_options(self, slot):
         options = slot.plugin.actions[slot.binding.value].get("Encoder")
         return options if slot.controller == "Encoder" and isinstance(options, dict) else {}
+
+    def _set_state(self, slot, state):
+        if type(state) is not int or not 0 <= state < len(slot.defaults) or state == slot.state:
+            return
+        slot.state = state
+        if slot.address[0] != "multi":
+            # The binding can outlive its SDK context when its page is hidden.
+            key = id(slot.binding)
+            if key not in self._action_states:
+                states = self._action_states
+                states[key] = (ref(slot.binding, lambda _: states.pop(key, None)), {})
+            self._action_states[key][1][slot.view] = state
+        self._redraw_face(slot)
 
     def _set_face(self, slot, field, payload):
         state = payload.get("state")
@@ -969,6 +981,8 @@ class PluginHost:
                 continue
             plugin = self.actions[binding.value]
             slot = Slot(address, binding, plugin, controller, target, view, defaults=self.default_faces(plugin, binding.value))
+            if (saved := self._action_states.get(id(binding))) and address[0] != "multi":
+                slot.state = saved[1].get(view, 0)
             self._slots[view, address] = slot
             if plugin.socket:
                 self._initialize_feedback(slot)
@@ -1017,6 +1031,10 @@ class PluginHost:
                     return True
             if event == "dialRotate":
                 data["pressed"] = bool(slot.pressed_by)
+            if (event == "keyDown" and slot.controller == "Keypad" and group != "multi"
+                    and len(slot.defaults) == 2
+                    and slot.plugin.actions[slot.binding.value].get("DisableAutomaticStates") is not True):
+                self._set_state(slot, 1 - slot.state)
             self._emit(slot, event, **data)
             if notify and self.action_used is not None and (up or event in {"dialRotate", "touchTap"}):
                 self.action_used(slot.view, completion_binding or slot.binding, source)

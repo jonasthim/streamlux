@@ -15,6 +15,7 @@ PLUGIN = "fixture.multideck"
 ACTION = PLUGIN + ".key"
 RETURN = PLUGIN + ".return"
 FACE = PLUGIN + ".face"
+TOGGLE = PLUGIN + ".toggle"
 
 
 def install_fixture(store, target):
@@ -31,6 +32,8 @@ def install_fixture(store, target):
             "Actions": [{"Name": "Deck counter", "UUID": ACTION}, {"Name": "Return", "UUID": RETURN},
                         {"Name": "Face", "UUID": FACE, "DisableAutomaticStates": True, "States": [
                             {"Title": "Idle", "Image": "inactive"}, {"Title": "Ready", "Image": "fallback"},
+                        ]}, {"Name": "Toggle", "UUID": TOGGLE, "States": [
+                            {"Title": "Off", "Image": "inactive"}, {"Title": "On", "Image": "fallback"},
                         ]}],
             "Profiles": [{"Name": "Extra", "DeviceType": 7, "AutoInstall": False}],
         }))
@@ -72,6 +75,7 @@ def install_fixture(store, target):
                     history.push({event, action, context, device, payload});
                     send({event: 'setGlobalSettings', payload: {history}});
                 }
+                if (action?.endsWith('.toggle')) return;
                 if (event === 'willAppear') {
                     send({event: 'setTitle', context, payload: {title: payload.settings.title || 'Return'}});
                 } else if (event === 'titleParametersDidChange' && payload.title === 'Named Studio') {
@@ -120,6 +124,7 @@ def exercise(folder, desktop, compact):
     page_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Studio"})
     page_a.keys["1,0"] = sequence("Studio delayed brightness", 46)
     page_a.keys["2,0"] = Binding("page", value=extra_a.id)
+    page_a.keys["0,1"] = Binding("plugin", value=TOGGLE)
     page_a.keys["3,1"] = Binding("plugin", value=FACE)
     extra_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Source"})
     extra_a.keys["1,0"] = sequence("Source delayed brightness", 47)
@@ -242,8 +247,8 @@ def exercise(folder, desktop, compact):
         assert win.plugins._slot("keys", "0,0", second_id) is office_slot and slot_title(second_id, "Office!")
         print(f"{desktop}: delivered title edits on the existing SDK device and held-input context")
 
-        def usb_color():
-            with Image.open(io.BytesIO(first.key_images[7])) as frame:
+        def usb_color(index=7):
+            with Image.open(io.BytesIO(first.key_images[index])) as frame:
                 return frame.convert("RGB").getpixel((36, 36))
 
         def panel_color():
@@ -263,8 +268,26 @@ def exercise(folder, desktop, compact):
         assert win.plugins.slots["keys", "3,1"] is face_slot
         win.panel.tap("keys", 7)
         wait_until(lambda: face_slot.state == 0 and win.panel.rendered[7][0] == "Idle" and usb_color()[0] > 170)
-        win.close_control_panel(win.panel)
         print(f"{desktop}: switched SDK state and rendered separate USB and software faces")
+
+        toggle = win.plugins.slots["keys", "0,1"]
+
+        def toggle_events(context):
+            return [(p["event"], p["payload"]["state"]) for p in packet_history() if p.get("context") == context]
+
+        wait_until(lambda: win.panel.rendered[4][0] == "Off" and usb_color(4)[0] > 170)
+        first.key_callback(first, 4, True)
+        wait_until(lambda: toggle_events(toggle.context)[-1:] == [("keyDown", 1)]
+                   and win.panel.rendered[4][0] == "On" and usb_color(4)[2] > 180)
+        assert toggle.pressed_by
+        first.key_callback(first, 4, False)
+        wait_until(lambda: toggle_events(toggle.context)[-1:] == [("keyUp", 1)])
+        win.panel.tap("keys", 4)
+        wait_until(lambda: toggle_events(toggle.context)[-2:] == [("keyDown", 0), ("keyUp", 0)]
+                   and win.panel.rendered[4][0] == "Off" and usb_color(4)[0] > 170)
+        win.panel.tap("keys", 4)
+        wait_until(lambda: toggle_events(toggle.context)[-2:] == [("keyDown", 1), ("keyUp", 1)])
+        win.close_control_panel(win.panel)
 
         second.dial_callback(second, 0, SimpleNamespace(name="TURN"), 2)
         wait_until(lambda: ("brightness", 65) in second.writes)
@@ -281,6 +304,15 @@ def exercise(folder, desktop, compact):
         wait_until(lambda: slot_title(first_id, "Source"))
         assert win.profile.id == profile_b.id and win.page.id == page_b.id
         assert store.load().deck_assignments[first_id].page_id == extra_a.id
+
+        key(first, 2)
+        wait_until(lambda: slot_title(first_id, "Studio") and usb_color(4)[2] > 180)
+        returned = win.plugins._slot("keys", "0,1", first_id)
+        assert returned.context != toggle.context and returned.state == 1
+        wait_until(lambda: toggle_events(returned.context) == [("willAppear", 1)])
+        key(first, 2)
+        wait_until(lambda: slot_title(first_id, "Source"))
+        print(f"{desktop}: toggled SDK state on USB and panel presses and restored it on page return")
 
         key(second, 2)
         wait_until(lambda: slot_title(first_id, "Return"))

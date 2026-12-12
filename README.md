@@ -157,6 +157,8 @@ Saving a title or appearance edit for an active SDK binding sends the plugin a `
 
 SDK plugins can set separate titles and images for each action state, and target the USB deck, the editor and on-screen controls, or both. SDK-driven state changes immediately show the corresponding feedback. Clearing an override restores the saved binding’s appearance or the plugin’s manifest default.
 
+Two-state SDK keys switch faces on press. Plugins can manage the state themselves with `DisableAutomaticStates`. Each deck keeps its current key state when you leave a page and return during the same session.
+
 Streamlux installs bundled plugin profiles according to the plugin manifest. A plugin can open its own profile for the active deck model and jump to a specific page. The editor keeps its selected profile while the deck and on-screen controls show the plugin layout. Use **Return to previous profile** in the footer or on-screen controls to leave that layout. Profiles marked read-only remain available for navigation.
 
 SDK plugins receive launch and exit events for applications declared in their manifests. Streamlux supports Linux executable names and Windows names for Wine apps or matching native equivalents. An OBS plugin monitoring `obs64.exe` also receives updates for native OBS Studio. The plugin keeps receiving updates while its deck page is hidden.
