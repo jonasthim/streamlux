@@ -6,6 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from streamlux.actions import ELGATO_BRIGHTNESS, command
+from streamlux.clocks import ELGATO_CLOCK
 from streamlux.importer import (
     ACTION_WHEEL,
     ADAPTOR,
@@ -162,6 +163,29 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(wheel.layers[2], {})
         self.assertEqual(page.visible_dials()["0:press"],
                          Binding("plugin", "Clock", "local.signal.key", settings={"zone": "Europe/Stockholm"}))
+
+    def test_imports_standalone_and_wheel_clocks_as_native_actions(self):
+        dial_clock = {"UUID": ELGATO_CLOCK, "Settings": {
+            "locations": ["Europe/Berlin"], "clock_style": {"id": "firamono", "template": "clock_font"},
+        }}
+        key_clock = {"UUID": ELGATO_CLOCK, "Settings": {
+            "locations": [], "clock_style": {"id": "clock", "template": "clock_flex"}, "time": {"hour12": True},
+        }}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Clocks.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({
+                    "Controllers": [
+                        {"Type": "Keypad", "Actions": {"0,0": key_clock}},
+                        {"Type": "Encoder", "Actions": {"0,0": {"UUID": ACTION_WHEEL, "Actions": [dial_clock]}}},
+                    ],
+                }))
+            profile, = read_profiles(path)
+        digital = profile.page.dial_stacks["0"].active["press"]
+        analog = profile.page.keys["0,0"]
+        self.assertEqual((digital.kind, digital.value, digital.settings["clock_format"]),
+                         ("clock", "Europe/Berlin", "24h"))
+        self.assertEqual((analog.kind, analog.value, analog.settings["clock_format"]), ("clock", "Local", "analog"))
 
     def test_imports_volume_controller_device_and_dial_slots(self):
         plugin = "com.elgato.volume-controller."

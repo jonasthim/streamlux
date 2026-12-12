@@ -12,6 +12,7 @@ from uuid import UUID
 from PIL import Image
 
 from .actions import ELGATO_BRIGHTNESS, ELGATO_BRIGHTNESS_PRESETS
+from .clocks import ELGATO_CLOCK, elgato_clock
 from .model import (
     KEY_GESTURES,
     MAX_DIAL_LAYERS,
@@ -119,6 +120,10 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     target = settings.get("ProfileUUID")
     if action == SYSTEM + "website" and settings.get("openInBrowser", True):
         binding.kind, binding.value = "url", str(settings.get("path", ""))
+    elif action == ELGATO_CLOCK and (config := elgato_clock(settings)):
+        binding.kind = "clock"
+        binding.value, binding.settings = config
+        binding.title = str(state.get("Title") or "")
     elif action == SYSTEM + "openapp":
         binding.kind, binding.value = "app", ""
         binding.title = str(state.get("Title") or settings.get("app_name") or title)

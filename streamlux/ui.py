@@ -2,6 +2,7 @@ import json
 import zipfile
 from copy import deepcopy
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
 import gi
@@ -12,6 +13,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
+from . import clocks
 from .actions import ACTIONS, brightness_percent, command, signed_step
 from .applications import ApplicationChooser, ApplicationField, desktop_application
 from .audio_devices import AudioDevices
@@ -27,7 +29,7 @@ from .foreground import (
 )
 from .gestures import KeyGestures
 from .gnome_extension import install_extension
-from .hardware import AUTO, IDLE, PREVIEWS, WHEEL_SIDE_FRACTION, Hardware
+from .hardware import AUTO, IDLE, PREVIEWS, WHEEL_SIDE_FRACTION, Hardware, paint_clock
 from .importer import MAX_IMAGE, read_profiles, store_image
 from .keyboard import Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
@@ -161,6 +163,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.linked_pages = {}
         self.dial_layer_selection = None
         self.dial_selection_save = None
+        self.clock_widgets = []
+        self.deck_has_clock = False
+        self.clock_source = None
+        self.clock_minute = None
         self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
         self.text_paste = TextPaste(self.keyboard)
@@ -580,8 +586,55 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def sync_deck_controls(self):
         sdk_device = self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
-        self.plugins.sync(self.deck_page, sdk_device, self.layout)
+        page = self.deck_page
+        self.plugins.sync(page, sdk_device, self.layout)
+        self.deck_has_clock = self.hardware.deck is not None and any(
+            binding.kind == "clock" for binding in (*page.keys.values(), *page.visible_dials().values())
+        )
+        self.update_clock_timer()
         self.schedule_sync()
+
+    def update_clock_timer(self):
+        if self.clock_widgets or self.deck_has_clock:
+            if self.clock_source is None:
+                self.clock_source = GLib.timeout_add_seconds(1, self.tick_clocks)
+        elif self.clock_source is not None:
+            GLib.source_remove(self.clock_source)
+            self.clock_source = None
+
+    def refresh_clock_widgets(self, now=None):
+        now = now or clocks.clock_now()
+        for binding, face, caption, size in self.clock_widgets:
+            reading = clocks.clock_reading(binding, now)
+            if isinstance(face, Gtk.Picture):
+                image = paint_clock((size, size), replace(binding, show_title=False), reading)
+                buffer = BytesIO()
+                image.save(buffer, format="PNG")
+                face.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(buffer.getvalue())))
+                face.update_property([Gtk.AccessibleProperty.LABEL], [reading.text])
+            else:
+                face.set_text(reading.text)
+            if caption is not None:
+                caption.set_text(reading.caption)
+
+    def clock_widget(self, binding, caption, *, size):
+        if clocks.clock_format(binding.settings) == "analog":
+            face = Gtk.Picture(width_request=size, height_request=size, can_shrink=False)
+            face.set_halign(Gtk.Align.CENTER)
+        else:
+            face = label("", "clock-time", .5)
+        self.clock_widgets.append((binding, face, caption, size))
+        return face
+
+    def tick_clocks(self):
+        now = clocks.clock_now()
+        minute = (int(now.timestamp()) // 60, now.astimezone().utcoffset())
+        if minute != self.clock_minute:
+            self.clock_minute = minute
+            self.refresh_clock_widgets(now)
+            if self.deck_has_clock and not self.hardware.sleeping:
+                self.schedule_sync()
+        return GLib.SOURCE_CONTINUE
 
     def keyboard_settings_card(self):
         card = box(True, 12, "settings-card")
@@ -973,6 +1026,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.pages.append(item)
 
     def build_console(self):
+        self.clock_widgets.clear()
         clear(self.console)
         layout = self.layout
         grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, row_homogeneous=True)
@@ -998,11 +1052,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 dial = button("", lambda _, index=i: self.choose_dial(index), "dial")
                 dial.set_hexpand(True)
                 dial_text = box(True, 5)
-                dial_text.append(label("◉", "dial-mark", .5))
                 name = stack.layer_title(stack.selected) if stack else f"Dial {i + 1}"
                 text = label(binding.title or name, None, .5)
                 text.set_ellipsize(3)
                 text.set_max_width_chars(13)
+                if binding.kind == "clock":
+                    dial_text.append(self.clock_widget(binding, text, size=28))
+                else:
+                    dial_text.append(label("◉", "dial-mark", .5))
                 dial_text.append(text)
                 dial.set_child(dial_text)
                 details = f"Dial {i + 1}"
@@ -1014,6 +1071,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 if self.selection[0] == "dials" and self.dial_index == i:
                     dial.add_css_class("selected")
                 strip.append(dial)
+        if self.clock_widgets:
+            self.refresh_clock_widgets()
+        self.update_clock_timer()
 
     def make_key(self, binding, group, address, number):
         kind, icon, color, _ = ACTIONS[binding.kind]
@@ -1026,17 +1086,20 @@ class MainWindow(Gtk.ApplicationWindow):
         content = box(True, 7)
         content.set_valign(Gtk.Align.CENTER)
         content.set_halign(Gtk.Align.FILL)
-        path = self.store.images / binding.image
-        if binding.image and path.is_file():
-            graphic = Gtk.Image.new_from_file(str(path))
-        else:
-            graphic = Gtk.Image.new_from_icon_name(icon)
-        graphic.set_pixel_size(24)
-        content.append(graphic)
+        if binding.kind != "clock":
+            path = self.store.images / binding.image
+            graphic = (Gtk.Image.new_from_file(str(path)) if binding.image and path.is_file()
+                       else Gtk.Image.new_from_icon_name(icon))
+            graphic.set_pixel_size(24)
+            content.append(graphic)
+        title = None
         if binding.kind != "empty" and binding.show_title:
             title = label(binding.title or kind, "key-title", .5)
             title.set_ellipsize(3)
             title.set_max_width_chars(11 if self.layout.columns <= 5 else 6)
+        if binding.kind == "clock":
+            content.append(self.clock_widget(binding, title, size=36))
+        if title is not None:
             content.append(title)
         item.set_child(content)
         if binding.kind != "empty":
@@ -1290,6 +1353,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value_caption)
         value = Gtk.Entry(text=binding.value, activates_default=False)
         self.editor.append(value)
+        clock_caption = label("Clock face", "field-label")
+        self.editor.append(clock_caption)
+        clock_face = Gtk.DropDown.new_from_strings(["24-hour digital", "12-hour digital", "Analog"])
+        clock_face.set_selected(clocks.FORMATS.index(clocks.clock_format(binding.settings)))
+        self.editor.append(clock_face)
         text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
         self.editor.append(text)
         sound = SoundField(self.store.sounds, binding.value if binding.kind == "sound" else "",
@@ -1403,14 +1471,16 @@ class MainWindow(Gtk.ApplicationWindow):
             sound.set_visible(kind == "sound")
             audio.set_visible(kind == "audio_device")
             layout_picker.set_visible(kind == "window_layout")
-            value.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else None)
+            value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "clock": "Local, Europe/Stockholm"}.get(kind))
+            clock_caption.set_visible(kind == "clock")
+            clock_face.set_visible(kind == "clock")
             choose_scene.set_visible(kind == "obs_scene")
             record_shortcut.set_visible(kind == "hotkey")
             application.set_visible(kind == "app")
             target.set_visible(kind == "page")
             title_caption.set_visible(kind != "empty")
             title.set_visible(kind != "empty")
-            image_row.set_visible(group == "keys" and kind != "empty")
+            image_row.set_visible(group == "keys" and kind not in {"clock", "empty"})
             show_title.set_visible(group == "keys" and kind != "empty")
             sequence_button.set_visible(kind == "sequence")
             gestures_button.set_visible(kind == "key_gestures")
@@ -1492,6 +1562,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
+            elif kind == "clock":
+                try:
+                    argument = ", ".join(clocks.parse_zones(argument))
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+                index = binding.settings.get("clock_selected", 0) if argument == binding.value else 0
+                action_settings = {"clock_format": clocks.FORMATS[clock_face.get_selected()], "clock_selected": index}
             elif kind == "hotkey":
                 try:
                     parse_shortcut(argument)
@@ -1935,6 +2013,8 @@ class MainWindow(Gtk.ApplicationWindow):
             turn = "cw" if value > 0 else "ccw"
             address = f"{index}:{turn}"
             binding = self.deck_page.dial_binding(index, turn)
+            if binding is None and (press := self.deck_page.dial_binding(index, "press")) and press.kind == "clock":
+                binding, address = press, f"{index}:press"
         else:
             address = f"{index}:press"
             if stack := self.deck_page.dial_stacks.get(str(index)):
@@ -2057,6 +2137,18 @@ class MainWindow(Gtk.ApplicationWindow):
         return None
 
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None):
+        if binding.kind == "clock":
+            zones = clocks.parse_zones(binding.value)
+            selected = clocks.selected_zone(binding.settings, zones)
+            target = (selected + direction) % len(zones)
+            if target != selected:
+                binding.settings["clock_selected"] = target
+                self.save()
+                self.refresh_clock_widgets()
+                self.schedule_sync()
+            reading = clocks.clock_reading(binding)
+            self.flash(f"{reading.caption} · {reading.text}")
+            return None
         if binding.kind == "sleep_deck":
             if not self.hardware.owns_input(self.hardware.session):
                 raise ValueError("Connect a Stream Deck to use Sleep deck")
@@ -2288,7 +2380,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.key_gestures.cancel()
         self.plugins.close()
         for source in (self.tick_source, self.sync_source, self.deck_idle_source, self.note_source, self.plugin_redraw,
-                       self.device_selection_source):
+                       self.device_selection_source, self.clock_source):
             if source:
                 GLib.source_remove(source)
         self.hardware.close()

@@ -5,6 +5,7 @@ import io
 import sys
 import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -341,6 +342,52 @@ def exercise(directory, desktop, compact):
     restored, _ = read_backup(backup)
     assert restored.profile.page.dial_stacks["2"] == wheel
     print(f"{desktop}: edited an action wheel, selected by turn and side tap, ran by press and center tap, and restored it")
+
+    with patch("streamlux.clocks.clock_now") as now:
+        now.return_value = datetime(2026, 12, 12, 9, 14, tzinfo=UTC)
+        win.pick("keys", "3,0")
+        kind, face, *_ = editor_fields(Gtk.DropDown)
+        select_action(kind, "World clock")
+        face.set_selected(1)
+        _, zones, *_ = editor_fields(Gtk.Entry)
+        zones.set_text("Europe/Stockholm, Nowhere/Test")
+        editor_button("Save binding").emit("clicked")
+        assert "3,0" not in win.deck_page.keys
+        zones.set_text("Europe/Stockholm, America/New_York")
+        editor_button("Save binding").emit("clicked")
+        win.deck_page.keys["0,1"] = Binding("clock", value="UTC", settings={"clock_format": "analog"})
+        wheel.active["press"] = Binding("clock", value="Asia/Tokyo")
+        win.refresh()
+        digital = win.deck_page.keys["3,0"]
+        analog = win.deck_page.keys["0,1"]
+        wait_until(lambda: win.clock_source is not None and win.sync_source is None)
+        assert any(binding is digital and time.get_text() == "10:14 AM" for binding, time, *_ in win.clock_widgets)
+        assert any(binding is wheel.active["press"] and time.get_text() == "18:14"
+                   for binding, time, *_ in win.clock_widgets)
+        old_digital, old_analog, old_strip = other.key_images[3], other.key_images[4], other.strip
+        now.return_value = datetime(2026, 12, 12, 9, 15, tzinfo=UTC)
+        context.find_source_by_id(win.clock_source).set_ready_time(0)
+        wait_until(lambda: other.key_images[3] != old_digital and other.key_images[4] != old_analog
+                   and other.strip != old_strip)
+        assert any(binding is analog and isinstance(face, Gtk.Picture) and face.get_paintable()
+                   for binding, face, *_ in win.clock_widgets)
+        other.key_callback(other, 3, True)
+        other.key_callback(other, 3, False)
+        wait_until(lambda: any(binding is digital and time.get_text() == "4:15 AM"
+                               for binding, time, *_ in win.clock_widgets))
+        assert Store(win.store.path).load().profile.page.keys["3,0"].settings["clock_selected"] == 1
+        win.deck_page.dials.pop("3:cw", None)
+        win.deck_page.dials.pop("3:ccw", None)
+        dial_clock = win.deck_page.dials["3:press"] = Binding("clock", value="UTC, Asia/Tokyo")
+        win.refresh()
+        other.dial_callback(other, 3, turn, 1)
+        wait_until(lambda: dial_clock.settings.get("clock_selected") == 1)
+        assert any(binding is dial_clock and time.get_text() == "18:15" for binding, time, *_ in win.clock_widgets)
+        export_backup(backup, win.workspace, win.store.images)
+        restored, _ = read_backup(backup)
+        assert restored.profile.page.keys["3,0"] == digital
+        assert restored.profile.page.dial_stacks["2"].active["press"].value == "Asia/Tokyo"
+        print(f"{desktop}: edited and rotated clocks and refreshed digital, analog and wheel displays at a minute boundary")
 
     print(f"{desktop}: canceled disconnected deck actions, kept editor runs, switched devices and recovered touch and display")
     win.on_hardware("dials", 2, "turn", -1)

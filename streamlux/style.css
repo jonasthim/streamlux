@@ -109,6 +109,7 @@ button.key.mint { background: #172a23; color: #70dbb1; border-color: #36554a; }
 button.key:hover { border-top-color: #d2f65a; }
 button.selected, button.key.selected { border-color: #d2f65a; }
 .key-title { font-size: 11px; font-weight: 730; }
+.clock-time { font-family: "JetBrains Mono", monospace; font-size: 13px; font-weight: 730; }
 .dial-strip {
   background: #0d0d0f;
   border: 1px solid #2c2c31;

@@ -1,5 +1,6 @@
 import hashlib
 from dataclasses import dataclass, replace
+from math import cos, sin, tau
 from pathlib import Path
 from time import monotonic
 
@@ -8,6 +9,7 @@ from StreamDeck.DeviceManager import DeviceManager
 from StreamDeck.ImageHelpers import PILHelper
 from StreamDeck.Transport.Transport import TransportError
 
+from . import clocks
 from .actions import ACTIONS, COLORS
 from .model import DIAL_MODES
 
@@ -20,7 +22,7 @@ SYMBOLS = {
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
     "brightness": "☀", "set_brightness": "☀", "sleep_deck": "☾", "page": "▣", "next": "→", "previous": "←",
-    "back": "↑", "sequence": "≡", "key_gestures": "◇", "delay": "◷", "plugin": "◆", "unavailable": "!",
+    "back": "↑", "sequence": "≡", "key_gestures": "◇", "delay": "◷", "clock": "◷", "plugin": "◆", "unavailable": "!",
 }
 
 
@@ -56,9 +58,41 @@ def fit(draw, text, width, face):
     return text + "…"
 
 
-def paint_key(size, binding, image_dir):
+def paint_clock(size, binding, reading):
+    width, height = size
+    background, foreground = COLORS["mint"]
+    image = Image.new("RGB", size, background)
+    draw = ImageDraw.Draw(image)
+    face_height = height * .74 if binding.show_title else height
+    center = width / 2, face_height / 2
+    if reading.mode == "analog" and reading.instant is not None:
+        radius = min(width, face_height) * .42
+        x, y = center
+        draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline="#6b9885", width=1)
+        for quarter in range(4):
+            angle = quarter / 4 * tau
+            px, py = x + sin(angle) * radius * .83, y - cos(angle) * radius * .83
+            draw.ellipse((px - 1, py - 1, px + 1, py + 1), fill=foreground)
+        hour = reading.instant.hour % 12 + reading.instant.minute / 60
+        for fraction, length, weight in ((hour / 12, .55, 3), (reading.instant.minute / 60, .76, 2)):
+            angle = fraction * tau
+            end = x + sin(angle) * radius * length, y - cos(angle) * radius * length
+            draw.line((center, end), fill=foreground, width=weight)
+    else:
+        face = font(max(9, int((width - 7) / max(3, len(reading.text) * .57))))
+        draw.text(center, fit(draw, reading.text, width - 6, face), font=face, fill=foreground, anchor="mm")
+    if binding.show_title:
+        face = font(max(9, width // 8))
+        draw.text((center[0], height * .87), fit(draw, reading.caption, width - 7, face),
+                  fill="white", font=face, anchor="mm")
+    return image
+
+
+def paint_key(size, binding, image_dir, now=None):
     if not binding:
         return Image.new("RGB", size, "#0d0d0f")
+    if binding.kind == "clock":
+        return paint_clock(size, binding, clocks.clock_reading(binding, now))
     width, height = size
     label, _, color, _ = ACTIONS[binding.kind]
     background, foreground = COLORS[color]
@@ -225,12 +259,13 @@ class Hardware:
             deck.set_brightness(brightness)
             self.last_brightness = brightness
         key_size = deck.key_image_format()["size"]
+        now = clocks.clock_now()
         black_key = PILHelper.to_native_key_format(deck, Image.new("RGB", key_size)) if self.sleeping else None
         for index in range(deck.key_count()):
             y, x = divmod(index, self.layout.columns)
             payload = black_key
             if payload is None:
-                image = paint_key(key_size, page.keys.get(f"{x},{y}"), image_dir)
+                image = paint_key(key_size, page.keys.get(f"{x},{y}"), image_dir, now)
                 payload = PILHelper.to_native_key_format(deck, image)
             if self.last.get(index) != payload:
                 deck.set_key_image(index, payload)
@@ -239,14 +274,14 @@ class Hardware:
         if deck.is_touch() and self.layout.dials:
             width, height = deck.touchscreen_image_format()["size"]
             strip = (Image.new("RGB", (width, height)) if self.sleeping
-                     else paint_strip(width, height, self.layout.dials, page, display_dials, image_dir))
+                     else paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now))
             payload = PILHelper.to_native_touchscreen_format(deck, strip)
             if self.last_strip != payload:
                 deck.set_touchscreen_image(payload, width=width, height=height)
                 self.last_strip = payload
 
 
-def paint_strip(width, height, dials, page, display_dials=None, image_dir=None):
+def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None):
     strip = Image.new("RGB", (width, height), "#111113")
     draw = ImageDraw.Draw(strip)
     section = width / dials
@@ -272,13 +307,20 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None):
                 title_width = section - 2 * rail - 8
                 for x, arrow in ((i * section + rail / 2, "‹"), ((i + 1) * section - rail / 2, "›")):
                     draw.text((x, height / 2), arrow, fill="#a1a1aa", font=title_font, anchor="mm")
-            if binding and binding.image and image_dir is not None:
-                size = max(1, int(min(title_width, height * .38)))
-                image = paint_key((size, size), replace(binding, show_title=False), image_dir)
-                strip.paste(image, (int(center - size / 2), int(height * .07)))
-                title_y, subtitle_y = height * .57, height * .82
+        reading = clocks.clock_reading(binding, now) if binding and binding.kind == "clock" else None
+        if reading:
+            label = reading.text
+            subtitle = f"{reading.caption} · {subtitle}" if stack and stack.wheel else reading.caption
+        show_image = bool(stack and stack.wheel and binding and binding.image and image_dir is not None)
+        if (reading and reading.mode == "analog") or show_image:
+            size = max(1, int(min(title_width, height * .38)))
+            icon_binding = replace(binding, show_title=False)
+            image = (paint_clock((size, size), icon_binding, reading) if reading
+                     else paint_key((size, size), icon_binding, image_dir, now))
+            strip.paste(image, (int(center - size / 2), int(height * .07)))
+            title_y, subtitle_y = height * .57, height * .82
         draw.text((center, title_y), fit(draw, label, max(title_width, 1), title_font),
                   fill="#d2f65a", font=title_font, anchor="mm")
-        draw.text((center, subtitle_y), subtitle, fill="#a1a1aa",
+        draw.text((center, subtitle_y), fit(draw, subtitle, max(title_width, 1), name_font), fill="#a1a1aa",
                   font=name_font, anchor="mm")
     return strip

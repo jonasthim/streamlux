@@ -68,6 +68,8 @@ An **Action sequence** runs ordered actions and waits. Choose whether a launched
 
 **Action wheels** put several key actions on one dial. Choose **Create action wheel** and add actions. Turn the dial or tap the strip's side arrows to select an action. Press the dial or tap the center to run it. Compatible keypad SDK plugins can run from a wheel.
 
+**World clock** displays live time on a key or in a dial's touch-strip area. Enter one or more IANA time zones such as `Europe/Stockholm`, or use `Local` for the host's time. Choose a digital 12-hour or 24-hour face, or an analog face. Press a key to cycle its zones. On a dial, tap or turn to cycle zones when the dial has a free turn binding. Imported clocks keep their zones. Portable users need the host's `tzdata` package for named time zones.
+
 **Set deck brightness** applies a whole percentage from 0 to 100. Assign it to a key, a dial trigger, a key gesture, or a step in an action sequence. **Adjust brightness** changes the current level by a step.
 
 **Sleep deck** blanks the connected deck's keys and touch strip. The first key press, dial input, or touch wakes the deck and restores its current brightness and layout. The wake input is consumed. You can also use **Wake deck** in the editor.

@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .actions import ACTIONS, ELGATO_BRIGHTNESS, elgato_brightness_preset
+from .clocks import ELGATO_CLOCK, elgato_clock
 
 HISTORY_LIMIT = 25
 HISTORY_BYTES = 8 * 1024 * 1024
@@ -50,6 +51,11 @@ class Binding:
             preset = elgato_brightness_preset(binding.settings)
             if preset is not None:
                 binding.kind, binding.value = "set_brightness", preset
+        elif binding.kind == "plugin" and binding.value == ELGATO_CLOCK and (config := elgato_clock(binding.settings)):
+            binding.kind = "clock"
+            binding.value, binding.settings = config
+            if binding.title in {"Clocks", ELGATO_CLOCK}:
+                binding.title = ""
         return binding
 
 
