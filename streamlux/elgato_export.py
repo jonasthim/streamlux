@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from .action_sharing import copy_control, copy_folders, embed_audio
 from .actions import ACTIONS, ELGATO_BRIGHTNESS, ELGATO_OPEN, switch_next
 from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, check_image
+from .clocks import ELGATO_CLOCK, export_elgato_clock
 from .countdowns import ELGATO_TIMER, alarm_mode, duration_seconds
 from .folder_exit import STAY_IN_FOLDER
 from .importer import (
@@ -28,6 +29,10 @@ from .importer import (
     PROFILE,
     SOUNDBOARD,
     SYSTEM,
+    VOLUME_CONTROLLER,
+    WINDOW_BOUNDS,
+    WINDOW_LAYOUT,
+    WINDOW_MAXIMIZE,
 )
 from .model import DIAL_MODES, Binding, Page, Profile, uid
 from .resource_assets import read_resource, resource_path, verify_resource
@@ -52,7 +57,14 @@ ACTION_OWNERS = {
         (PLUGIN_ROOT + "keys.", PLUGIN_ROOT + "keys", ("adaptor", "stack", "logic")),
     ) for name in names
 }
-ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROOT + "timer"})
+WINDOW_MOVER = "com.elgato.window-mover"
+CLOCKS = "com.elgato.clocks"
+VOLUME_PLUGIN = "com.elgato.volume-controller"
+ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROOT + "timer", ELGATO_CLOCK: CLOCKS,
+                      WINDOW_LAYOUT: WINDOW_MOVER, WINDOW_MAXIMIZE: WINDOW_MOVER,
+                      **{action: VOLUME_PLUGIN for action in VOLUME_CONTROLLER}})
+PLUGIN_METADATA = {WINDOW_MOVER: ("Window Mover", "1.1.1.80"), CLOCKS: ("Clocks", "1.2.0.44"),
+                   VOLUME_PLUGIN: ("Volume Controller", "2.0.3.187")}
 WINDOWS_MODIFIERS = {"shift": (1, "Shift"), "ctrl": (2, "Ctrl"), "alt": (4, "Option"), "super": (8, "Cmd")}
 WINDOWS_SPECIAL_KEYS = dict(zip(
     ("BackSpace", "Tab", "Return", "Pause", "Escape", "Page_Up", "Page_Down", "End", "Home",
@@ -121,6 +133,18 @@ def auto_exit(delay):
     return {"Enabled": True, "Delay": seconds}
 
 
+def default_audio_action(binding):
+    settings = binding.settings
+    kind = settings.get("audio_kind")
+    if binding.kind == "audio_device" and settings.get("audio_target") == "" and not settings.get("audio_reassign"):
+        return next((action for action, target in VOLUME_CONTROLLER.items() if target == kind), None)
+    return None
+
+
+def default_audio_settings(step="5"):
+    return {"deviceId": "default", "friendlyName": "", "style": "vertical", "volume": "50", "volumeStep": step}
+
+
 class ActionPackage:
     def __init__(self, store, profile, plugins):
         self.store = store
@@ -173,7 +197,8 @@ class ActionPackage:
         title = CONTAINER_NAMES.get(action, ACTIONS.get(binding.kind, ("Delay",))[0])
         if plugin is None:
             owner = ACTION_OWNERS.get(action, action)
-            plugin = {"UUID": owner, "Name": title, "Version": "1.0"}
+            name, version = PLUGIN_METADATA.get(owner, (title, "1.0"))
+            plugin = {"UUID": owner, "Name": name, "Version": version}
         self.required_plugins.add(plugin["UUID"])
         record = {"ActionID": uid(), "UUID": action, "Name": title, "Plugin": plugin,
                   "Settings": settings or {}, "States": states if states is not None else [self.state(binding)],
@@ -227,6 +252,21 @@ class ActionPackage:
             return self.plugin_record(binding, controller)
         if kind == "sound":
             return self.sound(binding)
+        if kind == "clock":
+            return self.record(ELGATO_CLOCK, binding, export_elgato_clock(value, binding.settings))
+        if kind == "window_layout":
+            if value == "maximize":
+                return self.record(WINDOW_MAXIMIZE, binding)
+            bounds = next((name for name, operation in WINDOW_BOUNDS.items() if operation == value), None)
+            if bounds:
+                return self.record(WINDOW_LAYOUT, binding, {"configuredBounds": bounds})
+            if value == "":
+                return self.record(WINDOW_LAYOUT, binding, binding.settings)
+        if kind == "audio_device":
+            action = default_audio_action(binding)
+            if action and binding.settings.get("audio_operation") == "toggle":
+                return self.record(action, binding, {**default_audio_settings(), "action": "mute"})
+            raise ValueError("Share a mute toggle for the default audio device, or a full default-device volume dial")
         if kind in PRESET_ACTIONS:
             return self.record(PRESET_ACTIONS[kind], binding)
         if (kind, value) in MEDIA.values():
@@ -293,6 +333,20 @@ class ActionPackage:
         press = bindings.get("press")
         if len(bindings) == 1 and press and press.kind == "plugin":
             return self.action(press, current, controller="Encoder")
+        if set(bindings) == set(DIAL_MODES):
+            clockwise, counterclockwise = bindings["cw"], bindings["ccw"]
+            appearance = (press.title, press.show_title, press.image, press.folder_exit_ms)
+            if all((binding.title, binding.show_title, binding.image, binding.folder_exit_ms) == appearance
+                   for binding in (clockwise, counterclockwise)):
+                if press.kind == "mute" and all((binding.kind, binding.value) == ("volume", "5")
+                                                for binding in (clockwise, counterclockwise)):
+                    return self.record(SYSTEM + "multimedia", press, {"actionIdx": 18})
+                audio_action = default_audio_action(press)
+                if (audio_action and press.settings.get("audio_operation") == "toggle"
+                        and clockwise.value == counterclockwise.value and re.fullmatch(r"[1-9][0-9]?|100", clockwise.value)
+                        and all(default_audio_action(binding) == audio_action and binding.settings.get("audio_operation") == "adjust"
+                                for binding in (clockwise, counterclockwise))):
+                    return self.record(audio_action, press, default_audio_settings(clockwise.value))
         children = []
         for mode in ("ccw", "press", "cw"):
             binding = bindings.get(mode)

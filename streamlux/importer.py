@@ -66,6 +66,9 @@ VOLUME_CONTROLLER = {
     "com.elgato.volume-controller.output-device-control": "output",
     "com.elgato.volume-controller.input-device-control": "input",
 }
+WINDOW_LAYOUT = "com.elgato.window-mover.layout"
+WINDOW_MAXIMIZE = "com.elgato.window-mover.maximize"
+WINDOW_BOUNDS = {"leftHalf": "left", "rightHalf": "right"}
 ADAPTOR = "com.elgato.streamdeck.keys.adaptor"
 KEY_LOGIC = "com.elgato.streamdeck.keys.logic"
 DIAL_STACK = "com.elgato.streamdeck.dial.stack"
@@ -196,11 +199,11 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     elif action == SYSTEM + "openapp":
         binding.kind, binding.value = "app", ""
         binding.title = str(state.get("Title") or settings.get("app_name") or title)
-    elif action == "com.elgato.window-mover.layout":
+    elif action == WINDOW_LAYOUT:
         bounds = settings.get("configuredBounds")
         binding.kind = "window_layout"
-        binding.value = {"leftHalf": "left", "rightHalf": "right"}.get(bounds, "") if isinstance(bounds, str) else ""
-    elif action == "com.elgato.window-mover.maximize":
+        binding.value = WINDOW_BOUNDS.get(bounds, "") if isinstance(bounds, str) else ""
+    elif action == WINDOW_MAXIMIZE:
         binding.kind, binding.value = "window_layout", "maximize"
     elif action == ELGATO_HOTKEY:
         shortcut = elgato_shortcut(settings, "press")
@@ -465,10 +468,22 @@ class ProfileResources:
         return found
 
 
+def _required_plugins(archive):
+    try:
+        required = _manifest(archive, PurePosixPath("package.json")).get("RequiredPlugins")
+    except (KeyError, TypeError, ValueError, zipfile.BadZipFile):
+        return set()
+    if not isinstance(required, list):
+        return set()
+    return {item for item in required if isinstance(item, str)
+            and re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", item)}
+
+
 def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
     """Import profile versions with Controllers or the legacy Actions map."""
     profiles = []
     with zipfile.ZipFile(path) as archive:
+        required_plugins = _required_plugins(archive)
         members = {PurePosixPath(n) for n in archive.namelist()
                    if n.endswith("/manifest.json") and ".." not in PurePosixPath(n).parts}
         roots = sorted(m for m in members if m.parent.suffix.lower() == ".sdprofile")
@@ -574,4 +589,10 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
             for step in binding.walk():
                 if step.kind == "switch_profile" and (target := switch_profile_target(step, profiles)):
                     step.value = target.id
+                if required_plugins and step.kind == "plugin" and not step.plugin_source.get("UUID"):
+                    owner = step.value
+                    while owner and owner not in required_plugins:
+                        owner = owner.rpartition(".")[0]
+                    if owner:
+                        step.plugin_source["UUID"] = owner
     return profiles

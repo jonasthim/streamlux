@@ -217,6 +217,20 @@ def main():
             assert Store(path).load().profile.page.keys["1,1"].kind == "play"
             win.change_history(True)
 
+            playback = win.page.keys["0,0"]
+            win.page.keys["0,0"] = Binding("window_layout", "Right half", "right")
+            win.pick("keys", "0,0")
+            windows = directory / "window.streamDeckAction"
+            with patch.object(win, "pick_file", side_effect=choose_windows):
+                share_menu("Export for Elgato on Windows")
+            with zipfile.ZipFile(windows) as package:
+                manifests = [json.loads(package.read(member)) for member in package.namelist()
+                             if "/Profiles/" in member and member.endswith("/manifest.json")]
+                actions = [item["Actions"]["0,0"] for manifest in manifests for item in manifest["Controllers"]
+                           if item["Type"] == "Keypad" and item["Actions"]]
+                assert [action["Settings"] for action in actions] == [{"configuredBounds": "rightHalf"}]
+            win.page.keys["0,0"] = playback
+
             drop_share(share)
             assert Store(path).load().profile.page.keys["1,1"].title == "Playback"
             win.change_history(True)

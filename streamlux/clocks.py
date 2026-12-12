@@ -45,6 +45,21 @@ def elgato_clock(settings):
     return ", ".join(zones), {**settings, "clock_format": mode}
 
 
+def export_elgato_clock(value, settings):
+    zones = parse_zones(value)
+    if LOCAL in zones and len(zones) > 1:
+        raise ValueError("Share Local by itself or choose named time zones for the Elgato clock")
+    mode = clock_format(settings)
+    index = selected_zone(settings, zones)
+    names = settings.get("customNames")
+    aliases = ({zone: names[zone] for zone in zones if isinstance(names.get(zone), str)}
+               if isinstance(names, dict) else {})
+    style = ({"id": "clock", "template": "clock_flex", "type": "presets"} if mode == "analog"
+             else {"id": "firamono", "template": "clock_font", "type": "fontStyles"})
+    return {"clock_style": style, "locations": [] if zones == (LOCAL,) else list(zones[index:] + zones[:index]),
+            "time": {"hour12": mode == "12h"}, "$timezone": "", "customNames": aliases}
+
+
 def clock_now():
     return datetime.now(UTC)
 
