@@ -109,6 +109,21 @@ button.key.mint { background: #172a23; color: #70dbb1; border-color: #36554a; }
 button.key:hover { border-top-color: #d2f65a; }
 button.selected, button.key.selected { border-color: #d2f65a; }
 .key-title { font-size: 11px; font-weight: 730; }
+.title-appearance spinbutton, .title-appearance colorbutton button {
+  background: #19191c;
+  color: #ececef;
+  border: 1px solid #2c2c31;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.title-appearance spinbutton text, .title-appearance spinbutton button {
+  background: transparent;
+  color: #ececef;
+  box-shadow: none;
+}
+.title-appearance spinbutton button:hover, .title-appearance colorbutton button:hover {
+  background: #222226;
+}
 .clock-time { font-family: "JetBrains Mono", monospace; font-size: 13px; font-weight: 730; }
 .audio-level { font-size: 12px; font-weight: 730; }
 .audio-level.mint { color: #82e1be; }

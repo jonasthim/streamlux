@@ -8,6 +8,7 @@ from .title_style import MAX_FONT_SIZE, MIN_FONT_SIZE, POSITIONS, TitleStyle
 class TitleStyleField(Gtk.Expander):
     def __init__(self, style):
         super().__init__(label="Title appearance")
+        self.add_css_class("title-appearance")
         style = style or TitleStyle()
         content = Gtk.Grid(column_spacing=12, row_spacing=6, margin_top=6)
         self.set_child(content)
