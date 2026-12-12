@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock
 
-from streamlux.hardware import PREVIEWS
+from streamlux.hardware import PREVIEWS, fit_profile
 from streamlux.model import Binding, DialStack, Page, Workspace
 from streamlux.plugins import GLib, PluginHost, Soup, install
 
@@ -123,6 +123,56 @@ class PluginTest(unittest.TestCase):
                               "willAppear", "keyDown", "keyUp"])
             self.assertTrue(all(p["payload"]["controller"] == "Keypad" for p in events))
             self.assertEqual(events[-1]["payload"]["settings"], {"choice": "two"})
+
+    def test_expanded_profile_keeps_separate_usb_and_virtual_sdk_coordinates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            plugin_dir = Path(temp) / "sample.large.sdPlugin"
+            plugin_dir.mkdir()
+            action, another = "sample.large.button", "sample.large.second"
+            (plugin_dir / "manifest.json").write_text(json.dumps({
+                "Actions": [{"Name": "First", "UUID": action, "Controllers": ["Keypad", "Encoder"]},
+                            {"Name": "Second", "UUID": another}],
+                "CodePath": "plugin.mjs",
+            }))
+            (plugin_dir / "plugin.mjs").touch()
+            workspace = Workspace()
+            host = PluginHost(Path(temp), workspace, lambda: None, lambda: None, lambda *_: None)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            plugin.socket = Mock()
+            plugin.socket.get_state.return_value = Soup.WebsocketState.OPEN
+            profile, page = workspace.profile, workspace.profile.page
+            page.keys = {address: Binding("plugin", value=action) for address in ("0,1", "8,3")}
+            page.dial_stacks["5"] = DialStack([{"press": Binding("plugin", value=action)}])
+            base = PREVIEWS[0]
+            physical, virtual = "usb-deck", "streamlux-controls"
+
+            host.sync(page, physical, base)
+            usb_slot = host.slots["keys", "0,1"]
+            fitted = fit_profile(base, profile)
+            host.sync(page, physical, base, controls=fitted)
+            self.assertIs(host.slots["keys", "0,1"], usb_slot)
+            self.assertEqual(host.slots["keys", "8,3"].device, virtual)
+            self.assertEqual(host.slots["dials", "5:press"].device, virtual)
+            self.assertEqual([item["size"] for item in host.registration_info(plugin)["devices"]],
+                             [{"columns": 4, "rows": 2}, {"columns": 9, "rows": 4}])
+
+            host.event("keys", "0,1", "keyDown")
+            host.event("keys", "0,1", "keyDown", source="panel")
+            host.event("keys", "0,1", "keyUp", source="panel")
+            host.event("dials", "5:press", "dialRotate", ticks=2, source="panel")
+            host.event("keys", "0,1", "keyUp")
+            host.sync(page, physical, base)
+            self.assertIs(host.slots["keys", "0,1"], usb_slot)
+            packets = [json.loads(call.args[0]) for call in plugin.socket.send_text.call_args_list]
+            self.assertEqual([(p["event"], p["device"]) for p in packets if p["event"].startswith("deviceDid")],
+                             [("deviceDidConnect", physical), ("deviceDidConnect", virtual),
+                              ("deviceDidDisconnect", virtual)])
+            inputs = [p for p in packets if p["event"] in {"keyDown", "keyUp", "dialRotate"}]
+            self.assertEqual([(p["event"], p["device"]) for p in inputs],
+                             [("keyDown", physical), ("dialRotate", virtual), ("keyUp", physical)])
+            self.assertEqual(inputs[1]["payload"]["coordinates"], {"column": 5, "row": 0})
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")
     def test_node_plugin_registers_renders_and_receives_key_events(self):

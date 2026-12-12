@@ -70,6 +70,8 @@ def main():
         })
         home.dials["0:cw"] = Binding("brightness", value="5")
         child.keys["0,0"] = Binding("set_brightness", "Stage", "35")
+        child.keys["8,3"] = Binding("set_brightness", "Wide layout", "45")
+        child.dials["5:press"] = Binding("set_brightness", "Sixth dial", "50")
         Store(path).save(workspace)
         app = Application(SimpleNamespace(config=path, preview=True, background=False))
         app.register(None)
@@ -94,15 +96,26 @@ def main():
             wait_until(lambda: panel.get_mapped() and panel.buttons[("keys", 0)].get_mapped())
             assert editor.hardware.session is None
             assert panel.layered == args.layer
+            initial_layout = panel.layout
+            assert (initial_layout.rows, initial_layout.columns, initial_layout.dials) == (4, 9, 6)
+            assert editor.editor_layout == initial_layout and len(panel.buttons) == 36 + 3 * 6
+            assert not panel.buttons[("keys", 35)].get_sensitive()
             panel.buttons[("keys", 0)].emit("clicked")
             assert workspace.brightness != editor.workspace.brightness and editor.workspace.brightness == 65
             panel.buttons[("cw", 0)].emit("clicked")
             assert editor.workspace.brightness == 70
             panel.buttons[("keys", 1)].emit("clicked")
+            panel.buttons[("keys", 0)].emit("clicked")
+            assert editor.workspace.brightness == 70, "the previous page was still painted"
             wait_until(lambda: panel.pages["back"].get_sensitive())
             assert panel.title_text.get_label().endswith(" · Scenes")
+            assert panel.layout == initial_layout
             panel.buttons[("keys", 0)].emit("clicked")
             assert editor.workspace.brightness == 35
+            panel.buttons[("keys", 35)].emit("clicked")
+            assert editor.workspace.brightness == 45
+            panel.buttons[("dials", 5)].emit("clicked")
+            assert editor.workspace.brightness == 50
             panel.pages["back"].emit("clicked")
             wait_until(lambda: not panel.pages["back"].get_sensitive())
 
@@ -118,7 +131,8 @@ def main():
             panel.close()
             assert editor.panel is None and not editor.sequences.active and editor.get_visible()
             assert editor.workspace.brightness == before
-            print(f"{args.desktop}: opened controls without USB, ran keys and dials, navigated a folder, "
+            print(f"{args.desktop}: fitted all pages to the Plus XL layout without USB, ran keys and dials, "
+                  "navigated a folder, "
                   "checked the shortcut focus and canceled a delayed control-window action")
         finally:
             app.close_application()

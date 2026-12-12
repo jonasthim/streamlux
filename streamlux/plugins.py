@@ -89,10 +89,11 @@ class Slot:
     binding: object
     plugin: Plugin
     keypad: bool
+    device: str
     context: str = field(default_factory=lambda: str(uuid4()))
     title: str | None = None
     image: str | None = None
-    pressed: bool = False
+    pressed_by: set = field(default_factory=set)
     state: int = 0
 
 
@@ -109,8 +110,7 @@ class PluginHost:
         self.server = None
         self.port = None
         self.inspector = None
-        self.device = ""
-        self.layout = None
+        self.devices = {}
         self.images = tempfile.TemporaryDirectory(prefix="streamlux-icons-")
         for path in directory.glob(f"*{PLUGIN_SUFFIX}"):
             try:
@@ -163,7 +163,7 @@ class PluginHost:
                        "buttonPressedBorderColor": "#d2f65a",
                        "buttonPressedTextColor": "#f4f4f5", "highlightColor": "#d2f65a"},
             "devicePixelRatio": 1,
-            "devices": [self._device_info()],
+            "devices": [self._device_info(device, layout) for device, layout in self.devices.items()],
         }
 
     def has_inspector(self, group, address):
@@ -235,14 +235,15 @@ class PluginHost:
             response["id"] = request_id
         return response
 
-    def _device_info(self):
-        rows, cols = self.layout.rows, self.layout.columns
-        name = self.layout.name.lower()
+    @staticmethod
+    def _device_info(device, layout):
+        rows, cols = layout.rows, layout.columns
+        name = layout.name.lower()
         device_type = next((value for model, value in (("plus xl", 13), ("+ xl", 13), ("neo", 9),
                                                        ("studio", 10), ("galleon", 12), ("mini", 1),
                                                        ("xl", 2)) if model in name),
-                           7 if self.layout.dials else 0)
-        return {"id": self.device, "name": self.layout.name, "type": device_type,
+                           7 if layout.dials else 0)
+        return {"id": device, "name": layout.name, "type": device_type,
                 "size": {"columns": cols, "rows": rows}}
 
     def _exited(self, process, result, plugin):
@@ -268,7 +269,7 @@ class PluginHost:
                 plugin.socket = None
                 for slot in self.slots.values():
                     if slot.plugin is plugin:
-                        slot.pressed = False
+                        slot.pressed_by.clear()
 
     def _message(self, connection, encoding, data):
         if encoding != Soup.WebsocketDataType.TEXT:
@@ -372,7 +373,7 @@ class PluginHost:
                    "settings": slot.binding.settings, "controller": "Keypad" if slot.keypad else "Encoder",
                    "isInMultiAction": False, "resources": {}, "state": slot.state, **extra}
         body = {"event": event, "action": slot.binding.value, "context": slot.context,
-                "device": self.device, "payload": payload}
+                "device": slot.device, "payload": payload}
         if request_id is not None:
             body["id"] = request_id
         return body
@@ -381,24 +382,15 @@ class PluginHost:
         self._send(slot.plugin, self._action_message(slot, event, **options))
 
     def _retire(self, slot):
-        if slot.pressed:
-            slot.pressed = False
+        if slot.pressed_by:
+            slot.pressed_by.clear()
             self._emit(slot, "keyUp" if slot.keypad else "dialUp")
         self._emit(slot, "willDisappear")
 
-    def sync(self, page, device, layout):
-        if self.device != device or self.layout != layout:
-            self.close_inspector()
-            for slot in self.slots.values():
-                self._retire(slot)
-            self.slots.clear()
-            for plugin in self.actions.values():
-                if self.device:
-                    self._send(plugin, {"event": "deviceDidDisconnect", "device": self.device})
-            self.device, self.layout = device, layout
-            for plugin in self.actions.values():
-                self._send(plugin, {"event": "deviceDidConnect", "device": device,
-                                    "deviceInfo": self._device_info()})
+    def sync(self, page, device, layout, *, controls=None):
+        devices = {device: layout}
+        if controls is not None:
+            devices["streamlux-controls"] = controls
         visible = {}
         key_actions = {action for action, _ in self.choices("keys")}
         dial_actions = {action for action, _ in self.choices("dials")}
@@ -408,30 +400,47 @@ class PluginHost:
                     continue
                 keypad = group == "keys"
                 if group == "keys":
-                    x, y = map(int, address.split(","))
-                    if x >= layout.columns or y >= layout.rows:
+                    x_text, _, y_text = address.partition(",")
+                    if not (x_text.isdecimal() and y_text.isdecimal()
+                            and len(x_text) <= 2 and len(y_text) <= 2):
                         continue
+                    x, y = int(x_text), int(y_text)
+                    target = next((name for name, grid in devices.items() if x < grid.columns and y < grid.rows), None)
                 else:
-                    index, mode = address.split(":")
-                    if int(index) >= layout.dials or mode != "press":
+                    index, _, mode = address.partition(":")
+                    if mode != "press" or not index.isdecimal() or len(index) > 2:
                         continue
+                    target = next((name for name, grid in devices.items() if int(index) < grid.dials), None)
                     stack = page.dial_stacks.get(index)
                     keypad = stack is not None and stack.wheel
-                if binding.value in (key_actions if keypad else dial_actions):
-                    visible[group, address] = (binding, keypad)
+                if target is not None and binding.value in (key_actions if keypad else dial_actions):
+                    visible[group, address] = (binding, keypad, target)
 
         for address, previous in list(self.slots.items()):
-            binding, keypad = visible.get(address, (None, False))
-            if binding is not previous.binding or keypad != previous.keypad:
+            binding, keypad, target = visible.get(address, (None, False, None))
+            if (binding is not previous.binding or keypad != previous.keypad or target != previous.device
+                    or devices.get(target) != self.devices.get(previous.device)):
                 if self.inspector and self.inspector.slot is previous:
                     self.close_inspector()
                 self._retire(previous)
                 del self.slots[address]
-        for address, (binding, keypad) in visible.items():
+        if self.devices != devices:
+            plugins = {id(plugin): plugin for plugin in self.actions.values()}.values()
+            for name, grid in self.devices.items():
+                if devices.get(name) != grid:
+                    for plugin in plugins:
+                        self._send(plugin, {"event": "deviceDidDisconnect", "device": name})
+            for name, grid in devices.items():
+                if self.devices.get(name) != grid:
+                    for plugin in plugins:
+                        self._send(plugin, {"event": "deviceDidConnect", "device": name,
+                                            "deviceInfo": self._device_info(name, grid)})
+            self.devices = devices
+        for address, (binding, keypad, target) in visible.items():
             if address in self.slots:
                 continue
             plugin = self.actions[binding.value]
-            slot = Slot(address, binding, plugin, keypad)
+            slot = Slot(address, binding, plugin, keypad, target)
             self.slots[address] = slot
             if plugin.socket:
                 self._emit(slot, "willAppear")
@@ -445,11 +454,11 @@ class PluginHost:
         return replace(binding, title=slot.title if slot.title is not None else binding.title,
                        image=slot.image if slot.image is not None else binding.image)
 
-    def event(self, group, address, event, **data):
+    def event(self, group, address, event, *, source=None, **data):
         if slot := self.slots.get((group, address)):
             down = event in {"keyDown", "dialDown"}
             up = event in {"keyUp", "dialUp"}
-            if (down and slot.pressed) or (up and not slot.pressed):
+            if (down and source in slot.pressed_by) or (up and source not in slot.pressed_by):
                 return True
             if not slot.plugin.process:
                 self._start(slot.plugin)
@@ -457,10 +466,16 @@ class PluginHost:
             if not socket or socket.get_state() != Soup.WebsocketState.OPEN:
                 self.report(f"{slot.plugin.root.stem} is waiting for its SDK connection", True)
                 return True
-            if down or up:
-                slot.pressed = down
+            if down:
+                slot.pressed_by.add(source)
+                if len(slot.pressed_by) > 1:
+                    return True
+            elif up:
+                slot.pressed_by.remove(source)
+                if slot.pressed_by:
+                    return True
             if event == "dialRotate":
-                data["pressed"] = slot.pressed
+                data["pressed"] = bool(slot.pressed_by)
             self._emit(slot, event, **data)
             return True
         return False
@@ -468,7 +483,7 @@ class PluginHost:
     def tap(self, group, address):
         if not (slot := self.slots.get((group, address))):
             return False
-        if not slot.pressed:
+        if not slot.pressed_by:
             prefix = "key" if slot.keypad else "dial"
             self.event(group, address, prefix + "Down")
             self.event(group, address, prefix + "Up")

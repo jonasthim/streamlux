@@ -469,6 +469,29 @@ def exercise(directory, desktop, compact):
         assert send.call_count == 2
     print(f"{desktop}: advanced the active shortcut and redrew its face on the simulated deck")
 
+    win.deck_page.keys["0,1"] = Binding("set_brightness", "Physical row two", "41")
+    win.deck_page.keys["8,3"] = Binding("set_brightness", "Extra key", "42")
+    win.deck_page.dials["5:press"] = Binding("set_brightness", "Extra dial", "43")
+    win.refresh()
+    win.console.get_first_child().get_child_at(8, 3).emit("clicked")
+    assert win.selection == ("keys", "8,3") and any(
+        item.get_label() == "Key 36" for item in editor_fields(Gtk.Label))
+    win.open_control_panel()
+    panel = win.panel
+    wait_until(lambda: panel.get_mapped() and panel.buttons[("keys", 35)].get_sensitive())
+    assert win.layout.columns == 4 and panel.layout.columns == 9
+    assert win.plugins.devices[other.identity.sdk_id].columns == 4
+    assert win.plugins.devices["streamlux-controls"].dials == 6
+    other.key_callback(other, 4, True)
+    other.key_callback(other, 4, False)
+    wait_until(lambda: win.workspace.brightness == 41)
+    panel.buttons[("keys", 35)].emit("clicked")
+    assert win.workspace.brightness == 42
+    panel.buttons[("dials", 5)].emit("clicked")
+    assert win.workspace.brightness == 43
+    panel.close()
+    print(f"{desktop}: edited and used overflow keys and dials without changing the USB key mapping")
+
     print(f"{desktop}: canceled disconnected deck actions, kept editor runs, switched devices and recovered touch and display")
     win.on_hardware("dials", 2, "turn", -1)
     assert win.dial_selection_save is not None and wheel.selected == 2

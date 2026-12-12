@@ -41,7 +41,15 @@ from .foreground import (
 )
 from .gestures import HOLD_MS, KeyGestures
 from .gnome_extension import install_extension
-from .hardware import AUTO, IDLE, PREVIEWS, WHEEL_SIDE_FRACTION, Hardware, paint_clock
+from .hardware import (
+    AUTO,
+    IDLE,
+    PREVIEWS,
+    WHEEL_SIDE_FRACTION,
+    Hardware,
+    fit_profile,
+    paint_clock,
+)
 from .importer import MAX_IMAGE, read_profiles, store_image
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
@@ -251,6 +259,10 @@ class MainWindow(Gtk.ApplicationWindow):
     @property
     def page(self):
         return self.profile.page
+
+    @property
+    def editor_layout(self):
+        return fit_profile(self.layout, self.profile)
 
     @property
     def deck_profile(self):
@@ -646,9 +658,16 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sync_deck_controls()
 
     def sync_deck_controls(self):
+        profile = self.deck_profile
         sdk_device = self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
         page = self.deck_page
-        self.plugins.sync(page, sdk_device, self.layout)
+        layout = self.layout
+        fitted = fit_profile(layout, profile)
+        self.panel_context = (profile.id, page.id, fitted)
+        if self.hardware.deck:
+            self.plugins.sync(page, sdk_device, layout, controls=fitted if fitted != layout else None)
+        else:
+            self.plugins.sync(page, sdk_device, fitted)
         self.deck_has_clock = (self.hardware.deck is not None or self.panel is not None) and any(
             binding.kind == "clock" for binding in (*page.keys.values(), *page.visible_dials().values())
         )
@@ -1113,8 +1132,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.undo_button.set_tooltip_text("Undo " + self.workspace.undo[-1]["label"])
         if self.workspace.redo:
             self.redo_button.set_tooltip_text("Redo " + self.workspace.redo[-1]["label"])
-        rows, cols, dials = self.layout.rows, self.layout.columns, self.layout.dials
-        details = f"{self.layout.name}  ·  {cols * rows} keys"
+        layout = self.editor_layout
+        rows, cols, dials = layout.rows, layout.columns, layout.dials
+        details = f"{layout.name}  ·  {cols * rows} keys"
         if dials:
             details += f"  ·  {dials} dials"
         self.details.set_text(details)
@@ -1167,7 +1187,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.clock_widgets.clear()
         self.countdown_widgets.clear()
         clear(self.console)
-        layout = self.layout
+        layout = self.editor_layout
         grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, row_homogeneous=True)
         self.console.append(grid)
         for row in range(layout.rows):
@@ -1175,9 +1195,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 coordinate = f"{col},{row}"
                 binding = self.plugins.display("keys", coordinate,
                                                self.page.keys.get(coordinate, Binding()))
-                item = self.make_key(binding, "keys", coordinate, row * layout.columns + col + 1)
-                item.set_size_request(57 if layout.columns > 5 else 78,
-                                      62 if layout.columns > 5 else 89)
+                item = self.make_key(binding, "keys", coordinate, row * layout.columns + col + 1,
+                                     compact=layout.columns > 5)
                 grid.attach(item, col, row, 1, 1)
         if layout.dials:
             strip = box(spacing=4, css="dial-strip")
@@ -1230,13 +1249,14 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_countdown_widgets()
         self.update_clock_timer()
 
-    def make_key(self, binding, group, address, number):
+    def make_key(self, binding, group, address, number, *, compact):
         kind, icon, color, _ = ACTIONS[binding.kind]
         switch_state = switch_next(binding) if binding.kind in SWITCH_FACE_KINDS else None
         if switch_state is not None:
             face = binding.steps[switch_state]
             binding = replace(binding, title=switch_face_title(face), image=face.image, show_title=face.show_title)
         item = button("", lambda _: self.pick(group, address), "key")
+        item.set_size_request(57 if compact else 78, 62 if compact else 89)
         item.add_css_class(color)
         item.set_tooltip_text(f"Key {number} · {binding.title or kind}")
         item.update_property([Gtk.AccessibleProperty.LABEL], [f"Key {number}, {binding.title or kind}"])
@@ -1258,7 +1278,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind != "empty" and binding.show_title:
             title = label(binding.title or kind, "key-title", .5)
             title.set_ellipsize(3)
-            title.set_max_width_chars(11 if self.layout.columns <= 5 else 6)
+            title.set_max_width_chars(6 if compact else 11)
         if binding.kind == "clock":
             content.append(self.clock_widget(binding, title, size=36))
         elif binding.kind == "countdown":
@@ -1497,7 +1517,7 @@ class MainWindow(Gtk.ApplicationWindow):
         binding = source.get(binding_address, Binding())
         if group == "keys":
             x, y = map(int, address.split(","))
-            name = f"Key {y * self.layout.columns + x + 1:02}"
+            name = f"Key {y * self.editor_layout.columns + x + 1:02}"
         else:
             name = f"Dial {self.dial_index + 1}"
         self.editor.append(label("Binding", "field-label"))
@@ -2345,18 +2365,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.route_control(group, index, mode, value, held)
 
     def on_panel_input(self, panel, group, index, mode, value):
-        if self.panel is not panel or not panel.get_visible():
+        if self.panel is not panel or not panel.get_visible() or panel.context != self.panel_context:
             return
-        if index >= (self.layout.rows * self.layout.columns if group == "keys" else self.layout.dials):
+        layout = panel.layout
+        limit = layout.rows * layout.columns if group == "keys" else layout.dials
+        if not 0 <= index < limit:
             return
         held = panel.countdown_presses.pop((group, index), None) if mode == "press" and not value else None
         self.route_control(group, index, mode, value, held, panel=panel)
 
     def route_control(self, group, index, mode, value, held, *, panel=None):
         if group == "keys":
-            y, x = divmod(index, self.layout.columns)
+            layout = self.layout if panel is None else panel.layout
+            y, x = divmod(index, layout.columns)
             address = f"{x},{y}"
-            if self.plugins.event(group, address, "keyDown" if value else "keyUp"):
+            if self.plugins.event(group, address, "keyDown" if value else "keyUp", source=panel):
                 return
             binding = self.deck_page.keys.get(address)
             if binding and binding.kind == "key_gestures":
@@ -2370,11 +2393,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 ticks = -value if stack.inverted else value
                 self.activate_dial_layer(stack, (stack.selected + ticks) % len(stack.layers))
                 return
-            if self.plugins.event("dials", address, "keyDown" if value else "keyUp"):
+            if self.plugins.event("dials", address, "keyDown" if value else "keyUp", source=panel):
                 return
             binding = stack.active.get("press")
         elif mode == "turn":
-            if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value):
+            if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value, source=panel):
                 return
             turn = "cw" if value > 0 else "ccw"
             address = f"{index}:{turn}"
@@ -2387,7 +2410,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 if value:
                     self.activate_dial_layer(stack, (stack.selected + 1) % len(stack.layers))
                 return
-            if self.plugins.event(group, address, "dialDown" if value else "dialUp"):
+            if self.plugins.event(group, address, "dialDown" if value else "dialUp", source=panel):
                 return
             binding = self.deck_page.dial_binding(index, "press")
         if mode == "press" and binding and binding.kind == "countdown":

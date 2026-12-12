@@ -41,7 +41,30 @@ PREVIEWS = [
     Layout("Stream Deck Mini", 2, 3),
     Layout("Stream Deck XL", 4, 8),
     Layout("Stream Deck Neo", 2, 4),
+    Layout("Stream Deck + XL", 4, 9, 6),
+    Layout("Stream Deck Studio", 2, 16, 2),
 ]
+
+
+def fit_profile(base, profile):
+    """Keep the virtual grid stable across pages, within supported deck dimensions."""
+    rows, columns, dials = base.rows, base.columns, base.dials
+    # Imported accessory layouts can use eight rows. Studio and Plus XL set the other bounds.
+    max_rows, max_columns, max_dials = max(rows, 8), max(columns, 16), max(dials, 6)
+    for page in profile.pages:
+        for address in page.keys:
+            x, _, y = address.partition(",")
+            if x.isdecimal() and y.isdecimal() and len(x) <= 2 and len(y) <= 2:
+                col, row = int(x), int(y)
+                if col < max_columns and row < max_rows:
+                    columns, rows = max(columns, col + 1), max(rows, row + 1)
+        for address in (*page.dials, *page.dial_stacks):
+            index = address.partition(":")[0]
+            if index.isdecimal() and len(index) <= 2 and int(index) < max_dials:
+                dials = max(dials, int(index) + 1)
+    if (rows, columns, dials) == (base.rows, base.columns, base.dials):
+        return base
+    return Layout("Expanded profile", rows, columns, dials)
 
 
 def font(size):

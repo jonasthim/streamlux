@@ -53,7 +53,10 @@ class ControlPanel(Gtk.ApplicationWindow):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["panel-body"])
         self.set_child(body)
         self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        body.append(self.controls)
+        scroll = Gtk.ScrolledWindow(propagate_natural_width=True, propagate_natural_height=True,
+                                    max_content_width=920, max_content_height=430, vexpand=True)
+        scroll.set_child(self.controls)
+        body.append(scroll)
         footer = Gtk.Box(spacing=5)
         body.append(footer)
         self.pages = {}
@@ -124,6 +127,9 @@ class ControlPanel(Gtk.ApplicationWindow):
                 self.x11 = None
 
     def show_controls(self):
+        if not self.get_visible() and self.update_source is not None:
+            GLib.source_remove(self.update_source)
+            self.sync()
         if self.x11 is not None or self.layered:
             self.set_visible(True)
         else:
@@ -195,8 +201,9 @@ class ControlPanel(Gtk.ApplicationWindow):
                 self.buttons[("cw", i)] = right
 
     def key_pressed(self, gesture, _count, _x, _y, index):
-        layout = self.owner.layout
-        row, col = divmod(index, layout.columns)
+        if self.context != self.owner.panel_context:
+            return
+        row, col = divmod(index, self.layout.columns)
         binding = self.owner.deck_page.keys.get(f"{col},{row}")
         if binding and binding.kind in {"key_gestures", "countdown"}:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
@@ -221,8 +228,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.update_source = None
         owner = self.owner
         page = owner.deck_page
-        layout = owner.layout
-        context = (owner.deck_profile.id, page.id, layout)
+        context = owner.panel_context
+        layout = context[2]
         if context != self.context:
             self.cancel_inputs()
             self.context = context
@@ -277,7 +284,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             binding = self.owner.plugins.display("dials", f"{index}:{mode}", binding)
         name = binding.title or ACTIONS[binding.kind][0] if binding else f"Dial {index + 1}"
         middle = self.buttons[("dials", index)]
-        middle.set_label(name)
+        middle.get_child().set_label(name)
         middle.set_sensitive(bool(press and press.kind != "empty") or bool(stack and not stack.wheel))
         middle.set_tooltip_text(f"Press dial {index + 1} · {name}")
         for mode in ("ccw", "cw"):
