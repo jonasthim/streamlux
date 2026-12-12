@@ -144,6 +144,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.linked_profile_id = ""
         self.deck_context = None
         self.deck_session = None
+        self.wake_release = None
         self.linked_pages = {}
         self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
@@ -339,6 +340,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.active_profile.set_max_width_chars(32)
         dock.append(self.active_profile)
         dock.append(self.status)
+        self.wake_button = button("Wake deck", lambda _: self.set_deck_sleep(False), "quiet")
+        self.wake_button.set_visible(False)
+        dock.append(self.wake_button)
         self.stop_sequences = button("Stop sequences", lambda _: self.sequences.stop(), "quiet",
                                      "media-playback-stop-symbolic")
         self.stop_sequences.set_visible(False)
@@ -516,6 +520,8 @@ class MainWindow(Gtk.ApplicationWindow):
         context = (profile.id, linked is not None)
         profile_changed = application_changed or context != self.deck_context
         device_changed = self.hardware.session is not self.deck_session
+        if device_changed:
+            self.wake_release = None
         if profile_changed or device_changed:
             self.key_gestures.cancel()
             self.sequences.stop(deck_only=True)
@@ -546,6 +552,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.link_button.set_tooltip_text(application_id or "Link an installed application to the selected profile")
         self.unlink_button.set_sensitive(bool(application_id))
         sdk_device = self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
+        self.wake_button.set_visible(self.hardware.sleeping)
         self.plugins.sync(page, sdk_device, self.layout)
         self.schedule_sync()
 
@@ -838,6 +845,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.fill_devices(self.device_options)
             self.flash("That deck is no longer available", True)
             return GLib.SOURCE_REMOVE
+        self.restore_sleeping_deck()
         previous_layout = self.layout
         self.auto_connect = selected != IDLE
         if selected == AUTO:
@@ -1662,6 +1670,19 @@ class MainWindow(Gtk.ApplicationWindow):
     def on_hardware(self, group, index, mode, value):
         if self.device_selection_source is not None:
             return
+        if mode == "press" and self.wake_release == (group, index):
+            if not value:
+                self.wake_release = None
+            return
+        if self.hardware.sleeping:
+            wake = (index in {"SHORT", "LONG", "DRAG"} if group == "touch" else bool(value))
+            if wake:
+                if mode == "press":
+                    self.wake_release = (group, index)
+                self.set_deck_sleep(False)
+                return
+            if mode != "press":
+                return
         if isinstance(self.focus_watcher, X11Focus):
             self.focus_watcher.poll()
         if self.monitor_input:
@@ -1706,6 +1727,23 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         if binding := getattr(self.deck_page, group).get(address):
             self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True)
+
+    def set_deck_sleep(self, sleeping):
+        if not self.hardware.deck or self.hardware.sleeping == sleeping:
+            return
+        self.hardware.sleeping = sleeping
+        self.wake_button.set_visible(sleeping)
+        self.key_gestures.cancel()
+        self.schedule_sync()
+        self.flash("Deck asleep" if sleeping else "Deck awake")
+
+    def restore_sleeping_deck(self):
+        if not self.hardware.sleeping or not self.hardware.owns_input(self.hardware.session):
+            return
+        self.hardware.sleeping = False
+        if self.sync_source is not None:
+            GLib.source_remove(self.sync_source)
+        self.sync_deck()
 
     def test_action(self, group, address, binding):
         if binding.kind == "plugin":
@@ -1761,6 +1799,11 @@ class MainWindow(Gtk.ApplicationWindow):
         return None
 
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None):
+        if binding.kind == "sleep_deck":
+            if not self.hardware.owns_input(self.hardware.session):
+                raise ValueError("Connect a Stream Deck to use Sleep deck")
+            self.set_deck_sleep(True)
+            return None
         if binding.kind in {"page", "next", "previous", "back"}:
             self.navigate(binding.kind, binding.value, deck=deck)
             return None
@@ -1970,6 +2013,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.text_paste.finish_before(self.close):
             return True
         self.sequences.stop()
+        self.restore_sleeping_deck()
         self.soundboard.stop()
         self.audio_devices.clear()
         self.window_actions.close()

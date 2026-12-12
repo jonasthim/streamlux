@@ -1,6 +1,7 @@
 """Exercise GTK input and recovery with a disconnectable Stream Deck transport."""
 
 import argparse
+import io
 import sys
 import tempfile
 import time
@@ -21,6 +22,7 @@ def main():
 
 
 def exercise(directory, desktop, compact):
+    from PIL import Image
     from StreamDeck.Transport.Transport import TransportError
     from test_hardware import Deck
 
@@ -117,8 +119,50 @@ def exercise(directory, desktop, compact):
     wait_until(lambda: ("strip", 800, 100) in other.writes)
     assert win.hardware.deck is other and ("brightness", 56) in other.writes
 
+    win.deck_page.keys["0,0"] = Binding("sleep_deck")
+    win.deck_page.keys["1,0"] = Binding("brightness", value="1")
+    win.deck_page.dials["3:press"] = Binding("brightness", value="3")
+    win.deck_page.dials["3:cw"] = Binding("brightness", value="4")
+
+    def black(payload):
+        with Image.open(io.BytesIO(payload)) as frame:
+            return frame.convert("RGB").getbbox() is None
+
+    def sleep():
+        other.key_callback(other, 0, True)
+        other.key_callback(other, 0, False)
+        wait_until(lambda: win.hardware.sleeping and win.hardware.last_brightness == 0)
+        assert len(other.key_images) == 8 and all(map(black, other.key_images.values())) and black(other.strip)
+        assert win.wake_button.get_visible()
+
+    sleep()
+    win.brightness.set_value(73)
+    with patch.object(win.plugins, "event", wraps=win.plugins.event) as events:
+        other.key_callback(other, 1, True)
+        other.key_callback(other, 1, False)
+        wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 73)
+        events.assert_not_called()
+    assert win.workspace.brightness == 73 and not black(other.key_images[1]) and not black(other.strip)
+    other.key_callback(other, 1, True)
+    other.key_callback(other, 1, False)
+    wait_until(lambda: win.workspace.brightness == 74)
+
+    sleep()
+    other.dial_callback(other, 3, SimpleNamespace(name="TURN"), 2)
+    wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 74)
+    sleep()
+    other.touch_callback(other, SimpleNamespace(name="SHORT"), {"x": 799, "y": 45})
+    wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 74)
+    sleep()
+    win.wake_button.emit("clicked")
+    wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 74)
+    print(f"{desktop}: slept the deck, woke without firing bindings and restored the updated brightness")
+
+    sleep()
     win.device_picker.set_selected(win.picker_ids.index(IDLE))
     wait_until(lambda: win.hardware.deck is None and not win.auto_connect)
+    assert not win.wake_button.get_visible() and other.writes[-1] == ("strip", 800, 100)
+    assert not black(other.strip) and ("brightness", 74) in other.writes
     win.choose_dial(0)
     picker = win.editor.get_first_child()
     while not isinstance(picker, Gtk.DropDown):

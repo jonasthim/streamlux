@@ -16,7 +16,7 @@ SYMBOLS = {
     "empty": "+", "url": "↗", "app": "↗", "window_layout": "◧", "command": "›_", "obs_scene": "▦", "obs_record": "●",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
-    "brightness": "☀", "page": "▣", "next": "→", "previous": "←",
+    "brightness": "☀", "sleep_deck": "☾", "page": "▣", "next": "→", "previous": "←",
     "back": "↑", "sequence": "≡", "key_gestures": "◇", "delay": "◷", "plugin": "◆", "unavailable": "!",
 }
 
@@ -128,6 +128,7 @@ class Hardware:
         self.preference = None
         self.preferred_name = ""
         self.retry_after = 0.0
+        self.sleeping = False
         self.last = {}
         self.last_strip = None
         self.last_brightness = None
@@ -204,6 +205,7 @@ class Hardware:
     def close(self):
         deck, self.deck = self.deck, None
         self.session = None
+        self.sleeping = False
         self.last.clear()
         self.last_strip = None
         self.last_brightness = None
@@ -214,36 +216,48 @@ class Hardware:
         deck = self.deck
         if not deck:
             return
+        if self.sleeping:
+            brightness = 0
         if brightness != self.last_brightness:
             deck.set_brightness(brightness)
             self.last_brightness = brightness
+        key_size = deck.key_image_format()["size"]
+        black_key = PILHelper.to_native_key_format(deck, Image.new("RGB", key_size)) if self.sleeping else None
         for index in range(deck.key_count()):
             y, x = divmod(index, self.layout.columns)
-            image = paint_key(deck.key_image_format()["size"], page.keys.get(f"{x},{y}"), image_dir)
-            payload = PILHelper.to_native_key_format(deck, image)
+            payload = black_key
+            if payload is None:
+                image = paint_key(key_size, page.keys.get(f"{x},{y}"), image_dir)
+                payload = PILHelper.to_native_key_format(deck, image)
             if self.last.get(index) != payload:
                 deck.set_key_image(index, payload)
                 self.last[index] = payload
 
         if deck.is_touch() and self.layout.dials:
             width, height = deck.touchscreen_image_format()["size"]
-            strip = Image.new("RGB", (width, height), "#111113")
-            draw = ImageDraw.Draw(strip)
-            section = width / self.layout.dials
-            title_font = font(min(24, height // 4))
-            name_font = font(min(16, height // 5))
-            for i in range(self.layout.dials):
-                bindings = [page.dials.get(f"{i}:{mode}") for mode in ("press", "cw", "ccw")]
-                binding = next((b for b in bindings if b), None)
-                label = (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned"
-                if i:
-                    draw.line((i * section, 16, i * section, height - 16), fill="#323238", width=2)
-                center = (i + .5) * section
-                draw.text((center, height * .38), fit(draw, label, section - 12, title_font),
-                          fill="#d2f65a", font=title_font, anchor="mm")
-                draw.text((center, height * .73), f"Dial {i + 1}", fill="#a1a1aa",
-                          font=name_font, anchor="mm")
+            strip = (Image.new("RGB", (width, height)) if self.sleeping
+                     else paint_strip(width, height, self.layout.dials, page))
             payload = PILHelper.to_native_touchscreen_format(deck, strip)
             if self.last_strip != payload:
                 deck.set_touchscreen_image(payload, width=width, height=height)
                 self.last_strip = payload
+
+
+def paint_strip(width, height, dials, page):
+    strip = Image.new("RGB", (width, height), "#111113")
+    draw = ImageDraw.Draw(strip)
+    section = width / dials
+    title_font = font(min(24, height // 4))
+    name_font = font(min(16, height // 5))
+    for i in range(dials):
+        bindings = [page.dials.get(f"{i}:{mode}") for mode in ("press", "cw", "ccw")]
+        binding = next((b for b in bindings if b), None)
+        label = (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned"
+        if i:
+            draw.line((i * section, 16, i * section, height - 16), fill="#323238", width=2)
+        center = (i + .5) * section
+        draw.text((center, height * .38), fit(draw, label, section - 12, title_font),
+                  fill="#d2f65a", font=title_font, anchor="mm")
+        draw.text((center, height * .73), f"Dial {i + 1}", fill="#a1a1aa",
+                  font=name_font, anchor="mm")
+    return strip

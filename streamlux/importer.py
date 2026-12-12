@@ -144,6 +144,8 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                             "audio_operation": operation, "audio_reassign": settings.get("deviceId") != "default"}
     elif action == SYSTEM + "open":
         binding.kind = "unavailable"
+    elif action == SYSTEM + "sleep" and not settings.get("DeviceUUID"):
+        binding.kind, binding.value = "sleep_deck", ""
     elif action == PROFILE + "openchild" and target:
         binding.kind, binding.value = "page", profile_folder(target)
     elif action == PROFILE + "backtoparent":

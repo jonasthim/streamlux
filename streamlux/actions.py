@@ -24,6 +24,7 @@ ACTIONS = {
     "volume": ("Adjust volume", "audio-volume-high-symbolic", "mint", "Percent per step"),
     "audio_device": ("Control audio device", "audio-volume-high-symbolic", "mint", ""),
     "brightness": ("Adjust brightness", "display-brightness-symbolic", "amber", "Percent per step"),
+    "sleep_deck": ("Sleep deck", "weather-clear-night-symbolic", "amber", ""),
     "page": ("Go to page", "folder-symbolic", "amber", "Destination"),
     "next": ("Next page", "go-next-symbolic", "amber", ""),
     "previous": ("Previous page", "go-previous-symbolic", "amber", ""),

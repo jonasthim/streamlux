@@ -14,6 +14,8 @@ class Deck:
         self.opened = False
         self.fail_open = False
         self.writes = []
+        self.key_images = {}
+        self.strip = None
 
     def id(self):
         return self.identity.path
@@ -65,10 +67,12 @@ class Deck:
     def set_key_image(self, index, image):
         assert image.startswith(b"\xff\xd8")
         self.writes.append(("key", index))
+        self.key_images[index] = image
 
     def set_touchscreen_image(self, image, *, width, height):
         assert image.startswith(b"\xff\xd8")
         self.writes.append(("strip", width, height))
+        self.strip = image
 
     def set_brightness(self, value):
         self.writes.append(("brightness", value))

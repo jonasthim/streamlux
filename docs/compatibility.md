@@ -33,6 +33,8 @@ The bundled Volume Controller profiles contain 11 output dials, two input dials,
 
 The built-in Window Mover plugin stores the half-screen placement in `configuredBounds`. The shipped corpus supplies one left-half layout, three right-half layouts, two maximize actions, and eight layouts with no selection. Streamlux maps these actions to the focused window on its current monitor and offers the placement picker for unconfigured layouts. [Elgato Window Mover](https://www.elgato.com/us/en/explorer/products/marketplace/window-mover-for-stream-deck-organize-your-apps-instantly/)
 
+The built-in System Sleep action maps to the connected deck when `DeviceUUID` is empty. The bundled XL and Plus XL profiles each contain one such binding. Streamlux blanks the keys and touch strip, keeps the workspace brightness, and consumes the first input on wake. Bindings addressed to an explicit Elgato device UUID remain available for reassignment. [Elgato display and sleep actions](https://help.elgato.com/hc/en-us/articles/26543873678477-Elgato-Stream-Deck-How-to-set-an-Image-or-GIF-as-a-Screensaver)
+
 ## SDK
 
 The Windows binary contains the SDK launch arguments `-port`, `-pluginUUID`, `-registerEvent`, and `-info` next to references to `registerPlugin`. The Linux host implements the public JSON/WebSocket protocol over a loopback socket. It uses the SDK's runtime registration and action-context conventions. [Elgato plugin WebSocket reference](https://docs.elgato.com/streamdeck/sdk/references/websocket/plugin/)
