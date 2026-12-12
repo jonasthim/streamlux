@@ -33,6 +33,7 @@ from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
 from .backup import export_backup, restore_backup
+from .deck_runtime import DeckRuntime
 from .foreground import (
     GnomeFocus,
     X11Focus,
@@ -192,8 +193,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.workspace = workspace
         self.store = app.store
         self.panel = None
-        self.mixer = None
-        self.hardware = Hardware(GLib.idle_add, self.on_hardware)
+        self.deck_view = self.create_deck_view()
+        self.usb_views = {}
         self.device = IDLE
         self.device_options = {}
         self.preview = PREVIEWS[0]
@@ -204,7 +205,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_handler = None
         self.device_selection_source = None
         self.sync_source = None
-        self.deck_idle_source = None
         self.note_source = None
         self.clipboard = None
         self.drag_token = uid()
@@ -213,14 +213,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.focus_watcher = None
         self.focus_identity = None
         self.focus_error = ""
-        self.linked_profile_id = ""
-        self.deck_context = None
-        self.deck_session = None
-        self.wake_release = None
-        self.linked_pages = {}
-        self.sdk_profiles = []
-        self.sdk_pages = {}
-        self.sdk_editor_origin = None
         self.dial_layer_selection = None
         self.dial_selection_save = None
         self.clock_widgets = []
@@ -233,13 +225,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.countdown_source = None
         self.countdown_widgets = []
         self.countdown_frames = {}
-        self.countdown_presses = {}
         self.countdown_audio = None
         self.refresh_binding_controls = None
         self.keyboard = Keyboard(self.get_display(), self.report_shortcut_access)
         self.pending_switches = {}
         self.text_paste = TextPaste(self.keyboard)
-        self.paste_from_deck = False
+        self.paste_from_deck = None
         self.soundboard = Soundboard(self.store.sounds, self.flash, self.update_soundboard)
         self.audio_devices = AudioDevices()
         self.audio_widgets = []
@@ -261,7 +252,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.set_size_request(940, 640)
         self.build()
         self.sequences = Sequences(self.dispatch_action, self.flash, self.update_sequences)
-        self.key_gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True))
         self.register_shortcuts()
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
                                   self.redraw_plugin, self.flash, redraw_feedback=self.redraw_feedback,
@@ -275,6 +265,24 @@ class MainWindow(Gtk.ApplicationWindow):
         self.connect("close-request", self.close_window)
         if app.load_error:
             self.flash(app.load_error, True, timeout=0)
+
+    def create_deck_view(self):
+        hardware = Hardware(GLib.idle_add, lambda *args: self.on_hardware(*args, device=view))
+        gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True, device=view))
+        view = DeckRuntime(hardware, gestures)
+        return view
+
+    @property
+    def hardware(self):
+        return self.deck_view.hardware
+
+    @property
+    def mixer(self):
+        return self.deck_view.mixer
+
+    def active_deck_views(self):
+        return (self.deck_view, *(view for view in self.usb_views.values()
+                                 if view is not self.deck_view and view.hardware.deck))
 
     @property
     def layout(self):
@@ -304,28 +312,42 @@ class MainWindow(Gtk.ApplicationWindow):
 
     @property
     def deck_profile(self):
-        if self.mixer is not None:
-            return self.mixer.profile
-        if profile := self.active_plugin_profile:
-            return profile
-        return next((profile for profile in self.workspace.profiles if profile.id == self.linked_profile_id),
-                    self.profile)
+        return self.deck_position(self.deck_view)[0]
 
     @property
     def active_plugin_profile(self):
-        if self.sdk_profiles:
-            return next((profile for profile in self.workspace.profiles
-                         if profile.id == self.sdk_profiles[-1] and profile.plugin_source), None)
-        return None
+        return self.plugin_profile(self.deck_view)
 
     @property
     def deck_page(self):
-        profile = self.deck_profile
-        if self.mixer is not None:
-            return profile.page
-        pages = self.sdk_pages if self.active_plugin_profile is not None else self.linked_pages
-        page_id = pages.get(profile.id) if self.active_plugin_profile or self.linked_profile_id else None
-        return next((page for page in profile.pages if page.id == page_id), profile.page)
+        return self.deck_position(self.deck_view)[1]
+
+    def profile_by_id(self, identity):
+        return next((profile for profile in self.workspace.profiles if profile.id == identity), None)
+
+    def base_deck_position(self, view):
+        if view is self.deck_view:
+            return self.profile, self.page
+        assignment = self.workspace.deck_assignments[view.hardware.preference.sdk_id]
+        profile = self.profile_by_id(assignment.profile_id) or self.workspace.profiles[0]
+        return profile, next((page for page in profile.pages if page.id == assignment.page_id), profile.pages[0])
+
+    def plugin_profile(self, view):
+        if view.sdk_profiles:
+            profile = self.profile_by_id(view.sdk_profiles[-1])
+            if profile and profile.plugin_source:
+                return profile
+        return None
+
+    def deck_position(self, view):
+        if view.mixer is not None:
+            return view.mixer.profile, view.mixer.profile.page
+        active = self.plugin_profile(view)
+        profile = active or self.profile_by_id(view.linked_profile_id)
+        if profile is not None:
+            page_id = (view.sdk_pages if active else view.linked_pages).get(profile.id)
+            return profile, next((page for page in profile.pages if page.id == page_id), profile.pages[0])
+        return self.base_deck_position(view)
 
     def build(self):
         root = box(True)
@@ -538,27 +560,30 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self.get_visible() and not (self.workspace.keep_running or getattr(self.app.args, "background", False)):
             self.app.close_application()
 
-    def set_application_mixer(self, enabled, *, show_panel=False):
-        if enabled != (self.mixer is not None):
-            self.mixer = ApplicationMixer() if enabled else None
-            self.key_gestures.cancel()
-            self.countdown_presses.clear()
-            self.sequences.stop(deck_only=True)
-            if self.panel is not None:
+    def set_application_mixer(self, enabled, *, show_panel=False, device=None):
+        view = device or self.deck_view
+        if enabled != (view.mixer is not None):
+            view.mixer = ApplicationMixer() if enabled else None
+            view.key_gestures.cancel()
+            view.countdown_presses.clear()
+            self.sequences.stop(deck_only=True, device=view)
+            if self.panel is not None and view is self.deck_view:
                 self.panel.cancel_inputs()
                 self.sequences.stop(panel=self.panel)
-            caption = "Exit application mixer" if enabled else "Open application mixer"
-            self.mixer_button.set_tooltip_text(caption)
-            self.mixer_button.update_property([Gtk.AccessibleProperty.LABEL], [caption])
-            if enabled:
-                self.mixer_button.add_css_class("selected")
-            else:
-                self.mixer_button.remove_css_class("selected")
             self.sync_deck_controls()
             if self.refresh_binding_controls is not None:
                 self.refresh_binding_controls()
-        if enabled and (show_panel or self.hardware.deck is None):
+        if enabled and view is self.deck_view and (show_panel or self.hardware.deck is None):
             self.open_control_panel()
+
+    def refresh_mixer_button(self):
+        caption = "Exit application mixer" if self.mixer is not None else "Open application mixer"
+        self.mixer_button.set_tooltip_text(caption)
+        self.mixer_button.update_property([Gtk.AccessibleProperty.LABEL], [caption])
+        if self.mixer is not None:
+            self.mixer_button.add_css_class("selected")
+        else:
+            self.mixer_button.remove_css_class("selected")
 
     def build_settings(self):
         content = box(True, 16, "workspace-view")
@@ -580,6 +605,11 @@ class MainWindow(Gtk.ApplicationWindow):
                                                 active=self.workspace.keep_running)
         self.background_switch.connect("toggled", self.toggle_background)
         runtime.append(self.background_switch)
+        self.multi_deck_switch = Gtk.CheckButton(label="Keep multiple USB decks active",
+                                                 active=self.workspace.multi_deck,
+                                                 sensitive=not self.app.args.preview)
+        self.multi_deck_handler = self.multi_deck_switch.connect("toggled", self.toggle_multi_deck)
+        runtime.append(self.multi_deck_switch)
         runtime.append(label("Sleep deck after inactivity", "field-label"))
         self.deck_idle_picker = Gtk.DropDown.new_from_strings(
             ("Never", "1 minute", "5 minutes", "15 minutes", "30 minutes", "1 hour"))
@@ -697,34 +727,43 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.refresh_binding_controls is not None:
             self.refresh_binding_controls()
 
-    def refresh_deck(self, *, application_changed=False):
-        linked = match_profile(self.workspace.profiles, self.focus_identity)
-        profile = linked or self.profile
-        device_changed = self.hardware.session is not self.deck_session
-        if device_changed or (self.sdk_profiles and self.sdk_editor_origin != self.profile.id):
-            self.sdk_profiles.clear()
-            self.sdk_pages.clear()
+    def update_deck_view(self, view, linked, *, application_changed=False):
+        base, _ = self.base_deck_position(view)
+        profile = linked or base
+        device_changed = view.hardware.session is not view.deck_session
+        if device_changed or (view.sdk_profiles and view.sdk_editor_origin != base.id):
+            view.sdk_profiles.clear()
+            view.sdk_pages.clear()
         profiles = {item.id for item in self.workspace.profiles if item.plugin_source}
-        self.sdk_profiles[:] = [identity for identity in self.sdk_profiles if identity in profiles]
-        self.sdk_pages = {identity: page for identity, page in self.sdk_pages.items() if identity in profiles}
-        active = self.active_plugin_profile
+        view.sdk_profiles[:] = [identity for identity in view.sdk_profiles if identity in profiles]
+        view.sdk_pages = {identity: page for identity, page in view.sdk_pages.items() if identity in profiles}
+        active = self.plugin_profile(view)
         context = (active.id, True) if active else (profile.id, linked is not None)
-        profile_changed = (application_changed and active is None) or context != self.deck_context
+        profile_changed = (application_changed and active is None) or context != view.deck_context
         if device_changed:
-            self.wake_release = None
-            self.arm_deck_idle()
-        if device_changed or (profile_changed and self.mixer is None):
-            self.key_gestures.cancel()
-            if profile_changed and self.panel is not None:
+            view.wake_release = None
+            self.arm_deck_idle(view)
+        if device_changed or (profile_changed and view.mixer is None):
+            view.key_gestures.cancel()
+            if profile_changed and self.panel is not None and view is self.deck_view:
                 self.panel.cancel_inputs()
                 self.sequences.stop(panel=self.panel)
-            self.countdown_presses.clear()
-            self.sequences.stop(deck_only=True)
-            if self.text_paste.active is not None and (profile_changed or self.paste_from_deck):
+            view.countdown_presses.clear()
+            self.sequences.stop(deck_only=True, device=view)
+            if (self.text_paste.active is not None
+                    and (self.paste_from_deck is view or (view is self.deck_view and profile_changed
+                                                         and self.paste_from_deck is None))):
                 self.text_paste.active.cancel()
-        self.deck_context = context
-        self.deck_session = self.hardware.session
-        self.linked_profile_id = linked.id if linked is not None else ""
+        view.deck_context = context
+        view.deck_session = view.hardware.session
+        view.linked_profile_id = linked.id if linked is not None else ""
+
+    def refresh_deck(self, *, application_changed=False):
+        linked = match_profile(self.workspace.profiles, self.focus_identity)
+        for view in self.active_deck_views():
+            self.update_deck_view(view, linked, application_changed=application_changed)
+        profile = linked or self.profile
+        active = self.active_plugin_profile
         if active is not None and self.mixer is None:
             status = f"Deck uses bundled profile {active.name}"
         elif self.workspace.follow_applications:
@@ -750,27 +789,34 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sync_deck_controls()
 
     def sync_deck_controls(self):
-        self.update_mixer_page()
+        views = self.active_deck_views()
+        for view in views:
+            self.update_mixer_page(view)
+        self.refresh_mixer_button()
         profile = self.deck_profile
-        sdk_device = self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
+        sdk_device = self.deck_view.sdk_id
         page = self.deck_page
         layout = self.layout
         fitted = layout if self.mixer is not None else fit_profile(layout, profile)
         plugin_profile = self.mixer is None and self.active_plugin_profile is not None
-        deck_override = (self.linked_profile_id or plugin_profile) and self.mixer is None
+        deck_override = (self.deck_view.linked_profile_id or plugin_profile) and self.mixer is None
         self.active_profile.set_text(f"Deck · {profile.name}" if deck_override else profile.name)
         self.active_profile.set_tooltip_text(f"{profile.name} · {page.name}")
         self.return_profile.set_visible(plugin_profile)
         self.panel_context = (profile.id, page.id, fitted)
+        additional = [(view.sdk_id, self.deck_position(view)[1], view.hardware.layout) for view in views[1:]]
         if self.hardware.deck:
-            self.plugins.sync(page, sdk_device, layout, controls=fitted if fitted != layout else None)
+            self.plugins.sync(page, sdk_device, layout, controls=fitted if fitted != layout else None,
+                              additional=additional)
         else:
-            self.plugins.sync(page, sdk_device, fitted)
+            self.plugins.sync(page, sdk_device, fitted, additional=additional)
         self.refresh_dial_feedback()
         deck_visible = self.hardware.deck is not None or self.panel is not None
-        self.deck_has_clock = deck_visible and (
-            (fitted.infobar and page.infobar is not None and page.infobar.kind == "clock")
-            or any(binding.kind == "clock" for binding in (*page.keys.values(), *page.visible_dials().values())))
+        clock_pages = [(sdk_device, page, fitted)] if deck_visible else []
+        self.deck_has_clock = any(
+            (grid.infobar and shown.infobar is not None and shown.infobar.kind == "clock")
+            or any(binding.kind == "clock" for binding in (*shown.keys.values(), *shown.visible_dials().values()))
+            for _, shown, grid in (*clock_pages, *additional))
         self.update_clock_timer()
         self.update_audio_monitor()
         self.schedule_sync()
@@ -790,19 +836,22 @@ class MainWindow(Gtk.ApplicationWindow):
             if self.panel is not None:
                 targets.update(self.displayed_audio_targets(self.deck_page, self.panel_context[2]))
                 discover = self.mixer is not None
-            elif self.hardware.deck is not None and not self.hardware.sleeping:
-                targets.update(self.displayed_audio_targets(self.deck_page, self.layout))
-                discover = self.mixer is not None
+            for view in self.active_deck_views():
+                if view.hardware.deck and not view.hardware.sleeping:
+                    targets.update(self.displayed_audio_targets(self.deck_position(view)[1], view.hardware.layout))
+                    discover |= view.mixer is not None
         self.audio_monitor.watch(targets, discover=discover)
 
-    def update_mixer_page(self):
-        if self.mixer is None:
+    def update_mixer_page(self, view=None):
+        view = view or self.deck_view
+        if view.mixer is None:
             return False
         monitor = self.audio_monitor
         status = monitor.status.text if monitor.status else None
-        changed = self.mixer.update(self.layout, monitor.applications, status)
+        changed = view.mixer.update(self.layout if view is self.deck_view else view.hardware.layout,
+                                    monitor.applications, status)
         if changed:
-            self.key_gestures.cancel()
+            view.key_gestures.cancel()
         return changed
 
     def audio_widget(self, binding):
@@ -822,7 +871,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_audio_feedback(self):
         self.refresh_audio_widgets()
-        if self.update_mixer_page():
+        changed = [self.update_mixer_page(view) for view in self.active_deck_views()]
+        if any(changed):
             self.sync_deck_controls()
         else:
             self.schedule_sync()
@@ -868,7 +918,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if minute != self.clock_minute:
             self.clock_minute = minute
             self.refresh_clock_widgets(now)
-            if self.deck_has_clock and (not self.hardware.sleeping or self.panel is not None):
+            if self.deck_has_clock:
                 self.schedule_sync()
         return GLib.SOURCE_CONTINUE
 
@@ -897,8 +947,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.soundboard.stop(("countdown", identity))
             self.countdown_frames = frames
             self.refresh_countdown_widgets()
-            if not self.hardware.sleeping or self.panel is not None:
-                self.schedule_sync()
+            self.schedule_sync()
         if self.countdown_source is None and self.countdowns.running:
             self.countdown_source = GLib.timeout_add(200, self.tick_countdowns)
 
@@ -1140,7 +1189,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def jump(profile, page):
             dialog.destroy()
-            self.sdk_profiles.clear()
+            self.deck_view.sdk_profiles.clear()
             self.workspace.profile_id = profile.id
             profile.page_id = page.id
             self.show_view("deck")
@@ -1185,17 +1234,84 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_options = options
         if disconnected:
             self.device = IDLE
+        others_changed = self.scan_other_decks(now=now)
         candidate = None
         if self.auto_connect and self.device == IDLE and not disconnected:
             candidate = self.hardware.reconnect_candidate(now=now, remembered=self.workspace.preferred_deck)
         if candidate:
             self.connect_device(candidate, previous_layout=previous_layout)
-        elif disconnected or inventory_changed:
+        elif disconnected or inventory_changed or others_changed:
             self.fill_devices(options)
             if disconnected:
                 self.refresh(rebuild_editor=self.layout != previous_layout)
                 self.flash(self.device_status())
+            elif others_changed:
+                self.refresh_deck()
+                if self.note_source is None:
+                    self.reset_status()
         return True
+
+    def scan_other_decks(self, *, now=False):
+        if not self.workspace.multi_deck:
+            return False
+        changed = False
+        for identity in self.workspace.deck_assignments:
+            if identity == self.workspace.preferred_deck:
+                continue
+            view = self.usb_views.get(identity)
+            if view is self.deck_view:
+                continue
+            if view is None:
+                if not any(item.sdk_id == identity for item in self.hardware.identities.values()):
+                    continue
+                view = self.create_deck_view()
+                self.usb_views[identity] = view
+            transport = view.hardware
+            previous = transport.session
+            transport.use_inventory(self.hardware)
+            if previous is not None and transport.session is None:
+                self.retire_usb_input(view)
+                changed = True
+            path = transport.reconnect_candidate(now=now, remembered=identity)
+            if path:
+                try:
+                    transport.open(path)
+                except (TransportError, OSError, ValueError) as error:
+                    self.flash(f"Could not open {transport.preferred_name}. {error}", True)
+                else:
+                    changed = True
+        return changed
+
+    def retire_usb_input(self, view):
+        view.key_gestures.cancel()
+        view.countdown_presses.clear()
+        view.wake_release = None
+        view.sdk_profiles.clear()
+        view.sdk_pages.clear()
+        view.mixer = None
+        view.deck_session = None
+        self.arm_deck_idle(view)
+        self.sequences.stop(deck_only=True, device=view)
+        if self.text_paste.active is not None and self.paste_from_deck is view:
+            self.text_paste.active.cancel()
+
+    def close_other_decks(self):
+        for view in self.usb_views.values():
+            if view is not self.deck_view:
+                self.restore_sleeping_deck(view)
+                view.hardware.close()
+                self.retire_usb_input(view)
+        self.usb_views.clear()
+
+    def toggle_multi_deck(self, switch):
+        self.workspace.multi_deck = switch.get_active()
+        if self.workspace.multi_deck and self.hardware.deck:
+            self.usb_views[self.deck_view.sdk_id] = self.deck_view
+        if not self.workspace.multi_deck:
+            self.close_other_decks()
+        self.save()
+        self.scan(now=True)
+        self.refresh_deck()
 
     def device_keys_exist(self):
         return self.device_picker.get_model() is not None
@@ -1241,10 +1357,13 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash("That deck is no longer available", True)
             self.arm_deck_idle()
             return GLib.SOURCE_REMOVE
-        self.restore_sleeping_deck()
+        if not self.workspace.multi_deck:
+            self.restore_sleeping_deck()
         previous_layout = self.layout
         self.auto_connect = selected != IDLE
         if selected == AUTO:
+            if self.workspace.multi_deck and self.hardware.deck:
+                self.select_deck_view(self.fresh_deck_view())
             self.hardware.open(IDLE)
             self.workspace.preferred_deck = None
             self.save()
@@ -1259,8 +1378,12 @@ class MainWindow(Gtk.ApplicationWindow):
     def connect_device(self, device, *, previous_layout):
         remembered = self.workspace.preferred_deck
         identity = "" if device == IDLE else self.hardware.identities[device].sdk_id
+        if self.workspace.multi_deck:
+            self.pick_usb_view(identity, remembered)
+        still_connected = self.hardware.deck is not None and self.hardware.deck.id() == device
         try:
-            self.hardware.open(device)
+            if not still_connected:
+                self.hardware.open(device)
             self.device = device
         except (TransportError, OSError, ValueError) as error:
             self.device = IDLE
@@ -1273,24 +1396,56 @@ class MainWindow(Gtk.ApplicationWindow):
             self.show_brightness()
         self.save()
         self.fill_devices(self.device_options)
-        self.refresh(rebuild_editor=identity != remembered or self.layout != previous_layout)
+        self.refresh(rebuild_editor=identity != remembered or self.layout != previous_layout,
+                     preserve_inputs=still_connected and self.workspace.multi_deck)
+
+    def fresh_deck_view(self):
+        view = self.create_deck_view()
+        view.hardware.use_inventory(self.hardware)
+        return view
+
+    def select_deck_view(self, view):
+        if view is self.deck_view:
+            return
+        if self.panel is not None:
+            self.panel.cancel_inputs()
+            self.panel.context = None
+            self.sequences.stop(panel=self.panel)
+        self.plugins.close_inspector()
+        self.deck_view = view
+
+    def pick_usb_view(self, identity, remembered):
+        if identity:
+            view = self.usb_views.get(identity)
+            if view is None:
+                view = self.deck_view if remembered == identity and not self.hardware.deck else self.fresh_deck_view()
+                self.usb_views[identity] = view
+            self.select_deck_view(view)
+        elif self.hardware.deck or self.deck_view in self.usb_views.values():
+            self.select_deck_view(self.fresh_deck_view())
 
     def device_status(self):
         if self.hardware.deck:
-            return f"{self.layout.name} connected"
-        if self.auto_connect:
+            status = f"{self.layout.name} connected"
+        elif self.auto_connect:
             if self.hardware.preferred_name:
-                return f"Waiting for {self.hardware.preferred_name}"
-            if self.workspace.preferred_deck:
-                return "Waiting for the saved Stream Deck"
-            return "Waiting for a Stream Deck"
-        return "Virtual preview"
+                status = f"Waiting for {self.hardware.preferred_name}"
+            elif self.workspace.preferred_deck:
+                status = "Waiting for the saved Stream Deck"
+            else:
+                status = "Waiting for a Stream Deck"
+        else:
+            status = "Virtual preview"
+        other = sum(bool(view.hardware.deck) for view in self.active_deck_views()[1:])
+        if other:
+            status += f" · {other} more USB {'deck' if other == 1 else 'decks'} active"
+        return status
 
     def change_preview(self, picker, _):
         self.preview = PREVIEWS[picker.get_selected()]
         if self.layout is self.preview:
-            self.sdk_profiles.clear()
-            self.sdk_pages.clear()
+            self.deck_view.sdk_profiles.clear()
+            self.deck_view.sdk_pages.clear()
             self.selection = ("keys", "0,0")
             self.refresh()
 
@@ -1308,8 +1463,24 @@ class MainWindow(Gtk.ApplicationWindow):
         self.brightness.handler_unblock(self.brightness_handler)
         self.brightness_label.set_text(f"{value}%")
 
-    def refresh(self, *, rebuild_editor=True):
-        self.key_gestures.cancel()
+    def deck_brightness(self, view):
+        if view is self.deck_view:
+            return self.workspace.brightness
+        return self.workspace.deck_assignments[view.sdk_id].brightness
+
+    def set_deck_brightness(self, view, value):
+        if view is self.deck_view:
+            self.brightness.set_value(value)
+        else:
+            identity = view.sdk_id
+            self.workspace.deck_assignments[identity] = replace(
+                self.workspace.deck_assignments[identity], brightness=value)
+            self.save()
+            self.schedule_sync()
+
+    def refresh(self, *, rebuild_editor=True, preserve_inputs=False):
+        if not preserve_inputs:
+            self.deck_view.key_gestures.cancel()
         self.page_title.set_text(self.page.name)
         self.undo_button.set_sensitive(bool(self.workspace.undo))
         self.redo_button.set_sensitive(bool(self.workspace.redo))
@@ -1345,7 +1516,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                    for parent in page.bindings() for binding in parent.walk()
                                    if binding.kind == "countdown")
             self.update_countdowns()
-        self.countdown_presses.clear()
+        if not preserve_inputs:
+            self.deck_view.countdown_presses.clear()
         self.update_focus_watch()
         self.refresh_deck()
         self.build_console()
@@ -2423,7 +2595,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh()
 
     def choose_profile(self, profile):
-        self.sdk_profiles.clear()
+        self.deck_view.sdk_profiles.clear()
         self.workspace.profile_id = profile.id
         saved = self.save()
         self.refresh()
@@ -2625,6 +2797,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sequences.stop()
         self.soundboard.stop()
         self.audio_devices.clear()
+        self.close_other_decks()
         if not self.app.args.preview:
             current = self.hardware.preference.sdk_id if self.hardware.preference else None
             if restored.preferred_deck is None and self.hardware.deck:
@@ -2636,15 +2809,20 @@ class MainWindow(Gtk.ApplicationWindow):
         self.workspace = restored
         self.plugins.workspace = restored
         self.load_deck_assignment()
+        if restored.multi_deck and self.hardware.deck:
+            self.usb_views[self.deck_view.sdk_id] = self.deck_view
+        self.multi_deck_switch.handler_block(self.multi_deck_handler)
+        self.multi_deck_switch.set_active(restored.multi_deck)
+        self.multi_deck_switch.handler_unblock(self.multi_deck_handler)
         self.show_brightness()
         self.background_switch.set_active(restored.keep_running)
         self.deck_idle_picker.handler_block(self.deck_idle_handler)
         self.deck_idle_picker.set_selected(DECK_IDLE_MINUTES.index(restored.deck_idle_minutes))
         self.deck_idle_picker.handler_unblock(self.deck_idle_handler)
         self.arm_deck_idle()
-        self.linked_pages.clear()
-        self.sdk_profiles.clear()
-        self.sdk_pages.clear()
+        self.deck_view.linked_pages.clear()
+        self.deck_view.sdk_profiles.clear()
+        self.deck_view.sdk_pages.clear()
         self.profile_follow.set_active(restored.follow_applications)
         self.fill_devices(self.device_options)
         self.refresh()
@@ -2750,13 +2928,18 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.activate_plugin_profile(switch)
         return imported
 
-    def switch_plugin_profile(self, plugin, name, page_index):
-        if name is None:
-            current = self.active_plugin_profile
-            if current and current.plugin_source.plugin == plugin.identity:
-                self.return_from_plugin_profile()
+    def switch_plugin_profile(self, plugin, name, page_index, target):
+        view = (self.deck_view if target == "streamlux-controls" else
+                next((item for item in self.active_deck_views() if item.sdk_id == target), None))
+        if view is None:
             return
-        declared = plugin.profiles.get((name, self.plugins.device_type(self.layout)))
+        if name is None:
+            current = self.plugin_profile(view)
+            if current and current.plugin_source.plugin == plugin.identity:
+                self.return_from_plugin_profile(device=view)
+            return
+        layout = self.layout if view is self.deck_view else view.hardware.layout
+        declared = plugin.profiles.get((name, self.plugins.device_type(layout)))
         if declared is None:
             raise ValueError("This plugin has no matching bundled profile for the active deck")
         try:
@@ -2773,23 +2956,25 @@ class MainWindow(Gtk.ApplicationWindow):
             before = self.workspace.snapshot()
             self.workspace.profiles.append(profile)
             self.commit_edit("install bundled profile", before)
-        self.activate_plugin_profile(profile, page)
+        self.activate_plugin_profile(profile, page, device=view)
 
-    def activate_plugin_profile(self, profile, page=None):
-        self.sdk_editor_origin = self.profile.id
-        if profile.id in self.sdk_profiles:
-            del self.sdk_profiles[self.sdk_profiles.index(profile.id) + 1:]
+    def activate_plugin_profile(self, profile, page=None, *, device=None):
+        view = device or self.deck_view
+        view.sdk_editor_origin = self.base_deck_position(view)[0].id
+        if profile.id in view.sdk_profiles:
+            del view.sdk_profiles[view.sdk_profiles.index(profile.id) + 1:]
         else:
-            self.sdk_profiles.append(profile.id)
+            view.sdk_profiles.append(profile.id)
         if page:
-            self.sdk_pages[profile.id] = page.id
+            view.sdk_pages[profile.id] = page.id
         self.refresh_deck()
         if self.refresh_binding_controls is not None:
             self.refresh_binding_controls()
 
-    def return_from_plugin_profile(self):
-        if self.sdk_profiles:
-            self.sdk_profiles.pop()
+    def return_from_plugin_profile(self, *, device=None):
+        view = device or self.deck_view
+        if view.sdk_profiles:
+            view.sdk_profiles.pop()
             self.refresh_deck()
             if self.refresh_binding_controls is not None:
                 self.refresh_binding_controls()
@@ -2841,26 +3026,28 @@ class MainWindow(Gtk.ApplicationWindow):
         self.workspace.profile_id = profile.id
         self.commit_edit("load sample profile", before)
 
-    def on_hardware(self, group, index, mode, value):
-        if self.device_selection_source is not None:
+    def on_hardware(self, group, index, mode, value, *, device=None):
+        view = device or self.deck_view
+        hardware = view.hardware
+        if self.device_selection_source is not None and not self.workspace.multi_deck:
             return
         physical_address = group, index
-        held = self.countdown_presses.pop(physical_address, None) if mode == "press" and not value else None
-        if mode == "press" and self.wake_release == (group, index):
+        held = view.countdown_presses.pop(physical_address, None) if mode == "press" and not value else None
+        if mode == "press" and view.wake_release == (group, index):
             if not value:
-                self.wake_release = None
+                view.wake_release = None
             return
         activity = index in {"SHORT", "LONG", "DRAG"} if group == "touch" else bool(value)
-        if self.hardware.sleeping:
+        if hardware.sleeping:
             if activity:
                 if mode == "press":
-                    self.wake_release = (group, index)
-                self.set_deck_sleep(False)
+                    view.wake_release = (group, index)
+                self.set_deck_sleep(False, device=view)
                 return
             if mode != "press":
                 return
         elif activity or mode == "press":
-            self.arm_deck_idle()
+            self.arm_deck_idle(view)
         if isinstance(self.focus_watcher, X11Focus):
             self.focus_watcher.poll()
         if self.monitor_input:
@@ -2872,57 +3059,62 @@ class MainWindow(Gtk.ApplicationWindow):
                 message = f"Dial {index + 1} · {value:+d}"
             else:
                 message = f"{'Key' if group == 'keys' else 'Dial'} {index + 1} · {'down' if value else 'up'}"
-            self.flash(message)
+            self.flash(f"{hardware.layout.name} · {message}" if self.workspace.multi_deck else message)
         if group == "touch_point":
             if value:
-                self.activate_touch_point(index)
+                self.activate_touch_point(index, device=view)
             return
         if group == "touch":
-            if index in {"SHORT", "LONG"} and self.layout.dials:
-                width, height = self.hardware.deck.touchscreen_image_format()["size"]
-                section = width / self.layout.dials
+            if index in {"SHORT", "LONG"} and hardware.layout.dials:
+                page = self.deck_position(view)[1]
+                width, height = hardware.deck.touchscreen_image_format()["size"]
+                section = width / hardware.layout.dials
                 x = max(0, min(width - 1, value["x"]))
                 dial = int(x / section)
                 offset = x - dial * section
-                stack = self.deck_page.dial_stacks.get(str(dial))
+                stack = page.dial_stacks.get(str(dial))
                 if stack and stack.wheel:
-                    self.tap_action_wheel(dial, stack, offset / section, hold=index == "LONG")
+                    self.tap_action_wheel(dial, stack, offset / section, hold=index == "LONG", device=view)
                     return
                 canvas_width, canvas_height = DIAL_LAYOUT_SIZE
                 position = (int(offset * canvas_width / section),
                             max(0, min(canvas_height - 1, int(value["y"] * canvas_height / height))))
-                if self.plugin_dial_touch(dial, position, hold=index == "LONG"):
+                if self.plugin_dial_touch(dial, position, hold=index == "LONG", device=view):
                     return
-                if index == "SHORT" and (binding := self.deck_page.dial_binding(dial, "press")):
-                    self.trigger(binding, 1, ("dials", f"{dial}:press"), deck=True)
+                if index == "SHORT" and (binding := page.dial_binding(dial, "press")):
+                    self.trigger(binding, 1, ("dials", f"{dial}:press"), deck=True, device=view)
                 elif index == "LONG":
-                    binding = self.deck_page.dial_binding(dial, "press")
+                    binding = page.dial_binding(dial, "press")
                     if binding and binding.kind == "countdown":
                         self.reset_countdown(binding)
             elif index == "DRAG" and abs(value["x"] - value["x_out"]) > 70:
-                self.navigate("next" if value["x_out"] < value["x"] else "previous", deck=True)
+                self.navigate("next" if value["x_out"] < value["x"] else "previous", deck=True, device=view)
             return
-        self.route_control(group, index, mode, value, held)
+        self.route_control(group, index, mode, value, held, device=view)
 
-    def page_infobar(self, profile, page, now=None):
+    def page_infobar(self, profile, page, now=None, *, device=None):
+        view = device or self.deck_view
         binding = page.infobar
-        back_at_root = (self.mixer is not None and profile is self.mixer.profile
-                        or profile is self.active_plugin_profile)
+        back_at_root = (view.mixer is not None and profile is view.mixer.profile
+                        or profile is self.plugin_profile(view))
         reading = read_infobar(profile, page, back_at_root=back_at_root,
-                               now=now, frame=self.plugins.feedback_frame("infobar", INFOBAR_ADDRESS, binding))
+                               now=now, frame=self.plugins.feedback_frame(
+                                   "infobar", INFOBAR_ADDRESS, binding, view=view.sdk_id))
         if binding and binding.kind == "plugin" and not self.plugins.supports("infobar", binding.value):
             return replace(reading, caption="Neo plugin action unavailable")
         return reading
 
-    def deck_infobar(self, now=None):
-        return self.page_infobar(self.deck_profile, self.deck_page, now)
+    def deck_infobar(self, now=None, *, device=None):
+        view = device or self.deck_view
+        return self.page_infobar(*self.deck_position(view), now, device=view)
 
-    def activate_touch_point(self, index):
-        if not self.layout.infobar or index not in (0, 1):
+    def activate_touch_point(self, index, *, device=None):
+        layout = device.hardware.layout if device else self.layout
+        if not layout.infobar or index not in (0, 1):
             return
-        reading = self.deck_infobar()
+        reading = self.deck_infobar(device=device)
         if direction := (reading.left, reading.right)[index]:
-            self.navigate(direction, deck=True)
+            self.navigate(direction, deck=True, device=device)
 
     def on_panel_input(self, panel, group, index, mode, value):
         if self.panel is not panel or not panel.get_visible() or panel.context != self.panel_context:
@@ -2934,73 +3126,78 @@ class MainWindow(Gtk.ApplicationWindow):
         held = panel.countdown_presses.pop((group, index), None) if mode == "press" and not value else None
         self.route_control(group, index, mode, value, held, panel=panel)
 
-    def dial_feedback(self, page, index):
-        return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"))
+    def dial_feedback(self, page, index, *, device=None):
+        return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"),
+                                           view=device.sdk_id if device else None)
 
     def panel_dial_touch(self, panel, index, position, *, hold):
         if (self.panel is panel and panel.get_visible() and panel.context == self.panel_context
                 and self.dial_feedback(self.deck_page, index) is not None):
             self.plugin_dial_touch(index, position, hold=hold)
 
-    def plugin_dial_touch(self, index, position, *, hold):
-        return self.plugins.event("dials", f"{index}:press", "touchTap", tapPos=list(position), hold=hold)
+    def plugin_dial_touch(self, index, position, *, hold, device=None):
+        return self.plugins.event("dials", f"{index}:press", "touchTap", tapPos=list(position), hold=hold,
+                                  view=device.sdk_id if device else None)
 
-    def route_control(self, group, index, mode, value, held, *, panel=None):
+    def route_control(self, group, index, mode, value, held, *, panel=None, device=None):
+        view = device or self.deck_view
+        page = self.deck_position(view)[1]
+        sdk_id = view.sdk_id
         if group == "keys":
-            layout = self.layout if panel is None else panel.layout
+            layout = view.hardware.layout if panel is None else panel.layout
             y, x = divmod(index, layout.columns)
             address = f"{x},{y}"
-            if self.plugins.event(group, address, "keyDown" if value else "keyUp", source=panel):
+            if self.plugins.event(group, address, "keyDown" if value else "keyUp", source=panel, view=sdk_id):
                 return
-            binding = self.deck_page.keys.get(address)
+            binding = page.keys.get(address)
             if binding and binding.kind == "key_gestures":
-                gestures = self.key_gestures if panel is None else panel.gestures
-                available = self.deck_input_guard() if panel is None else panel.get_visible
+                gestures = view.key_gestures if panel is None else panel.gestures
+                available = self.deck_input_guard(view) if panel is None else panel.get_visible
                 gestures.event(address, binding, bool(value), available=available)
                 return
-        elif (stack := self.deck_page.dial_stacks.get(str(index))) and stack.wheel:
+        elif (stack := page.dial_stacks.get(str(index))) and stack.wheel:
             address = f"{index}:press"
             if mode == "turn":
                 ticks = -value if stack.inverted else value
                 self.activate_dial_layer(stack, (stack.selected + ticks) % len(stack.layers))
                 return
-            if self.plugins.event("dials", address, "keyDown" if value else "keyUp", source=panel):
+            if self.plugins.event("dials", address, "keyDown" if value else "keyUp", source=panel, view=sdk_id):
                 return
             binding = stack.active.get("press")
         elif mode == "turn":
-            if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value, source=panel):
+            if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value, source=panel, view=sdk_id):
                 return
             turn = "cw" if value > 0 else "ccw"
             address = f"{index}:{turn}"
-            binding = self.deck_page.dial_binding(index, turn)
-            if binding is None and (press := self.deck_page.dial_binding(index, "press")) and press.kind == "clock":
+            binding = page.dial_binding(index, turn)
+            if binding is None and (press := page.dial_binding(index, "press")) and press.kind == "clock":
                 binding, address = press, f"{index}:press"
         else:
             address = f"{index}:press"
-            if stack := self.deck_page.dial_stacks.get(str(index)):
+            if stack := page.dial_stacks.get(str(index)):
                 if value:
                     self.activate_dial_layer(stack, (stack.selected + 1) % len(stack.layers))
                 return
-            if self.plugins.event(group, address, "dialDown" if value else "dialUp", source=panel):
+            if self.plugins.event(group, address, "dialDown" if value else "dialUp", source=panel, view=sdk_id):
                 return
-            binding = self.deck_page.dial_binding(index, "press")
+            binding = page.dial_binding(index, "press")
         if mode == "press" and binding and binding.kind == "countdown":
             now = self.countdowns.clock()
             if value:
-                presses = self.countdown_presses if panel is None else panel.countdown_presses
+                presses = view.countdown_presses if panel is None else panel.countdown_presses
                 presses.setdefault((group, index), (binding, now))
             elif held and held[0] is binding:
                 if now - held[1] >= HOLD_MS / 1000:
                     self.reset_countdown(binding)
                 else:
-                    self.trigger(binding, 1, (group, address), deck=True, panel=panel)
+                    self.trigger(binding, 1, (group, address), deck=True, panel=panel, device=view)
             return
         if mode == "press" and not value:
             return
         if binding:
-            self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True, panel=panel)
+            self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True, panel=panel, device=view)
 
-    def tap_action_wheel(self, dial, stack, position, *, hold=False):
+    def tap_action_wheel(self, dial, stack, position, *, hold=False, device=None):
         if len(stack.layers) > 1:
             if position < WHEEL_SIDE_FRACTION:
                 if not hold:
@@ -3016,17 +3213,20 @@ class MainWindow(Gtk.ApplicationWindow):
             if binding and binding.kind == "countdown":
                 self.reset_countdown(binding)
             return
-        if not self.plugins.tap("dials", address) and (binding := stack.active.get("press")):
-            self.trigger(binding, 1, ("dials", address), deck=True)
+        if (not self.plugins.tap("dials", address, view=device.sdk_id if device else None)
+                and (binding := stack.active.get("press"))):
+            self.trigger(binding, 1, ("dials", address), deck=True, device=device)
 
-    def set_deck_sleep(self, sleeping):
-        if not self.hardware.deck or self.hardware.sleeping == sleeping:
+    def set_deck_sleep(self, sleeping, *, device=None):
+        view = device or self.deck_view
+        if not view.hardware.deck or view.hardware.sleeping == sleeping:
             return
-        self.hardware.sleeping = sleeping
-        self.arm_deck_idle()
-        self.wake_button.set_visible(sleeping)
-        self.key_gestures.cancel()
-        self.countdown_presses.clear()
+        view.hardware.sleeping = sleeping
+        self.arm_deck_idle(view)
+        if view is self.deck_view:
+            self.wake_button.set_visible(sleeping)
+        view.key_gestures.cancel()
+        view.countdown_presses.clear()
         self.update_audio_monitor()
         self.schedule_sync()
         self.flash("Deck asleep" if sleeping else "Deck awake")
@@ -3037,30 +3237,31 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         self.workspace.deck_idle_minutes = DECK_IDLE_MINUTES[selected]
         self.save()
-        self.arm_deck_idle()
+        for view in self.active_deck_views():
+            self.arm_deck_idle(view)
 
-    def arm_deck_idle(self):
-        if self.deck_idle_source is not None:
-            GLib.source_remove(self.deck_idle_source)
-            self.deck_idle_source = None
-        session = self.hardware.session
+    def arm_deck_idle(self, view=None):
+        view = view or self.deck_view
+        if view.deck_idle_source is not None:
+            GLib.source_remove(view.deck_idle_source)
+            view.deck_idle_source = None
+        session = view.hardware.session
         minutes = self.workspace.deck_idle_minutes
-        if minutes and not self.hardware.sleeping and self.hardware.owns_input(session):
-            self.deck_idle_source = GLib.timeout_add_seconds(minutes * 60, self.sleep_idle_deck, session)
+        if minutes and not view.hardware.sleeping and view.hardware.owns_input(session):
+            view.deck_idle_source = GLib.timeout_add_seconds(minutes * 60, self.sleep_idle_deck, view, session)
 
-    def sleep_idle_deck(self, session):
-        self.deck_idle_source = None
-        if self.device_selection_source is None and self.hardware.owns_input(session):
-            self.set_deck_sleep(True)
+    def sleep_idle_deck(self, view, session):
+        view.deck_idle_source = None
+        if (self.device_selection_source is None or self.workspace.multi_deck) and view.hardware.owns_input(session):
+            self.set_deck_sleep(True, device=view)
         return GLib.SOURCE_REMOVE
 
-    def restore_sleeping_deck(self):
-        if not self.hardware.sleeping or not self.hardware.owns_input(self.hardware.session):
+    def restore_sleeping_deck(self, view=None):
+        view = view or self.deck_view
+        if not view.hardware.sleeping or not view.hardware.owns_input(view.hardware.session):
             return
-        self.hardware.sleeping = False
-        if self.sync_source is not None:
-            GLib.source_remove(self.sync_source)
-        self.sync_deck()
+        view.hardware.sleeping = False
+        self.sync_usb_view(view)
 
     def test_action(self, group, address, binding):
         if binding.kind == "plugin":
@@ -3075,17 +3276,19 @@ class MainWindow(Gtk.ApplicationWindow):
             self.trigger(binding, -1 if group == "dials" and address.endswith(":ccw") else 1,
                          (group, address))
 
-    def navigate(self, kind, value="", *, deck=False):
-        if deck and self.mixer is not None and kind == "back":
-            self.set_application_mixer(False)
+    def navigate(self, kind, value="", *, deck=False, device=None):
+        view = device or self.deck_view
+        if deck and view.mixer is not None and kind == "back":
+            self.set_application_mixer(False, device=view)
             return
-        profile, current = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
+        profile, current = self.deck_position(view) if deck else (self.profile, self.page)
+        active = self.plugin_profile(view)
         pages = profile.pages
         target = value
         if kind == "back":
             target = current.parent
-            if deck and not target and profile is self.active_plugin_profile:
-                self.return_from_plugin_profile()
+            if deck and not target and profile is active:
+                self.return_from_plugin_profile(device=view)
                 return
         elif kind in {"next", "previous"}:
             siblings = sibling_pages(profile, current)
@@ -3093,29 +3296,39 @@ class MainWindow(Gtk.ApplicationWindow):
             if 0 <= index < len(siblings):
                 target = siblings[index].id
         if page := next((p for p in pages if p.id == target), None):
-            if deck and self.mixer is not None:
+            if deck and view.mixer is not None:
                 profile.page_id = page.id
-                self.key_gestures.cancel()
+                view.key_gestures.cancel()
                 self.sync_deck_controls()
-            elif deck and (self.active_plugin_profile is not None or self.linked_profile_id):
-                positions = self.sdk_pages if profile is self.active_plugin_profile else self.linked_pages
+            elif deck and (active is not None or view.linked_profile_id):
+                positions = view.sdk_pages if profile is active else view.linked_pages
                 positions[profile.id] = page.id
-                self.key_gestures.cancel()
-                if self.panel is not None:
+                view.key_gestures.cancel()
+                view.countdown_presses.clear()
+                if self.panel is not None and view is self.deck_view:
                     self.panel.cancel_inputs()
                 self.refresh_deck()
                 if self.refresh_binding_controls is not None:
                     self.refresh_binding_controls()
-            else:
+            elif not deck or view is self.deck_view:
                 self.choose_page(page)
+            else:
+                identity = view.sdk_id
+                self.workspace.deck_assignments[identity] = replace(
+                    self.workspace.deck_assignments[identity], profile_id=profile.id, page_id=page.id)
+                view.key_gestures.cancel()
+                view.countdown_presses.clear()
+                self.save()
+                self.sync_deck_controls()
         elif kind == "page":
             raise ValueError("The destination page is unavailable. Edit the action to choose a page.")
 
-    def trigger(self, binding, direction, location=None, *, deck=False, panel=None):
-        profile, page = (self.deck_profile, self.deck_page) if deck else (self.profile, self.page)
-        key = (profile.id, page.id, location or self.selection)
+    def trigger(self, binding, direction, location=None, *, deck=False, panel=None, device=None):
+        view = (device or self.deck_view) if deck else None
+        profile, page = self.deck_position(view) if view else (self.profile, self.page)
+        key = (view, profile.id, page.id, location or self.selection)
         if binding.kind in {"sequence", "sequence_switch", "random_action"}:
-            available = panel.get_visible if panel is not None else (self.deck_input_guard() if deck else None)
+            available = panel.get_visible if panel is not None else (self.deck_input_guard(view) if view else None)
             run_binding = binding
             completed = None
             if binding.kind == "sequence_switch":
@@ -3136,17 +3349,19 @@ class MainWindow(Gtk.ApplicationWindow):
                             binding.settings["random_last"] = index
                             self.save()
             self.sequences.start(key, run_binding, direction, deck=deck, available=available,
-                                 on_complete=completed, panel=panel)
+                                 on_complete=completed, panel=panel, device=view)
             return
         try:
-            self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel)
+            self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view)
         except (OSError, ValueError, GLib.Error) as error:
             self.flash(str(error), True)
 
-    def deck_input_guard(self):
-        session = self.hardware.session
+    def deck_input_guard(self, device=None):
+        transport = (device or self.deck_view).hardware
+        session = transport.session
         if session is not None:
-            return lambda: self.device_selection_source is None and self.hardware.owns_input(session)
+            return lambda: ((self.device_selection_source is None or self.workspace.multi_deck)
+                            and transport.owns_input(session))
         return None
 
     def has_binding(self, binding):
@@ -3164,8 +3379,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_binding_controls()
         return saved
 
-    def run_shortcut_switch(self, binding, *, deck, panel=None):
-        guard = panel.target_focused if panel is not None else (self.deck_input_guard() if deck else None)
+    def run_shortcut_switch(self, binding, *, deck, panel=None, device=None):
+        guard = panel.target_focused if panel is not None else (self.deck_input_guard(device) if deck else None)
         identity = id(binding)
         if (pending := self.pending_switches.get(identity)) is not None:
             if len(pending) >= 16:
@@ -3209,7 +3424,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
         send_next()
 
-    def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None):
+    def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None, device=None):
+        view = device or self.deck_view
         if panel is not None and binding.kind in {"hotkey", "hotkey_switch", "paste_text", "window_layout"}:
             panel.require_target()
         if binding.kind == "countdown":
@@ -3233,28 +3449,28 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash(f"{reading.caption} · {reading.text}")
             return None
         if binding.kind == "sleep_deck":
-            if not self.hardware.owns_input(self.hardware.session):
+            if not view.hardware.owns_input(view.hardware.session):
                 raise ValueError("Connect a Stream Deck to use Sleep deck")
-            self.set_deck_sleep(True)
+            self.set_deck_sleep(True, device=view)
             return None
         if binding.kind == "audio_mixer":
-            self.set_application_mixer(True)
+            self.set_application_mixer(True, device=view)
             return None
         if binding.kind in {"page", "next", "previous", "back"}:
-            self.navigate(binding.kind, binding.value, deck=deck)
+            self.navigate(binding.kind, binding.value, deck=deck, device=view)
             return None
         if binding.kind == "brightness":
-            value = self.workspace.brightness + signed_step(binding.value) * direction
-            self.brightness.set_value(max(0, min(100, value)))
+            value = self.deck_brightness(view) + signed_step(binding.value) * direction
+            self.set_deck_brightness(view, max(0, min(100, value)))
             return None
         if binding.kind == "set_brightness":
-            self.brightness.set_value(brightness_percent(binding.value))
+            self.set_deck_brightness(view, brightness_percent(binding.value))
             return None
         if binding.kind in OBS_ACTIONS:
             request = self.run_obs(binding)
             return request if wait else None
         if binding.kind == "hotkey_switch":
-            self.run_shortcut_switch(binding, deck=deck, panel=panel)
+            self.run_shortcut_switch(binding, deck=deck, panel=panel, device=view)
             return None
         if binding.kind == "hotkey":
             if self.text_paste.active is not None:
@@ -3268,10 +3484,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.shortcut_finished(None)
             return None
         if binding.kind == "paste_text":
-            available = panel.target_focused if panel is not None else (self.deck_input_guard() if deck else None)
+            available = panel.target_focused if panel is not None else (self.deck_input_guard(view) if deck else None)
             delivery = self.text_paste.start(binding.value, binding.settings.get("paste_shortcut", DEFAULT_PASTE),
                                              binding.settings.get("send_enter") is True, available=available)
-            self.paste_from_deck = deck and panel is None
+            self.paste_from_deck = view if deck and panel is None else None
             if wait:
                 return delivery
             delivery.callback = lambda error: self.flash(error or "Text pasted", error is not None)
@@ -3455,31 +3671,44 @@ class MainWindow(Gtk.ApplicationWindow):
     def schedule_sync(self):
         if self.panel is not None:
             self.panel.queue_sync()
-        if self.hardware.deck and self.sync_source is None:
+        if self.sync_source is None and any(view.hardware.deck for view in self.active_deck_views()):
             self.sync_source = GLib.idle_add(self.sync_deck)
 
     def sync_deck(self):
         self.sync_source = None
+        for view in self.active_deck_views():
+            if view.hardware.deck:
+                self.sync_usb_view(view)
+        return False
+
+    def sync_usb_view(self, view):
+        transport = view.hardware
+        sdk_id = view.sdk_id
         try:
-            page = self.deck_page
+            page = self.deck_position(view)[1]
             display = replace(page,
-                              keys={k: self.plugins.display("keys", k, b)
+                              keys={k: self.plugins.display("keys", k, b, view=sdk_id)
                                     for k, b in page.keys.items()})
-            display_dials = {k: self.plugins.display("dials", k, b) for k, b in page.visible_dials().items()}
-            self.hardware.sync(display, self.workspace.brightness, self.store.images, display_dials=display_dials,
-                               timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
-                               infobar=self.deck_infobar() if self.layout.infobar else None,
-                               dial_frames={index: self.dial_feedback(page, index) for index in range(self.layout.dials)})
+            display_dials = {k: self.plugins.display("dials", k, b, view=sdk_id)
+                             for k, b in page.visible_dials().items()}
+            transport.sync(display, self.deck_brightness(view), self.store.images, display_dials=display_dials,
+                           timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
+                           infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,
+                           dial_frames={index: self.dial_feedback(page, index, device=view)
+                                        for index in range(transport.layout.dials)})
         except TransportError as error:
-            self.hardware.close()
-            self.hardware.delay_reconnect()
-            self.device = IDLE
-            self.fill_devices(self.device_options)
-            self.refresh(rebuild_editor=False)
+            transport.close()
+            transport.delay_reconnect()
+            if view is self.deck_view:
+                self.device = IDLE
+                self.fill_devices(self.device_options)
+                self.refresh(rebuild_editor=False)
+            else:
+                self.retire_usb_input(view)
+                self.refresh_deck()
             self.flash(f"Deck disconnected during an update. {error}", True)
         except (OSError, ValueError) as error:
             self.flash(f"Deck update failed. {error}", True)
-        return False
 
     def close_window(self, _):
         background = self.workspace.keep_running or getattr(self.app.args, "background", False)
@@ -3496,6 +3725,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.save()
         self.sequences.stop()
         self.restore_sleeping_deck()
+        self.close_other_decks()
         self.soundboard.stop()
         if self.countdown_audio is not None:
             self.countdown_audio.cleanup()
@@ -3505,9 +3735,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stop_focus_watch()
         self.keyboard.close()
         self.obs.close()
-        self.key_gestures.cancel()
+        self.deck_view.key_gestures.cancel()
         self.plugins.close()
-        for source in (self.tick_source, self.sync_source, self.deck_idle_source, self.note_source, self.plugin_redraw,
+        for source in (self.tick_source, self.sync_source, self.deck_view.deck_idle_source, self.note_source, self.plugin_redraw,
                        self.device_selection_source, self.clock_source, self.countdown_source):
             if source:
                 GLib.source_remove(source)

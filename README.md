@@ -42,7 +42,9 @@ With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` 
 
 ## Configure a deck
 
-Use the toolbar picker to switch between USB decks. Each deck remembers its selected profile, page, and brightness across restarts. When two connected decks share a model name, the picker adds the end of their serial numbers or their USB paths so you can tell them apart. A workspace backup keeps these assignments. Streamlux operates the selected USB deck.
+Use the toolbar picker to switch between USB decks. Each deck remembers its selected profile, page, and brightness across restarts. When two connected decks share a model name, the picker adds the end of their serial numbers or their USB paths so you can tell them apart. A workspace backup keeps these assignments.
+
+Enable **Settings → Runtime → Keep multiple USB decks active** to leave configured decks running while you edit another deck or use **Virtual preview**. Select each new deck once to configure it. Each active deck routes input and SDK feedback to its own page, and can reconnect independently. The editor and **On-screen controls** follow the toolbar selection.
 
 Select a key or dial, assign an action, and choose **Save binding**. Select an empty key to create a folder. Dials support independent press, clockwise, and counterclockwise bindings for native actions. On Stream Deck +, the touch strip shows dial labels, taps activate the underlying dial binding, and swipes switch pages. Choose **Load sample profile** for a working layout.
 

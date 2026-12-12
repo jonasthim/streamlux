@@ -280,11 +280,21 @@ class Hardware:
         self.options = {d.id(): d for d in self.manager.enumerate()
                         if d.key_count() and d.is_visual()}
         self.identities = {path: self.identify(deck) for path, deck in self.options.items()}
+        self.check_connection()
+        return {key: deck.deck_type() for key, deck in self.options.items()}
+
+    def use_inventory(self, scanned):
+        self.manager = scanned.manager
+        self.identify = scanned.identify
+        self.options = scanned.options
+        self.identities = scanned.identities
+        self.check_connection()
+
+    def check_connection(self):
         if self.deck:
             current = self.identities.get(self.deck.id())
             if not current or not self.preference or not self.preference.matches(current) or not self.deck.is_open():
                 self.close()
-        return {key: deck.deck_type() for key, deck in self.options.items()}
 
     def allow_any_device(self):
         self.preference = None

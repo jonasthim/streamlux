@@ -325,6 +325,7 @@ class Workspace:
     deck_idle_minutes: int = 0
     preferred_deck: str | None = None
     deck_assignments: dict[str, DeckAssignment] = field(default_factory=dict)
+    multi_deck: bool = False
 
     @property
     def profile(self):
@@ -393,7 +394,8 @@ class Workspace:
                 "plugin_settings": self.plugin_settings, "keep_running": self.keep_running,
                 "follow_applications": self.follow_applications, "deck_idle_minutes": self.deck_idle_minutes,
                 "preferred_deck": self.preferred_deck,
-                "deck_assignments": {identity: asdict(value) for identity, value in self.deck_assignments.items()}}
+                "deck_assignments": {identity: asdict(value) for identity, value in self.deck_assignments.items()},
+                "multi_deck": self.multi_deck}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -421,7 +423,8 @@ class Workspace:
                    [] if backup else read_history(data.get("undo", [])),
                    [] if backup else read_history(data.get("redo", [])),
                    data.get("keep_running") is True, data.get("follow_applications") is True, idle, preferred_deck,
-                   {identity: DeckAssignment.from_data(value) for identity, value in assignments.items()})
+                   {identity: DeckAssignment.from_data(value) for identity, value in assignments.items()},
+                   data.get("multi_deck") is True)
 
 
 class Store:

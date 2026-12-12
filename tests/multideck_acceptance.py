@@ -1,0 +1,240 @@
+"""Verify simultaneous USB decks, independent input routing, and SDK views."""
+
+import argparse
+import json
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+PLUGIN = "fixture.multideck"
+ACTION = PLUGIN + ".key"
+RETURN = PLUGIN + ".return"
+
+
+def install_fixture(store, target):
+    from bundled_profiles_acceptance import bundled_profile
+
+    from streamlux.plugins import install
+
+    package = store.path.parent / "multi.streamDeckPlugin"
+    with zipfile.ZipFile(package, "w") as archive:
+        root = PLUGIN + ".sdPlugin/"
+        archive.writestr(root + "manifest.json", json.dumps({
+            "Name": "Simultaneous Decks", "UUID": PLUGIN, "CodePath": "plugin.mjs",
+            "Actions": [{"Name": "Deck counter", "UUID": ACTION}, {"Name": "Return", "UUID": RETURN}],
+            "Profiles": [{"Name": "Extra", "DeviceType": 7, "AutoInstall": False}],
+        }))
+        archive.writestr(root + "Extra.streamDeckProfile", bundled_profile("Extra controls", [
+            ("Temporary", {"0,0": {"UUID": RETURN, "States": [{"Title": "Return"}]}}),
+        ]))
+        archive.writestr(root + "plugin.mjs", """
+            const args = process.argv.slice(2);
+            const options = Object.fromEntries(args.filter((_, n) => n % 2 === 0)
+                .map((key, n) => [key, args[n * 2 + 1]]));
+            const target = """ + json.dumps(target) + """;
+            const socket = new WebSocket('ws://127.0.0.1:' + options['-port']);
+            const send = body => socket.send(JSON.stringify(body));
+            const history = [];
+            socket.onopen = () => send({event: options['-registerEvent'], uuid: options['-pluginUUID']});
+            socket.onmessage = ({ data }) => {
+                const { event, action, context, payload, device } = JSON.parse(data);
+                if (event === 'willAppear' || event === 'willDisappear' || event === 'keyDown'
+                    || event === 'deviceDidDisconnect' || event === 'deviceDidConnect') {
+                    history.push({event, action, context, device});
+                    send({event: 'setGlobalSettings', payload: {history}});
+                }
+                if (event === 'willAppear') {
+                    send({event: 'setTitle', context, payload: {title: payload.settings.title || 'Return'}});
+                } else if (event === 'keyDown') {
+                    if (action.endsWith('.return')) send({event: 'switchToProfile', device});
+                    else if (payload.settings.switch) send({event: 'switchToProfile', device: target,
+                                                             payload: {profile: 'Extra', page: 0}});
+                    else send({event: 'setTitle', context, payload: {title: payload.settings.title + '!'}});
+                }
+            };
+        """)
+    install(package, store.plugins)
+
+
+def exercise(folder, desktop, compact):
+    from test_hardware import Deck
+
+    from streamlux.hardware import IDLE, Hardware
+    from streamlux.model import Binding, Layout, Page, Profile, Store, Workspace
+    from streamlux.ui import Application, GLib
+
+    first = Deck("usb-1", "fixture-first")
+    second = Deck("usb-3", "fixture-second")
+    relocated = Deck("usb-4", "fixture-second")
+    first_id, second_id = first.identity.sdk_id, second.identity.sdk_id
+    inventory = [first, second]
+
+    def hardware(dispatch, on_event):
+        manager = Hardware(dispatch, on_event, identity=lambda deck: deck.identity)
+        manager.manager = SimpleNamespace(enumerate=lambda: inventory)
+        return manager
+
+    def sequence(name, value):
+        return Binding("sequence", title=name, steps=[
+            Binding("delay", value="850"), Binding("set_brightness", value=str(value)),
+        ])
+
+    page_a, extra_a, page_b = Page("Studio"), Page("Source"), Page("Office")
+    profile_a, profile_b = Profile("Studio Deck", pages=[page_a, extra_a]), Profile("Office Deck", pages=[page_b])
+    page_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Studio"})
+    page_a.keys["1,0"] = sequence("Studio delayed brightness", 46)
+    page_a.keys["2,0"] = Binding("page", value=extra_a.id)
+    extra_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Source"})
+    extra_a.keys["1,0"] = sequence("Source delayed brightness", 47)
+    extra_a.keys["2,0"] = Binding("page", value=page_a.id)
+    page_b.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Office"})
+    page_b.keys["1,0"] = sequence("Office delayed brightness", 80)
+    page_b.keys["2,0"] = Binding("plugin", value=ACTION, settings={"switch": True, "title": "Studio mode"})
+    page_b.keys["3,0"] = Binding("sleep_deck")
+    page_b.dials["0:cw"] = Binding("brightness", value="2")
+    store = Store(folder / "workspace.json")
+    state = Workspace(profiles=[profile_a, profile_b], multi_deck=True)
+    layout = Layout("Stream Deck +", 2, 4, 4)
+    for identity, profile, brightness in ((second_id, profile_b, 61), (first_id, profile_a, 35)):
+        state.preferred_deck, state.profile_id, state.brightness = identity, profile.id, brightness
+        state.remember_deck(layout)
+    store.save(state)
+    install_fixture(store, first_id)
+
+    app = Application(SimpleNamespace(config=store.path, preview=False, background=False))
+    with patch("streamlux.ui.Hardware", side_effect=hardware):
+        app.register(None)
+        app.activate()
+    win = app.window
+    if compact:
+        win.set_default_size(960, 660)
+    context = GLib.MainContext.default()
+    assert desktop in type(win.get_display()).__name__.casefold()
+    GLib.source_remove(win.tick_source)
+    win.tick_source = None
+
+    def wait_until(predicate):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            while context.pending():
+                context.iteration(False)
+            if predicate():
+                return
+            time.sleep(.005)
+        raise AssertionError(f"Multi-deck fixture timed out. {win.activity[-12:]}")
+
+    def key(deck, index):
+        deck.key_callback(deck, index, True)
+        deck.key_callback(deck, index, False)
+
+    def select(device):
+        win.device_picker.set_selected(win.picker_ids.index(device.id()))
+        wait_until(lambda: win.hardware.deck is device)
+
+    def slot_title(identity, title):
+        slot = win.plugins._slot("keys", "0,0", identity)
+        return slot is not None and slot.title == title
+
+    def packet_history():
+        return win.workspace.plugin_settings.get(PLUGIN, {}).get("history", [])
+
+    try:
+        wait_until(lambda: slot_title(first_id, "Studio") and slot_title(second_id, "Office"))
+        assert first.opened and second.opened and win.hardware.deck is first
+        assert set(win.plugins.devices) == {first_id, second_id}
+        assert first.key_images[0] != second.key_images[0] and win.brightness.get_value() == 35
+        wait_until(lambda: ("brightness", 61) in second.writes)
+        studio_slot = win.plugins._slot("keys", "0,0", first_id)
+        office_slot = win.plugins._slot("keys", "0,0", second_id)
+        studio_image = first.key_images[0]
+        office_image = second.key_images[0]
+        key(second, 0)
+        wait_until(lambda: slot_title(second_id, "Office!") and second.key_images[0] != office_image)
+        assert first.key_images[0] == studio_image and win.plugins.slots["keys", "0,0"] is studio_slot
+        assert any(p["event"] == "keyDown" and p["context"] == office_slot.context and p["device"] == second_id
+                   for p in packet_history())
+        second.dial_callback(second, 0, SimpleNamespace(name="TURN"), 2)
+        wait_until(lambda: ("brightness", 65) in second.writes)
+        assert win.brightness.get_value() == 35
+
+        key(first, 1)
+        wait_until(lambda: win.sequences.active)
+        select(second)
+        assert first.opened and second.opened and win.profile.id == profile_b.id
+        assert win.plugins.slots["keys", "0,0"] is office_slot
+        wait_until(lambda: ("brightness", 46) in first.writes and not win.sequences.active)
+        assert win.brightness.get_value() == 65
+        key(first, 2)
+        wait_until(lambda: slot_title(first_id, "Source"))
+        assert win.profile.id == profile_b.id and win.page.id == page_b.id
+        assert store.load().deck_assignments[first_id].page_id == extra_a.id
+
+        key(second, 2)
+        wait_until(lambda: slot_title(first_id, "Return"))
+        assert win.profile.id == profile_b.id and win.deck_page.id == page_b.id
+        key(first, 0)
+        wait_until(lambda: slot_title(first_id, "Source"))
+        assert win.plugins.slots["keys", "0,0"] is office_slot
+
+        key(second, 3)
+        wait_until(lambda: win.hardware.sleeping and win.hardware.last_brightness == 0)
+        assert win.usb_views[first_id].hardware.last_brightness == 46
+        key(second, 0)
+        wait_until(lambda: not win.hardware.sleeping and win.hardware.last_brightness == 65)
+        assert slot_title(second_id, "Office!")
+
+        key(second, 1)
+        key(first, 1)
+        wait_until(lambda: len(win.sequences.active) == 2)
+        select(first)
+        inventory[:] = [first]
+        win.scan(now=True)
+        assert not second.opened and first.opened and len(win.sequences.active) == 1
+        wait_until(lambda: ("brightness", 47) in first.writes and not win.sequences.active)
+        wait_until(lambda: any(p["event"] == "deviceDidDisconnect" and p["device"] == second_id
+                               for p in packet_history()))
+        assert win.workspace.deck_assignments[second_id].brightness == 65
+        assert not any(p["event"] == "deviceDidDisconnect" and p["device"] == first_id for p in packet_history())
+
+        inventory.append(relocated)
+        win.scan(now=True)
+        wait_until(lambda: relocated.opened and slot_title(second_id, "Office") and ("brightness", 65) in relocated.writes)
+        assert win.hardware.deck is first and first.opened
+        select(relocated)
+        inventory[:] = [first]
+        win.scan(now=True)
+        assert not relocated.opened and win.device == IDLE and first.opened
+        key(first, 2)
+        wait_until(lambda: slot_title(first_id, "Studio"))
+        assert win.profile.id == profile_b.id
+        inventory.append(relocated)
+        win.scan(now=True)
+        wait_until(lambda: win.hardware.deck is relocated and slot_title(second_id, "Office"))
+        win.device_picker.set_selected(win.picker_ids.index(IDLE))
+        wait_until(lambda: not win.hardware.deck and win.device == IDLE)
+        assert first.opened and relocated.opened
+        win.multi_deck_switch.set_active(False)
+        wait_until(lambda: not first.opened and not relocated.opened)
+        assert not store.load().multi_deck
+        print(f"{desktop}: simultaneous decks kept independent brightness, pages, sequences, SDK feedback and reconnects")
+    finally:
+        app.close_application()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--payload", type=Path, required=True)
+    parser.add_argument("--desktop", choices=["x11", "wayland"], default="x11")
+    parser.add_argument("--compact", action="store_true")
+    args = parser.parse_args()
+    sys.path[:0] = [str(args.payload.resolve()), str(Path(__file__).parent)]
+    with tempfile.TemporaryDirectory(prefix="streamlux-multideck-") as directory:
+        exercise(Path(directory), args.desktop, args.compact)
+
+
+if __name__ == "__main__":
+    main()

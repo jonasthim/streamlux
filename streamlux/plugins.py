@@ -204,6 +204,7 @@ class Slot:
     plugin: Plugin
     controller: str
     device: str
+    view: str
     context: str = field(default_factory=lambda: str(uuid4()))
     title: str | None = None
     image: str | None = None
@@ -225,7 +226,8 @@ class PluginHost:
         self.switch_profile = switch_profile
         self.actions = {}
         self.identities = set()
-        self.slots = {}
+        self._slots = {}
+        self.selected_device = ""
         self.connections = set()
         self.server = None
         self.port = None
@@ -245,6 +247,13 @@ class PluginHost:
         self.identities.add(plugin.identity)
         for action in plugin.actions:
             self.actions.setdefault(action, plugin)
+
+    @property
+    def slots(self):
+        return {address: slot for (view, address), slot in self._slots.items() if view == self.selected_device}
+
+    def _slot(self, group, address, view=None):
+        return self._slots.get((self.selected_device if view is None else view, (group, address)))
 
     def supports(self, group, action):
         plugin = self.actions.get(action)
@@ -295,11 +304,11 @@ class PluginHost:
         }
 
     def has_inspector(self, group, address):
-        slot = self.slots.get((group, address))
+        slot = self._slot(group, address)
         return bool(slot and inspector_entry(slot.plugin, slot.binding.value))
 
     def open_inspector(self, group, address):
-        slot = self.slots.get((group, address))
+        slot = self._slot(group, address)
         path = inspector_entry(slot.plugin, slot.binding.value) if slot else None
         if path is None:
             raise ValueError("This plugin action has no bundled settings page")
@@ -329,7 +338,7 @@ class PluginHost:
             return
         slot = session.slot
         plugin = slot.plugin
-        if self.slots.get(slot.address) is not slot:
+        if self._slots.get((slot.view, slot.address)) is not slot:
             self.close_inspector()
             return
 
@@ -348,7 +357,7 @@ class PluginHost:
             elif event == "setSettings" and isinstance(payload, dict):
                 slot.binding.settings = payload
                 self.save()
-                self._emit(slot, "didReceiveSettings")
+                self.notify_settings(slot.binding, include_inspector=False)
             elif event == "getResources":
                 session.send(self._action_message(slot, "didReceiveResources", request_id=request_id))
             elif event == "setResources" and isinstance(payload, dict):
@@ -385,12 +394,20 @@ class PluginHost:
         return Path(reference) if reference in self.resource_paths(binding).values() else None
 
     def notify_resources(self, binding, *, notify_plugin=True):
-        for slot in self.slots.values():
+        for slot in self._slots.values():
             if slot.binding is binding:
                 if notify_plugin:
                     self._emit(slot, "didReceiveResources")
                 if self.inspector and self.inspector.slot is slot:
                     self.inspector.send(self._action_message(slot, "didReceiveResources"))
+
+    def notify_settings(self, binding, *, origin=None, include_inspector=True):
+        for slot in self._slots.values():
+            if slot.binding is binding:
+                if slot is not origin:
+                    self._emit(slot, "didReceiveSettings")
+                if include_inspector and self.inspector and self.inspector.slot is slot:
+                    self.inspector.send(self._action_message(slot, "didReceiveSettings"))
 
     def _set_resources(self, slot, payload, *, inspector):
         paths = resource_map(payload, lambda value: isinstance(value, str) and bool(value))
@@ -453,7 +470,7 @@ class PluginHost:
             if plugin.socket is connection:
                 plugin.socket = None
                 self.application_monitor.unsubscribe(plugin.identity)
-                for slot in self.slots.values():
+                for slot in self._slots.values():
                     if slot.plugin is plugin:
                         slot.pressed_by.clear()
                         if slot.layout is not None:
@@ -475,7 +492,7 @@ class PluginHost:
                 if event == "registerPlugin" and plugin and not plugin.socket:
                     plugin.socket = connection
                     self._sync_devices(plugin)
-                    for slot in self.slots.values():
+                    for slot in self._slots.values():
                         if slot.plugin is plugin:
                             self._initialize_feedback(slot)
                             self._emit(slot, "willAppear")
@@ -519,11 +536,11 @@ class PluginHost:
                         raise ValueError("Expected the bundled profile name")
                     if page is not None and (type(page) is not int or page < 0):
                         raise ValueError("Expected a zero-based profile page number")
-                    self.switch_profile(plugin, name, page)
+                    self.switch_profile(plugin, name, page, device)
                 return
 
             context = body.get("context")
-            slot = next((s for s in self.slots.values() if s.context == context and s.plugin is plugin), None)
+            slot = next((s for s in self._slots.values() if s.context == context and s.plugin is plugin), None)
             if not slot:
                 return
             if event == "getSettings":
@@ -535,8 +552,7 @@ class PluginHost:
             elif event == "setSettings":
                 slot.binding.settings = payload
                 self.save()
-                if inspector and inspector.slot is slot:
-                    inspector.send(self._action_message(slot, "didReceiveSettings"))
+                self.notify_settings(slot.binding, origin=slot)
             elif event == "setTitle":
                 slot.title = str(payload["title"])[:120] if "title" in payload else None
                 if slot.controller == "Encoder" and slot.layout is not None:
@@ -695,10 +711,8 @@ class PluginHost:
                                     "deviceInfo": self._device_info(name, grid)})
         plugin.devices = self.devices
 
-    def sync(self, page, device, layout, *, controls=None):
-        devices = {device: layout}
-        if controls is not None:
-            devices["streamlux-controls"] = controls
+    def visible_actions(self, page, device, devices):
+        layout = devices[device]
         visible = {}
         key_actions = {action for action, _ in self.choices("keys")}
         dial_actions = {action for action, _ in self.choices("dials")}
@@ -728,43 +742,56 @@ class PluginHost:
                 if target is not None and binding.value in (key_actions if keypad else dial_actions):
                     visible[group, address] = (binding, "Keypad" if keypad else "Encoder", target)
 
-        for address, previous in list(self.slots.items()):
+        return visible
+
+    def sync(self, page, device, layout, *, controls=None, additional=()):
+        self.selected_device = device
+        devices = {}
+        visible = {}
+        for view, active_page, grid in ((device, page, layout), *additional):
+            surfaces = {view: grid}
+            if controls is not None and view == device:
+                surfaces["streamlux-controls"] = controls
+            devices.update(surfaces)
+            visible.update({(view, address): assignment
+                            for address, assignment in self.visible_actions(active_page, view, surfaces).items()})
+        for address, previous in list(self._slots.items()):
             binding, controller, target = visible.get(address, (None, None, None))
             if (binding is not previous.binding or controller != previous.controller or target != previous.device
                     or devices.get(target) != self.devices.get(previous.device)):
                 if self.inspector and self.inspector.slot is previous:
                     self.close_inspector()
                 self._retire(previous)
-                del self.slots[address]
+                del self._slots[address]
         if self.devices != devices:
             self.devices = devices
             for plugin in {id(plugin): plugin for plugin in self.actions.values()}.values():
                 self._sync_devices(plugin)
-        for address, (binding, controller, target) in visible.items():
-            if address in self.slots:
+        for (view, address), (binding, controller, target) in visible.items():
+            if (view, address) in self._slots:
                 continue
             plugin = self.actions[binding.value]
-            slot = Slot(address, binding, plugin, controller, target)
-            self.slots[address] = slot
+            slot = Slot(address, binding, plugin, controller, target, view)
+            self._slots[view, address] = slot
             if plugin.socket:
                 self._initialize_feedback(slot)
                 self._emit(slot, "willAppear")
             elif not plugin.process:
                 self._start(plugin)
 
-    def display(self, group, address, binding):
-        slot = self.slots.get((group, address))
+    def display(self, group, address, binding, *, view=None):
+        slot = self._slot(group, address, view)
         if not slot or slot.binding is not binding:
             return binding
         return replace(binding, title=slot.title if slot.title is not None else binding.title,
                        image=slot.image if slot.image is not None else binding.image)
 
-    def feedback_frame(self, group, address, binding):
-        slot = self.slots.get((group, address))
+    def feedback_frame(self, group, address, binding, *, view=None):
+        slot = self._slot(group, address, view)
         return slot.frame if slot and slot.binding is binding else None
 
-    def event(self, group, address, event, *, source=None, **data):
-        if (slot := self.slots.get((group, address))) and slot.controller != "Neo":
+    def event(self, group, address, event, *, source=None, view=None, **data):
+        if (slot := self._slot(group, address, view)) and slot.controller != "Neo":
             down = event in {"keyDown", "dialDown"}
             up = event in {"keyUp", "dialUp"}
             if (down and source in slot.pressed_by) or (up and source not in slot.pressed_by):
@@ -789,19 +816,19 @@ class PluginHost:
             return True
         return False
 
-    def tap(self, group, address):
-        if not (slot := self.slots.get((group, address))) or slot.controller == "Neo":
+    def tap(self, group, address, *, view=None):
+        if not (slot := self._slot(group, address, view)) or slot.controller == "Neo":
             return False
         if not slot.pressed_by:
             prefix = "key" if slot.controller == "Keypad" else "dial"
-            self.event(group, address, prefix + "Down")
-            self.event(group, address, prefix + "Up")
+            self.event(group, address, prefix + "Down", view=view)
+            self.event(group, address, prefix + "Up", view=view)
         return True
 
     def close(self):
         self.application_monitor.close()
         self.close_inspector()
-        for slot in self.slots.values():
+        for slot in self._slots.values():
             self._retire(slot)
         for connection in tuple(self.connections):
             if connection.get_state() == Soup.WebsocketState.OPEN:

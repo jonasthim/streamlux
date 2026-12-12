@@ -48,6 +48,7 @@ class Run:
     available: Callable[[], bool] | None = None
     on_complete: Callable[[], None] | None = None
     panel: object | None = None
+    device: object = None
     position: int = 0
     source: int | None = None
     process: Gio.Subprocess | None = None
@@ -61,7 +62,7 @@ class Sequences:
         self.changed = changed
         self.active = {}
 
-    def start(self, key, binding, direction, *, deck=False, available=None, on_complete=None, panel=None):
+    def start(self, key, binding, direction, *, deck=False, available=None, on_complete=None, panel=None, device=None):
         if key in self.active:
             self.report(f"{self.active[key].name} is already running", True)
             return
@@ -70,7 +71,7 @@ class Sequences:
             self.report(message, True)
             return
         name = binding.title or "Sequence"
-        run = Run(name, deepcopy(binding.steps), direction, deck, available, on_complete, panel)
+        run = Run(name, deepcopy(binding.steps), direction, deck, available, on_complete, panel, device)
         self.active[key] = run
         self.changed()
         self.report(f"{name} started", False)
@@ -103,6 +104,8 @@ class Sequences:
                 options = {"wait": wait, "deck": run.deck, "slot": (key, run.position)}
                 if run.panel is not None:
                     options["panel"] = run.panel
+                if run.device is not None:
+                    options["device"] = run.device
                 result = self.dispatch(binding, run.direction, **options)
                 if isinstance(result, ObsRequest):
                     run.pending = result
@@ -161,7 +164,8 @@ class Sequences:
         self.changed()
         self.report(message, error)
 
-    def stop(self, *, deck_only=False, panel=None):
+    def stop(self, *, deck_only=False, panel=None, device=None):
         for key, run in list(self.active.items()):
-            if (panel is None or run.panel is panel) and (not deck_only or (run.deck and run.panel is None)):
+            if ((panel is None or run.panel is panel) and (device is None or run.device is device)
+                    and (not deck_only or (run.deck and run.panel is None))):
                 self.finish(key, run, f"{run.name} canceled")

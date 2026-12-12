@@ -98,11 +98,11 @@ def exercise(directory, desktop, compact):
     original.key_callback(original, 0, True)
     original.key_callback(original, 1, True)
     win.trigger(sequence("Editor sequence", "-5", "750"), 1, ("keys", "3,0"))
-    wait_until(lambda: bool(win.key_gestures.pending) and len(win.sequences.active) == 2)
+    wait_until(lambda: bool(win.deck_view.key_gestures.pending) and len(win.sequences.active) == 2)
 
     # The reader closed the handle first. The periodic USB inventory has yet to refresh.
     original.close()
-    wait_until(lambda: not win.key_gestures.pending and not win.sequences.active)
+    wait_until(lambda: not win.deck_view.key_gestures.pending and not win.sequences.active)
     assert win.workspace.brightness == 65, (win.workspace.brightness, win.activity[-8:])
     assert ("Editor sequence completed", False) in win.activity
 
@@ -184,31 +184,31 @@ def exercise(directory, desktop, compact):
 
     win.deck_idle_picker.set_selected(1)
     assert Store(win.store.path).load().deck_idle_minutes == 1
-    first = win.deck_idle_source
+    first = win.deck_view.deck_idle_source
     due_in = context.find_source_by_id(first).get_ready_time() - GLib.get_monotonic_time()
     assert 58_000_000 < due_in < 62_000_000, due_in
     win.refresh_deck()
-    assert win.deck_idle_source == first
+    assert win.deck_view.deck_idle_source == first
     other.key_callback(other, 7, True)
     other.key_callback(other, 7, False)
-    wait_until(lambda: win.deck_idle_source != first)
+    wait_until(lambda: win.deck_view.deck_idle_source != first)
     assert context.find_source_by_id(first) is None
-    idle = win.deck_idle_source
+    idle = win.deck_view.deck_idle_source
     win.background_switch.set_active(True)
     win.close()
-    assert not win.get_visible() and win.deck_idle_source == idle
+    assert not win.get_visible() and win.deck_view.deck_idle_source == idle
     context.find_source_by_id(idle).set_ready_time(0)
     wait_until(lambda: win.hardware.sleeping and win.hardware.last_brightness == 0)
-    assert win.deck_idle_source is None and black(other.strip)
+    assert win.deck_view.deck_idle_source is None and black(other.strip)
     other.key_callback(other, 1, True)
     other.key_callback(other, 1, False)
-    wait_until(lambda: not win.hardware.sleeping and win.deck_idle_source is not None)
+    wait_until(lambda: not win.hardware.sleeping and win.deck_view.deck_idle_source is not None)
     assert win.workspace.brightness == 74
     app.activate()
     win.background_switch.set_active(False)
-    idle = win.deck_idle_source
+    idle = win.deck_view.deck_idle_source
     win.deck_idle_picker.set_selected(0)
-    assert win.deck_idle_source is None and context.find_source_by_id(idle) is None
+    assert win.deck_view.deck_idle_source is None and context.find_source_by_id(idle) is None
     print(f"{desktop}: saved the idle interval, reset on input, slept in the background and canceled when disabled")
 
     sleep()
@@ -443,7 +443,7 @@ def exercise(directory, desktop, compact):
     wait_until(lambda: not win.hardware.sleeping and not black(other.key_images[6]))
     assert timer_text("0:00", "finished")
     other.key_callback(other, 6, True)
-    wait_until(lambda: ("keys", 6) in win.countdown_presses)
+    wait_until(lambda: ("keys", 6) in win.deck_view.countdown_presses)
     timer_now[0] += 1
     other.key_callback(other, 6, False)
     wait_until(lambda: timer_text("0:05") and id(timer) not in win.countdown_frames)
