@@ -5,7 +5,9 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+
+from PIL import Image
 
 from streamlux.feedback_layout import FeedbackLayout, encoder_preset
 from streamlux.hardware import PREVIEWS, fit_profile
@@ -15,6 +17,89 @@ from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_feedback_images_follow_binding_state_target_and_view_across_pages(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            plugin_dir = root / "sample.cache.sdPlugin"
+            plugin_dir.mkdir()
+            action, opt_out = "sample.cache.key", "sample.cache.direct"
+            (plugin_dir / "manifest.json").write_text(json.dumps({
+                "CodePath": "plugin.mjs",
+                "Actions": [{"UUID": action, "States": [{}, {}]},
+                            {"UUID": opt_out, "DisableCaching": True, "States": [{"Image": "default.png"}]}],
+            }))
+            (plugin_dir / "plugin.mjs").touch()
+            Image.new("RGB", (6, 6), "red").save(plugin_dir / "default.png")
+            host = PluginHost(root, Workspace(), lambda: None, lambda: None, lambda *_: None)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            plugin.socket = Mock()
+            plugin.socket.get_state.return_value = Soup.WebsocketState.OPEN
+            binding, direct = Binding("plugin", value=action), Binding("plugin", value=opt_out)
+            page = Page("Studio", keys={"0,0": binding, "1,0": direct})
+            away = Page("Away")
+            other = (("second", page, PREVIEWS[0]),)
+            host.sync(page, "first", PREVIEWS[0], additional=other)
+            first = host.slots["keys", "0,0"]
+            temporary = host.slots["keys", "1,0"]
+            second = host._slot("keys", "0,0", "second")
+
+            def receive(slot, event, **payload):
+                message = {"event": event, "context": slot.context, "payload": payload}
+                host._message(plugin.socket, Soup.WebsocketDataType.TEXT, GLib.Bytes.new(json.dumps(message).encode()))
+
+            def image(slot, color, **payload):
+                receive(slot, "setImage", image='<svg xmlns="http://www.w3.org/2000/svg" width="6" height="6">'
+                                                f'<rect width="6" height="6" fill="{color}"/></svg>', **payload)
+
+            def pixel(value):
+                with Image.open(value) as frame:
+                    return frame.convert("RGB").getpixel((0, 0))
+
+            image(first, "#0000ff", state=0, target=2)
+            in_render = host.display("keys", "0,0", binding)
+            old_path = Path(str(in_render.image))
+            for red in range(1, 25):
+                image(first, f"#{red:02x}e000", state=0, target=2)
+            self.assertTrue(old_path.is_file())
+            self.assertEqual(len(list(Path(host.images.name).glob("*.png"))), 3)
+            del in_render
+            self.assertFalse(old_path.exists())
+            image(first, "#ff6400", state=0, target=1)
+            image(first, "#123456", state=1)
+            image(second, "#654321", state=0)
+            image(temporary, "#abc123")
+            transient_path = Path(str(temporary.face().image))
+            receive(first, "setTitle", title="Transient title")
+            host.sync(away, "first", PREVIEWS[0], additional=other)
+            self.assertFalse(transient_path.exists())
+            Image.new("RGB", (6, 6), "blue").save(plugin_dir / "default.png")
+            host.sync(page, "first", PREVIEWS[0], additional=other)
+            returned = host.slots["keys", "0,0"]
+            self.assertNotEqual(returned.context, first.context)
+            image(first, "#fedcba", state=0, target=2)
+            self.assertEqual(pixel(host.display("keys", "0,0", binding).image), (24, 224, 0))
+            self.assertEqual(pixel(host.display("keys", "0,0", binding, hardware=True).image), (255, 100, 0))
+            self.assertEqual(pixel(host.display("keys", "0,0", binding, view="second").image), (101, 67, 33))
+            self.assertEqual(pixel(host.display("keys", "1,0", direct).image), (0, 0, 255))
+            self.assertIsNone(returned.title)
+            receive(returned, "setState", state=1)
+            self.assertEqual(pixel(host.display("keys", "0,0", binding).image), (18, 52, 86))
+            cleared = Path(str(returned.face().image))
+            receive(returned, "setImage", state=1)
+            self.assertFalse(cleared.exists())
+            host.sync(away, "first", PREVIEWS[0], additional=other)
+            host.sync(page, "first", PREVIEWS[0], additional=other)
+            self.assertFalse(host.display("keys", "0,0", binding).image)
+
+            current = host.slots["keys", "0,0"]
+            image(current, "#010203", state=1)
+            budget = current.face().image.size
+            with patch("streamlux.plugins.INACTIVE_IMAGE_CACHE_BYTES", budget):
+                host.sync(away, "first", PREVIEWS[0], additional=other)
+            self.assertFalse(host._inactive_images)
+
     def test_profile_only_actions_keep_runtime_support_and_plugin_controlled_titles(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

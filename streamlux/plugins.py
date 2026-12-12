@@ -8,12 +8,13 @@ import re
 import stat
 import tempfile
 import zipfile
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
-from weakref import ref
+from weakref import WeakValueDictionary, finalize, ref
 
 import gi
 from PIL import Image, ImageOps
@@ -44,6 +45,7 @@ PROFILE_SUFFIX = ".streamDeckProfile"
 CONTROLLERS = {"keys": "Keypad", "dials": "Encoder", "infobar": "Neo", "gestures": "Keypad", "multi": "Keypad"}
 ACTION_FLAGS = {"gestures": "SupportedInKeyLogicActions", "multi": "SupportedInMultiActions"}
 MAX_LAYOUT_SIZE = 128 * 1024
+INACTIVE_IMAGE_CACHE_BYTES = 64 * 1024 * 1024
 
 
 def plugin_path(root, filename):
@@ -86,7 +88,6 @@ def decode_image(data, size, *, svg=False):
         return ImageOps.contain(pixels, size, Image.Resampling.LANCZOS)
 
 
-@lru_cache(maxsize=32)
 def file_pixmap(root, reference, size):
     path = image_path(root, reference)
     with path.open("rb") as handle:
@@ -94,7 +95,10 @@ def file_pixmap(root, reference, size):
     return decode_image(data, size, svg=path.suffix.casefold() == ".svg")
 
 
-def feedback_pixmap(plugin, reference, size):
+cached_file_pixmap = lru_cache(maxsize=32)(file_pixmap)
+
+
+def feedback_pixmap(plugin, reference, size, load_pixmap):
     if reference.lstrip().startswith("<svg"):
         return decode_image(reference.encode(), size, svg=True)
     if reference.startswith("data:"):
@@ -102,7 +106,7 @@ def feedback_pixmap(plugin, reference, size):
         if not re.fullmatch(r"data:image/(?:png|jpeg|webp|gif|bmp|svg\+xml);base64", header):
             raise ValueError("Unsupported feedback image")
         return decode_image(base64.b64decode(data, validate=True), size, svg=header == "data:image/svg+xml;base64")
-    return file_pixmap(plugin.root, reference, size)
+    return load_pixmap(plugin.root, reference, size)
 
 
 @dataclass
@@ -201,12 +205,25 @@ def install(archive_path, destination, *, registered=()):
     return Plugin.load(final)
 
 
+class FeedbackImage(str):
+    """Keep a temporary image alive while a binding, cache entry, or renderer uses its path."""
+
+    size: int
+
+
 @dataclass
 class FeedbackFace:
     title: str | None = None
-    image: str | None = None
+    image: FeedbackImage | None = None
     title_style: TitleStyle | None = None
     show_title: bool = True
+
+
+@dataclass
+class InactiveImages:
+    binding: ref
+    images: dict[tuple[int, bool], FeedbackImage]
+    size: int
 
 
 @dataclass
@@ -230,6 +247,14 @@ class Slot:
 
     def face(self, hardware=False):
         return self.faces.get((self.state, hardware)) or FeedbackFace()
+
+    @property
+    def image_cache_key(self):
+        return id(self.binding), self.view, self.address, self.controller
+
+    @property
+    def cache_images(self):
+        return self.plugin.actions[self.binding.value].get("DisableCaching") is not True
 
     @property
     def title(self):
@@ -276,6 +301,8 @@ class PluginHost:
         self._running = ()
         self._default_faces = {}
         self._action_states = {}
+        self._inactive_images = OrderedDict()
+        self._image_files = WeakValueDictionary()
         self.selected_device = ""
         self.connections = set()
         self.server = None
@@ -336,7 +363,10 @@ class PluginHost:
     def default_faces(self, plugin, action):
         if action in self._default_faces:
             return self._default_faces[action]
-        states = plugin.actions[action].get("States")
+        definition = plugin.actions[action]
+        cache_images = definition.get("DisableCaching") is not True
+        load_pixmap = cached_file_pixmap if cache_images else file_pixmap
+        states = definition.get("States")
         faces = []
         if isinstance(states, list):
             for state in states[:2]:
@@ -345,18 +375,19 @@ class PluginHost:
                 image = None
                 if isinstance(reference, str) and reference:
                     try:
-                        pixels = file_pixmap(plugin.root, reference, (256, 256))
+                        pixels = load_pixmap(plugin.root, reference, (256, 256))
                         with BytesIO() as data:
                             pixels.save(data, format="PNG")
-                            root = Path(self.images.name)
-                            image = str(root / store_image(root, data.getvalue()))
+                            image = self._save_feedback_image(data.getvalue())
                     except (OSError, GLib.Error, ValueError, Image.DecompressionBombError,
                             Image.DecompressionBombWarning):
                         pass
                 faces.append(FeedbackFace(title if isinstance(title, str) else None, image,
                                           TitleStyle.from_elgato(state), state.get("ShowTitle") is not False))
-        self._default_faces[action] = tuple(faces) or (FeedbackFace(),)
-        return self._default_faces[action]
+        defaults = tuple(faces) or (FeedbackFace(),)
+        if cache_images:
+            self._default_faces[action] = defaults
+        return defaults
 
     def _listen(self):
         if self.server:
@@ -821,14 +852,15 @@ class PluginHost:
         background = self.encoder_options(slot).get("background")
         if not isinstance(background, str) or not background or not image_path(slot.plugin.root, background).is_file():
             background = None
+        load_pixmap = cached_file_pixmap if slot.cache_images else file_pixmap
         def render(face):
             def pixmap(value, size):
                 if face.image and value == face.image:
                     return file_pixmap(Path(self.images.name), Path(value).name, size)
                 attached = self.attached_path(slot.binding, value)
                 if attached is not None:
-                    return file_pixmap(self.resources, str(attached), size)
-                return feedback_pixmap(slot.plugin, value, size)
+                    return load_pixmap(self.resources, str(attached), size)
+                return feedback_pixmap(slot.plugin, value, size, load_pixmap)
 
             overlay = {}
             if slot.controller == "Encoder":
@@ -863,8 +895,19 @@ class PluginHost:
                 with BytesIO() as output:
                     pixels.save(output, format="PNG")
                     data = output.getvalue()
+        return self._save_feedback_image(data)
+
+    def _save_feedback_image(self, data):
         directory = Path(self.images.name)
-        return str(directory / store_image(directory, data))
+        filename = store_image(directory, data)
+        image = self._image_files.get(filename)
+        if image is None:
+            path = directory / filename
+            image = FeedbackImage(str(path))
+            image.size = path.stat().st_size
+            finalize(image, path.unlink, missing_ok=True)
+            self._image_files[filename] = image
+        return image
 
     @staticmethod
     def _image_data(plugin, image):
@@ -924,6 +967,23 @@ class PluginHost:
     def _retire(self, slot):
         self._release(slot)
         self._emit(slot, "willDisappear")
+        slot.faces.clear()
+
+    def _remember_images(self, slot):
+        if slot.address[0] == "multi" or not slot.cache_images:
+            return
+        images = {state: face.image for state, face in slot.faces.items() if face.image is not None}
+        if not images:
+            return
+        cache = self._inactive_images
+        key = slot.image_cache_key
+        size = sum(image.size for image in set(images.values()))
+        cache[key] = InactiveImages(ref(slot.binding, lambda _: cache.pop(key, None)), images, size)
+        cache.move_to_end(key)
+        total = sum(entry.size for entry in cache.values())
+        while total > INACTIVE_IMAGE_CACHE_BYTES:
+            _, entry = cache.popitem(last=False)
+            total -= entry.size
 
     def _sync_devices(self, plugin):
         if not plugin.socket or plugin.socket.get_state() != Soup.WebsocketState.OPEN:
@@ -1015,6 +1075,7 @@ class PluginHost:
                     or devices.get(target) != self.devices.get(previous.device)):
                 if self.inspector and self.inspector.slot is previous:
                     self.close_inspector()
+                self._remember_images(previous)
                 self._retire(previous)
                 del self._slots[address]
         if self.devices != devices:
@@ -1027,6 +1088,10 @@ class PluginHost:
             plugin = self.actions[binding.value]
             slot = Slot(address, binding, plugin, controller, target, view, defaults=self.default_faces(plugin, binding.value),
                         user_title_enabled=self.user_title_enabled(binding.value))
+            cached = self._inactive_images.pop(slot.image_cache_key, None)
+            if cached is not None and cached.binding() is binding:
+                slot.faces.update({state: FeedbackFace(image=image) for state, image in cached.images.items()
+                                   if state[0] < len(slot.defaults)})
             if len(slot.defaults) == 2 and address[0] != "multi":
                 slot.state = binding.plugin_initial_state
                 if saved := self._action_states.get(id(binding)):
@@ -1147,4 +1212,5 @@ class PluginHost:
                 process.force_exit()
         if self.server:
             self.server.disconnect()
+        self._inactive_images.clear()
         self.images.cleanup()

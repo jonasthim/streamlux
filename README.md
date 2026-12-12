@@ -157,6 +157,8 @@ Saving a title or appearance edit for an active SDK binding sends the plugin a `
 
 SDK plugins can set separate titles and images for each action state, and target the USB deck, the editor and on-screen controls, or both. SDK-driven state changes immediately show the corresponding feedback. Clearing an override restores the saved binding’s appearance or the plugin’s manifest default.
 
+Streamlux brings the latest SDK image back for each state and display target when you return to a page during the same session. Animations release replaced frames once the displays finish using them. Actions that declare `DisableCaching` start with their current manifest artwork when they reappear.
+
 Actions that a plugin reserves for profiles still run from imported and bundled profiles. The action picker leaves them out of new assignments. If the plugin owns a key’s title, its title and style control the display and the editor still lets you edit the artwork and plugin settings.
 
 Two-state SDK keys switch faces on press. Plugins can manage the state themselves with `DisableAutomaticStates`. Each deck keeps its current key state when you leave a page and return during the same session.

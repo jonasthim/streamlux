@@ -16,6 +16,8 @@ ACTION = PLUGIN + ".key"
 RETURN = PLUGIN + ".return"
 FACE = PLUGIN + ".face"
 TOGGLE = PLUGIN + ".toggle"
+CACHE = PLUGIN + ".cache"
+NO_CACHE = PLUGIN + ".direct"
 
 
 def install_fixture(store, target):
@@ -35,7 +37,9 @@ def install_fixture(store, target):
                         ]}, {"Name": "Toggle", "UUID": TOGGLE, "States": [
                             {"Name": "Off", "Title": "Off", "Image": "inactive"},
                             {"Name": "On", "Title": "On", "Image": "fallback"},
-                        ]}],
+                        ]}, {"Name": "Animated feedback", "UUID": CACHE, "States": [{"Image": "inactive"}]},
+                        {"Name": "Uncached feedback", "UUID": NO_CACHE, "DisableCaching": True,
+                         "States": [{"Image": "inactive"}]}],
             "Profiles": [{"Name": "Extra", "DeviceType": 7, "AutoInstall": False}],
         }))
         for name, color in (("inactive", "#dd3222"), ("fallback", "#1322ef"), ("hardware", "#22cc55")):
@@ -80,6 +84,22 @@ def install_fixture(store, target):
                     if (event === 'willAppear') {
                         send({event: 'setTitle', context, payload: {title: 'Plugin active', state: 1}});
                         send({event: 'setImage', context, payload: {image: 'hardware.png', state: 1}});
+                    }
+                    return;
+                }
+                if (action?.endsWith('.cache') || action?.endsWith('.direct')) {
+                    if (event === 'keyDown') {
+                        const paint = (color, target) => send({event: 'setImage', context, payload: {
+                            image: '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72">'
+                                + '<rect width="72" height="72" fill="' + color + '"/></svg>', target,
+                        }});
+                        if (action.endsWith('.cache')) {
+                            for (let i = 0; i < 16; i++) paint('rgb(' + i + ',70,90)', 1);
+                            paint(payload.settings.hardware, 1);
+                            paint(payload.settings.software, 2);
+                        } else {
+                            paint('#0055fe', 0);
+                        }
                     }
                     return;
                 }
@@ -134,6 +154,8 @@ def exercise(folder, desktop, compact):
     page_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Studio"})
     page_a.keys["1,0"] = sequence("Studio delayed brightness", 46)
     page_a.keys["2,0"] = Binding("page", value=extra_a.id)
+    page_a.keys["3,0"] = Binding("plugin", value=NO_CACHE)
+    page_a.keys["2,1"] = Binding("plugin", value=CACHE, settings={"hardware": "#10cb44", "software": "#eecc11"})
     page_a.keys["3,1"] = Binding("plugin", value=FACE)
     extra_a.keys["0,0"] = Binding("plugin", value=ACTION, settings={"title": "Source"})
     extra_a.keys["1,0"] = sequence("Source delayed brightness", 47)
@@ -143,6 +165,7 @@ def exercise(folder, desktop, compact):
     page_b.keys["1,0"] = sequence("Office delayed brightness", 80)
     page_b.keys["2,0"] = Binding("plugin", value=ACTION, settings={"switch": True, "title": "Studio mode"})
     page_b.keys["3,0"] = Binding("sleep_deck")
+    page_b.keys["2,1"] = Binding("plugin", value=CACHE, settings={"hardware": "#c018b3", "software": "#19c4f2"})
     page_b.keys["0,1"] = Binding("sequence", steps=[Binding("sleep_deck")])
     page_b.dials["0:cw"] = Binding("brightness", value="2")
     store = Store(folder / "workspace.json")
@@ -280,12 +303,12 @@ def exercise(folder, desktop, compact):
         assert win.plugins._slot("keys", "0,0", second_id) is office_slot and slot_title(second_id, "Office!")
         print(f"{desktop}: applied title typography on the existing SDK device and held-input context")
 
-        def usb_color(index=7):
-            with Image.open(io.BytesIO(first.key_images[index])) as frame:
+        def usb_color(index=7, *, deck=first):
+            with Image.open(io.BytesIO(deck.key_images[index])) as frame:
                 return frame.convert("RGB").getpixel((36, 36))
 
-        def panel_color():
-            image = Image.frombytes("RGB", (96, 96), win.panel.rendered[7][2])
+        def panel_color(index=7):
+            image = Image.frombytes("RGB", (96, 96), win.panel.rendered[index][2])
             return image.getpixel((48, 48))
 
         face_slot = win.plugins.slots["keys", "3,1"]
@@ -394,6 +417,19 @@ def exercise(folder, desktop, compact):
         saved = store.load().profile.page.keys["1,1"]
         assert saved.plugin_initial_state == 0 and saved.title == "Custom Off" and not saved.plugin_face(1).image
         print(f"{desktop}: authored both SDK faces, changed the starting state and restored live plugin feedback")
+
+        image_dir = Path(win.plugins.images.name)
+        baseline_assets = set(image_dir.glob("*.png"))
+        key(first, 6)
+        key(second, 6)
+        key(first, 3)
+        wait_until(lambda: usb_color(6)[1] > 170 and panel_color(6)[0] > 190 and panel_color(6)[1] > 170
+                   and usb_color(6, deck=second)[0] > 150 and usb_color(6, deck=second)[2] > 145
+                   and usb_color(3)[2] > 190)
+        assert len(set(image_dir.glob("*.png")) - baseline_assets) == 5
+        cache_context = win.plugins.slots["keys", "2,1"]
+        cached_panel_image = Path(str(cache_context.face().image))
+        uncached_image = Path(str(win.plugins.slots["keys", "3,0"].face().image))
         win.close_control_panel(win.panel)
 
         second.dial_callback(second, 0, SimpleNamespace(name="TURN"), 2)
@@ -409,6 +445,7 @@ def exercise(folder, desktop, compact):
         assert win.brightness.get_value() == 65
         key(first, 2)
         wait_until(lambda: slot_title(first_id, "Source"))
+        assert cached_panel_image.is_file() and not uncached_image.exists()
         assert win.profile.id == profile_b.id and win.page.id == page_b.id
         assert store.load().deck_assignments[first_id].page_id == extra_a.id
 
@@ -417,6 +454,11 @@ def exercise(folder, desktop, compact):
         returned = win.plugins._slot("keys", "0,1", first_id)
         assert returned.context != toggle.context and returned.state == 0
         wait_until(lambda: toggle_events(returned.context) == [("willAppear", 0)])
+        wait_until(lambda: usb_color(6)[1] > 170 and usb_color(3)[0] > 170)
+        cached_return = win.plugins._slot("keys", "2,1", first_id)
+        assert cached_return.context != cache_context.context and cached_return.face().image == str(cached_panel_image)
+        assert usb_color(6, deck=second)[0] > 150 and usb_color(6, deck=second)[2] > 145
+        print(f"{desktop}: reclaimed animation frames and restored SDK images by deck and display target")
         key(first, 2)
         wait_until(lambda: slot_title(first_id, "Source"))
         print(f"{desktop}: rendered both imported SDK faces, edited one face and restored the live state on page return")
