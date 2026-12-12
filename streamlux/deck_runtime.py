@@ -16,6 +16,7 @@ class DeckRuntime:
     deck_idle_source: int | None = None
     countdown_presses: dict = field(default_factory=dict)
     linked_profile_id: str = ""
+    suppressed_focus: object = None
     linked_pages: dict = field(default_factory=dict)
     sdk_profiles: list = field(default_factory=list)
     sdk_pages: dict = field(default_factory=dict)

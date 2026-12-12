@@ -89,6 +89,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$multideck_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$multideck_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+profile_switch_acceptance="$repo/tests/profile_switch_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$profile_switch_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$profile_switch_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 neo_acceptance="$repo/tests/neo_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$neo_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
@@ -172,6 +177,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "switch and reconnect simulated USB devices on X11 and Wayland",
                                  "recall each USB deck's profile, page and brightness after restart, port change and backup restore",
                                  "operate two USB decks concurrently, target SDK profiles per deck and reconnect independently",
+                                 "edit native profile switches, reassign imported destinations and continue a sequence across a profile switch",
                                  "exercise Neo Touch Points, USB Infobar reports, clock, sleep and reconnect with a simulated transport",
                                  "save the Neo Page Indicator and render SDK text, image, progress and gauge feedback on X11 and Wayland",
                                  "retire the Neo SDK context on page changes and reject its late display updates",

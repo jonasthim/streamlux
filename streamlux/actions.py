@@ -33,6 +33,7 @@ ACTIONS = {
     "countdown": ("Countdown timer", "alarm-symbolic", "amber", "Duration (seconds)"),
     "sleep_deck": ("Sleep deck", "weather-clear-night-symbolic", "amber", ""),
     "page": ("Go to page", "folder-symbolic", "amber", "Destination"),
+    "switch_profile": ("Switch profile", "view-grid-symbolic", "amber", ""),
     "next": ("Next page", "go-next-symbolic", "amber", ""),
     "previous": ("Previous page", "go-previous-symbolic", "amber", ""),
     "back": ("Parent page", "go-up-symbolic", "amber", ""),

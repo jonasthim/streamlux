@@ -20,7 +20,7 @@ SEQUENCE_KINDS = ("app", "window_layout", "command", "hotkey", "paste_text", "so
                   "play", "prev_track", "next_track",
                   "media_stop", "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
                   "sleep_deck",
-                  "page", "next", "previous", "back",
+                  "page", "next", "previous", "back", "switch_profile",
                   *OBS_ACTIONS)
 
 
@@ -106,6 +106,8 @@ class Sequences:
                     options["panel"] = run.panel
                 if run.device is not None:
                     options["device"] = run.device
+                if binding.kind == "switch_profile":
+                    options["sequence_key"] = key
                 result = self.dispatch(binding, run.direction, **options)
                 if isinstance(result, ObsRequest):
                     run.pending = result
@@ -164,8 +166,8 @@ class Sequences:
         self.changed()
         self.report(message, error)
 
-    def stop(self, *, deck_only=False, panel=None, device=None):
+    def stop(self, *, deck_only=False, panel=None, device=None, except_key=None):
         for key, run in list(self.active.items()):
-            if ((panel is None or run.panel is panel) and (device is None or run.device is device)
+            if (key != except_key and (panel is None or run.panel is panel) and (device is None or run.device is device)
                     and (not deck_only or (run.deck and run.panel is None))):
                 self.finish(key, run, f"{run.name} canceled")

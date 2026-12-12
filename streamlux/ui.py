@@ -75,6 +75,8 @@ from .model import (
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugins import PluginHost, install
+from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
+from .profile_switch_editor import ProfileSwitchField
 from .resource_assets import (
     ACTION_RESOURCE_LIMIT,
     MAX_ACTION_RESOURCES,
@@ -197,6 +199,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.usb_views = {}
         self.device = IDLE
         self.device_options = {}
+        self.device_labels = {}
         self.preview = PREVIEWS[0]
         self.load_deck_assignment()
         self.selection = ("keys", "0,0")
@@ -727,7 +730,11 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.refresh_binding_controls is not None:
             self.refresh_binding_controls()
 
-    def update_deck_view(self, view, linked, *, application_changed=False):
+    def update_deck_view(self, view, linked, *, application_changed=False, sequence_key=None):
+        if view.suppressed_focus is not None and view.suppressed_focus == self.focus_identity:
+            linked = None
+        else:
+            view.suppressed_focus = None
         base, _ = self.base_deck_position(view)
         profile = linked or base
         device_changed = view.hardware.session is not view.deck_session
@@ -747,9 +754,9 @@ class MainWindow(Gtk.ApplicationWindow):
             view.key_gestures.cancel()
             if profile_changed and self.panel is not None and view is self.deck_view:
                 self.panel.cancel_inputs()
-                self.sequences.stop(panel=self.panel)
+                self.sequences.stop(panel=self.panel, except_key=sequence_key)
             view.countdown_presses.clear()
-            self.sequences.stop(deck_only=True, device=view)
+            self.sequences.stop(deck_only=True, device=view, except_key=sequence_key)
             if (self.text_paste.active is not None
                     and (self.paste_from_deck is view or (view is self.deck_view and profile_changed
                                                          and self.paste_from_deck is None))):
@@ -758,10 +765,11 @@ class MainWindow(Gtk.ApplicationWindow):
         view.deck_session = view.hardware.session
         view.linked_profile_id = linked.id if linked is not None else ""
 
-    def refresh_deck(self, *, application_changed=False):
+    def refresh_deck(self, *, application_changed=False, sequence_key=None):
         linked = match_profile(self.workspace.profiles, self.focus_identity)
         for view in self.active_deck_views():
-            self.update_deck_view(view, linked, application_changed=application_changed)
+            self.update_deck_view(view, linked, application_changed=application_changed, sequence_key=sequence_key)
+        linked = self.profile_by_id(self.deck_view.linked_profile_id)
         profile = linked or self.profile
         active = self.active_plugin_profile
         if active is not None and self.mixer is None:
@@ -1221,6 +1229,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.fill_devices({})
             return False
         previous_layout = self.layout
+        previous_identities = self.hardware.identities
         try:
             options = self.hardware.scan()
         except (ProbeError, OSError, TransportError) as error:
@@ -1230,7 +1239,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return True
 
         disconnected = self.device != IDLE and not self.hardware.deck
-        inventory_changed = options != self.device_options or not self.device_keys_exist()
+        inventory_changed = (options != self.device_options or self.hardware.identities != previous_identities
+                             or not self.device_keys_exist())
         self.device_options = options
         if disconnected:
             self.device = IDLE
@@ -1288,6 +1298,7 @@ class MainWindow(Gtk.ApplicationWindow):
         view.wake_release = None
         view.sdk_profiles.clear()
         view.sdk_pages.clear()
+        view.suppressed_focus = None
         view.mixer = None
         view.deck_session = None
         self.arm_deck_idle(view)
@@ -1333,7 +1344,9 @@ class MainWindow(Gtk.ApplicationWindow):
             suffix = identity.serial[-6:] or path
             names[path] = f"{model} · {suffix}" if models[model] > 1 else model
         duplicates = Counter(names.values())
-        entries.extend(f"{name} · {path}" if duplicates[name] > 1 else name for path, name in names.items())
+        self.device_labels = {path: f"{name} · {path}" if duplicates[name] > 1 else name
+                              for path, name in names.items()}
+        entries.extend(self.device_labels.values())
         ids.extend(options)
         self.picker_ids = ids
         selected = AUTO if self.device == IDLE and self.auto_connect else self.device
@@ -1341,6 +1354,15 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_picker.set_model(Gtk.StringList.new(entries))
         self.device_picker.set_selected(ids.index(selected) if selected in ids else 0)
         self.device_picker.handler_unblock(self.device_handler)
+
+    def profile_switch_decks(self):
+        decks = {identity: f"{entry.layout.name} · {identity[-6:]} (offline)"
+                 for identity, entry in self.workspace.deck_assignments.items()}
+        for path, name in self.device_labels.items():
+            identity = self.hardware.identities.get(path)
+            if identity is not None:
+                decks[identity.sdk_id] = name
+        return decks
 
     def select_device(self, picker, _):
         index = picker.get_selected()
@@ -1478,7 +1500,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.save()
             self.schedule_sync()
 
-    def refresh(self, *, rebuild_editor=True, preserve_inputs=False):
+    def refresh(self, *, rebuild_editor=True, preserve_inputs=False, sequence_key=None):
         if not preserve_inputs:
             self.deck_view.key_gestures.cancel()
         self.page_title.set_text(self.page.name)
@@ -1519,7 +1541,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if not preserve_inputs:
             self.deck_view.countdown_presses.clear()
         self.update_focus_watch()
-        self.refresh_deck()
+        self.refresh_deck(sequence_key=sequence_key)
         self.build_console()
         if rebuild_editor:
             self.build_editor()
@@ -2005,6 +2027,8 @@ class MainWindow(Gtk.ApplicationWindow):
         target.set_selected(page_ids.index(binding.value) if binding.value in page_ids
                             else Gtk.INVALID_LIST_POSITION)
         self.editor.append(target)
+        profile_switch = ProfileSwitchField(self, binding)
+        self.editor.append(profile_switch)
         show_title = Gtk.CheckButton(label="Show title on key", active=first_face.show_title)
         self.editor.append(show_title)
         draft_image = [first_face.image]
@@ -2175,6 +2199,7 @@ class MainWindow(Gtk.ApplicationWindow):
             original_caption.set_visible(show_original)
             original.set_visible(show_original)
             target.set_visible(kind == "page")
+            profile_switch.set_visible(kind == "switch_profile")
             title_caption.set_visible(not switch and kind != "empty")
             title.set_visible(not switch and kind != "empty")
             image_row.set_visible(not switch and group == "keys" and kind not in {"clock", "countdown", "empty"})
@@ -2261,6 +2286,12 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.flash("Choose a destination page", True)
                     return
                 argument = destinations[target.get_selected()].id
+            elif kind == "switch_profile":
+                try:
+                    argument, action_settings = profile_switch.read(validate=True)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
             elif kind in {"volume", "brightness"}:
                 try:
                     argument = str(signed_step(argument))
@@ -2823,6 +2854,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_view.linked_pages.clear()
         self.deck_view.sdk_profiles.clear()
         self.deck_view.sdk_pages.clear()
+        self.deck_view.suppressed_focus = None
         self.profile_follow.set_active(restored.follow_applications)
         self.fill_devices(self.device_options)
         self.refresh()
@@ -3364,6 +3396,47 @@ class MainWindow(Gtk.ApplicationWindow):
                             and transport.owns_input(session))
         return None
 
+    def run_profile_switch(self, binding, source, *, sequence_key=None):
+        target = switch_deck_id(binding.settings)
+        if target is None:
+            raise ValueError("Choose a local destination deck for the profile switch")
+        view = (next((item for item in self.active_deck_views() if item.hardware.deck and item.sdk_id == target), None)
+                if target else source)
+        if view is None:
+            raise ValueError("The destination deck is offline or inactive")
+        profile = switch_profile_target(binding, self.workspace.profiles)
+        if profile is None:
+            raise ValueError("Choose an available destination profile")
+        page_id = switch_page_id(binding, profile)
+        if page_id is None:
+            raise ValueError("Choose an available destination page")
+        base, current = self.base_deck_position(view)
+        page = next((item for item in profile.pages if item.id == page_id), current if profile is base else profile.page)
+
+        view.sdk_profiles.clear()
+        view.sdk_pages.clear()
+        view.mixer = None
+        view.suppressed_focus = self.focus_identity
+        view.key_gestures.cancel()
+        view.countdown_presses.clear()
+        self.sequences.stop(deck_only=True, device=view, except_key=sequence_key)
+        if self.panel is not None and view is self.deck_view:
+            self.panel.cancel_inputs()
+            self.sequences.stop(panel=self.panel, except_key=sequence_key)
+        if view is self.deck_view:
+            self.workspace.profile_id = profile.id
+            profile.page_id = page.id
+        else:
+            identity = view.sdk_id
+            self.workspace.deck_assignments[identity] = replace(
+                self.workspace.deck_assignments[identity], profile_id=profile.id, page_id=page.id)
+        self.save()
+        if view is self.deck_view:
+            self.refresh(sequence_key=sequence_key)
+        else:
+            self.refresh_deck(sequence_key=sequence_key)
+        self.flash(f"Switched to {profile.name} · {page.name}")
+
     def has_binding(self, binding):
         return any(item is binding for profile in self.workspace.profiles for page in profile.pages
                    for item in page.bindings())
@@ -3424,7 +3497,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
         send_next()
 
-    def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None, device=None):
+    def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None, device=None,
+                        sequence_key=None):
         view = device or self.deck_view
         if panel is not None and binding.kind in {"hotkey", "hotkey_switch", "paste_text", "window_layout"}:
             panel.require_target()
@@ -3455,6 +3529,9 @@ class MainWindow(Gtk.ApplicationWindow):
             return None
         if binding.kind == "audio_mixer":
             self.set_application_mixer(True, device=view)
+            return None
+        if binding.kind == "switch_profile":
+            self.run_profile_switch(binding, view, sequence_key=sequence_key)
             return None
         if binding.kind in {"page", "next", "previous", "back"}:
             self.navigate(binding.kind, binding.value, deck=deck, device=view)

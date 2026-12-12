@@ -10,6 +10,7 @@ from .audio_editor import AudioField
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import KEY_GESTURES, MAX_STEPS, Binding
+from .profile_switch_editor import ProfileSwitchField
 from .sequence import SEQUENCE_KINDS, delay_ms
 from .sound_editor import SoundField
 from .text_editor import TextField
@@ -121,6 +122,8 @@ class SequenceEditor(Gtk.Dialog):
             target.set_selected(page_ids.index(binding.value) if binding.value in page_ids
                                 else Gtk.INVALID_LIST_POSITION)
             row.append(target)
+            profile_switch = ProfileSwitchField(self.owner, binding)
+            row.append(profile_switch)
             wait_label = "Wait for the program to exit" if self.choices else "Wait for the program to exit before continuing"
             wait = Gtk.CheckButton(label=wait_label,
                                    active=binding.settings.get("wait", True))
@@ -129,7 +132,7 @@ class SequenceEditor(Gtk.Dialog):
             def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
                            app=application, destination=target, checkbox=wait, available=kinds, text_field=text,
                            sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
-                           source_caption=original_caption, source=original):
+                           source_caption=original_caption, source=original, switch=profile_switch):
                 kind = available[combo.get_selected()]
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
@@ -148,17 +151,19 @@ class SequenceEditor(Gtk.Dialog):
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind == "app")
                 destination.set_visible(kind == "page")
+                switch.set_visible(kind == "switch_profile")
                 checkbox.set_visible(kind == "command" and not self.gestures)
 
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, kinds, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                layout))
+                                layout, profile_switch))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for binding, kinds, pick, value, application, target, page_ids, wait, text, sound, audio, layout in self.fields:
+        for (binding, kinds, pick, value, application, target, page_ids, wait, text, sound, audio, layout,
+             profile_switch) in self.fields:
             kind = kinds[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
@@ -181,6 +186,8 @@ class SequenceEditor(Gtk.Dialog):
                 if validate and index >= len(page_ids):
                     raise ValueError("Choose a destination page for each page step")
                 argument = page_ids[index] if index < len(page_ids) else ""
+            elif kind == "switch_profile":
+                argument, action_settings = profile_switch.read(validate=validate)
             elif validate and kind == "delay":
                 argument = str(delay_ms(argument))
             elif validate and kind == "obs_scene" and not argument.strip():

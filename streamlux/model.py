@@ -15,6 +15,7 @@ from .actions import (
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
+from .profile_switch import ELGATO_SWITCH_PROFILE, source_profile_uuid
 from .resource_assets import RESOURCE_DIRECTORY, resource_map, valid_reference
 from .shortcuts import (
     ELGATO_HOTKEY,
@@ -98,6 +99,10 @@ class Binding:
         elif (binding.kind == "unavailable" and binding.value == ELGATO_HOTKEY
               and (shortcut := elgato_shortcut(binding.settings, "press", dial=dial))):
             binding.kind, binding.value = "hotkey", shortcut
+        elif binding.kind in {"plugin", "unavailable"} and binding.value == ELGATO_SWITCH_PROFILE:
+            binding.kind, binding.value = "switch_profile", ""
+            if binding.title == ELGATO_SWITCH_PROFILE:
+                binding.title = ""
         elif not child and binding.kind == "unavailable" and binding.value == ELGATO_HOTKEY_SWITCH:
             first, second = elgato_switch_shortcuts(binding.settings)
             if first or second:
@@ -199,6 +204,7 @@ class Profile:
     page_id: str = ""
     application_id: str = ""
     plugin_source: "PluginProfileSource | None" = None
+    source_uuid: str = ""
 
     @property
     def page(self):
@@ -261,7 +267,8 @@ def read_profiles(data, *, strict=False):
         source = profile.get("plugin_source")
         source = None if source is None else PluginProfileSource.from_data(source)
         profiles.append(Profile(profile["name"], profile["id"], pages or [Page("Home")],
-                                profile["page_id"], application_id, source))
+                                profile["page_id"], application_id, source,
+                                source_profile_uuid(profile.get("source_uuid"))))
     if strict and (not profiles or len({profile.id for profile in profiles}) != len(profiles)):
         raise ValueError("Backup must contain profiles with unique identifiers")
     return profiles or [Profile("Default")]

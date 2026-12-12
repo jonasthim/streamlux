@@ -29,6 +29,11 @@ from .model import (
     Page,
     Profile,
 )
+from .profile_switch import (
+    ELGATO_SWITCH_PROFILE,
+    source_profile_uuid,
+    switch_profile_target,
+)
 from .resource_assets import (
     ACTION_RESOURCE_LIMIT,
     MAX_ACTION_RESOURCES,
@@ -242,6 +247,10 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.kind = "unavailable"
     elif action == SYSTEM + "sleep" and not settings.get("DeviceUUID"):
         binding.kind, binding.value = "sleep_deck", ""
+    elif action == ELGATO_SWITCH_PROFILE:
+        binding.kind, binding.value = "switch_profile", ""
+        if binding.title == action:
+            binding.title = ""
     elif action == PROFILE + "openchild" and target:
         binding.kind, binding.value = "page", profile_folder(target)
     elif action == PROFILE + "backtoparent":
@@ -527,11 +536,17 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
             all_pages = root_pages + folders
             for index, page in enumerate(all_pages, 1):
                 page.name = page.name or f"Page {index}"
-            profile = Profile(manifest.get("Name") or Path(path).stem)
+            profile = Profile(manifest.get("Name") or Path(path).stem, source_uuid=source_profile_uuid(root.stem))
             if all_pages:
                 profile.pages = all_pages
                 current = metadata.get("Current")
                 if current and profile_folder(current) in pages:
                     profile.page_id = profile_folder(current)
             profiles.append(profile)
+    for profile in profiles:
+        for page in profile.pages:
+            for binding in page.bindings():
+                for step in binding.walk():
+                    if step.kind == "switch_profile" and (target := switch_profile_target(step, profiles)):
+                        step.value = target.id
     return profiles
