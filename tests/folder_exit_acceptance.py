@@ -49,7 +49,15 @@ def exercise(folder, desktop, compact):
     from streamlux.backup import export_backup, read_backup
     from streamlux.folder_exit_editor import FolderExitField
     from streamlux.hardware import Hardware
-    from streamlux.model import Binding, Layout, Page, Profile, Store, Workspace
+    from streamlux.model import (
+        PINNED_PARENT,
+        Binding,
+        Layout,
+        Page,
+        Profile,
+        Store,
+        Workspace,
+    )
     from streamlux.ui import Application, GLib, Gtk
 
     left = Deck("usb-1", "fixture-folder-left")
@@ -63,6 +71,8 @@ def exercise(folder, desktop, compact):
         return manager
 
     home = Page("Home")
+    stage = Page("Stage", keys={"3,0": Binding("set_brightness", "Stage lights", "61")})
+    stage.dials["1:press"] = Binding("set_brightness", "Stage dial", "62")
     tools = Page("Tools", parent=home.id)
     nested = Page("Nested", parent=tools.id, folder_exit_ms=0)
     home.keys["0,0"] = Binding("page", value=tools.id)
@@ -79,7 +89,7 @@ def exercise(folder, desktop, compact):
         "3,1": Binding("set_brightness", "Return now", "67", folder_exit_ms=0),
     }
     nested.keys["1,0"] = Binding("set_brightness", "Return to Tools", "59")
-    profile = Profile("Folder test", pages=[home, tools, nested])
+    profile = Profile("Folder test", pages=[home, stage, tools, nested])
     state = Workspace(profiles=[profile], multi_deck=True)
     layout = Layout("Stream Deck +", 2, 4, 4)
     for identity, brightness in ((right_id, 70), (left_id, 35)):
@@ -126,6 +136,9 @@ def exercise(folder, desktop, compact):
             if isinstance(child, kind):
                 yield child
             child = child.get_next_sibling()
+
+    def click(label):
+        next(item for item in editor_widgets(win.editor, Gtk.Button) if item.get_label() == label).emit("clicked")
 
     try:
         wait_until(lambda: left.opened and right.opened and active(left_id) == home.id)
@@ -209,6 +222,56 @@ def exercise(folder, desktop, compact):
         wait_until(lambda: active(left_id) == home.id and win.workspace.brightness == 67)
         panel.close()
 
+        win.pick("keys", "0,0")
+        click("Pin to profile")
+        assert store.load().profile.pinned_keys["0,0"].value == tools.id
+        assert active(right_id) == home.id
+        win.navigate("page", stage.id, deck=True, device=win.usb_views[right_id])
+        wait_until(lambda: active(right_id) == stage.id)
+        key(left, 0)
+        key(right, 0)
+        wait_until(lambda: active(left_id) == active(right_id) == tools.id)
+        key(right, 7)
+        key(left, 0)
+        wait_until(lambda: active(left_id) == home.id and active(right_id) == stage.id)
+
+        win.page.dials["1:cw"] = Binding("set_brightness", "Shared dial", "64")
+        win.pick("dials", "1:cw")
+        click("Pin dial to profile")
+        left.dial_callback(left, 1, SimpleNamespace(name="TURN"), 1)
+        wait_until(lambda: ("brightness", 64) in left.writes)
+        assert not win.profile.visible_page(win.profile.pages[1]).dial_binding(1, "cw")
+        win.choose_page(next(page for page in win.profile.pages if page.id == stage.id))
+        click("Restore pinned dial")
+        right.writes.clear()
+        right.dial_callback(right, 1, SimpleNamespace(name="TURN"), 1)
+        wait_until(lambda: ("brightness", 64) in right.writes)
+
+        win.choose_page(next(page for page in win.profile.pages if page.id == home.id))
+        win.page.keys["3,0"] = Binding("plugin", "Shared SDK key", ACTION)
+        win.pick("keys", "3,0")
+        click("Pin to profile")
+        assert win.plugins._slot("keys", "3,0", left_id) is not None
+        assert win.plugins._slot("keys", "3,0", right_id) is None
+        key(right, 3)
+        wait_until(lambda: ("brightness", 61) in right.writes)
+        win.choose_page(next(page for page in win.profile.pages if page.id == stage.id))
+        click("Restore pinned binding")
+        key(right, 3)
+        slot = win.plugins._slot("keys", "3,0", right_id)
+        wait_until(lambda: received("keyUp"))
+        win.open_control_panel()
+        panel = win.panel
+        wait_until(lambda: panel.get_mapped() and panel.context == win.panel_context)
+        assert panel.buttons[("keys", 3)].get_sensitive()
+        win.pick("keys", "3,0")
+        click("Customize on this page")
+        assert "3,0" in win.page.keys and win.page.keys["3,0"] is not win.profile.pinned_keys["3,0"]
+        click("Restore pinned binding")
+        click("Unpin and keep on this page")
+        assert "3,0" in win.page.keys and "3,0" not in win.profile.pinned_keys
+        panel.close()
+
         key(right, 0)
         wait_until(lambda: active(right_id) == tools.id)
         key(right, 1)
@@ -221,9 +284,11 @@ def exercise(folder, desktop, compact):
         export_backup(backup, win.workspace, store.images)
         restored, _ = read_backup(backup)
         saved = next(page for page in restored.profile.pages if page.id == tools.id)
+        assert saved.parent == PINNED_PARENT and restored.profile.pinned_keys["0,0"].value == saved.id
+        assert restored.profile.pinned.dial_binding(1, "cw").title == "Shared dial"
         assert saved.folder_exit_ms == 4000 and saved.keys["2,0"].folder_exit_ms == -1
         assert saved.keys["3,0"].folder_exit_ms == 0
-        print(f"{desktop}: folder exit followed overrides, sequence completion, SDK release, and per-deck navigation")
+        print(f"{desktop}: folder exits and pinned keys preserve overrides, SDK actions, and per-deck navigation")
     finally:
         app.close_application()
 

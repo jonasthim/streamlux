@@ -25,6 +25,7 @@ from .model import (
     KEY_GESTURES,
     MAX_DIAL_LAYERS,
     MAX_STEPS,
+    PINNED_PARENT,
     Binding,
     DialStack,
     Page,
@@ -522,11 +523,18 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
 
             order = [profile_folder(i) for i in metadata.get("Pages", [])]
             root_pages = [pages[i] for i in dict.fromkeys(order) if i in pages]
+            default = metadata.get("Default")
+            pinned = None
+            if root_pages and isinstance(default, str):
+                pin_id = profile_folder(default)
+                if pin_id not in order:
+                    pinned = pages.get(pin_id)
             for page in pages.values():
                 for binding in page.bindings():
                     for target in binding.walk():
-                        if target.kind == "page" and (child := pages.get(target.value)):
-                            child.parent = page.id
+                        if target.kind == "page" and (child := pages.get(target.value)) and child is not pinned:
+                            if child.parent != PINNED_PARENT:
+                                child.parent = PINNED_PARENT if page is pinned else page.id
                             child.name = child.name or target.title
             if not root_pages:
                 root_pages = [p for p in pages.values() if not p.parent]
@@ -543,21 +551,23 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
             _resolve_page_jumps(pages, order or [p.id for p in root_pages])
             if sound_dir is not None:
                 remaining_sound = _resolve_sounds(pages, root, archive, sound_dir, sounds, catalog, remaining_sound)
-            folders = [p for p in pages.values() if p not in root_pages]
+            folders = [p for p in pages.values() if p not in root_pages and p is not pinned]
             all_pages = root_pages + folders
             for index, page in enumerate(all_pages, 1):
                 page.name = page.name or f"Page {index}"
             profile = Profile(manifest.get("Name") or Path(path).stem, source_uuid=source_profile_uuid(root.stem))
+            if pinned is not None:
+                pinned.id, pinned.name = PINNED_PARENT, profile.pinned.name
+                profile.pinned = pinned
             if all_pages:
                 profile.pages = all_pages
                 current = metadata.get("Current")
-                if current and profile_folder(current) in pages:
-                    profile.page_id = profile_folder(current)
+                if current and (selected := pages.get(profile_folder(current))) is not None and selected is not pinned:
+                    profile.page_id = selected.id
             profiles.append(profile)
     for profile in profiles:
-        for page in profile.pages:
-            for binding in page.bindings():
-                for step in binding.walk():
-                    if step.kind == "switch_profile" and (target := switch_profile_target(step, profiles)):
-                        step.value = target.id
+        for binding in profile.bindings():
+            for step in binding.walk():
+                if step.kind == "switch_profile" and (target := switch_profile_target(step, profiles)):
+                    step.value = target.id
     return profiles

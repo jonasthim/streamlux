@@ -257,7 +257,29 @@ def exercise(path, desktop, compact):
         moved.tap(9)
         wait_until(lambda: panel.infobar.reading.frame is not None and slot_address in win.plugins.slots)
         assert win.plugins.slots[slot_address].context != previous
-        print(f"{desktop}: Neo reports paged, updated the clock and SDK layouts, slept and recovered after reconnect")
+
+        editor, mode = open_infobar()
+        scope = mode.get_next_sibling().get_next_sibling().get_next_sibling()
+        scope.set_selected(1)
+        editor.response(Gtk.ResponseType.OK)
+        assert store.load().profile.pinned.infobar.kind == "plugin"
+        wait_until(lambda: panel.infobar.reading.frame is not None)
+        moved.tap(8)
+        wait_until(lambda: win.page.id == home.id and panel.infobar.reading.frame is not None)
+        inherited = win.plugins.slots[slot_address]
+        assert inherited.binding is win.profile.pinned.infobar
+
+        editor, mode = open_infobar()
+        scope = mode.get_next_sibling().get_next_sibling().get_next_sibling()
+        scope.set_selected(0)
+        mode.set_selected(2)
+        editor.response(Gtk.ResponseType.OK)
+        wait_until(lambda: panel.infobar.reading.title == "1 / 2" and slot_address not in win.plugins.slots)
+        editor, mode = open_infobar()
+        mode.set_selected(0)
+        editor.response(Gtk.ResponseType.OK)
+        wait_until(lambda: panel.infobar.reading.frame is not None and win.plugins.slots[slot_address] is not inherited)
+        print(f"{desktop}: Neo restored pinned SDK layouts, handled page overrides, slept and recovered after reconnect")
     finally:
         app.close_application()
 

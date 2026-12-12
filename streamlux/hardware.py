@@ -49,7 +49,7 @@ def fit_profile(base, profile):
     rows, columns, dials = base.rows, base.columns, base.dials
     # Imported accessory layouts can use eight rows. Studio and Plus XL set the other bounds.
     max_rows, max_columns, max_dials = max(rows, 8), max(columns, 16), max(dials, 6)
-    for page in profile.pages:
+    for page in (*profile.pages, profile.pinned):
         for address in page.keys:
             x, _, y = address.partition(",")
             if x.isdecimal() and y.isdecimal() and len(x) <= 2 and len(y) <= 2:

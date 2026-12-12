@@ -66,6 +66,7 @@ from .model import (
     DIAL_MODES,
     KEY_GESTURES,
     MAX_DIAL_LAYERS,
+    PINNED_PARENT,
     Binding,
     DialStack,
     Page,
@@ -755,6 +756,7 @@ class MainWindow(Gtk.ApplicationWindow):
         profile_changed = (application_changed and active is None) or context != view.deck_context
         if device_changed:
             view.wake_release = None
+            view.pinned_folder_origins.clear()
             self.arm_deck_idle(view)
         if device_changed or (profile_changed and view.mixer is None):
             view.key_gestures.cancel()
@@ -811,7 +813,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_mixer_button()
         profile = self.deck_profile
         sdk_device = self.deck_view.sdk_id
-        page = self.deck_page
+        page = profile.visible_page(self.deck_page)
         layout = self.layout
         fitted = layout if self.mixer is not None else fit_profile(layout, profile)
         plugin_profile = self.mixer is None and self.active_plugin_profile is not None
@@ -820,7 +822,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.active_profile.set_tooltip_text(f"{profile.name} · {page.name}")
         self.return_profile.set_visible(plugin_profile)
         self.panel_context = (profile.id, page.id, fitted)
-        additional = [(view.sdk_id, self.deck_position(view)[1], view.hardware.layout) for view in views[1:]]
+        additional = []
+        for view in views[1:]:
+            other, current = self.deck_position(view)
+            additional.append((view.sdk_id, other.visible_page(current), view.hardware.layout))
         if self.hardware.deck:
             self.plugins.sync(page, sdk_device, layout, controls=fitted if fitted != layout else None,
                               additional=additional)
@@ -838,7 +843,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.schedule_sync()
 
     @staticmethod
-    def displayed_audio_targets(page, layout):
+    def displayed_audio_targets(profile, page, layout):
+        page = profile.visible_page(page)
         keys = (page.keys.get(f"{col},{row}") for row in range(layout.rows) for col in range(layout.columns))
         dials = (page.dial_binding(i, mode) for i in range(layout.dials) for mode in DIAL_MODES)
         return {target for binding in (*keys, *dials) if (target := audio_target(binding))}
@@ -848,13 +854,13 @@ class MainWindow(Gtk.ApplicationWindow):
         discover = False
         if not self.app.exiting:
             if self.get_visible() and self.views.get_visible_child_name() == "deck":
-                targets.update(self.displayed_audio_targets(self.page, self.editor_layout))
+                targets.update(self.displayed_audio_targets(self.profile, self.page, self.editor_layout))
             if self.panel is not None:
-                targets.update(self.displayed_audio_targets(self.deck_page, self.panel_context[2]))
+                targets.update(self.displayed_audio_targets(*self.deck_position(self.deck_view), self.panel_context[2]))
                 discover = self.mixer is not None
             for view in self.active_deck_views():
                 if view.hardware.deck and not view.hardware.sleeping:
-                    targets.update(self.displayed_audio_targets(self.deck_position(view)[1], view.hardware.layout))
+                    targets.update(self.displayed_audio_targets(*self.deck_position(view), view.hardware.layout))
                     discover |= view.mixer is not None
         self.audio_monitor.watch(targets, discover=discover)
 
@@ -894,8 +900,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.schedule_sync()
 
     def update_clock_timer(self):
+        bar = self.profile.infobar_source(self.page).infobar
         if self.clock_widgets or self.deck_has_clock or (
-                self.editor_infobar is not None and self.page.infobar and self.page.infobar.kind == "clock"):
+                self.editor_infobar is not None and bar and bar.kind == "clock"):
             if self.clock_source is None:
                 self.clock_source = GLib.timeout_add_seconds(1, self.tick_clocks)
         elif self.clock_source is not None:
@@ -1547,8 +1554,8 @@ class MainWindow(Gtk.ApplicationWindow):
             if not valid:
                 self.selection = ("keys", "0,0")
         if self.countdown_frames:
-            self.countdowns.retain(binding for profile in self.workspace.profiles for page in profile.pages
-                                   for parent in page.bindings() for binding in parent.walk()
+            self.countdowns.retain(binding for profile in self.workspace.profiles
+                                   for parent in profile.bindings() for binding in parent.walk()
                                    if binding.kind == "countdown")
             self.update_countdowns()
         if not preserve_inputs:
@@ -1588,13 +1595,15 @@ class MainWindow(Gtk.ApplicationWindow):
         layout = self.editor_layout
         grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, row_homogeneous=True)
         self.console.append(grid)
+        visible_page = self.profile.visible_page(self.page)
+        keys = visible_page.keys
         for row in range(layout.rows):
             for col in range(layout.columns):
                 coordinate = f"{col},{row}"
-                binding = self.plugins.display("keys", coordinate,
-                                               self.page.keys.get(coordinate, Binding()))
+                inherited = coordinate in keys and coordinate not in self.page.keys
+                binding = self.plugins.display("keys", coordinate, keys.get(coordinate, Binding()))
                 item = self.make_key(binding, "keys", coordinate, row * layout.columns + col + 1,
-                                     compact=layout.columns > 5)
+                                     compact=layout.columns > 5, pinned=inherited)
                 grid.attach(item, col, row, 1, 1)
         if layout.infobar:
             self.editor_infobar = InfobarPicture()
@@ -1608,7 +1617,7 @@ class MainWindow(Gtk.ApplicationWindow):
             strip = box(spacing=4, css="dial-strip")
             self.console.append(strip)
             for i in range(layout.dials):
-                page = self.page
+                page = visible_page
                 stack = page.dial_stacks.get(str(i))
                 binding = next((b for mode in DIAL_MODES if (b := page.dial_binding(i, mode)) and b.kind != "empty"),
                                Binding())
@@ -1654,6 +1663,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 else:
                     dial.set_child(dial_text)
                 details = f"Dial {i + 1}"
+                if self.profile.dial_source(self.page, i) is self.profile.pinned:
+                    details += " · Pinned"
                 if stack:
                     item_name = "Action" if stack.wheel else "Layer"
                     details += f" · {item_name} {stack.selected + 1} of {len(stack.layers)}"
@@ -1670,7 +1681,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_audio_widgets()
         self.update_clock_timer()
 
-    def make_key(self, binding, group, address, number, *, compact):
+    def make_key(self, binding, group, address, number, *, compact, pinned=False):
         kind, icon, color, _ = ACTIONS[binding.kind]
         switch_state = switch_next(binding) if binding.kind in SWITCH_FACE_KINDS else None
         if switch_state is not None:
@@ -1679,8 +1690,9 @@ class MainWindow(Gtk.ApplicationWindow):
         item = button("", lambda _: self.pick(group, address), "key")
         item.set_size_request(57 if compact else 78, 62 if compact else 89)
         item.add_css_class(color)
-        item.set_tooltip_text(f"Key {number} · {binding.title or kind}")
-        item.update_property([Gtk.AccessibleProperty.LABEL], [f"Key {number}, {binding.title or kind}"])
+        detail = f"{binding.title or kind} · Pinned" if pinned else binding.title or kind
+        item.set_tooltip_text(f"Key {number} · {detail}")
+        item.update_property([Gtk.AccessibleProperty.LABEL], [f"Key {number}, {detail}"])
         if self.selection == (group, address):
             item.add_css_class("selected")
         content = box(True, 7)
@@ -1710,8 +1722,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 title.set_text(audio_title(binding))
         if title is not None:
             content.append(title)
+        if pinned:
+            content.append(label("Pinned", "field-label", .5))
         item.set_child(content)
-        if binding.kind != "empty":
+        if binding.kind != "empty" and not pinned and not self.profile.readonly:
             drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
             drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_value(
                 json.dumps([self.drag_token, self.profile.id, self.page.id, address])))
@@ -1732,7 +1746,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def move_key(self, source, target):
         keys = self.page.keys
-        if source == target or source not in keys:
+        if self.profile.readonly or source == target or source not in keys:
             return False
         before = self.workspace.snapshot()
         source_binding = keys.pop(source)
@@ -1759,7 +1773,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash("That destination belongs to another profile", True)
             return
         group, _ = self.selection
-        stack = self.page.dial_stacks.get(str(self.dial_index)) if group == "dials" else None
+        stack = self.editor_dial_source().dial_stacks.get(str(self.dial_index)) if group == "dials" else None
         plugin_group = "keys" if stack and stack.wheel else group
         if self.clipboard.kind == "key_gestures" and group != "keys":
             self.flash("Key gestures require a keypad key", True)
@@ -1772,6 +1786,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         before = self.workspace.snapshot()
         source, address = self.binding_target()
+        if group == "keys":
+            source = self.page.keys
         source[address] = deepcopy(self.clipboard)
         self.commit_edit("paste binding", before)
 
@@ -1788,16 +1804,63 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def binding_target(self):
         group, address = self.selection
-        if group == "dials" and (stack := self.page.dial_stacks.get(str(self.dial_index))):
-            return stack.layers[self.editing_layer(stack)], self.dial_mode
+        if group == "dials":
+            page = self.editor_dial_source()
+            if stack := page.dial_stacks.get(str(self.dial_index)):
+                return stack.layers[self.editing_layer(stack)], self.dial_mode
+            return page.dials, address
+        if (group == "keys" and address not in self.page.keys and self.profile.inherited_key(self.page, address)):
+            return self.profile.pinned_keys, address
         return getattr(self.page, group), address
+
+    def set_key_pinned(self, pinned):
+        group, address = self.selection
+        if group != "keys":
+            return
+        before = self.workspace.snapshot()
+        if self.profile.set_key_pinned(self.page, address, pinned):
+            self.commit_edit("pin key" if pinned else "unpin key", before)
+
+    def customize_pinned_key(self, address):
+        if self.profile.readonly or address in self.page.keys:
+            return
+        if binding := self.profile.inherited_key(self.page, address):
+            before = self.workspace.snapshot()
+            self.page.keys[address] = deepcopy(binding)
+            self.commit_edit("customize pinned key on this page", before)
+
+    def editor_dial_source(self):
+        return self.profile.dial_source(self.page, self.dial_index)
+
+    def change_dial_pin(self, operation):
+        page, pinned, index = self.page, self.profile.pinned, self.dial_index
+        if self.profile.readonly or page.parent and operation in {"pin", "unpin"}:
+            return
+        before = self.workspace.snapshot()
+        if operation == "restore":
+            page.clear_dial(index)
+        else:
+            source, target = (page, pinned) if operation == "pin" else (pinned, page)
+            for mode in DIAL_MODES:
+                address = f"{index}:{mode}"
+                if address in source.dials:
+                    target.dials[address] = deepcopy(source.dials[address]) if operation == "customize" else source.dials[address]
+            key = str(index)
+            if key in source.dial_stacks:
+                target.dial_stacks[key] = (deepcopy(source.dial_stacks[key]) if operation == "customize"
+                                           else source.dial_stacks[key])
+            if operation != "customize":
+                source.clear_dial(index)
+        self.dial_layer_selection = None
+        self.commit_edit({"pin": "pin dial", "unpin": "unpin dial", "restore": "restore pinned dial",
+                          "customize": "customize pinned dial on this page"}[operation], before)
 
     def select_dial_layer(self, index):
         self.remember_dial_layer(index)
         self.build_editor()
 
     def add_dial_layer(self, _, *, wheel=False):
-        page = self.page
+        page = self.editor_dial_source()
         index = str(self.dial_index)
         stack = page.dial_stacks.get(index)
         before = self.workspace.snapshot()
@@ -1815,7 +1878,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.commit_edit("add wheel action" if stack.wheel else "add dial layer", before)
 
     def remove_dial_layer(self, _):
-        page = self.page
+        page = self.editor_dial_source()
         index = str(self.dial_index)
         stack = page.dial_stacks[index]
         selected = self.editing_layer(stack)
@@ -1834,7 +1897,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.commit_edit("remove wheel action" if stack.wheel else "remove dial layer", before)
 
     def move_dial_layer(self, offset):
-        page = self.page
+        page = self.editor_dial_source()
         stack = page.dial_stacks[str(self.dial_index)]
         selected = self.editing_layer(stack)
         target = selected + offset
@@ -1878,7 +1941,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if stack is None:
             self.editor.append(button("Create dial stack", self.add_dial_layer, "quiet"))
             wheel = button("Create action wheel", lambda widget: self.add_dial_layer(widget, wheel=True), "quiet")
-            possible = not any(f"{self.dial_index}:{mode}" in self.page.dials for mode in ("cw", "ccw"))
+            possible = not any(f"{self.dial_index}:{mode}" in self.editor_dial_source().dials for mode in ("cw", "ccw"))
             wheel.set_sensitive(possible)
             if not possible:
                 wheel.set_tooltip_text("Clear the turn bindings to create an action wheel")
@@ -1930,7 +1993,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def build_editor(self):
         clear(self.editor)
         group, address = self.selection
-        stack = self.page.dial_stacks.get(str(self.dial_index)) if group == "dials" else None
+        dial_source = self.editor_dial_source() if group == "dials" else None
+        stack = dial_source.dial_stacks.get(str(self.dial_index)) if dial_source is not None else None
         wheel = stack is not None and stack.wheel
         if wheel:
             self.dial_mode = "press"
@@ -1940,6 +2004,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.remember_dial_layer(self.editing_layer(stack))
         source, binding_address = self.binding_target()
         binding = source.get(binding_address, Binding())
+        inherited = source is self.profile.pinned_keys
         if group == "keys":
             x, y = map(int, address.split(","))
             name = f"Key {y * self.editor_layout.columns + x + 1:02}"
@@ -1947,6 +2012,19 @@ class MainWindow(Gtk.ApplicationWindow):
             name = f"Dial {self.dial_index + 1}"
         self.editor.append(label("Binding", "field-label"))
         self.editor.append(label(name, "editor-title"))
+        if group == "keys":
+            if inherited:
+                self.editor.append(label("Pinned binding · Edits apply across this profile", "muted"))
+                self.editor.append(button("Customize on this page", lambda _: self.customize_pinned_key(address),
+                                          "quiet"))
+                if not self.page.parent:
+                    self.editor.append(button("Unpin and keep on this page", lambda _: self.set_key_pinned(False),
+                                              "quiet"))
+            elif self.profile.inherited_key(self.page, address):
+                self.editor.append(label("Overrides a pinned binding on this page", "muted"))
+                self.editor.append(button("Restore pinned binding", lambda _: self.clear_binding(), "quiet"))
+            elif not self.page.parent and binding.kind != "empty":
+                self.editor.append(button("Pin to profile", lambda _: self.set_key_pinned(True), "quiet"))
         if group == "dials" and not wheel:
             self.editor.append(label("Trigger", "field-label"))
             mode_picker = Gtk.DropDown.new_from_strings(["Tap strip" if stack else "Press or tap", "Turn clockwise",
@@ -1956,6 +2034,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 "dials", f"{self.dial_index}:{DIAL_MODES[picker.get_selected()]}"))
             self.editor.append(mode_picker)
         if group == "dials":
+            if dial_source is self.profile.pinned:
+                self.editor.append(label("Pinned dial · Edits apply across this profile", "muted"))
+                self.editor.append(button("Customize dial on this page", lambda _: self.change_dial_pin("customize"), "quiet"))
+                if not self.page.parent:
+                    self.editor.append(button("Unpin dial and keep on this page", lambda _: self.change_dial_pin("unpin"), "quiet"))
+            elif self.profile.pinned.has_dial(self.dial_index):
+                self.editor.append(button("Restore pinned dial", lambda _: self.change_dial_pin("restore"), "quiet"))
+            elif not self.page.parent and self.page.has_dial(self.dial_index):
+                self.editor.append(button("Pin dial to profile", lambda _: self.change_dial_pin("pin"), "quiet"))
             self.dial_layer_controls(stack)
 
         self.editor.append(label("Action", "field-label"))
@@ -2164,8 +2251,8 @@ class MainWindow(Gtk.ApplicationWindow):
         paste = button("Paste binding", lambda _: self.paste_binding(), "quiet", "edit-paste-symbolic")
         paste.set_sensitive(self.clipboard is not None)
         toolbar.append(paste)
-        toolbar.append(button("Clear binding", lambda _: self.clear_binding(), "quiet",
-                              "edit-delete-symbolic"))
+        if not inherited:
+            toolbar.append(button("Clear binding", lambda _: self.clear_binding(), "quiet", "edit-delete-symbolic"))
         self.editor.append(toolbar)
         if group == "keys" and binding.kind == "empty":
             self.editor.append(button("Create folder on this key",
@@ -2434,8 +2521,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pick("dials", f"{index}:{self.dial_mode}")
 
     def edit_infobar(self):
-        page = self.page
-        existing = page.infobar
+        profile, page = self.profile, self.page
+        if profile.readonly:
+            return
+        source = profile.infobar_source(page)
+        existing = source.infobar
         dialog = Gtk.Dialog(title="Neo Infobar", transient_for=self, modal=True, default_width=360)
         dialog.add_css_class("streamlux")
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
@@ -2458,6 +2548,9 @@ class MainWindow(Gtk.ApplicationWindow):
         mode.set_selected(selected)
         mode.update_property([Gtk.AccessibleProperty.LABEL], ["Infobar display"])
         content.append(mode)
+        scope = Gtk.DropDown.new_from_strings(["This page only", "Across this profile"])
+        scope.update_property([Gtk.AccessibleProperty.LABEL], ["Infobar scope"])
+        scope.set_selected(int(source is profile.pinned))
         fields = box(True, 7)
         content.append(fields)
         fields.append(label("Time zone", "field-label"))
@@ -2476,6 +2569,7 @@ class MainWindow(Gtk.ApplicationWindow):
         settings_entry.update_property([Gtk.AccessibleProperty.LABEL], ["Plugin settings (JSON)"])
         plugin_fields.append(settings_entry)
         content.append(plugin_fields)
+        content.append(scope)
         error_text = Gtk.Label(xalign=0, wrap=True, visible=False, css_classes=["event-error"])
         content.append(error_text)
 
@@ -2514,9 +2608,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 before = self.workspace.snapshot()
                 files = (dict(existing.resources) if existing and (existing.kind, existing.value) == (kind, action)
                          else {})
-                page.infobar = (None if kind == "default" else
-                                Binding(kind, title if kind == "plugin" else "", action, settings=settings,
-                                        resources=files))
+                target = profile.pinned if scope.get_selected() else page
+                target.infobar = (None if kind == "default" else
+                                  Binding(kind, title if kind == "plugin" else "", action, settings=settings,
+                                          resources=files))
+                if target is profile.pinned and kind != "default":
+                    page.infobar = None
                 self.commit_edit("change Neo Infobar", before, "Infobar saved")
             elif response == Gtk.ResponseType.APPLY:
                 self.launch_inspector("infobar", INFOBAR_ADDRESS)
@@ -2637,8 +2734,11 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.present()
 
     def clear_binding(self):
-        before = self.workspace.snapshot()
         source, address = self.binding_target()
+        if source is self.profile.pinned_keys:
+            self.flash("Unpin this key before clearing it", True)
+            return
+        before = self.workspace.snapshot()
         source.pop(address, None)
         self.commit_edit("clear binding", before, "Binding cleared")
 
@@ -2785,13 +2885,14 @@ class MainWindow(Gtk.ApplicationWindow):
         def remove():
             before = self.workspace.snapshot()
             profile.pages[:] = [p for p in profile.pages if p.id not in removed]
-            for page in profile.pages:
-                for group in page.binding_maps():
-                    for address, binding in list(group.items()):
-                        if binding.kind == "page" and binding.value in removed:
-                            del group[address]
-            parent = next((p for p in profile.pages if p.id == current.parent), None)
-            profile.page_id = (parent or profile.pages[0]).id
+            groups = (group for page in (profile.pinned, *profile.pages) for group in page.binding_maps())
+            for group in groups:
+                for address, binding in list(group.items()):
+                    if binding.kind == "page" and binding.value in removed:
+                        del group[address]
+            parent_id = self.folder_parent(profile, current, self.deck_view)
+            parent = next((page for page in profile.pages if page.id == parent_id), None)
+            profile.page_id = (parent or next((p for p in profile.pages if not p.parent), profile.pages[0])).id
             self.commit_edit("delete page", before)
 
         self.confirm_delete(f"Delete {current.name}?",
@@ -3145,11 +3246,12 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         if group == "touch":
             if index in {"SHORT", "LONG"} and hardware.layout.dials:
-                page = self.deck_position(view)[1]
+                profile, page = self.deck_position(view)
                 width, height = hardware.deck.touchscreen_image_format()["size"]
                 section = width / hardware.layout.dials
                 x = max(0, min(width - 1, value["x"]))
                 dial = int(x / section)
+                page = profile.dial_source(page, dial)
                 offset = x - dial * section
                 stack = page.dial_stacks.get(str(dial))
                 if stack and stack.wheel:
@@ -3173,7 +3275,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def page_infobar(self, profile, page, now=None, *, device=None):
         view = device or self.deck_view
-        binding = page.infobar
+        binding = profile.infobar_source(page).infobar
         back_at_root = (view.mixer is not None and profile is view.mixer.profile
                         or profile is self.plugin_profile(view))
         reading = read_infobar(profile, page, back_at_root=back_at_root,
@@ -3209,9 +3311,14 @@ class MainWindow(Gtk.ApplicationWindow):
         return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"),
                                            view=device.sdk_id if device else None)
 
+    def deck_dial_binding(self, index, mode):
+        profile, page = self.deck_position(self.deck_view)
+        return profile.dial_source(page, index).dial_binding(index, mode)
+
     def panel_dial_touch(self, panel, index, position, *, hold):
+        profile, page = self.deck_position(self.deck_view)
         if (self.panel is panel and panel.get_visible() and panel.context == self.panel_context
-                and self.dial_feedback(self.deck_page, index) is not None):
+                and self.dial_feedback(profile.dial_source(page, index), index) is not None):
             self.plugin_dial_touch(index, position, hold=hold, panel=panel)
 
     def plugin_dial_touch(self, index, position, *, hold, device=None, panel=None):
@@ -3220,15 +3327,17 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def route_control(self, group, index, mode, value, held, *, panel=None, device=None):
         view = device or self.deck_view
-        page = self.deck_position(view)[1]
+        profile, page = self.deck_position(view)
         sdk_id = view.sdk_id
+        if group == "dials":
+            page = profile.dial_source(page, index)
         if group == "keys":
             layout = view.hardware.layout if panel is None else panel.layout
             y, x = divmod(index, layout.columns)
             address = f"{x},{y}"
             if self.plugins.event(group, address, "keyDown" if value else "keyUp", source=panel, view=sdk_id):
                 return
-            binding = page.keys.get(address)
+            binding = profile.key_binding(page, address)
             if binding and binding.kind == "key_gestures":
                 gestures = view.key_gestures if panel is None else panel.gestures
                 available = self.deck_input_guard(view) if panel is None else panel.get_visible
@@ -3381,13 +3490,33 @@ class MainWindow(Gtk.ApplicationWindow):
             if self.page is not self.deck_page:
                 self.flash("The plugin action is available while its page is on the deck", True)
                 return
-            if group == "dials" and self.page.dial_binding(self.dial_index, self.dial_mode) is not binding:
+            if group == "dials" and self.editor_dial_source().dial_binding(self.dial_index, self.dial_mode) is not binding:
                 self.flash("Activate this dial layer to run its plugin action", True)
                 return
             self.plugins.tap(group, address, notify=False)
         else:
             self.trigger(binding, -1 if group == "dials" and address.endswith(":ccw") else 1,
                          (group, address))
+
+    @staticmethod
+    def folder_parent(profile, folder, view):
+        if folder.parent != PINNED_PARENT:
+            return folder.parent
+        origin = view.pinned_folder_origins.get((profile.id, folder.id))
+        if origin and any(page.id == origin for page in profile.pages):
+            return origin
+        return next((page.id for page in profile.pages if not page.parent), "")
+
+    def remember_folder_origin(self, profile, folder, source, view):
+        pages = {page.id: page for page in profile.pages}
+        ancestor = source
+        visited = set()
+        while ancestor is not None and ancestor.id not in visited:
+            if ancestor is folder:
+                return
+            visited.add(ancestor.id)
+            ancestor = pages.get(self.folder_parent(profile, ancestor, view))
+        view.pinned_folder_origins[profile.id, folder.id] = source.id
 
     def navigate(self, kind, value="", *, deck=False, device=None):
         view = device or self.deck_view
@@ -3399,7 +3528,7 @@ class MainWindow(Gtk.ApplicationWindow):
         pages = profile.pages
         target = value
         if kind == "back":
-            target = current.parent
+            target = self.folder_parent(profile, current, view)
             if deck and not target and profile is active:
                 self.return_from_plugin_profile(device=view)
                 return
@@ -3409,6 +3538,12 @@ class MainWindow(Gtk.ApplicationWindow):
             if 0 <= index < len(siblings):
                 target = siblings[index].id
         if page := next((p for p in pages if p.id == target), None):
+            if kind == "page" and page.parent == PINNED_PARENT:
+                self.remember_folder_origin(profile, page, current, view)
+            elif kind in {"next", "previous"} and page.parent == PINNED_PARENT:
+                origin = self.folder_parent(profile, current, view)
+                if source := next((item for item in pages if item.id == origin), None):
+                    self.remember_folder_origin(profile, page, source, view)
             if deck and view.mixer is not None:
                 profile.page_id = page.id
                 view.key_gestures.cancel()
@@ -3547,8 +3682,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.flash(f"Switched to {profile.name} · {page.name}")
 
     def has_binding(self, binding):
-        return any(item is binding for profile in self.workspace.profiles for page in profile.pages
-                   for item in page.bindings())
+        return any(item is binding for profile in self.workspace.profiles for item in profile.bindings())
 
     def update_switch_state(self, binding, setting, state):
         if not self.has_binding(binding):
@@ -3841,7 +3975,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_dial_feedback(self):
         for index, (face, picture) in self.editor_dial_feedback.items():
-            frame = self.dial_feedback(self.page, index)
+            frame = self.dial_feedback(self.profile.dial_source(self.page, index), index)
             picture.sync(frame)
             face.set_visible_child_name("feedback" if frame is not None else "caption")
 
@@ -3873,7 +4007,8 @@ class MainWindow(Gtk.ApplicationWindow):
         transport = view.hardware
         sdk_id = view.sdk_id
         try:
-            page = self.deck_position(view)[1]
+            profile, current = self.deck_position(view)
+            page = profile.visible_page(current)
             display = replace(page,
                               keys={k: self.plugins.display("keys", k, b, view=sdk_id)
                                     for k, b in page.keys.items()})

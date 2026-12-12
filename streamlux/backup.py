@@ -34,21 +34,21 @@ IMAGE_ID = re.compile(r"[0-9a-f]{64}\.png\Z")
 def assets(workspace):
     names = {"images": set(), "sounds": set(), RESOURCE_DIRECTORY: set()}
     for profile in workspace.profiles:
-        for page in profile.pages:
-            for binding in page.bindings():
-                for item in binding.walk():
-                    if (item.kind not in ACTIONS and item.kind != "delay"
-                            and not (item is page.infobar and item.kind == "page_indicator")):
-                        raise ValueError(f"Unknown action kind {item.kind!r}")
-                    if item.image:
-                        if not IMAGE_ID.fullmatch(item.image):
-                            raise ValueError("Workspace contains an invalid image reference")
-                        names["images"].add(item.image)
-                    if item.kind == "sound" and (sound := item.settings.get("sound_asset")):
-                        if not isinstance(sound, str) or not SOUND_ID.fullmatch(sound):
-                            raise ValueError("Workspace contains an invalid sound reference")
-                        names["sounds"].add(sound)
-                    names[RESOURCE_DIRECTORY].update(resource_map(item.resources, valid_reference).values())
+        infobars = {id(page.infobar) for page in (*profile.pages, profile.pinned)}
+        for binding in profile.bindings():
+            for item in binding.walk():
+                if (item.kind not in ACTIONS and item.kind != "delay"
+                        and not (id(item) in infobars and item.kind == "page_indicator")):
+                    raise ValueError(f"Unknown action kind {item.kind!r}")
+                if item.image:
+                    if not IMAGE_ID.fullmatch(item.image):
+                        raise ValueError("Workspace contains an invalid image reference")
+                    names["images"].add(item.image)
+                if item.kind == "sound" and (sound := item.settings.get("sound_asset")):
+                    if not isinstance(sound, str) or not SOUND_ID.fullmatch(sound):
+                        raise ValueError("Workspace contains an invalid sound reference")
+                    names["sounds"].add(sound)
+                names[RESOURCE_DIRECTORY].update(resource_map(item.resources, valid_reference).values())
     if sum(map(len, names.values())) > MAX_ASSETS:
         raise ValueError("Workspace contains too many media assets")
     return names

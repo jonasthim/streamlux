@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -34,6 +34,8 @@ DECK_IDLE_MINUTES = (0, 1, 5, 15, 30, 60)
 DIAL_MODES = ("press", "cw", "ccw")
 MAX_DIAL_LAYERS = 64
 DECK_ID = re.compile(r"streamlux-[0-9a-f]{32}\Z")
+PINNED_PARENT = "streamlux-pinned-keys"
+KEY_ADDRESS = re.compile(r"(?:[0-9]|[1-9][0-9]),(?:[0-9]|[1-9][0-9])\Z")
 
 
 def uid():
@@ -190,6 +192,14 @@ class Page:
             return stack.active.get(mode)
         return self.dials.get(f"{index}:{mode}")
 
+    def has_dial(self, index):
+        return str(index) in self.dial_stacks or any(f"{index}:{mode}" in self.dials for mode in DIAL_MODES)
+
+    def clear_dial(self, index):
+        self.dial_stacks.pop(str(index), None)
+        for mode in DIAL_MODES:
+            self.dials.pop(f"{index}:{mode}", None)
+
     def visible_dials(self):
         if not self.dial_stacks:
             return self.dials
@@ -209,6 +219,7 @@ class Profile:
     application_id: str = ""
     plugin_source: "PluginProfileSource | None" = None
     source_uuid: str = ""
+    pinned: Page = field(default_factory=lambda: Page("Pinned controls", PINNED_PARENT))
 
     @property
     def page(self):
@@ -217,6 +228,95 @@ class Profile:
     @property
     def readonly(self):
         return bool(self.plugin_source and self.plugin_source.readonly)
+
+    @property
+    def pinned_keys(self):
+        return self.pinned.keys
+
+    def key_binding(self, page, address):
+        return page.keys.get(address) or self.inherited_key(page, address)
+
+    def inherited_key(self, page, address):
+        binding = self.pinned_keys.get(address)
+        if binding is None or binding.kind == "page" and binding.value == page.id:
+            return None
+        return binding
+
+    def visible_keys(self, page):
+        if not self.pinned_keys:
+            return page.keys
+        return {address: binding for address in self.pinned_keys if (binding := self.inherited_key(page, address))} | page.keys
+
+    def dial_source(self, page, index):
+        if not page.has_dial(index) and self.pinned.has_dial(index):
+            return self.pinned
+        return page
+
+    def infobar_source(self, page):
+        return self.pinned if page.infobar is None and self.pinned.infobar is not None else page
+
+    def visible_page(self, page):
+        pin = self.pinned
+        if not (pin.keys or pin.dials or pin.dial_stacks or pin.infobar):
+            return page
+        occupied = {address.partition(":")[0] for address in page.dials} | page.dial_stacks.keys()
+        dials = {address: binding for address, binding in pin.dials.items() if address.partition(":")[0] not in occupied}
+        stacks = {index: stack for index, stack in pin.dial_stacks.items() if index not in occupied}
+        return replace(page, keys=self.visible_keys(page), dials=dials | page.dials,
+                       dial_stacks=stacks | page.dial_stacks, infobar=page.infobar or pin.infobar)
+
+    def bindings(self):
+        yield from self.pinned.bindings()
+        for page in self.pages:
+            yield from page.bindings()
+
+    def set_key_pinned(self, page, address, pinned):
+        if self.readonly or page.parent:
+            return False
+        if pinned:
+            binding = page.keys.get(address)
+            if binding is None or binding.kind == "empty" or address in self.pinned_keys:
+                return False
+            source, destination = page.keys, self.pinned_keys
+        else:
+            if address not in self.pinned_keys or address in page.keys:
+                return False
+            source, destination = self.pinned_keys, page.keys
+        binding = source.pop(address)
+        destination[address] = binding
+        if binding.kind == "page":
+            folder = next((item for item in self.pages if item.id == binding.value and item.parent), None)
+            if folder is not None and pinned:
+                folder.parent = PINNED_PARENT
+            elif (folder is not None and folder.parent == PINNED_PARENT
+                  and not any(step.kind == "page" and step.value == folder.id
+                              for pin in self.pinned.bindings() for step in pin.walk())):
+                folder.parent = page.id
+        return True
+
+
+def read_page(page):
+    if (not isinstance(page, dict) or not all(isinstance(page.get(k), str) for k in ("name", "id"))
+            or not isinstance(page.get("parent", ""), str)
+            or not all(isinstance(page.get(k), dict) for k in ("keys", "dials"))):
+        raise ValueError("Invalid page")
+    keys = {k: Binding.from_data(v) for k, v in page["keys"].items()}
+    dials = {k: Binding.from_data(v, dial=True) for k, v in page["dials"].items()}
+    stacks = page.get("dial_stacks", {})
+    if not isinstance(stacks, dict) or any(
+        not isinstance(index, str) or re.fullmatch(r"[0-9]|[1-9][0-9]", index) is None for index in stacks
+    ):
+        raise ValueError("Invalid dial stack positions")
+    dial_stacks = {index: DialStack.from_data(stack) for index, stack in stacks.items()}
+    infobar = page.get("infobar")
+    if infobar is not None:
+        infobar = Binding.from_data(infobar, child=True)
+        if infobar.kind not in {"clock", "page_indicator", "plugin"}:
+            raise ValueError("Invalid Infobar action")
+    exit_delay = page.get("folder_exit_ms")
+    if not valid_exit_delay(exit_delay):
+        raise ValueError("Invalid folder exit delay")
+    return Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks, infobar, exit_delay)
 
 
 @dataclass(frozen=True)
@@ -243,30 +343,7 @@ def read_profiles(data, *, strict=False):
         if (not isinstance(profile, dict) or not isinstance(profile.get("pages"), list)
                 or not all(isinstance(profile.get(k), str) for k in ("name", "id", "page_id"))):
             raise ValueError("Invalid profile")
-        pages = []
-        for page in profile["pages"]:
-            if (not isinstance(page, dict) or not all(isinstance(page.get(k), str) for k in ("name", "id"))
-                    or not isinstance(page.get("parent", ""), str)
-                    or not all(isinstance(page.get(k), dict) for k in ("keys", "dials"))):
-                raise ValueError("Invalid page")
-            keys = {k: Binding.from_data(v) for k, v in page["keys"].items()}
-            dials = {k: Binding.from_data(v, dial=True) for k, v in page["dials"].items()}
-            stacks = page.get("dial_stacks", {})
-            if not isinstance(stacks, dict) or any(
-                not isinstance(index, str) or re.fullmatch(r"[0-9]|[1-9][0-9]", index) is None for index in stacks
-            ):
-                raise ValueError("Invalid dial stack positions")
-            dial_stacks = {index: DialStack.from_data(stack) for index, stack in stacks.items()}
-            infobar = page.get("infobar")
-            if infobar is not None:
-                infobar = Binding.from_data(infobar, child=True)
-                if infobar.kind not in {"clock", "page_indicator", "plugin"}:
-                    raise ValueError("Invalid Infobar action")
-            exit_delay = page.get("folder_exit_ms")
-            if not valid_exit_delay(exit_delay):
-                raise ValueError("Invalid folder exit delay")
-            pages.append(Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks, infobar,
-                              exit_delay))
+        pages = [read_page(page) for page in profile["pages"]]
         if strict and (not pages or len({page.id for page in pages}) != len(pages)):
             raise ValueError("Each profile must contain pages with unique identifiers")
         application_id = profile.get("application_id", "")
@@ -274,9 +351,14 @@ def read_profiles(data, *, strict=False):
             raise TypeError("Invalid linked application")
         source = profile.get("plugin_source")
         source = None if source is None else PluginProfileSource.from_data(source)
-        profiles.append(Profile(profile["name"], profile["id"], pages or [Page("Home")],
-                                profile["page_id"], application_id, source,
-                                source_profile_uuid(profile.get("source_uuid"))))
+        parsed = Profile(profile["name"], profile["id"], pages or [Page("Home")],
+                         profile["page_id"], application_id, source, source_profile_uuid(profile.get("source_uuid")))
+        if "pinned" in profile:
+            parsed.pinned = read_page(profile["pinned"])
+            if (parsed.pinned.id != PINNED_PARENT or parsed.pinned.parent or parsed.pinned.folder_exit_ms is not None
+                    or any(KEY_ADDRESS.fullmatch(address) is None for address in parsed.pinned.keys)):
+                raise ValueError("Invalid pinned controls")
+        profiles.append(parsed)
     if strict and (not profiles or len({profile.id for profile in profiles}) != len(profiles)):
         raise ValueError("Backup must contain profiles with unique identifiers")
     return profiles or [Profile("Default")]

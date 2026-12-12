@@ -50,6 +50,8 @@ Use **Switch profile** to choose a destination deck, profile, and optional page.
 
 Open **Folder settings** on a folder page to return to its parent after a control runs. Set the delay to zero for an immediate return. An individual control can keep the folder open or use its own delay. A sequence completes before the delay begins. An SDK key or dial press sends its release before returning.
 
+Select **Pin to profile** on a key or folder on a top-level page. The binding fills that position on other pages and inside folders wherever it is free. **Customize on this page** creates a local override, and **Restore pinned binding** removes that override. A pinned folder returns to the page that opened it during the deck session. Dials and dial stacks can be pinned as a unit. Set the Neo Infobar scope to **Across this profile** to share a display.
+
 Select a key or dial, assign an action, and choose **Save binding**. Select an empty key to create a folder. Dials support independent press, clockwise, and counterclockwise bindings for native actions. On Stream Deck +, the touch strip shows dial labels, taps activate the underlying dial binding, and swipes switch pages. Choose **Load sample profile** for a working layout.
 
 Drag keys to rearrange them, or copy a binding and paste it onto another control. Use **Ctrl Z** and **Ctrl Shift Z** to undo and redo profile edits, including after restarting the app. **Ctrl K** searches profiles and pages. On **Activity**, enable **Monitor deck input** to see key, dial and touch events. The monitor lasts for the current session.

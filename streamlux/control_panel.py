@@ -289,13 +289,13 @@ class ControlPanel(Gtk.ApplicationWindow):
     def feedback_pressed(self, gesture, _count, _x, _y, index):
         if self.context != self.owner.panel_context:
             return
-        binding = self.owner.deck_page.dial_binding(index, "press")
+        binding = self.owner.deck_dial_binding(index, "press")
         self.feedback_presses[index] = (self.context, binding, self.owner.countdowns.clock())
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
 
     def feedback_released(self, _gesture, _count, x, y, index):
         press = self.feedback_presses.pop(index, None)
-        if press and press[0] == self.context and press[1] is self.owner.deck_page.dial_binding(index, "press"):
+        if press and press[0] == self.context and press[1] is self.owner.deck_dial_binding(index, "press"):
             _, picture = self.dial_feedback[index]
             if position := picture.position(x, y):
                 self.dial_touch(index, position, hold=self.owner.countdowns.clock() - press[2] >= HOLD_MS / 1000)
@@ -304,7 +304,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         if self.context != self.owner.panel_context:
             return
         row, col = divmod(index, self.layout.columns)
-        binding = self.owner.deck_page.keys.get(f"{col},{row}")
+        profile, page = self.owner.deck_position(self.owner.deck_view)
+        binding = profile.key_binding(page, f"{col},{row}")
         if binding and binding.kind in {"key_gestures", "countdown"}:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self.held.add(index)
@@ -328,7 +329,8 @@ class ControlPanel(Gtk.ApplicationWindow):
     def sync(self):
         self.update_source = None
         owner = self.owner
-        page = owner.deck_page
+        profile, page = owner.deck_position(owner.deck_view)
+        controls = profile.visible_page(page)
         context = owner.panel_context
         layout = context[2]
         if context != self.context:
@@ -368,13 +370,13 @@ class ControlPanel(Gtk.ApplicationWindow):
             for col in range(layout.columns):
                 address = f"{col},{row}"
                 index = row * layout.columns + col
-                binding = page.keys.get(address)
+                binding = controls.keys.get(address)
                 display = owner.plugins.display("keys", address, binding) if binding else None
                 self.paint_button(index, display, now)
         for index in range(layout.dials):
-            self.update_dial(index, page)
+            self.update_dial(index, controls)
             feedback, picture = self.dial_feedback[index]
-            frame = owner.dial_feedback(page, index)
+            frame = owner.dial_feedback(controls, index)
             picture.sync(frame)
             feedback.set_visible(frame is not None)
         return GLib.SOURCE_REMOVE

@@ -41,7 +41,7 @@ def read_infobar(profile, page, *, back_at_root=False, now=None, frame=None):
     right = "next" if index + 1 < len(siblings) else ""
     title, caption = page.name, profile.name
     position_only = False
-    if binding := page.infobar:
+    if binding := profile.infobar_source(page).infobar:
         if binding.kind == "clock":
             clock = clocks.clock_reading(binding, now)
             title, caption = clock.text, clock.caption

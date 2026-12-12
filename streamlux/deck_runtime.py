@@ -62,6 +62,7 @@ class DeckRuntime:
     sdk_editor_origin: str | None = None
     mixer: object = None
     folder_return: FolderReturn = field(default_factory=FolderReturn)
+    pinned_folder_origins: dict[tuple[str, str], str] = field(default_factory=dict)
 
     @property
     def sdk_id(self):
