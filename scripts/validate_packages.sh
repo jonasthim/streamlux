@@ -102,6 +102,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$pedal_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$pedal_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+studio_acceptance="$repo/tests/studio_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$studio_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$studio_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 profile_switch_acceptance="$repo/tests/profile_switch_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$profile_switch_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
@@ -223,6 +228,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "recall each USB deck's profile, page and brightness after restart, port change and backup restore",
                                  "operate two USB decks concurrently, target SDK profiles per deck and reconnect independently",
                                  "route three Pedal HID inputs beside a visual deck, keep Pedal input active during deck sleep, round-trip a Pedal profile and reconnect independently",
+                                 "preserve the Studio profile geometry and route its last key, dials and live volume LEDs over simulated USB reports",
                                  "deliver the first SDK tap after registration and cancel queued input on page change, panel hide and deck sleep",
                                  "restart an SDK plugin from Settings while both USB decks retain their sessions and saved action settings",
                                  "confirm or cancel a local SDK plugin update, retain saved bindings, and restore the prior package after failed registration",

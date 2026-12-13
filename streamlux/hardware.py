@@ -6,6 +6,7 @@ from time import monotonic
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from StreamDeck.DeviceManager import DeviceManager
+from StreamDeck.Devices.StreamDeckStudio import StreamDeckStudio
 from StreamDeck.ImageHelpers import PILHelper
 from StreamDeck.Transport.Transport import TransportError
 
@@ -13,7 +14,7 @@ from . import clocks, countdowns
 from .action_status import paint_status
 from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, switch_next
 from .audio_mixer import mixer_step_key
-from .audio_monitor import AudioReading, audio_reading, audio_title
+from .audio_monitor import AudioReading, audio_reading, audio_target, audio_title
 from .infobar import INFOBAR_LAYOUT_SIZE
 from .layouts import (
     PREVIEWS,
@@ -25,6 +26,7 @@ from .title_font import match_title_font
 
 WHEEL_SIDE_FRACTION = .22
 DIAL_LAYOUT_SIZE = (200, 100)
+STUDIO_AUDIO_COLORS = {"mint": (83, 164, 135), "amber": (255, 166, 68), "neutral": (150, 150, 160)}
 
 IDLE = "preview"
 AUTO = "auto"
@@ -323,6 +325,7 @@ class Hardware:
         self.last_strip = None
         self.last_screen = None
         self.last_touch_colors = {}
+        self.last_dial_lights = {}
         self.last_brightness = None
         self.last_idle = None
 
@@ -452,6 +455,7 @@ class Hardware:
         self.last_strip = None
         self.last_screen = None
         self.last_touch_colors.clear()
+        self.last_dial_lights.clear()
         self.last_brightness = None
         self.last_idle = None
 
@@ -487,6 +491,9 @@ class Hardware:
             self.sync_strip(deck, strip)
         if self.layout.infobar:
             self.sync_infobar(deck, brightness, infobar)
+        if isinstance(deck, StreamDeckStudio):
+            dials = page.visible_dials() if display_dials is None else display_dials
+            self.sync_studio_dial_lights(deck, brightness, dials, audio_frames)
 
     def sync_brightness(self, deck, brightness):
         if brightness != self.last_brightness:
@@ -516,6 +523,8 @@ class Hardware:
         deck = self.deck
         brightness = brightness if frame is not None else 0
         self.sync_brightness(deck, brightness)
+        if isinstance(deck, StreamDeckStudio):
+            self.sync_studio_dial_lights(deck, 0, {}, {})
         frame = frame if brightness else None
         if self.last_idle is not None and self.last_idle[0] is frame and self.last_idle[1] == fit:
             return
@@ -542,6 +551,21 @@ class Hardware:
                 self.sync_screen(deck, image)
                 self.sync_touch_colors(deck, 0, None)
         self.last_idle = frame, fit
+
+    def sync_studio_dial_lights(self, deck, brightness, dials, readings):
+        for index in range(self.layout.dials):
+            targets = {target for mode in ("cw", "ccw") if (target := audio_target(dials.get(f"{index}:{mode}")))}
+            if not targets and (target := audio_target(dials.get(f"{index}:press"))):
+                targets.add(target)
+            reading = readings.get(next(iter(targets))) if len(targets) == 1 else None
+            rgb, level = (0, 0, 0), 0
+            if brightness and reading and (reading.level is not None or reading.color == "amber"):
+                rgb = tuple(round(component * brightness / 100) for component in STUDIO_AUDIO_COLORS[reading.color])
+                level = max(0, min(100, reading.level or 0))
+            if self.last_dial_lights.get(index) != (rgb, level):
+                deck.set_encoder_ring_percentage(index, rgb, level)
+                deck.set_encoder_knob_color(index, rgb)
+                self.last_dial_lights[index] = rgb, level
 
     def sync_infobar(self, deck, brightness, reading):
         size = deck.screen_image_format()["size"]

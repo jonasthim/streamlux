@@ -22,6 +22,7 @@ class AudioReading:
     text: str
     color: str = "neutral"
     detail: str = ""
+    level: int | None = None
 
     @property
     def summary(self):
@@ -64,16 +65,18 @@ def summarize_application(application):
         return NO_PLAYBACK
     mute = {stream.muted for stream in application.streams}
     levels = {stream.percent for stream in application.streams}
-    level = ""
-    if levels and None not in levels:
-        level = f"{min(levels)}–{max(levels)}%" if len(levels) > 1 else f"{min(levels)}%"
+    level = max(levels) if levels and None not in levels else None
+    caption = ""
+    if level is not None:
+        low = min(levels)
+        caption = f"{low}–{level}%" if low != level else f"{level}%"
     if mute == {True}:
-        return AudioReading("Muted", "amber", level)
+        return AudioReading("Muted", "amber", caption, level)
     if True in mute and False in mute:
-        return AudioReading("Some muted", "amber", level)
+        return AudioReading("Some muted", "amber", caption, level)
     if None in mute:
-        return AudioReading("Mute unknown", "neutral", level)
-    return AudioReading(level, "mint") if level else UNAVAILABLE
+        return AudioReading("Mute unknown", "neutral", caption, level)
+    return AudioReading(caption, "mint", level=level) if caption else UNAVAILABLE
 
 
 class AudioMonitor:

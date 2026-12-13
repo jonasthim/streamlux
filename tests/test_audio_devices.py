@@ -43,7 +43,7 @@ class PlaybackApplicationsTest(unittest.TestCase):
             graph.append({"id": node, "type": "PipeWire:Interface:Node",
                           "info": {"props": props, "params": {"Props": [mixer]}}})
         reading = summarize_application(playback_applications(graph)["id:org.streamlux.Player"])
-        self.assertEqual(reading, AudioReading("Some muted", "amber", "50–70%"))
+        self.assertEqual(reading, AudioReading("Some muted", "amber", "50–70%", 70))
 
     def test_audio_title_flattens_multiline_binding_labels(self):
         self.assertEqual(audio_title(Binding("audio_app", "Music\nplayer")), "Music player")

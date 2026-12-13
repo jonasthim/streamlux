@@ -32,6 +32,7 @@ ELGATO_LAYOUTS.update({
     "20GAT9901": PREVIEW_MODELS["Stream Deck XL"],
     "20GBD9901LL": PREVIEW_MODELS["Stream Deck +"],
     "20GBL9901": PREVIEW_MODELS["Stream Deck MK.2"],
+    "20GBO9901": PREVIEW_MODELS["Stream Deck Studio"],
 })
 
 

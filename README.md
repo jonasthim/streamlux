@@ -91,6 +91,8 @@ On **Stream Deck Neo**, the two Touch Points change pages. The left Touch Point 
 
 On **Stream Deck Pedal**, assign actions to the left, center, and right pedals. Use **Stream Deck Pedal** in the profile preview picker to configure them without USB, or choose it as the target when exporting an Elgato profile for Windows. The Pedal can run alongside a visual deck in simultaneous USB mode. Its inputs stay active when a deck display sleeps.
 
+On **Stream Deck Studio** over USB, the editor and on-screen controls use two rows of 16 keys and two dials. Assign **Control application audio** to a dial to show the application's level on its ring. Amber indicates some or all playback streams are muted, and the ring shows the highest stream level. Use a Streamlux profile bundle to share the Studio layout. Elgato's documented Studio workflow uses Bitfocus. [Elgato profile support](https://docs.elgato.com/stream-deck/profiles/getting-started/)
+
 Focus the destination app before using an on-screen keyboard shortcut, paste, or window placement. X11 can keep that focus when you click the controls. On Wayland those actions require a compositor that supports Layer Shell and the optional GTK4 Layer Shell library, available as `gtk4-layer-shell` on Arch. [GTK4 Layer Shell](https://github.com/wmww/gtk4-layer-shell#supported-wayland-compositors)
 
 An **Action sequence switch** alternates between two sequences on a key or a dial's press or tap binding. Edit the two sequences independently and give each its own title and image. The switch saves the next sequence after the current one completes. A failure or cancellation keeps the current sequence selected. Steps that already ran still take effect.
