@@ -26,7 +26,13 @@ from .actions import (
     windows_open_path,
 )
 from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, check_image
-from .clocks import ELGATO_CLOCK, LOCAL, clock_format, export_elgato_clock
+from .clocks import (
+    ELGATO_CLOCK,
+    ELGATO_WORLD_CLOCK,
+    LOCAL,
+    clock_format,
+    export_elgato_clock,
+)
 from .countdowns import ELGATO_TIMER, alarm_mode, duration_seconds
 from .folder_exit import STAY_IN_FOLDER
 from .image_animation import encode_animation
@@ -127,6 +133,7 @@ WINDOW_MOVER = "com.elgato.window-mover"
 CLOCKS = "com.elgato.clocks"
 VOLUME_PLUGIN = "com.elgato.volume-controller"
 ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROOT + "timer", ELGATO_CLOCK: CLOCKS,
+                      ELGATO_WORLD_CLOCK: CLOCKS,
                       ELGATO_PANEL_TOGGLE: PLUGIN_ROOT + "vsdtoggle",
                       ELGATO_WHEEL: SYSTEM + "mouse",
                       WINDOW_LAYOUT: WINDOW_MOVER, WINDOW_MAXIMIZE: WINDOW_MOVER,
@@ -450,7 +457,9 @@ class ActionPackage:
         if kind == "sound":
             return self.sound(binding)
         if kind == "clock":
-            return self.record(ELGATO_CLOCK, binding, export_elgato_clock(value, binding.settings))
+            action, settings = export_elgato_clock(value, binding.settings)
+            name = "World Clock" if action == ELGATO_WORLD_CLOCK else None
+            return self.record(action, binding, settings, name=name)
         if kind == "window_layout":
             if value == "maximize":
                 return self.record(WINDOW_MAXIMIZE, binding)

@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ELGATO_CLOCK = "com.elgato.clocks.action"
+ELGATO_WORLD_CLOCK = "com.elgato.worldclock.action"
 FORMATS = ("24h", "12h", "analog")
 LOCAL = "Local"
 
@@ -28,17 +29,25 @@ def parse_zones(value):
     return tuple(zones)
 
 
-def elgato_clock(settings):
+def elgato_clock(action, settings):
+    if action not in {ELGATO_CLOCK, ELGATO_WORLD_CLOCK}:
+        return None
     locations = settings.get("locations")
-    style = settings.get("clock_style")
-    time = settings.get("time", {})
     if (not isinstance(locations, list)
-            or not all(isinstance(zone, str) and "," not in zone for zone in locations)
-            or not isinstance(style, dict) or not isinstance(time, dict)):
+            or not all(isinstance(zone, str) and "," not in zone for zone in locations)):
         return None
     try:
         zones = parse_zones(", ".join(locations))
     except ValueError:
+        return None
+    if action == ELGATO_WORLD_CLOCK:
+        current = settings.get("$timezone")
+        mode = "12h" if settings.get("hour12") is True else "24h"
+        return ", ".join(zones), {**settings, "clock_format": mode, "elgato_world_clock": True,
+                                 "clock_selected": zones.index(current) if current in zones else 0}
+    style = settings.get("clock_style")
+    time = settings.get("time", {})
+    if not isinstance(style, dict) or not isinstance(time, dict):
         return None
     analog = style.get("id") == "clock" and style.get("template") == "clock_flex"
     mode = "analog" if analog else "12h" if time.get("hour12") is True else "24h"
@@ -54,10 +63,16 @@ def export_elgato_clock(value, settings):
     names = settings.get("customNames")
     aliases = ({zone: names[zone] for zone in zones if isinstance(names.get(zone), str)}
                if isinstance(names, dict) else {})
+    if settings.get("elgato_world_clock") is True and mode != "analog":
+        source = {key: value for key, value in settings.items()
+                  if key not in {"clock_format", "clock_selected", "elgato_world_clock"}}
+        return ELGATO_WORLD_CLOCK, {**source, "locations": [] if zones == (LOCAL,) else list(zones),
+                                    "$timezone": "" if zones == (LOCAL,) else zones[index],
+                                    "hour12": mode == "12h", "customNames": aliases}
     style = ({"id": "clock", "template": "clock_flex", "type": "presets"} if mode == "analog"
              else {"id": "firamono", "template": "clock_font", "type": "fontStyles"})
-    return {"clock_style": style, "locations": [] if zones == (LOCAL,) else list(zones[index:] + zones[:index]),
-            "time": {"hour12": mode == "12h"}, "$timezone": "", "customNames": aliases}
+    return ELGATO_CLOCK, {"clock_style": style, "locations": [] if zones == (LOCAL,) else list(zones[index:] + zones[:index]),
+                          "time": {"hour12": mode == "12h"}, "$timezone": "", "customNames": aliases}
 
 
 def clock_now():

@@ -17,7 +17,7 @@ from .actions import (
     elgato_open_target,
     elgato_path,
 )
-from .clocks import ELGATO_CLOCK, elgato_clock
+from .clocks import elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 from .folder_exit import valid_exit_delay
 from .profile_switch import ELGATO_SWITCH_PROFILE, source_profile_uuid
@@ -149,11 +149,12 @@ class Binding:
             binding.kind, binding.value = brightness
             if counterclockwise and binding.kind == "brightness":
                 binding.value = str(-int(binding.value))
-        elif binding.kind == "plugin" and binding.value == ELGATO_CLOCK and (config := elgato_clock(binding.settings)):
+        elif binding.kind == "plugin" and (config := elgato_clock(binding.value, binding.settings)):
+            if binding.title.strip() in {"Clocks", "World Clock", binding.value}:
+                binding.title = ""
             binding.kind = "clock"
             binding.value, binding.settings = config
-            if binding.title in {"Clocks", ELGATO_CLOCK}:
-                binding.title = ""
+            binding.dial_keypad = False
         elif (binding.kind == "unavailable" and binding.value == ELGATO_TIMER
               and (config := elgato_timer(binding.settings))):
             binding.kind = "countdown"

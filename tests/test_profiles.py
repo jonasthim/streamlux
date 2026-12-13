@@ -18,8 +18,9 @@ from streamlux.actions import (
     switch_next,
 )
 from streamlux.backup import export_backup, read_backup, restore_backup
-from streamlux.clocks import ELGATO_CLOCK
+from streamlux.clocks import ELGATO_CLOCK, ELGATO_WORLD_CLOCK, clock_reading
 from streamlux.countdowns import ELGATO_TIMER
+from streamlux.elgato_export import prepare_elgato_profile
 from streamlux.hardware import paint_key
 from streamlux.importer import (
     ACTION_WHEEL,
@@ -499,6 +500,37 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual((digital.kind, digital.value, digital.settings["clock_format"]),
                          ("clock", "Europe/Berlin", "24h"))
         self.assertEqual((analog.kind, analog.value, analog.settings["clock_format"]), ("clock", "Local", "analog"))
+
+    def test_imports_world_clock_and_exports_its_selected_location(self):
+        settings = {"locations": ["America/New_York", "Asia/Tokyo"], "$timezone": "Asia/Tokyo", "hour12": True,
+                    "customNames": {"Asia/Tokyo": "Tokyo desk"}, "longDateAndTime": True, "mode": 0}
+        action = {"UUID": ELGATO_WORLD_CLOCK, "Name": "World Clock ", "Settings": settings}
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            path = folder / "Clocks.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({"Actions": {"0,0": action}}))
+            profile, = read_profiles(path)
+            binding = profile.page.keys["0,0"]
+            self.assertEqual((binding.kind, binding.value), ("clock", "America/New_York, Asia/Tokyo"))
+            reading = clock_reading(binding)
+            self.assertEqual((reading.caption, reading.mode), ("Tokyo desk", "12h"))
+
+            store = Store(folder / "workspace.json")
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertEqual(plan.omissions, [])
+            output = folder / "World Clock.streamDeckProfile"
+            plan.save(output)
+            with zipfile.ZipFile(output) as archive:
+                manifests = [json.loads(archive.read(name)) for name in archive.namelist() if name.endswith("/manifest.json")]
+            record, = (action for manifest in manifests for controller in manifest.get("Controllers", [])
+                       if controller["Type"] == "Keypad" for action in (controller["Actions"] or {}).values())
+            self.assertEqual((record["UUID"], record["Plugin"]["UUID"], record["Settings"]),
+                             (ELGATO_WORLD_CLOCK, "com.elgato.clocks", settings))
+            restored, = read_profiles(output)
+        again = restored.page.keys["0,0"]
+        self.assertEqual((again.kind, again.title, again.value, again.settings),
+                         (binding.kind, binding.title, binding.value, binding.settings))
 
     def test_imports_silent_timer_and_retains_invalid_duration_for_reassignment(self):
         def timer(settings):

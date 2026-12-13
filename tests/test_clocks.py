@@ -2,7 +2,12 @@ import unittest
 from dataclasses import asdict
 from datetime import UTC, datetime
 
-from streamlux.clocks import ELGATO_CLOCK, clock_reading, parse_zones
+from streamlux.clocks import (
+    ELGATO_CLOCK,
+    ELGATO_WORLD_CLOCK,
+    clock_reading,
+    parse_zones,
+)
 from streamlux.model import Binding
 
 
@@ -28,3 +33,14 @@ class ClocksTest(unittest.TestCase):
         self.assertEqual((loaded.kind, loaded.title, loaded.value), ("clock", "", "Asia/Tokyo"))
         self.assertEqual(loaded.settings["locations"], ["Asia/Tokyo"])
         self.assertEqual(Binding.from_data(asdict(Binding("plugin", "Clocks", ELGATO_CLOCK))).kind, "plugin")
+
+    def test_saved_world_clock_upgrades_without_retaining_plugin_dial_flags(self):
+        saved = Binding("plugin", "World Clock ", ELGATO_WORLD_CLOCK, dial_keypad=True,
+                        settings={"locations": ["Asia/Tokyo"], "hour12": True, "longDateAndTime": True})
+        loaded = Binding.from_data(asdict(saved), dial=True)
+        self.assertEqual((loaded.kind, loaded.title, loaded.value), ("clock", "", "Asia/Tokyo"))
+        self.assertFalse(loaded.dial_keypad)
+        self.assertTrue(loaded.settings["longDateAndTime"])
+        self.assertEqual(Binding.from_data(asdict(loaded), dial=True), loaded)
+        saved.settings["locations"] = ["Unknown/Zone"]
+        self.assertEqual(Binding.from_data(asdict(saved), dial=True), saved)

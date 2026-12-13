@@ -22,7 +22,7 @@ from .actions import (
     elgato_close_settings,
     elgato_open_target,
 )
-from .clocks import ELGATO_CLOCK, elgato_clock
+from .clocks import elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 from .folder_exit import STAY_IN_FOLDER, elgato_exit_delay
 from .image_animation import MAX_IMAGE, decode_animation, encode_animation
@@ -257,7 +257,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     elif (tutorial := elgato_tutorial(action)) and not settings and not raw.get("Resources"):
         binding.kind, binding.value = "tutorial", tutorial
         binding.title = str(state.get("Title") or TUTORIALS[tutorial][0])
-    elif action == ELGATO_CLOCK and (config := elgato_clock(settings)):
+    elif config := elgato_clock(action, settings):
         binding.kind = "clock"
         binding.value, binding.settings = config
         binding.title = str(state.get("Title") or "")

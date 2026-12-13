@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -269,14 +270,23 @@ def main():
             with zipfile.ZipFile(neo_file, "w") as archive:
                 archive.writestr("source.sdProfile/manifest.json", json.dumps({
                     "Name": "Neo preview fixture", "Device": {"Model": "20GBJ9901"},
-                    "Controllers": [{"Type": "Neo", "Actions": {
-                        "1,0": {"UUID": "com.elgato.streamdeck.system.digitaltime"},
-                    }}],
+                    "Controllers": [
+                        {"Type": "Neo", "Actions": {"1,0": {"UUID": "com.elgato.streamdeck.system.digitaltime"}}},
+                        {"Type": "Keypad", "Actions": {"0,0": {
+                            "UUID": "com.elgato.worldclock.action",
+                            "Settings": {"locations": ["America/New_York"], "$timezone": "America/New_York", "hour12": True},
+                        }}},
+                    ],
                 }))
             review_elgato_import(win, neo_file).response(Gtk.ResponseType.OK)
             neo = win.profile
             assert win.editor_layout.infobar and win.editor_layout.dials == 0
             assert win.preview_picker.get_selected() == 0
+            assert win.clock_widgets, "The imported World Clock did not render as a native clock"
+            clock, face, caption, _ = win.clock_widgets[0]
+            win.refresh_clock_widgets(datetime(2026, 7, 4, 17, 15, tzinfo=UTC))
+            assert clock is neo.page.keys["0,0"] and clock.kind == "clock"
+            assert face.get_text() == "1:15 PM" and caption.get_text() == "New York"
             win.open_control_panel()
             panel = win.panel
             panel.sync()
@@ -1147,6 +1157,7 @@ def main():
                 complete.add("export, import and drop shared actions with undo")
                 check_profile_export(win)
                 complete.add("review, export and reimport a complete Elgato profile")
+                complete.add("display an imported Elgato World Clock in the native editor")
                 complete.add("preserve Windows Close settings, keypad Enter, modifier-only hotkeys and unassigned keys")
                 complete.add("match imported device previews and save profile-specific overrides")
                 check_corsair_preview(win)
@@ -1444,8 +1455,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 30:
-            raise RuntimeError(f"Expected 30 desktop workflows, completed {len(complete)}")
+        if len(complete) != 31:
+            raise RuntimeError(f"Expected 31 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 
