@@ -469,6 +469,7 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
 
 
 def exercise_check_with_another_deck(win, inventory, deck, transport, other_deck, other_transport, other_id, wait_until):
+    from streamlux.foreground import Identity
     from streamlux.model import Binding, DeckAssignment, Page, Profile
 
     profile = win.profile
@@ -482,13 +483,16 @@ def exercise_check_with_another_deck(win, inventory, deck, transport, other_deck
         "2,0": Binding("set_brightness", value="72"),
     })
     other_profile = Profile("Other deck", pages=[other_page])
-    win.workspace.profiles.append(other_profile)
+    foreground_page = Page("Foreground controls", keys={"0,0": Binding("mute", "Foreground mute")})
+    foreground_profile = Profile("Foreground application", pages=[foreground_page], application_id="fixture-focus.desktop")
+    win.workspace.profiles.extend((other_profile, foreground_profile))
     win.workspace.deck_assignments[other_id] = DeckAssignment(primary.hardware.layout, other_profile.id, other_page.id, 70)
     inventory.append(other_deck)
     win.multi_deck_switch.set_active(True)
     wait_until(lambda: other_id in win.usb_views and win.usb_views[other_id].hardware.deck is other_deck)
     other_view = win.usb_views[other_id]
     other_session = other_view.hardware.session
+    original_key = transport.keys[0]
 
     win.show_view("activity")
     win.check_start.emit("clicked")
@@ -535,14 +539,22 @@ def exercise_check_with_another_deck(win, inventory, deck, transport, other_deck
     assert win.deck_view is primary and win.hardware.deck is deck
     assert other_view.hardware.session is other_session and other_transport.brightness == 72
     win.check_confirm.emit("clicked")
+    win.focus_changed(Identity("fixture-focus.desktop"), "")
+    assert win.deck_position(other_view) == (foreground_profile, foreground_page)
+    assert win.deck_page is start_page, "The foreground application switched the checked deck"
     provide_test_inputs()
     wait_until(lambda: check.phase == "verify_restored_display")
+    assert win.deck_page is start_page
+    assert transport.keys[0] == original_key, "The restored frame should show the original key"
     win.check_confirm.emit("clicked")
     assert check.phase == "complete"
+    assert win.deck_page is foreground_page
+    wait_until(lambda: transport.keys[0] != original_key)
+    win.focus_changed(None, "")
     assert win.deck_page is start_page
     other_transport.key(1)
     wait_until(lambda: win.deck_page is switch_page)
-    print("The checked deck kept its profile and reconnected while the other deck stayed active.")
+    print("The checked deck kept its original page through reconnect and resumed foreground profiles after confirmation.")
 
 
 def exercise(path, desktop, compact, xl):

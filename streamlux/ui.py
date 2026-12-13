@@ -449,6 +449,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.monitor_input = False
         self.device_check = None
         self.checked_view = None
+        self.checked_position = None
         self.device_check_path = self.store.path.with_name(f"{self.store.path.name}.device-check.json")
         self.last_device_check = load_completed_report(self.device_check_path)
         self.focus_watcher = None
@@ -608,6 +609,8 @@ class MainWindow(Gtk.ApplicationWindow):
         return None
 
     def deck_position(self, view, *, include_mixer=True):
+        if include_mixer and self.checking_device(view):
+            return self.checked_position
         if include_mixer and view.mixer is not None:
             return view.mixer.profile, view.mixer.profile.page
         active = self.plugin_profile(view)
@@ -2000,6 +2003,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.panel.cancel_inputs()
         hardware = view.hardware
         self.discard_device_check_input(view)
+        self.checked_position = self.deck_position(view)
         self.checked_view = view
         self.device_check = DeviceCheck(hardware.layout, hardware.preference, hardware.session,
                                         self.deck_brightness(view))
@@ -2054,6 +2058,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def device_check_finished(self):
         view = self.checked_view
+        self.checked_view = self.checked_position = None
         self.discard_device_check_input(view)
         self.arm_deck_idle(view)
         self.sync_deck_controls()
