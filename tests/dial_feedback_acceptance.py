@@ -350,6 +350,16 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
         transport.press(knob, True)
         transport.press(knob, False)
 
+    def reject_confirmation_during_usb_failure(check):
+        phase = check.phase
+        with patch.object(win.hardware.manager, "enumerate", side_effect=TransportError("Test USB discovery failed")):
+            win.check_confirm.emit("clicked")
+            assert check.phase == phase, "Display confirmation advanced without fresh USB discovery"
+            assert win.usb_problem_card.get_visible()
+            assert "Test USB discovery failed" in win.usb_problem.get_text()
+        win.usb_retry.emit("clicked")
+        assert check.phase == phase and not win.usb_problem_card.get_visible()
+
     win.show_view("activity")
     assert win.check_start.get_sensitive()
     exercise_device_check_interruptions(win, inventory, deck, transport, wait_until)
@@ -370,6 +380,7 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     wait_until(lambda: win.check_confirm.get_visible())
     assert win.deck_page.id == page_id
     assert "CHECK 1" in win.check_prompt.get_text()
+    reject_confirmation_during_usb_failure(check)
     win.check_confirm.emit("clicked")
     assert check.phase == "unplug"
     inventory.clear()
@@ -391,6 +402,7 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     reconnected_pattern = transport.screen
     assert reconnected_pattern != pattern and transport.keys.keys() == first_keys.keys()
     assert all(transport.keys[index] != image for index, image in first_keys.items())
+    reject_confirmation_during_usb_failure(check)
     queued = []
     with patch.object(win.hardware, "dispatch", side_effect=lambda *event: queued.append(event)):
         transport.touch(left + 30, 30)
@@ -416,6 +428,8 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     assert transport.brightness_writes[first_write:] == [80, 80, 40]
     print("The USB check wrote 80% before and after reconnect, then restored the saved 40%.")
     assert transport.screen not in {pattern, reconnected_pattern}
+    reject_confirmation_during_usb_failure(check)
+    print("The USB check waited for fresh USB discovery at every display confirmation.")
     queued = []
     with patch.object(win.hardware, "dispatch", side_effect=lambda *event: queued.append(event)):
         transport.key(0)

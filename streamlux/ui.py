@@ -2058,14 +2058,18 @@ class MainWindow(Gtk.ApplicationWindow):
         check = self.device_check
         if not self.checking_device(self.deck_view) or not check.confirmable:
             return
-        if check.phase == "verify_reconnected_display":
-            self.discard_device_check_input(self.deck_view)
-        elif check.phase == "verify_restored_display":
-            self.scan()
-            if check.active:
-                self.sync_usb_view(self.deck_view)
+        self.scan()
+        if not check.active or self.usb_discovery_error:
+            return
+        if check.phase == "verify_restored_display":
+            self.sync_usb_view(self.deck_view)
             if not check.active:
                 return
+        if not self.hardware.owns_input(check.session):
+            self.observe_device_check()
+            return
+        if check.phase == "verify_reconnected_display":
+            self.discard_device_check_input(self.deck_view)
         check.confirm_display()
         if check.active:
             self.update_device_check()
