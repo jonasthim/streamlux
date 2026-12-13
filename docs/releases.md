@@ -1,4 +1,4 @@
-# Release candidates
+# Releases
 
 The release pipeline follows the Razinux and Logilux pattern. Build once from a successful main commit, test the exact packaged payloads, and keep the checksummed candidate immutable through publication.
 
@@ -25,9 +25,11 @@ Hosted CI verifies the checksum of the published RC 12 Debian package, installs 
 
 1. Set the version in the Python package and add `docs/releases/vVERSION.md`. Main CI builds, extracts, compares, and tests the distribution set. It uploads the package acceptance receipt with the exact source SHA and seals the output with `SHA256SUMS`.
 2. Download `streamlux-candidate` from the exact successful main run you reviewed. Run `sha256sum SHA256SUMS` to obtain the accepted digest.
-3. Run **Release packages** using that CI run ID and digest. Leave **Publish** clear to create the checked download preview.
-4. To publish, run with **Publish** selected. The workflow binds the digest to an annotated tag, uploads the draft, checks GitHub's stored asset hashes, and publishes it as a prerelease.
+3. Run **Release packages** using that CI run ID and digest. Select the channel matching the build version. Versions such as `1.0.0rc138` use **prerelease** and versions such as `1.0.0` use **stable**. Leave **Publish** clear to create the checked download preview.
+4. To publish, run with **Publish** selected. The workflow binds the digest to an annotated tag, uploads the draft, checks GitHub's stored asset hashes, and publishes it in the chosen channel. A stable publication becomes GitHub's latest release.
 
-If publication is interrupted, rerun the workflow with the same CI run ID and digest. The publisher checks the existing tag against the source commit and digest. It resumes a workflow draft only when its release notes and every uploaded asset match, then uploads the missing files. An already published match finishes without changing the release. A mismatched tag, draft, or asset stops publication for review. Each workflow attempt stores its own preview.
+If publication is interrupted, rerun the workflow with the same CI run ID, digest, and channel. The publisher checks the existing tag against the source commit and digest. It resumes a workflow draft only when its channel, release notes, and uploaded assets match, then uploads the missing files. An already published match finishes without changing the release. A mismatched tag, draft, or asset stops publication for review. Each workflow attempt stores its own preview.
 
-The binary AUR recipe pins the released Arch artifact. The packager adds a command for that exact recipe to the release notes, and package validation checks that the public and installed notes match. Registry publication is a separate operation. The publisher accepts release candidate tags. A stable 1.0 release requires the hardware gate and a reviewed decision on the remaining compatibility scope.
+The binary AUR recipe pins the released Arch artifact. The packager adds a command for that exact recipe to the release notes, and package validation checks that the public and installed notes match. Registry publication is a separate operation.
+
+Before publishing stable 1.0, complete the hardware gate and review the remaining compatibility scope, including direct Windows profile import on a dial-equipped deck. Set the version to `1.0.0` and build that commit through main CI to obtain the stable artifacts and digest.

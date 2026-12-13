@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from package_release import ARCH_PACKAGE, RELEASE, TAG, sha
@@ -18,6 +19,8 @@ FILES = {
     "RELEASE_NOTES.md",
 }
 PAYLOADS = {"portable", "deb", "arch", "rpm", "appimage"}
+VERSION_TAG = r"v[0-9]+\.[0-9]+\.[0-9]+"
+CHANNEL_TAGS = {"prerelease": VERSION_TAG + r"-rc\.[0-9]+", "stable": VERSION_TAG}
 
 
 def write_checksums(directory, manifest):
@@ -27,11 +30,17 @@ def write_checksums(directory, manifest):
     return sha(path)
 
 
-def verify(directory, source, accepted=None, *, seal=False):
+def verify(directory, source, accepted=None, *, seal=False, channel=None, expected_tag=None):
     manifest_path = directory / "release.json"
     manifest = json.loads(manifest_path.read_text())
     if manifest["source"] != source or manifest["tag"] != TAG:
         raise ValueError(f"Candidate must be {TAG} from {source}")
+    if expected_tag is not None and expected_tag != TAG:
+        raise ValueError(f"Requested tag {expected_tag} differs from the candidate tag {TAG}.")
+    if channel is not None:
+        pattern = CHANNEL_TAGS.get(channel)
+        if pattern is None or not re.fullmatch(pattern, TAG):
+            raise ValueError(f"Candidate tag {TAG} does not match the {channel} release channel.")
     document = directory / "ACCEPTANCE.json"
     receipt = json.loads(document.read_text())
     if (receipt["source"] != source or receipt["tag"] != TAG
@@ -67,9 +76,10 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("source")
     parser.add_argument("--accepted-sha256")
+    parser.add_argument("--channel", choices=CHANNEL_TAGS)
     parser.add_argument("--seal", action="store_true")
     args = parser.parse_args()
-    print(verify(args.directory, args.source, args.accepted_sha256, seal=args.seal))
+    print(verify(args.directory, args.source, args.accepted_sha256, seal=args.seal, channel=args.channel))
 
 
 if __name__ == "__main__":

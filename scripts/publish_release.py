@@ -1,4 +1,4 @@
-"""Publish or resume an exact, reviewed Streamlux prerelease."""
+"""Publish or resume an exact, reviewed Streamlux release."""
 
 import argparse
 import hashlib
@@ -8,7 +8,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from check_candidate import verify
+from check_candidate import CHANNEL_TAGS, verify
 
 RELEASE_FIELDS = "tagName,name,body,isDraft,isPrerelease,assets"
 
@@ -66,13 +66,13 @@ def expected_assets(directory, accepted):
     return {name: (f"sha256:{digest}", (directory / name).stat().st_size) for name, digest in digests.items()}
 
 
-def missing_assets(release, tag, title, draft_title, notes, expected):
+def missing_assets(release, tag, title, draft_title, notes, expected, *, prerelease):
     if release is None:
         raise ValueError(f"GitHub did not return the release for {tag}.")
     draft = release["isDraft"]
-    if (type(draft) is not bool or release["tagName"] != tag or release["isPrerelease"] is not True
+    if (type(draft) is not bool or release["tagName"] != tag or release["isPrerelease"] is not prerelease
             or release["name"] != (draft_title if draft else title) or release["body"] != notes):
-        raise ValueError(f"Release {tag} has different metadata from the reviewed prerelease.")
+        raise ValueError(f"Release {tag} has different metadata from the reviewed release.")
     seen = set()
     for asset in release["assets"]:
         name = asset["name"]
@@ -86,12 +86,12 @@ def missing_assets(release, tag, title, draft_title, notes, expected):
     return missing
 
 
-def publish(directory, tag, source, accepted, repo):
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+", tag):
-        raise ValueError("This workflow publishes release candidates.")
+def publish(directory, tag, source, accepted, repo, *, channel="prerelease"):
     if not re.fullmatch(r"[0-9a-f]{40}", source) or not re.fullmatch(r"[0-9a-f]{64}", accepted):
         raise ValueError("The source commit or accepted digest is invalid.")
-    verify(directory, source, accepted)
+    if channel not in CHANNEL_TAGS:
+        raise ValueError(f"Unknown release channel {channel}.")
+    verify(directory, source, accepted, channel=channel, expected_tag=tag)
     if output("git", "rev-parse", "HEAD") != source:
         raise ValueError("Check out the reviewed candidate before publishing.")
     subprocess.run(["git", "fetch", "origin", "main"], check=True)
@@ -102,15 +102,18 @@ def publish(directory, tag, source, accepted, repo):
     notes_file = directory / "RELEASE_NOTES.md"
     notes = notes_file.read_text()
     expected = expected_assets(directory, accepted)
+    prerelease = channel == "prerelease"
+    prerelease_flag = "--prerelease=true" if prerelease else "--prerelease=false"
+    latest_flag = "--latest=false" if prerelease else "--latest=true"
     release = read_release(tag, repo)
     if release is not None:
-        missing_assets(release, tag, title, draft_title, notes, expected)
+        missing_assets(release, tag, title, draft_title, notes, expected, prerelease=prerelease)
     ensure_tag(tag, source, accepted, create=release is None)
     if release is None:
-        subprocess.run(["gh", "release", "create", tag, "--repo", repo, "--draft", "--prerelease", "--verify-tag",
+        subprocess.run(["gh", "release", "create", tag, "--repo", repo, "--draft", prerelease_flag, "--verify-tag",
                         "--title", draft_title, "--notes-file", str(notes_file)], check=True)
         release = read_release(tag, repo)
-    missing = missing_assets(release, tag, title, draft_title, notes, expected)
+    missing = missing_assets(release, tag, title, draft_title, notes, expected, prerelease=prerelease)
     if not release["isDraft"]:
         print(f"Release {tag} already contains the reviewed assets.")
         return
@@ -118,13 +121,13 @@ def publish(directory, tag, source, accepted, repo):
         subprocess.run(["gh", "release", "upload", tag, "--repo", repo,
                         *(str(directory / name) for name in missing)], check=True)
     release = read_release(tag, repo)
-    if missing_assets(release, tag, title, draft_title, notes, expected):
+    if missing_assets(release, tag, title, draft_title, notes, expected, prerelease=prerelease):
         raise ValueError(f"Draft {tag} has incomplete uploads. Retry with the same candidate.")
     if release["isDraft"]:
         subprocess.run(["gh", "release", "edit", tag, "--repo", repo, "--title", title, "--draft=false",
-                        "--prerelease", "--latest=false"], check=True)
+                        prerelease_flag, latest_flag], check=True)
         release = read_release(tag, repo)
-        missing_assets(release, tag, title, draft_title, notes, expected)
+        missing_assets(release, tag, title, draft_title, notes, expected, prerelease=prerelease)
         if release["isDraft"]:
             raise ValueError(f"Release {tag} is still a draft.")
     print(f"Published {tag} with {len(expected)} reviewed assets.")
@@ -136,10 +139,11 @@ def main():
     parser.add_argument("tag")
     parser.add_argument("source")
     parser.add_argument("accepted_sha256")
+    parser.add_argument("--channel", choices=CHANNEL_TAGS, default="prerelease")
     args = parser.parse_args()
     try:
         publish(args.directory.resolve(strict=True), args.tag, args.source, args.accepted_sha256,
-                os.environ.get("GITHUB_REPOSITORY", "jonasthim/streamlux"))
+                os.environ.get("GITHUB_REPOSITORY", "jonasthim/streamlux"), channel=args.channel)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 

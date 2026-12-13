@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
-    from check_candidate import FILES, PAYLOADS, TAG, sha, write_checksums
+    import check_candidate
+    from check_candidate import FILES, PAYLOADS, RELEASE, sha, write_checksums
+    from package_release import ARCH_PACKAGE
     from publish_release import publish
 
 
@@ -28,18 +30,8 @@ class ReleasePublicationTests(unittest.TestCase):
         self.git("push", "origin", "main")
         self.source = self.git("rev-parse", "HEAD")
 
-        self.candidate = work / "candidate"
-        self.candidate.mkdir()
-        for name in FILES:
-            (self.candidate / name).write_text(f"Test asset {name}\n")
-        (self.candidate / "ACCEPTANCE.json").write_text(json.dumps({
-            "source": self.source, "tag": TAG, "packages": sorted(PAYLOADS), "desktops": ["x11", "wayland"],
-        }))
-        manifest = {"source": self.source, "tag": TAG,
-                    "assets": {path.name: sha(path) for path in self.candidate.iterdir()}}
-        (self.candidate / "release.json").write_text(json.dumps(manifest))
-        self.accepted = write_checksums(self.candidate, manifest)
-
+        self.work = work
+        self.prepare_candidate("v1.0.0-rc.137")
         self.release = None
         self.writes = []
         self.creation_interrupted = False
@@ -47,6 +39,24 @@ class ReleasePublicationTests(unittest.TestCase):
         self.read_interrupted = False
         self.real_run = subprocess.run
         self.enterContext(patch.object(subprocess, "run", side_effect=self.run_command))
+
+    def prepare_candidate(self, tag):
+        self.tag = tag
+        release = tag.removeprefix("v")
+        arch_package = f"streamlux-{release.replace('-', '')}-1-any.pkg.tar.zst"
+        files = {arch_package if name == ARCH_PACKAGE else name.replace(RELEASE, release) for name in FILES}
+        self.enterContext(patch.multiple(check_candidate, TAG=tag, FILES=files))
+        self.candidate = self.work / tag
+        self.candidate.mkdir()
+        for name in files:
+            (self.candidate / name).write_text(f"Test asset {name}\n")
+        (self.candidate / "ACCEPTANCE.json").write_text(json.dumps({
+            "source": self.source, "tag": tag, "packages": sorted(PAYLOADS), "desktops": ["x11", "wayland"],
+        }))
+        manifest = {"source": self.source, "tag": tag,
+                    "assets": {path.name: sha(path) for path in self.candidate.iterdir()}}
+        (self.candidate / "release.json").write_text(json.dumps(manifest))
+        self.accepted = write_checksums(self.candidate, manifest)
 
     @staticmethod
     def git(*args):
@@ -56,7 +66,7 @@ class ReleasePublicationTests(unittest.TestCase):
         if command[0] != "gh":
             return self.real_run(command, **kwargs)
         operation, tag = command[2:4]
-        self.assertEqual(tag, TAG)
+        self.assertEqual(tag, self.tag)
         if operation == "view":
             if self.read_interrupted:
                 return subprocess.CompletedProcess(command, 1, "", "HTTP 503")
@@ -72,7 +82,7 @@ class ReleasePublicationTests(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, command)
             self.release = {"tagName": tag, "name": command[command.index("--title") + 1],
                             "body": Path(command[command.index("--notes-file") + 1]).read_text(),
-                            "isDraft": True, "isPrerelease": True, "assets": []}
+                            "isDraft": True, "isPrerelease": "--prerelease=true" in command, "assets": []}
         elif operation == "upload":
             self.assertTrue(self.release["isDraft"])
             self.assertNotIn("--clobber", command)
@@ -87,21 +97,26 @@ class ReleasePublicationTests(unittest.TestCase):
         elif operation == "edit":
             self.assertTrue(self.release["isDraft"])
             self.assertIn("--draft=false", command)
-            self.assertIn("--latest=false", command)
+            if self.release["isPrerelease"]:
+                self.assertIn("--prerelease=true", command)
+                self.assertIn("--latest=false", command)
+            else:
+                self.assertIn("--prerelease=false", command)
+                self.assertIn("--latest=true", command)
             self.release["name"] = command[command.index("--title") + 1]
             self.release["isDraft"] = False
         else:
             self.fail(f"Unexpected write operation {operation}")
         return subprocess.CompletedProcess(command, 0)
 
-    def publish(self):
-        publish(self.candidate, TAG, self.source, self.accepted, "fixture/streamlux")
+    def publish(self, channel="prerelease"):
+        publish(self.candidate, self.tag, self.source, self.accepted, "fixture/streamlux", channel=channel)
 
     def test_retry_after_tag_creation_and_exact_published_retry_are_safe(self):
         self.creation_interrupted = True
         with self.assertRaises(subprocess.CalledProcessError):
             self.publish()
-        ref = f"refs/tags/{TAG}"
+        ref = f"refs/tags/{self.tag}"
         original_tag = self.git("ls-remote", "--refs", "origin", ref)
         self.assertTrue(original_tag)
         self.creation_interrupted = False
@@ -136,25 +151,50 @@ class ReleasePublicationTests(unittest.TestCase):
         self.assertTrue(self.release["isDraft"])
 
     def test_rejects_existing_lightweight_tag(self):
-        self.git("tag", TAG, self.source)
-        self.git("push", "origin", f"refs/tags/{TAG}")
+        self.git("tag", self.tag, self.source)
+        self.git("push", "origin", f"refs/tags/{self.tag}")
         with self.assertRaisesRegex(ValueError, "annotated tag"):
             self.publish()
         self.assertFalse(self.writes)
 
     def test_rejects_an_annotated_tag_for_different_accepted_bytes(self):
-        self.git("tag", "-a", TAG, self.source, "-m", f"Streamlux {TAG}",
+        self.git("tag", "-a", self.tag, self.source, "-m", f"Streamlux {self.tag}",
                  "-m", "Streamlux-Candidate-SHA256: " + "0" * 64)
-        self.git("push", "origin", f"refs/tags/{TAG}")
+        self.git("push", "origin", f"refs/tags/{self.tag}")
         with self.assertRaisesRegex(ValueError, "different source or candidate digest"):
             self.publish()
         self.assertFalse(self.writes)
 
-    def test_read_error_and_stable_version_stop_before_remote_writes(self):
+    def test_read_error_and_mismatched_release_tag_stop_before_remote_writes(self):
         self.read_interrupted = True
         with self.assertRaisesRegex(ValueError, "HTTP 503"):
             self.publish()
-        with self.assertRaisesRegex(ValueError, "publishes release candidates"):
-            publish(self.candidate, "v1.0.0", self.source, self.accepted, "fixture/streamlux")
+        with self.assertRaisesRegex(ValueError, "differs from the candidate tag"):
+            publish(self.candidate, "v9.9.9-rc.1", self.source, self.accepted, "fixture/streamlux")
         self.assertEqual(self.git("ls-remote", "--tags", "origin"), "")
         self.assertFalse(self.writes)
+
+    def test_release_channel_must_match_the_reviewed_tag(self):
+        with self.assertRaisesRegex(ValueError, "stable release channel"):
+            self.publish("stable")
+        self.prepare_candidate("v1.0.0")
+        with self.assertRaisesRegex(ValueError, "prerelease release channel"):
+            self.publish()
+        self.assertEqual(self.git("ls-remote", "--tags", "origin"), "")
+        self.assertFalse(self.writes)
+
+    def test_stable_release_uses_reviewed_assets_and_is_safe_to_retry(self):
+        self.prepare_candidate("v1.0.0")
+        self.upload_interrupted = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish("stable")
+        self.assertTrue(self.release["isDraft"])
+        self.assertFalse(self.release["isPrerelease"])
+        self.upload_interrupted = False
+        self.publish("stable")
+        self.assertFalse(self.release["isDraft"])
+        expected_assets = {path.name for path in self.candidate.iterdir()}
+        self.assertEqual({asset["name"] for asset in self.release["assets"]}, expected_assets)
+        writes = len(self.writes)
+        self.publish("stable")
+        self.assertEqual(len(self.writes), writes)
