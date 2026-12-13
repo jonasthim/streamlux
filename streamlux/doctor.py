@@ -45,34 +45,12 @@ def desktop_command_status(entry, glib):
     return f"command unavailable ({executable})"
 
 
-def usb_permissions(deck, *, sysfs, devices=Path("/dev/bus/usb")):
-    from .usb import usb_port
-
-    parent = usb_port(deck.id(), deck.vendor_id(), deck.product_id(), sysfs)
-    if parent is None:
-        return "device node could not be located"
-    try:
-        bus, number = (int((parent / field).read_text()) for field in ("busnum", "devnum"))
-    except (OSError, ValueError):
-        return "device node could not be located"
-    node = devices / f"{bus:03d}" / f"{number:03d}"
-    try:
-        node.stat()
-    except FileNotFoundError:
-        return f"device node missing ({node})"
-    except OSError:
-        return f"device node could not be checked ({node})"
-    if os.access(node, os.R_OK | os.W_OK):
-        return "read/write permissions present"
-    return "read/write permissions denied"
-
-
 def usb_status():
     try:
         from StreamDeck.DeviceManager import ProbeError
         from StreamDeck.Transport.Transport import TransportError
 
-        from .usb import USB_SYSFS, USBDeviceManager
+        from .usb import USBDeviceManager, usb_device_permissions
     except (ImportError, OSError) as error:
         yield f"USB backend unavailable ({error})"
         return
@@ -86,8 +64,10 @@ def usb_status():
     if not decks:
         yield "No supported USB decks detected"
     for deck in decks:
-        name = f"{deck.deck_type()} ({deck.vendor_id():04x}:{deck.product_id():04x})"
-        yield f"{name} · {usb_permissions(deck, sysfs=USB_SYSFS)}"
+        vendor, product = deck.vendor_id(), deck.product_id()
+        name = f"{deck.deck_type()} ({vendor:04x}:{product:04x})"
+        _, permissions = usb_device_permissions(deck.id(), vendor, product)
+        yield f"{name} · {permissions}"
 
 
 def run_doctor():

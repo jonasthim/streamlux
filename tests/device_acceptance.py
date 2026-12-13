@@ -782,8 +782,35 @@ def exercise(directory, desktop, compact):
         assert win.layout == setup_b.layout and "Waiting for" in win.device_status()
         relocated = Deck("usb-4", "fixture-B")
         inventory.append(relocated)
-        win.scan(now=True)
+        with patch.object(relocated, "open", side_effect=PermissionError("Permission denied")):
+            win.scan(now=True)
+            assert win.device == IDLE and win.hardware.deck is None
+            assert win.workspace.preferred_deck == other.identity.sdk_id
+            win.show_view("activity")
+            win.flash("Unrelated action completed")
+            assert win.usb_problem_card.get_visible()
+            assert "USB access denied" in win.usb_problem.get_text()
+            assert win.usb_retry.get_sensitive()
+            win.scan(now=True)
+            assert win.status.get_text() == "Unrelated action completed"
+
+            inventory.remove(relocated)
+            win.scan(now=True)
+            assert not win.usb_problem_card.get_visible()
+            inventory.append(relocated)
+            win.scan(now=True)
+            assert win.usb_problem_card.get_visible()
+        win.usb_retry.emit("clicked")
         wait_until(lambda: win.hardware.deck is relocated and ("brightness", 43) in relocated.writes)
+        assert not win.usb_problem_card.get_visible()
+        with patch.object(win.hardware.manager, "enumerate", side_effect=TransportError("Discovery fixture failed")):
+            win.scan()
+            win.flash("Another action completed")
+            assert win.usb_problem_card.get_visible() and "Discovery fixture failed" in win.usb_problem.get_text()
+            assert win.hardware.deck is relocated
+        win.usb_retry.emit("clicked")
+        assert win.hardware.deck is relocated and not win.usb_problem_card.get_visible()
+        print(f"{desktop}: kept USB errors visible after action feedback and recovered with Retry USB connection")
         names = win.device_picker.get_model()
         assert names.get_string(win.picker_ids.index(moved.id())).endswith("ture-A")
         assert names.get_string(win.picker_ids.index(relocated.id())).endswith("ture-B")

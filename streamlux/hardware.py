@@ -30,7 +30,13 @@ from .layouts import (
 from .model import DIAL_MODES, Layout
 from .screensaver import compose_artwork
 from .title_font import match_title_font
-from .usb import USB_SYSFS, Galleon100SD, USBDeviceManager, usb_port
+from .usb import (
+    USB_SYSFS,
+    Galleon100SD,
+    USBDeviceManager,
+    usb_device_permissions,
+    usb_port,
+)
 
 WHEEL_SIDE_FRACTION = .22
 DIAL_LAYOUT_SIZE = (200, 100)
@@ -209,7 +215,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, ani
                     frame = source.convert("RGBA")
             icon = ImageOps.contain(frame, size, Image.Resampling.LANCZOS)
             image.paste(icon, ((width - icon.width) // 2, (height - icon.height) // 2), icon)
-        except (OSError, ValueError):
+        except OSError:
             pass
     draw = ImageDraw.Draw(image)
     caption_box = key_caption_box(height, binding)
@@ -315,7 +321,7 @@ def physical_identity(deck, sysfs=USB_SYSFS):
     if port := usb_port(path, vendor, product, sysfs):
         try:
             serial = (port / "serial").read_text().strip()
-        except OSError:
+        except (OSError, ValueError):
             pass
     return DeviceIdentity(path, vendor, product, serial)
 
@@ -338,6 +344,7 @@ class Hardware:
         self.identities = {}
         self.preference = None
         self.preferred_name = ""
+        self.open_error = ""
         self.retry_after = 0.0
         self.sleeping = False
         self.held_buttons = set()
@@ -377,10 +384,13 @@ class Hardware:
             current = self.identities.get(self.deck.id())
             if not current or not self.preference or not self.preference.matches(current) or not self.deck.is_open():
                 self.close()
+        if self.open_error and self.reconnect_candidate(now=True) is None:
+            self.open_error = ""
 
     def allow_any_device(self):
         self.preference = None
         self.preferred_name = ""
+        self.open_error = ""
         self.retry_after = 0.0
 
     def reconnect_candidate(self, *, now=False, remembered=None):
@@ -398,6 +408,7 @@ class Hardware:
 
     def open(self, identifier):
         self.close()
+        self.open_error = ""
         if identifier == IDLE:
             self.allow_any_device()
             return
@@ -429,10 +440,15 @@ class Hardware:
             if isinstance(deck, Galleon100SD):
                 deck.output_ready = lambda: self.dispatch(self.redraw_after_settling, session)
             deck.open()
-        except (OSError, TransportError, ValueError):
+        except (OSError, TransportError, ValueError) as error:
             if deck.is_open():
                 deck.close()
             self.delay_reconnect()
+            if (isinstance(error, PermissionError)
+                    or usb_device_permissions(identifier, self.preference.vendor, self.preference.product)[0] is False):
+                self.open_error = "USB access denied. Reconnect the deck from your desktop session and retry."
+            else:
+                self.open_error = str(error) or "The USB backend could not open this deck."
             raise
         self.deck = deck
         self.session = session

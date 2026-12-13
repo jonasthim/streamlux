@@ -1,5 +1,6 @@
 """USB discovery and the Galleon 100 SD's Stream Deck interface."""
 
+import os
 from pathlib import Path
 from struct import unpack_from
 from threading import Lock
@@ -37,6 +38,26 @@ def usb_port(path, vendor, product, sysfs=USB_SYSFS):
     except (OSError, ValueError):
         pass
     return None
+
+
+def usb_device_permissions(path, vendor, product, *, sysfs=USB_SYSFS, devices=Path("/dev/bus/usb")):
+    parent = usb_port(path, vendor, product, sysfs)
+    if parent is None:
+        return None, "device node could not be located"
+    try:
+        bus, number = (int((parent / field).read_text()) for field in ("busnum", "devnum"))
+    except (OSError, ValueError):
+        return None, "device node could not be located"
+    node = devices / f"{bus:03d}" / f"{number:03d}"
+    try:
+        node.stat()
+    except FileNotFoundError:
+        return None, f"device node missing ({node})"
+    except OSError:
+        return None, f"device node could not be checked ({node})"
+    if os.access(node, os.R_OK | os.W_OK):
+        return True, "read/write permissions present"
+    return False, "read/write permissions denied"
 
 
 def is_galleon_interface(path, sysfs):

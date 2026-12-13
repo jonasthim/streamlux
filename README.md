@@ -22,6 +22,8 @@ When the installed app starts, it restores the native menu entry if an older Str
 
 Run `streamlux --doctor` to see which copy your shell and app menu find, which supported USB decks are detected, and whether your user has read and write permission on each USB device node. The same option works with the AppImage and portable launcher and can run from a terminal without a display.
 
+If a selected deck can’t connect, **Activity → USB connection** keeps the reason visible and offers **Retry USB connection**. The error clears when the device connects or the failed deck is unplugged.
+
 ## Run from source
 
 Install Python 3.11 or later, GTK 4 and its introspection data, PyGObject, libsoup 3 and its introspection data, HIDAPI with the libusb backend, and DejaVu Sans. On Arch these are provided by `python gtk4 python-gobject libsoup3 hidapi ttf-dejavu`. On Debian 12 or later use `python3 python3-venv python3-gi gir1.2-gtk-4.0 gir1.2-soup-3.0 libhidapi-libusb0 fonts-dejavu-core`.

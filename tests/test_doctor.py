@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 from gi.repository import GLib
 
-from streamlux.doctor import desktop_command_status, usb_permissions
+from streamlux.doctor import desktop_command_status
 from streamlux.launcher import desktop_exec_argument
+from streamlux.usb import usb_device_permissions
 
 
 class DoctorTest(unittest.TestCase):
@@ -36,14 +37,17 @@ class DoctorTest(unittest.TestCase):
             (sysfs / interface.name).symlink_to(interface, target_is_directory=True)
             for name, value in (("idVendor", "0fd9"), ("idProduct", "0084"), ("busnum", "3"), ("devnum", "7")):
                 (device / name).write_text(value + "\n")
-            deck = SimpleNamespace(id=lambda: interface.name, vendor_id=lambda: 0x0FD9, product_id=lambda: 0x0084)
+            identity = (interface.name, 0x0FD9, 0x0084)
             node = devices / "003" / "007"
-            self.assertEqual(usb_permissions(deck, sysfs=sysfs, devices=devices), f"device node missing ({node})")
+            self.assertEqual(usb_device_permissions(*identity, sysfs=sysfs, devices=devices),
+                             (None, f"device node missing ({node})"))
             node.parent.mkdir(parents=True)
             node.touch()
-            with patch("streamlux.doctor.os.access", side_effect=[True, False]) as access:
-                self.assertEqual(usb_permissions(deck, sysfs=sysfs, devices=devices), "read/write permissions present")
-                self.assertEqual(usb_permissions(deck, sysfs=sysfs, devices=devices), "read/write permissions denied")
+            with patch("streamlux.usb.os.access", side_effect=[True, False]) as access:
+                self.assertEqual(usb_device_permissions(*identity, sysfs=sysfs, devices=devices),
+                                 (True, "read/write permissions present"))
+                self.assertEqual(usb_device_permissions(*identity, sysfs=sysfs, devices=devices),
+                                 (False, "read/write permissions denied"))
                 access.assert_called_with(node, os.R_OK | os.W_OK)
-            deck.product_id = lambda: 0x00C6
-            self.assertEqual(usb_permissions(deck, sysfs=sysfs, devices=devices), "device node could not be located")
+            self.assertEqual(usb_device_permissions(interface.name, 0x0FD9, 0x00C6, sysfs=sysfs, devices=devices),
+                             (None, "device node could not be located"))

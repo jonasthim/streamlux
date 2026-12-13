@@ -435,6 +435,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device = IDLE
         self.device_options = {}
         self.device_labels = {}
+        self.usb_discovery_error = ""
         self.preview = PREVIEWS[0]
         self.load_deck_assignment()
         self.selection = ("keys", "0,0")
@@ -1249,6 +1250,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def system_sleep_changed(self, sleeping):
         self.system_sleeping = sleeping is True
+        self.refresh_usb_problem()
         views = self.active_deck_views()
         for view in views:
             view.hardware.set_input_locked(self.input_paused)
@@ -1953,6 +1955,17 @@ class MainWindow(Gtk.ApplicationWindow):
                                       lambda _: self.save_device_check(previous=True), "quiet")
         self.last_check_row.append(self.check_save_last)
         check.append(self.last_check_row)
+        self.usb_problem_card = box(True, 8, "settings-card")
+        self.usb_problem_card.set_visible(False)
+        self.usb_problem_card.append(label("USB connection", "section-title"))
+        self.usb_problem = label("", "event-error")
+        self.usb_problem.set_wrap(True)
+        self.usb_problem.set_selectable(True)
+        self.usb_problem_card.append(self.usb_problem)
+        self.usb_retry = button("Retry USB connection", lambda _: self.scan(now=True), "quiet")
+        self.usb_retry.set_halign(Gtk.Align.START)
+        self.usb_problem_card.append(self.usb_retry)
+        content.append(self.usb_problem_card)
         content.append(check)
         self.activity_rows = box(True, 6)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -1970,6 +1983,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 and hardware.layout.name in CHECK_MODELS and hardware.deck.is_touch())
 
     def update_device_check(self):
+        self.refresh_usb_problem()
         check = self.device_check
         active = check is not None and check.active
         self.check_start.set_visible(not active)
@@ -1990,6 +2004,16 @@ class MainWindow(Gtk.ApplicationWindow):
             self.check_prompt.set_text("Test the keys, dials, touch strip, and USB reconnect. Deck actions pause during the check.")
         else:
             self.check_prompt.set_text("Connect and select a Stream Deck + or + XL.")
+
+    def refresh_usb_problem(self):
+        views = dict.fromkeys((self.deck_view, *self.usb_views.values()))
+        issues = [f"{view.hardware.preferred_name} · {view.hardware.open_error}" for view in views
+                  if view.hardware.open_error and not self.checking_device(view)]
+        if self.usb_discovery_error:
+            issues.insert(0, self.usb_discovery_error)
+        self.usb_problem.set_text("\n".join(issues))
+        self.usb_problem_card.set_visible(bool(issues))
+        self.usb_retry.set_sensitive(not self.system_sleeping)
 
     def start_device_check(self):
         if not self.can_check_device() or self.checking_device(self.deck_view):
@@ -2138,14 +2162,19 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         previous_layout = self.layout
         previous_identities = self.hardware.identities
+        previous_error = self.usb_discovery_error
         try:
             options = self.hardware.scan()
         except (ProbeError, OSError, TransportError) as error:
             if not self.device_keys_exist():
                 self.fill_devices({})
-            self.flash(f"USB devices are unavailable. {error}", True)
+            self.usb_discovery_error = f"USB devices are unavailable. {error}"
+            if self.usb_discovery_error != previous_error:
+                self.flash(self.usb_discovery_error, True)
+            self.refresh_usb_problem()
             return True
 
+        self.usb_discovery_error = ""
         disconnected = self.device != IDLE and not self.hardware.deck
         inventory_changed = (options != self.device_options or self.hardware.identities != previous_identities
                              or not self.device_keys_exist())
@@ -2168,6 +2197,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 if self.note_source is None:
                     self.reset_status()
         self.observe_device_check()
+        self.refresh_usb_problem()
+        if previous_error and self.status.get_text() == previous_error:
+            self.flash(self.device_status(), timeout=0)
         return True
 
     def scan_other_decks(self, *, now=False):
@@ -2193,10 +2225,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 changed = True
             path = transport.reconnect_candidate(now=now, remembered=identity)
             if path:
+                previous_error = transport.open_error
                 try:
                     transport.open(path)
-                except (TransportError, OSError, ValueError) as error:
-                    self.flash(f"Could not open {transport.preferred_name}. {error}", True)
+                except (TransportError, OSError, ValueError):
+                    if previous_error != transport.open_error:
+                        self.flash(f"Could not open {transport.preferred_name}. {transport.open_error}", True)
                 else:
                     changed = True
         return changed
@@ -2320,15 +2354,17 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.workspace.multi_deck:
             self.pick_usb_view(identity, remembered)
         still_connected = self.hardware.deck is not None and self.hardware.deck.id() == device
+        previous_error = self.hardware.open_error
         try:
             if not still_connected:
                 self.hardware.open(device)
             self.device = device
-        except (TransportError, OSError, ValueError) as error:
+        except (TransportError, OSError, ValueError):
             self.device = IDLE
             if self.checking_device(self.deck_view) and identity == self.device_check.identity:
-                self.device_check.reopen_failed(error)
-            self.flash(f"Could not open the deck. {error}", True)
+                self.device_check.reopen_failed(self.hardware.open_error)
+            if previous_error != self.hardware.open_error:
+                self.flash(f"Could not open the deck. {self.hardware.open_error}", True)
         else:
             self.flash(self.device_status())
         self.workspace.preferred_deck = identity
