@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-elgato-streamdeck-profile">
+    <comment>Elgato Stream Deck profile</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.streamDeckProfile"/>
+  </mime-type>
+  <mime-type type="application/x-elgato-streamdeck-profile-backup">
+    <comment>Elgato Stream Deck profile backup</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.streamDeckProfilesBackup"/>
+  </mime-type>
+  <mime-type type="application/x-streamlux-profiles">
+    <comment>Streamlux profile bundle</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.streamlux-profiles"/>
+  </mime-type>
+</mime-info>

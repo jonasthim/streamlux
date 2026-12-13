@@ -24,10 +24,11 @@ USB_WHEEL = "streamdeck-0.10.0-py3-none-any.whl"
 USB_SHA = "c1b9acee34c186eeb3a954cf873bbaac4b1ffda26dac12d9f7c475d89f70ef0c"
 DESKTOP = "dev.streamlux.Streamlux"
 ARCH_DEPS = ("python", "python-gobject", "python-pillow", "gtk4", "libsoup3", "hidapi", "libxtst", "xdg-utils",
-             "desktop-file-utils", "gst-plugins-good", "gst-libav", "gst-plugin-pipewire", "wireplumber", "tzdata")
+             "desktop-file-utils", "shared-mime-info", "gst-plugins-good", "gst-libav", "gst-plugin-pipewire",
+             "wireplumber", "tzdata")
 ARCH_LAYER_SHELL = "gtk4-layer-shell: keep keyboard focus on supported Wayland desktops"
 DEB_DEPS = ("python3 (>= 3.11)", "python3-gi", "python3-pil", "gir1.2-gtk-4.0", "gir1.2-soup-3.0",
-            "libhidapi-libusb0", "libxtst6", "xdg-utils", "desktop-file-utils", "librsvg2-common",
+            "libhidapi-libusb0", "libxtst6", "xdg-utils", "desktop-file-utils", "shared-mime-info", "librsvg2-common",
             "gir1.2-gstreamer-1.0", "gstreamer1.0-plugins-base",
             "gstreamer1.0-plugins-good", "gstreamer1.0-libav", "gstreamer1.0-pipewire", "pipewire-bin", "wireplumber",
             "tzdata")
@@ -69,6 +70,7 @@ def stage(destination, tools):
         ("streamlux", destination / "usr/bin/streamlux", 0o755),
         ("70-streamlux.rules", destination / "usr/lib/udev/rules.d/70-streamlux.rules", 0o644),
         (DESKTOP + ".desktop", destination / f"usr/share/applications/{DESKTOP}.desktop", 0o644),
+        (DESKTOP + ".mime.xml", destination / f"usr/share/mime/packages/{DESKTOP}.mime.xml", 0o644),
         (DESKTOP + ".metainfo.xml", destination / f"usr/share/metainfo/{DESKTOP}.metainfo.xml", 0o644),
         (DESKTOP + ".svg", destination / f"usr/share/icons/hicolor/scalable/apps/{DESKTOP}.svg", 0o644),
     ):

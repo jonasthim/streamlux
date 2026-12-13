@@ -26,6 +26,8 @@ class LauncherTests(unittest.TestCase):
         self.system_entry.parent.mkdir()
         shutil.copyfile(packaging / self.legacy.name, self.system_entry)
         shutil.copyfile(packaging / f"{launcher.DESKTOP_NAME}.svg", icons / f"{launcher.DESKTOP_NAME}.svg")
+        (share / launcher.PROFILE_MIME).parent.mkdir(parents=True)
+        shutil.copyfile(packaging / launcher.PROFILE_MIME.name, share / launcher.PROFILE_MIME)
         self.enterContext(patch.dict(os.environ, {"STREAMLUX_LAUNCHER": str(binary)}, clear=True))
         self.enterContext(patch.object(launcher.GLib, "get_user_data_dir", return_value=str(self.data)))
         self.binary = binary
@@ -42,6 +44,8 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("Name=Streamlux (Portable)", registered)
         self.assertIn(f'Exec="{self.binary}" %u', registered)
         self.assertIn("MimeType=x-scheme-handler/streamdeck;", registered)
+        self.assertIn("application/x-elgato-streamdeck-profile;", registered)
+        self.assertTrue((self.data / launcher.PROFILE_MIME).is_file())
         self.assertEqual(launcher.install_desktop(), (target, None))
 
     def test_installed_launcher_recovers_the_known_legacy_bootstrap_but_preserves_custom_entries(self):

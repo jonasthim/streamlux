@@ -21,6 +21,8 @@ for name in portable deb arch rpm; do
     verify_root="$scratch/$name"
     [[ $("$verify_root/usr/bin/streamlux" --version) == "$expect" ]]
     desktop-file-validate "$verify_root/usr/share/applications/dev.streamlux.Streamlux.desktop"
+    cmp "$repo/packaging/dev.streamlux.Streamlux.mime.xml" \
+        "$verify_root/usr/share/mime/packages/dev.streamlux.Streamlux.mime.xml"
     grep -Eq 'ATTR\{idVendor\}=="0fd9".*\|0086\|.*TAG\+="uaccess"' \
         "$verify_root/usr/lib/udev/rules.d/70-streamlux.rules"
     grep -Eq 'ATTR\{idVendor\}=="1b1c".*ATTR\{idProduct\}=="2b18".*TAG\+="uaccess"' \
@@ -81,6 +83,14 @@ assert shlex.split(keyfile.get_string("Desktop Action Mixer", "Exec")) == [sys.a
 native = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.desktop")
 assert native is not None and native.get_commandline() == "streamlux %u"
 assert "x-scheme-handler/streamdeck" in native.get_supported_types()
+for extension, mime in (
+    (".streamDeckProfile", "application/x-elgato-streamdeck-profile"),
+    (".streamDeckProfilesBackup", "application/x-elgato-streamdeck-profile-backup"),
+    (".streamlux-profiles", "application/x-streamlux-profiles"),
+):
+    assert mime in native.get_supported_types()
+    assert mime in info.get_supported_types()
+    assert Gio.content_type_guess("Fixture" + extension, None)[0] == mime
 PY
 done
 python_for_desktop=${STREAMLUX_TEST_PYTHON:-/usr/bin/python3}
@@ -186,6 +196,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$sdk_links_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$sdk_links_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+profile_open_acceptance="$repo/tests/profile_open_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$profile_open_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$profile_open_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux" --portable
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/sound_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
@@ -239,6 +254,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "operate an on-screen deck without USB and keep X11 shortcut focus in the target app",
                                  "toggle the same on-screen controls from a local action, CLI command and simulated USB key",
                                  "operate and edit larger profiles while preserving simulated USB mappings",
+                                 "open each profile archive type through the desktop launcher, cancel a review, and forward a relative path to the running editor",
                                  "hide and reopen", "ordered sequences", "imported page jumps and controls",
                                  "edit and trigger key gestures", "search, save and launch desktop applications",
                                  "record and save modifier-only chords and import legacy keypad Divide",

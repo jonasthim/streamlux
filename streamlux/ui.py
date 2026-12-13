@@ -249,7 +249,11 @@ class Application(Gtk.Application):
         options = command_line.get_options_dict()
         arguments = command_line.get_arguments()
         if len(arguments) > 1:
-            return self.open_plugin_link(arguments[1], command_line)
+            target = arguments[1]
+            scheme = (GLib.uri_parse_scheme(target) or "").casefold()
+            if scheme == "streamdeck":
+                return self.open_plugin_link(target, command_line)
+            return self.open_profile_argument(target, scheme, command_line)
         if any(options.contains(name) for name in ("panel", "toggle-panel", "mixer")):
             if self.window is None:
                 self.create_editor()
@@ -261,6 +265,33 @@ class Application(Gtk.Application):
                 self.window.open_control_panel()
         else:
             self.activate()
+        return 0
+
+    def open_profile_argument(self, target, scheme, command_line):
+        try:
+            if scheme == "file":
+                filename, host = GLib.filename_from_uri(target)
+                if host and host.casefold() != "localhost":
+                    raise ValueError("Choose a local profile archive")
+                path = Path(filename)
+            elif not scheme:
+                path = Path(command_line.create_file_for_arg(target).get_path())
+            else:
+                raise ValueError("Choose a local profile archive or a Stream Deck plugin link")
+            if path.suffix.casefold() not in {PROFILE_EXTENSION, ELGATO_PROFILE_EXTENSION.casefold(),
+                                               ELGATO_BACKUP_EXTENSION.casefold(), ".zip"}:
+                raise ValueError("Choose an Elgato profile, profile backup, or Streamlux profile bundle")
+            if not path.is_file():
+                raise ValueError(f"Profile archive could not be opened. {path}")
+        except (GLib.Error, OSError, ValueError) as error:
+            command_line.printerr_literal(f"{error}\n")
+            if self.window:
+                self.window.flash(str(error), True)
+            return 1
+        if self.window is None:
+            self.create_editor()
+        self.window.present()
+        self.window.queue_profile_file(path)
         return 0
 
     def open_plugin_link(self, url, command_line):
@@ -304,6 +335,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.decks_asleep_before_suspend = set()
         self.panel = None
         self.tutorial_window = None
+        self.file_choosers = set()
+        self.profile_files = deque()
+        self.profile_open_source = None
         self.deck_view = self.create_deck_view()
         self.usb_views = {}
         self.device = IDLE
@@ -3779,15 +3813,19 @@ class MainWindow(Gtk.ApplicationWindow):
             dialog.add_filter(file_filter)
 
         def response(_, result):
-            if result == Gtk.ResponseType.ACCEPT and (file := dialog.get_file()):
-                path = file.get_path()
-                if path:
-                    action(Path(path))
-                else:
-                    self.flash("Choose a local file or folder", True)
-            dialog.destroy()
+            try:
+                if result == Gtk.ResponseType.ACCEPT and (file := dialog.get_file()):
+                    path = file.get_path()
+                    if path:
+                        action(Path(path))
+                    else:
+                        self.flash("Choose a local file or folder", True)
+            finally:
+                self.file_choosers.discard(dialog)
+                dialog.destroy()
 
         dialog.connect("response", response)
+        self.file_choosers.add(dialog)
         dialog.show()
 
     def export_workspace(self):
@@ -4253,6 +4291,21 @@ class MainWindow(Gtk.ApplicationWindow):
     def import_profiles(self):
         self.pick_file("Import profile", [f"*{PROFILE_EXTENSION}", "*.streamDeckProfile", f"*{ELGATO_BACKUP_EXTENSION}",
                                          "*.streamdeckprofile", "*.zip", "*.ZIP"], self.import_file)
+
+    def queue_profile_file(self, path):
+        self.profile_files.append(path)
+        if self.profile_open_source is None:
+            self.profile_open_source = GLib.timeout_add(100, self.open_next_profile_file)
+
+    def open_next_profile_file(self):
+        if self.file_choosers or any(window.get_visible() and window.get_modal()
+                                     for window in Gtk.Window.list_toplevels()):
+            return GLib.SOURCE_CONTINUE
+        self.import_file(self.profile_files.popleft())
+        if self.profile_files:
+            return GLib.SOURCE_CONTINUE
+        self.profile_open_source = None
+        return GLib.SOURCE_REMOVE
 
     def review_profile_setup(self):
         profile = self.profile
@@ -5971,7 +6024,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_view.folder_return.cancel()
         self.plugins.close()
         for source in (self.tick_source, self.sync_source, self.usb_artwork_source, self.deck_view.deck_idle_source,
-                       self.note_source, self.plugin_redraw,
+                       self.note_source, self.plugin_redraw, self.profile_open_source,
                        self.device_selection_source, self.clock_source, self.countdown_source):
             if source:
                 GLib.source_remove(source)

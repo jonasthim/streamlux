@@ -15,6 +15,7 @@ PORTABLE_NAME = DESKTOP_NAME + ".Portable"
 NATIVE_LAUNCHER = Path("/usr/bin/streamlux")
 GROUP = "Desktop Entry"
 MARKER = "X-Streamlux-Managed"
+PROFILE_MIME = Path("mime/packages") / f"{DESKTOP_NAME}.mime.xml"
 
 
 def owned_launcher(path, local_share=None):
@@ -94,6 +95,13 @@ def install_desktop():
     for action, option in (("Controls", "--panel"), ("Mixer", "--mixer")):
         entry.set_string(f"Desktop Action {action}", "Exec", f'"{escaped}" {option}')
     entry.set_boolean(GROUP, MARKER, True)
+    if (definition := share / PROFILE_MIME).is_file():
+        with atomic_file(local_share / PROFILE_MIME, "wb") as mime:
+            mime.write(definition.read_bytes())
+        if updater := shutil.which("update-mime-database"):
+            result = subprocess.run([updater, str(local_share / "mime")], check=False)
+            if result.returncode:
+                raise ValueError("The desktop file type database could not be updated.")
     with atomic_file(local_share / icons / f"{PORTABLE_NAME}.svg", "wb") as icon:
         icon.write((share / icons / f"{DESKTOP_NAME}.svg").read_bytes())
     with atomic_file(target, "w") as launcher:

@@ -22,7 +22,7 @@ jobs:
             gir1.2-gtk-4.0 gir1.2-soup-3.0 libhidapi-libusb0 xdg-utils adwaita-icon-theme \
             gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-pipewire \
             pipewire-bin wireplumber \
-            xvfb xauth libxtst6 openbox xdg-desktop-portal weston dbus-x11 desktop-file-utils rpm \
+            xvfb xauth libxtst6 openbox xdg-desktop-portal weston dbus-x11 desktop-file-utils shared-mime-info rpm \
             binutils libarchive-tools zstd libfuse2t64 fuse3 librsvg2-bin librsvg2-common curl makepkg fakeroot pacman-package-manager
       - name: Fetch and verify packaging tools
         run: python3 scripts/fetch_release_tools.py "$RUNNER_TEMP/streamlux-tools"
@@ -53,6 +53,7 @@ jobs:
           test ! -e "$previous_entry"
           cmp "$RUNNER_TEMP/old-desktop-entry" "$XDG_DATA_HOME/streamlux/launcher-backups"/previous-*/dev.streamlux.Streamlux.desktop
           desktop-file-validate /usr/share/applications/dev.streamlux.Streamlux.desktop
+          grep -F 'application/x-elgato-streamdeck-profile:*.streamdeckprofile' /usr/share/mime/globs2
           test -f /usr/lib/udev/rules.d/70-streamlux.rules
           sudo dpkg --remove streamlux
           test ! -e /usr/bin/streamlux
