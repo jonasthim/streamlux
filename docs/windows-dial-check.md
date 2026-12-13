@@ -26,18 +26,17 @@ Use `plus-fitted.streamDeckProfile` for a Plus or `plus-xl-fitted.streamDeckProf
 
 ## Verify the Windows exports
 
-Keep the observed markers, the Elgato version, and both exported profiles together. Copy the exports to Linux and run these commands from the Streamlux source tree at the release tag. Substitute `plus-xl` for `plus` when testing a Plus XL.
+Keep the observed markers, the Elgato version, and both exported profiles together. Copy the exports to Linux and run the installed Streamlux command from the release that supplied the profiles. Substitute `plus-xl` for `plus` when testing a Plus XL. If you use an AppImage or portable build, run its executable with the same arguments.
 
 ```sh
-python3 scripts/windows_dial_check.py verify plus windows-reexport.streamDeckProfile
-python3 scripts/windows_dial_check.py --fitted verify plus windows-fitted-reexport.streamDeckProfile
+streamlux --verify-windows-dial-check plus windows-reexport.streamDeckProfile windows-fitted-reexport.streamDeckProfile
 ```
 
 The standard verifier checks the saved device model, page order, and key and dial actions. The fitted verifier follows folder shortcuts and checks the Back keys, pin, override, and fitted dial. Record both results alongside the Windows observations.
 
 ## Generate profiles from source
 
-For development builds, use `create` instead of `verify` and give each profile a new output path. To use the Python files from an extracted package, pass `--payload` before `create` or `verify`. For an extracted Debian package, that directory is `usr/lib/streamlux`.
+For development builds, run the source script with the model and a new output path for each profile. The script also accepts `verify` in place of `create` to check a single exported profile.
 
 ```sh
 python3 scripts/windows_dial_check.py create plus plus.streamDeckProfile

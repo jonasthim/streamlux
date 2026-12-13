@@ -39,6 +39,25 @@ class WindowsDialCheckTests(unittest.TestCase):
                 reviewed = self.command("verify", target, profile)
                 self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
 
+    def test_application_command_verifies_both_exports_before_reporting_success(self):
+        standard = self.directory / "Windows export.streamDeckProfile"
+        fitted = self.directory / "Windows fitted export.streamDeckProfile"
+        for path, is_fitted in ((standard, False), (fitted, True)):
+            created = self.command("create", "plus", path, fitted=is_fitted)
+            self.assertEqual(created.returncode, 0, created.stderr)
+        command = [sys.executable, "-m", "streamlux", "--verify-windows-dial-check", "plus", standard, fitted]
+        verified = subprocess.run(command, cwd=CHECK.parents[1], check=False, capture_output=True, text=True)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        self.assertIn(f"{standard.name} preserved the Stream Deck + model", verified.stdout)
+        self.assertIn(f"{fitted.name} preserved the Stream Deck + model", verified.stdout)
+        self.assertIn("Verified both profiles with Streamlux", verified.stdout)
+
+        fitted.write_text("invalid archive")
+        rejected = subprocess.run(command, cwd=CHECK.parents[1], check=False, capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn(fitted.name, rejected.stderr)
+        self.assertEqual(rejected.stdout, "")
+
     def test_fitted_profiles_verify_folder_links_independently_of_folder_names(self):
         def rename_folders(manifest):
             if manifest.get("Name") in {"Utilities", "Cue bank", "Utilities · More 1"}:

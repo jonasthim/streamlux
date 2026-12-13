@@ -246,7 +246,6 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$classic_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 
-windows_check="$repo/scripts/windows_dial_check.py"
 windows_bundle="streamlux-windows-dial-check-${tag#v}.zip"
 grep -Fq "https://github.com/jonasthim/streamlux/releases/download/$tag/$windows_bundle" "$assets/RELEASE_NOTES.md"
 windows_profiles="$scratch/windows-dial-check"
@@ -257,13 +256,11 @@ diff -u <(printf '%s\n' README.md plus-fitted.streamDeckProfile plus-xl-fitted.s
 bsdtar -xf "$assets/$windows_bundle" -C "$windows_profiles"
 diff -u <(printf 'Streamlux %s\nSource commit %s\n\n' "$tag" "$source_commit"; cat "$repo/docs/windows-dial-check.md") \
     "$windows_profiles/README.md"
-for payload in "$scratch/deb/usr/lib/streamlux" "$scratch/image/squashfs-root/usr/lib/streamlux"; do
-    for model in plus plus-xl; do
-        "$python_for_desktop" -I "$windows_check" --payload "$payload" \
-            verify "$model" "$windows_profiles/$model.streamDeckProfile"
-        "$python_for_desktop" -I "$windows_check" --payload "$payload" --fitted \
-            verify "$model" "$windows_profiles/$model-fitted.streamDeckProfile"
-    done
+for model in plus plus-xl; do
+    verify=(--verify-windows-dial-check "$model" "$windows_profiles/$model.streamDeckProfile"
+        "$windows_profiles/$model-fitted.streamDeckProfile")
+    "$scratch/deb/usr/bin/streamlux" "${verify[@]}"
+    "$appimage" --appimage-extract-and-run "${verify[@]}"
 done
 
 python3 - "$assets" "$source_commit" "$tag" <<'PY'
@@ -401,7 +398,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
            "package_checks": ["extract", "compare payload", "verify installed CLI version", "include the Pedal and Galleon USB access rules",
                               "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers alongside the native desktop entry",
-                              "verify the published Windows dial check bundle against the packaged Plus and Plus XL profile importer",
+                              "verify both Windows dial check profiles for Plus and Plus XL through the packaged CLI",
                               "verify saved Plus and Plus XL USB check reports against the exact release source"],
            "physical_events": "outside of hosted desktop tests"}
 (Path(output) / "ACCEPTANCE.json").write_text(json.dumps(receipt, indent=2) + "\n")

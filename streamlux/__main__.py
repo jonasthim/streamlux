@@ -18,6 +18,8 @@ def main():
     parser.add_argument("--list-devices", action="store_true", help="List supported connected decks")
     parser.add_argument("--verify-device-check", type=Path, metavar="REPORT",
                         help="Verify a saved USB device check report for this release")
+    parser.add_argument("--verify-windows-dial-check", nargs=3, metavar=("MODEL", "STANDARD", "FITTED"),
+                        help="Verify the two Windows dial check exports for plus or plus-xl")
     parser.add_argument("--install-desktop", action="store_true", help="Register this copy in the application menu")
     parser.add_argument("target", nargs="?", help="Review a local profile archive or open a Stream Deck plugin link")
     args = parser.parse_args()
@@ -45,6 +47,17 @@ def main():
             verify_report_file(args.verify_device_check)
         except (OSError, TypeError, ValueError) as error:
             parser.exit(1, f"Could not verify the device check. {error}\n")
+        return 0
+    if args.verify_windows_dial_check is not None:
+        from .windows_dial_check import verify_exports
+        model, standard, fitted = args.verify_windows_dial_check
+        try:
+            results = verify_exports(model, Path(standard), Path(fitted))
+        except ValueError as error:
+            parser.exit(1, f"Could not verify the Windows dial check. {error}\n")
+        for result in results:
+            print(result)
+        print(f"Verified both profiles with Streamlux {__version__}.")
         return 0
     from .ui import Application
     options = [flag for flag, enabled in (("--panel", args.panel), ("--toggle-panel", args.toggle_panel),
