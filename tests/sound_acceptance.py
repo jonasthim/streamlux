@@ -579,7 +579,7 @@ def exercise_mixer(work, win, wait_until):
         wait_until(lambda: feedback("50%"))
         deck.touch_callback(deck, SimpleNamespace(name="SHORT"), {"x": 75, "y": 20})
         wait_until(lambda: feedback("Muted · 50%")
-                   and panel.buttons[("dials", 0)].get_child().get_label() == "Unmute")
+                   and panel.buttons[("dials", 0)].get_child().caption.get_label() == "Unmute")
         assert wpctl("get-volume", first_id) == "Volume: 0.50 [MUTED]"
 
         for tag in ("Apple", "Blue", "Cyan", "Gold"):

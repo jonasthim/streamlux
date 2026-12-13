@@ -149,7 +149,7 @@ Open the **Application mixer** from the toolbar, the desktop launcher, or a key 
 
 **Dial stacks** let one dial control several things. Select a dial and choose **Create dial stack**. Add layers and assign clockwise, counterclockwise, and tap actions to each. Press the physical dial to switch layers and tap the strip above it to run the selected layer's tap action. The strip shows the active layer and the workspace remembers it.
 
-**Action wheels** put several key actions on one dial. Choose **Create action wheel** and add actions. Turn the dial or tap the strip's side arrows to select an action. Press the dial or tap the center to run it. Compatible keypad SDK plugins can run from a wheel.
+**Action wheels** put several key actions on one dial. Choose **Create action wheel** and add actions. Assign still or animated artwork with **Choose image** or **Icon library**, then save the binding. The editor, on-screen dial, and supported USB display show the selected action's artwork. Turn the dial or tap the strip's side arrows to select an action. Press the dial or tap the center to run it. Compatible keypad SDK plugins can run from a wheel.
 
 **World clock** displays live time on a key or in a dial's touch-strip area. Enter one or more IANA time zones such as `Europe/Stockholm`, or use `Local` for the host's time. Choose a digital 12-hour or 24-hour face, or an analog face. Press a key to cycle its zones. On a dial, tap or turn to cycle zones when the dial has a free turn binding. Imported clocks keep their zones. Portable users need the host's `tzdata` package for named time zones.
 

@@ -11,7 +11,7 @@ from StreamDeck.Transport.Transport import TransportError
 
 from streamlux.hardware import IDLE, DeviceIdentity, Hardware, paint_key
 from streamlux.importer import store_image
-from streamlux.model import Binding, Page
+from streamlux.model import Binding, DialStack, Page
 from streamlux.title_style import TitleStyle
 
 
@@ -194,7 +194,7 @@ class HardwareTest(unittest.TestCase):
             image = store_image(directory, raw.getvalue())
             animated = Binding("paste_text", value="Animated", image=image, show_title=False)
             page = Page("Home", keys={"0,0": animated, "1,0": Binding("paste_text", "Static")},
-                        dials={"0:press": replace(animated, dial_keypad=True)})
+                        dial_stacks={"0": DialStack([{"press": animated}], wheel=True)})
             with patch("streamlux.image_animation.elapsed_ms", return_value=0) as clock:
                 self.hardware.sync(page, 67, directory)
                 self.assertEqual(self.hardware.animated_keys, {0})

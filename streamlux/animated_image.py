@@ -18,12 +18,13 @@ class AnimatedImage(Gtk.Image):
         self.size = size
         self.frame_index = None
         self.source = None
+        self.playing = True
         self.connect("map", lambda _: self.refresh())
-        self.connect("unmap", self.stop)
+        self.connect("unmap", lambda _: self.stop())
 
     def refresh(self):
         self.source = None
-        if animation := stored_animation(self.path):
+        if self.playing and (animation := stored_animation(self.path)):
             now = elapsed_ms()
             index, frame, remaining = animation.sample(now)
             if self.frame_index != index:
@@ -35,7 +36,16 @@ class AnimatedImage(Gtk.Image):
             self.source = GLib.timeout_add(max(1, now + remaining - elapsed_ms()), self.refresh)
         return GLib.SOURCE_REMOVE
 
-    def stop(self, _widget):
+    def set_playing(self, playing):
+        if playing == self.playing:
+            return
+        self.playing = playing
+        if playing and self.get_mapped():
+            self.refresh()
+        else:
+            self.stop()
+
+    def stop(self):
         if self.source is not None:
             GLib.source_remove(self.source)
             self.source = None

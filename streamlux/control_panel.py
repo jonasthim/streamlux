@@ -20,7 +20,14 @@ from gi.repository import Gdk, GLib, Gtk
 
 from . import clocks
 from .action_status import paint_status, status_badge
-from .actions import ACTIONS, SWITCH_FACE_KINDS, switch_face_title, switch_next
+from .actions import (
+    ACTIONS,
+    SWITCH_FACE_KINDS,
+    dial_artwork_face,
+    switch_face_title,
+    switch_next,
+)
+from .animated_image import AnimatedImage, artwork_image
 from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_reading, audio_title
 from .gestures import HOLD_MS, KeyGestures
@@ -74,6 +81,30 @@ class DialFeedbackPicture(Gtk.Picture):
         left, top = (self.get_width() - width * scale) / 2, (self.get_height() - height * scale) / 2
         x, y = (x - left) / scale, (y - top) / scale
         return (int(x), int(y)) if 0 <= x < width and 0 <= y < height else None
+
+
+class DialButtonContent(Gtk.Box):
+    def __init__(self):
+        super().__init__(spacing=5, halign=Gtk.Align.CENTER)
+        self.caption = Gtk.Label(ellipsize=3, max_width_chars=13)
+        self.append(self.caption)
+        self.path = None
+        self.artwork = None
+
+    def set_artwork(self, path, *, playing):
+        if self.path != path:
+            if self.artwork is not None:
+                self.remove(self.artwork)
+            self.path = path
+            self.artwork = artwork_image(path, 26) if path else None
+            if self.artwork is not None:
+                self.artwork.set_can_target(False)
+                self.prepend(self.artwork)
+        self.set_playing(playing)
+
+    def set_playing(self, playing):
+        if isinstance(self.artwork, AnimatedImage):
+            self.artwork.set_playing(playing)
 
 
 class StatusOverlay(Gtk.Overlay):
@@ -314,8 +345,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                                    lambda i=i: self.tap("dials", i, "turn", -1), "go-previous-symbolic")
                 middle = self.button(f"Press dial {i + 1}", lambda i=i: self.tap("dials", i))
                 middle.set_hexpand(True)
-                middle.get_child().set_ellipsize(3)
-                middle.get_child().set_max_width_chars(13)
+                middle.set_child(DialButtonContent())
                 right = self.button(f"Turn dial {i + 1} right",
                                     lambda i=i: self.tap("dials", i, "turn", 1), "go-next-symbolic")
                 for control in (left, middle, right):
@@ -461,6 +491,12 @@ class ControlPanel(Gtk.ApplicationWindow):
             GLib.source_remove(self.artwork_source)
             self.artwork_source = None
 
+    def pause_artwork(self):
+        self.stop_artwork()
+        for (group, _), button in self.buttons.items():
+            if group == "dials":
+                button.get_child().set_playing(False)
+
     def can_animate(self):
         return self.get_visible() and not (self.owner.input_paused or self.owner.app.exiting)
 
@@ -519,13 +555,24 @@ class ControlPanel(Gtk.ApplicationWindow):
                     for mode in DIAL_MODES if (binding := page.dial_binding(index, mode)) is not None}
         press = bindings.get("press")
         binding = next((b for b in bindings.values() if b and b.kind != "empty"), None)
+        face = dial_artwork_face(binding, wheel=bool(stack and stack.wheel))
         name = binding.title or ACTIONS[binding.kind][0] if binding else f"Dial {index + 1}"
+        if face is not None and face is not binding:
+            name = switch_face_title(face)
         readings = self.owner.audio_monitor.readings
         audio = audio_reading(binding, readings)
         middle = self.buttons[("dials", index)]
         mixer = self.owner.mixer is not None
         middle.set_size_request(70 if mixer else -1, 56 if audio and binding.show_title and not mixer else -1)
-        dial_label = middle.get_child()
+        content = middle.get_child()
+        path = None
+        if face and face.image and not audio and face.kind not in {"clock", "countdown"}:
+            candidate = self.owner.store.images / str(face.image)
+            if candidate.is_file():
+                path = candidate
+        content.set_artwork(path, playing=not (self.owner.input_paused or self.owner.app.exiting))
+        dial_label = content.caption
+        dial_label.set_visible(path is None or face.show_title)
         if audio:
             name = audio_title(binding)
             if mixer:
@@ -576,7 +623,7 @@ class ControlPanel(Gtk.ApplicationWindow):
 
     def dispose_controls(self):
         self.cancel_inputs()
-        self.stop_artwork()
+        self.pause_artwork()
         if self.update_source is not None:
             GLib.source_remove(self.update_source)
             self.update_source = None

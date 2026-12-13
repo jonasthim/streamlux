@@ -31,6 +31,7 @@ from .actions import (
     SWITCH_FACE_KINDS,
     brightness_percent,
     command,
+    dial_artwork_face,
     elgato_open_app,
     focus_existing_window,
     hold_to_close,
@@ -968,7 +969,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.cancel_device_check(reason)
         if self.panel is not None:
             self.panel.cancel_inputs()
-            self.panel.stop_artwork()
+            self.panel.pause_artwork()
         for view in views:
             view.key_gestures.cancel()
             view.clear_presses()
@@ -2182,27 +2183,18 @@ class MainWindow(Gtk.ApplicationWindow):
                     dial_text.append(self.audio_widget(binding))
                     text.set_text(audio_title(binding))
                     text.set_visible(binding.show_title)
-                elif binding.kind in SWITCH_FACE_KINDS:
-                    state = switch_next(binding)
-                    face = binding.steps[state]
+                elif face := dial_artwork_face(binding, wheel=bool(stack and stack.wheel)):
                     face_path = self.store.images / face.image
                     if face.image and face_path.is_file():
-                        image = artwork_image(face_path, 26)
-                        dial_text.append(image)
+                        graphic = artwork_image(face_path, 26)
                     else:
-                        dial_text.append(label(f"{state + 1}/2", "dial-mark", .5))
-                    text.set_text(switch_face_title(face))
+                        mark = f"{switch_next(binding) + 1}/2" if face is not binding else "◉"
+                        graphic = label(mark, "dial-mark", .5)
+                    dial_text.append(graphic)
+                    if face is not binding:
+                        text.set_text(switch_face_title(face))
                     text.set_visible(face.show_title)
                     style_preview_title(text, face.title_style)
-                elif binding.dial_keypad:
-                    path = self.store.images / binding.image
-                    if binding.image and path.is_file():
-                        graphic = artwork_image(path, 26)
-                    else:
-                        graphic = label("◉", "dial-mark", .5)
-                    dial_text.append(graphic)
-                    text.set_visible(binding.show_title)
-                    style_preview_title(text, binding.title_style)
                 else:
                     dial_text.append(label("◉", "dial-mark", .5))
                 dial_text.append(text)
@@ -3005,8 +2997,8 @@ class MainWindow(Gtk.ApplicationWindow):
             kind, action, dial_keypad, _ = actions[kind_picker.get_selected()]
             switch = kind in SWITCH_FACE_KINDS
             shortcut_switch = kind == "hotkey_switch"
-            key_face = group == "keys" or dial_keypad
-            editing_plugin_faces = show_plugin_faces(action, key_face or wheel) if kind == "plugin" else False
+            key_face = group == "keys" or dial_keypad or wheel
+            editing_plugin_faces = show_plugin_faces(action, key_face) if kind == "plugin" else False
             plugin_faces.set_visible(editing_plugin_faces)
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)

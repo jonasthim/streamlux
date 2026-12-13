@@ -9,7 +9,7 @@ from streamlux.backup import export_backup, read_backup
 from streamlux.elgato_export import prepare_elgato_profile
 from streamlux.image_animation import Animation, decode_animation
 from streamlux.importer import normalize_image, read_profiles, store_image
-from streamlux.model import Binding, Store
+from streamlux.model import Binding, DialStack, Store
 
 
 class AnimatedArtworkTest(unittest.TestCase):
@@ -41,15 +41,21 @@ class AnimatedArtworkTest(unittest.TestCase):
                 with Image.open(io.BytesIO(normalize_image(data))) as thumbnail:
                     self.assertFalse(thumbnail.is_animated)
                 profile.page.keys["0,0"] = Binding("paste_text", value="Animated", image=artwork)
+                profile.page.dial_stacks["0"] = DialStack([
+                    {"press": Binding("paste_text", value="Animated dial", image=artwork)},
+                ], wheel=True)
                 backup = Path(work) / "workspace.streamlux"
                 export_backup(backup, workspace, store.images)
                 recovered, media = read_backup(backup)
                 self.assertEqual(recovered.profile.page.keys["0,0"].image, artwork)
+                self.assertEqual(recovered.profile.page.dial_binding(0, "press").image, artwork)
                 self.check_animation(media[artwork])
                 profile_file = Path(work) / "animation.streamDeckProfile"
-                prepare_elgato_profile(store, profile, "Stream Deck MK.2").save(profile_file)
+                prepare_elgato_profile(store, profile, "Stream Deck +").save(profile_file)
                 restored, = read_profiles(profile_file, store.images)
+                self.assertTrue(restored.page.dial_stacks["0"].wheel)
                 self.check_animation((store.images / restored.page.keys["0,0"].image).read_bytes())
+                self.check_animation((store.images / restored.page.dial_binding(0, "press").image).read_bytes())
 
     def check_animation(self, data):
         with Image.open(io.BytesIO(data)) as png:

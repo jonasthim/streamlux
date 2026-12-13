@@ -11,7 +11,14 @@ from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
 from .action_status import paint_status
-from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, switch_next
+from .actions import (
+    ACTIONS,
+    COLORS,
+    SWITCH_FACE_KINDS,
+    dial_artwork_face,
+    switch_face_title,
+    switch_next,
+)
 from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_reading, audio_target, audio_title
 from .image_animation import AnimationSample
@@ -750,18 +757,18 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
             timer = timer_frames.get(id(binding)) or countdowns.idle_reading(binding)
             label, subtitle = timer.text, timer.caption(binding)
             foreground = COLORS["mint" if timer.status == "finished" else "amber"][1]
+        face = dial_artwork_face(binding, wheel=bool(stack and stack.wheel))
         switch = binding and binding.kind in SWITCH_FACE_KINDS
         if switch:
             state = switch_next(binding)
-            face = binding.steps[state]
             action = "Sequence" if binding.kind == "sequence_switch" else "Shortcut"
             status = f"{action} {state + 1}/2"
             subtitle = f"{status} · {subtitle}" if stack and stack.wheel else status
             label = switch_face_title(face) if face.show_title else ""
             binding = face
-        show_image = bool(binding and ((stack and stack.wheel) or switch or binding.dial_keypad)
-                          and binding.kind != "countdown"
-                          and binding.image and image_dir is not None)
+        show_image = bool(face and face.kind != "countdown" and face.image and image_dir is not None)
+        if show_image and not reading and not face.show_title:
+            label = ""
         if (reading and reading.mode == "analog") or show_image:
             size = max(1, int(min(title_width, height * .38)))
             icon_binding = replace(binding, show_title=False)

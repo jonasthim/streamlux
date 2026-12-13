@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -23,17 +24,27 @@ def descendants(parent, kind):
 def exercise(config, desktop, compact):
     from streamlux.animated_image import AnimatedImage
     from streamlux.importer import store_image
-    from streamlux.model import Binding, Store
-    from streamlux.ui import Application, GLib
+    from streamlux.model import Binding, DialStack, Store
+    from streamlux.ui import Application, GLib, Gtk
 
     store = Store(config)
     workspace = store.load()
+    fixture = config.with_name("artwork.gif")
     with io.BytesIO() as raw:
         red, blue = (Image.new("RGB", (72, 72), color) for color in ("red", "blue"))
         red.save(raw, "GIF", save_all=True, append_images=[blue], duration=[50, 50], loop=0)
-        image = store_image(store.images, raw.getvalue())
+        fixture.write_bytes(raw.getvalue())
+        image = store_image(store.images, fixture.read_bytes())
+    with io.BytesIO() as raw:
+        Image.new("RGB", (72, 72), "green").save(raw, "PNG")
+        alternate = store_image(store.images, raw.getvalue())
+    workspace.profile.preview_model = "Stream Deck +"
     workspace.profile.page.icon = image
     workspace.profile.page.keys["0,0"] = Binding("paste_text", value="Animation", image=image, show_title=False)
+    workspace.profile.page.dial_stacks["0"] = DialStack([
+        {"press": Binding("paste_text", "Animated", "First", show_title=False)},
+        {"press": Binding("paste_text", "Static", "Second", image=alternate)},
+    ], wheel=True)
     store.save(workspace)
 
     app = Application(SimpleNamespace(config=config, preview=True, background=False))
@@ -42,46 +53,83 @@ def exercise(config, desktop, compact):
     window = app.window
     context = GLib.MainContext.default()
 
-    def observe_playback(previews, panel):
-        samples = [[] for _ in range(len(previews) + 1)]
+    def wait_until(predicate):
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             while context.pending():
                 context.iteration(False)
+            if predicate():
+                return True
+            time.sleep(.005)
+        return False
+
+    def observe_playback(previews, panel):
+        samples = [[] for _ in range(len(previews) + 1)]
+
+        def capture():
             images = [widget.frame_index for widget in previews]
             art = panel.rendered.get(0)
             images.append(art[2] if art else None)
             for history, frame in zip(samples, images, strict=True):
                 if frame is not None and (not history or frame != history[-1]):
                     history.append(frame)
-            if all(len(history) >= 6 and len(set(history)) == 2 for history in samples):
-                return
-            time.sleep(.005)
-        raise AssertionError(f"Fast animation frame changes for key, page and panel: {[len(s) for s in samples]}")
+            return all(len(history) >= 6 and len(set(history)) == 2 for history in samples)
+
+        assert wait_until(capture), f"Fast animation frame counts: {[len(s) for s in samples]}"
 
     try:
         assert desktop in type(window.get_display()).__name__.casefold()
         assert window.hardware.deck is None
         if compact:
             window.set_default_size(960, 660)
-        key, = descendants(window.console, AnimatedImage)
+        window.choose_dial(0)
+        choose_image = next(button for button in descendants(window.editor, Gtk.Button)
+                            if button.get_tooltip_text() == "Choose image" and button.get_visible())
+        assert wait_until(choose_image.get_mapped), "The action wheel image picker is hidden"
+
+        def choose_fixture(title, patterns, apply):
+            assert "*.gif" in patterns
+            apply(fixture)
+
+        with patch.object(window, "pick_file", side_effect=choose_fixture):
+            choose_image.emit("clicked")
+        next(button for button in descendants(window.editor, Gtk.Button)
+             if button.get_label() == "Save binding").emit("clicked")
+        assert store.load().profile.page.dial_binding(0, "press").image == image
+        editor_dial = window.editor_dial_status[0][0]
+        dial, = descendants(editor_dial, AnimatedImage)
+        key, = (widget for widget in descendants(window.console, AnimatedImage) if widget is not dial)
         icon, = descendants(window.pages, AnimatedImage)
         window.open_control_panel()
         panel = window.panel
-        observe_playback([key, icon], panel)
+        content = panel.buttons["dials", 0].get_child()
+        dial_artwork = content.artwork
+        assert isinstance(dial_artwork, AnimatedImage)
+        assert content.path.name == image and not content.caption.get_visible()
+        observe_playback([key, icon, dial, dial_artwork], panel)
         assert panel.artwork_source is not None
         panel.hide_controls()
-        assert panel.artwork_source is None
+        assert panel.artwork_source is None and dial_artwork.source is None
         window.open_control_panel()
-        observe_playback([], panel)
+        observe_playback([dial_artwork], panel)
         window.session_lock_changed(True)
-        assert panel.artwork_source is None
+        assert panel.artwork_source is None and dial_artwork.source is None
         window.session_lock_changed(False)
-        observe_playback([], panel)
+        observe_playback([dial_artwork], panel)
+        panel.buttons["cw", 0].emit("clicked")
+        assert wait_until(lambda: content.path and content.path.name == alternate)
+        assert content.caption.get_visible() and content.caption.get_label() == "Static"
+        assert dial_artwork.source is None
+        assert content.artwork.get_paintable() is not None and not isinstance(content.artwork, AnimatedImage)
+        assert wait_until(lambda: any(widget.get_paintable() is not None
+                                      for widget in descendants(window.editor_dial_status[0][0], Gtk.Image)))
+        panel.buttons["ccw", 0].emit("clicked")
+        assert wait_until(lambda: isinstance(content.artwork, AnimatedImage))
+        observe_playback([content.artwork], panel)
         window.close_control_panel(panel)
-        assert panel.artwork_source is None
-        print(f"{desktop}: played 50 ms frames on editor keys, page icons and on-screen controls, "
-              "and restarted playback after hiding and unlocking")
+        assert panel.artwork_source is None and content.artwork.source is None
+        print(f"{desktop}: assigned dial art, played 50 ms frames on keys, page icons and dials, switched artwork, "
+              "and resumed after hiding and unlocking")
     finally:
         app.close_application()
 

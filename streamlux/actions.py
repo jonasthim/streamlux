@@ -66,6 +66,14 @@ def switch_face_title(face):
     return face.title or face.value or fallback
 
 
+def dial_artwork_face(binding, *, wheel=False):
+    if binding is None:
+        return None
+    if binding.kind in SWITCH_FACE_KINDS:
+        return binding.steps[switch_next(binding)]
+    return binding if binding.dial_keypad or wheel else None
+
+
 COLORS = {
     "neutral": ("#19191c", "#a1a1aa"),
     "iris": ("#262b17", "#d2f65a"),
