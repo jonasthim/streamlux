@@ -216,6 +216,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$tray_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$tray_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+panel_shortcut_acceptance="$repo/tests/panel_shortcut_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$panel_shortcut_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$panel_shortcut_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/sound_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
@@ -273,6 +278,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "export a workspace with or without history and recover undo and redo with artwork from an earlier edit",
                                  "start from a per-user desktop login entry, keep the editor hidden, reopen the same editor manually, and remove the entry from Settings",
                                  "register the tray icon when its host starts or restarts, reopen the editor and controls, and quit from the tray",
+                                 "request a desktop global shortcut, toggle on-screen controls once per press, and restore or disable the binding",
                                  "hide and reopen", "ordered sequences", "imported page jumps and controls",
                                  "edit and trigger key gestures", "search, save and launch desktop applications",
                                  "record and save modifier-only chords and import legacy keypad Divide",

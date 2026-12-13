@@ -121,6 +121,7 @@ from .model import (
     uid,
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
+from .panel_shortcut import PanelShortcut
 from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_fitting import prepare_fitted_profile
@@ -367,6 +368,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.system_sleeping = False
         self.decks_asleep_before_suspend = set()
         self.panel = None
+        self.panel_shortcut = (PanelShortcut(self.store.path.parent / "panel-shortcut",
+                                            self.use_global_panel_shortcut, self.refresh_panel_shortcut)
+                               if not (app.args.config or app.args.preview) else None)
         self.tutorial_window = None
         self.file_choosers = set()
         self.profile_files = deque()
@@ -454,6 +458,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh()
         self.tick_source = GLib.timeout_add_seconds(2, self.scan) if not app.args.preview else None
         self.connect("close-request", self.close_window)
+        if self.panel_shortcut is not None:
+            self.panel_shortcut.restore()
         if app.load_error:
             self.flash(app.load_error, True, timeout=0)
 
@@ -771,13 +777,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.panel.show_controls()
         self.sync_deck_controls()
 
-    def toggle_control_panel(self):
+    def toggle_control_panel(self, *, startup_id=None):
         if self.panel_visible:
             self.panel.hide_controls()
             self.sequences.stop(panel=self.panel)
             self.sync_deck_controls()
         else:
-            self.open_control_panel()
+            self.open_control_panel(startup_id=startup_id)
 
     def close_control_panel(self, panel):
         if self.panel is not panel:
@@ -846,6 +852,19 @@ class MainWindow(Gtk.ApplicationWindow):
                                                 active=self.workspace.keep_running)
         self.background_switch.connect("toggled", self.toggle_background)
         runtime.append(self.background_switch)
+        if self.panel_shortcut is not None:
+            runtime.append(label("On-screen controls shortcut", "field-label"))
+            self.panel_shortcut_status = label(self.panel_shortcut.message, "subtle")
+            self.panel_shortcut_status.set_wrap(True)
+            runtime.append(self.panel_shortcut_status)
+            shortcut_actions = box(spacing=8)
+            self.panel_shortcut_enable = button("Set shortcut", lambda _: self.panel_shortcut.enable(), "quiet")
+            self.panel_shortcut_configure = button("Change shortcut", lambda _: self.panel_shortcut.configure(), "quiet")
+            self.panel_shortcut_disable = button("Disable shortcut", lambda _: self.panel_shortcut.disable(), "quiet")
+            for control in (self.panel_shortcut_enable, self.panel_shortcut_configure, self.panel_shortcut_disable):
+                shortcut_actions.append(control)
+            runtime.append(shortcut_actions)
+            self.refresh_panel_shortcut()
         self.multi_deck_switch = Gtk.CheckButton(label="Keep multiple USB decks active",
                                                  active=self.workspace.multi_deck,
                                                  sensitive=not self.app.args.preview)
@@ -1632,6 +1651,18 @@ class MainWindow(Gtk.ApplicationWindow):
     def toggle_background(self, switch):
         self.workspace.keep_running = switch.get_active()
         self.save()
+
+    def use_global_panel_shortcut(self, token):
+        if not (self.app.exiting or self.input_paused):
+            self.toggle_control_panel(startup_id=token)
+
+    def refresh_panel_shortcut(self):
+        shortcut = self.panel_shortcut
+        self.panel_shortcut_status.set_text(shortcut.message)
+        self.panel_shortcut_enable.set_visible(shortcut.bus is None and not shortcut.busy)
+        self.panel_shortcut_configure.set_visible(shortcut.can_configure)
+        self.panel_shortcut_disable.set_visible(shortcut.bus is not None or shortcut.busy
+                                                or shortcut.preference.is_file())
 
     def refresh_login_startup(self):
         enabled = False
@@ -6068,6 +6099,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return True
         if self.text_paste.finish_before(self.close):
             return True
+        if self.panel_shortcut is not None:
+            self.panel_shortcut.close()
         if self.panel is not None:
             panel, self.panel = self.panel, None
             panel.dispose_controls()

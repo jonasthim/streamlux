@@ -1,0 +1,194 @@
+"""Verify portal permission, activation, saved binding, and shutdown of on-screen shortcuts."""
+
+import argparse
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+
+def exercise(desktop, compact):
+    from streamlux.panel_shortcut import GLOBAL, REGISTRY, SHORTCUT
+    from streamlux.portal_keyboard import DESKTOP, REQUEST, SESSION
+    from streamlux.ui import Application, Gio, GLib
+
+    xml = Gio.DBusNodeInfo.new_for_xml(f"""
+    <node>
+      <interface name="{REGISTRY}">
+        <method name="Register"><arg type="s"/><arg type="a{{sv}}"/></method>
+      </interface>
+      <interface name="{GLOBAL}">
+        <property name="version" type="u" access="read"/>
+        <method name="CreateSession"><arg type="a{{sv}}"/><arg type="o" direction="out"/></method>
+        <method name="ListShortcuts">
+          <arg type="o"/><arg type="a{{sv}}"/><arg type="o" direction="out"/>
+        </method>
+        <method name="BindShortcuts">
+          <arg type="o"/><arg type="a(sa{{sv}})"/><arg type="s"/><arg type="a{{sv}}"/>
+          <arg type="o" direction="out"/>
+        </method>
+        <method name="ConfigureShortcuts"><arg type="o"/><arg type="s"/><arg type="a{{sv}}"/></method>
+      </interface>
+    </node>
+    """)
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    host = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], flags, None, None)
+    calls = []
+    clients = {}
+    sessions = {}
+    registration = []
+    saved_trigger = ""
+    reject = True
+    context = GLib.MainContext.default()
+
+    def wait_until(predicate):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            while context.pending():
+                context.iteration(False)
+            if predicate():
+                return
+            time.sleep(.01)
+        raise AssertionError(f"Global shortcut did not settle. Portal calls: {calls}")
+
+    def assigned():
+        return [(SHORTCUT, {"trigger_description": GLib.Variant("s", saved_trigger)})] if saved_trigger else []
+
+    def call(bus, sender, _path, _interface, method, parameters, invocation):
+        nonlocal saved_trigger
+        args = parameters.unpack()
+        calls.append(method)
+        suffix = sender.lstrip(":").replace(".", "_")
+        if method == "Register":
+            clients[sender] = args[0]
+            invocation.return_value(None)
+            return
+        assert clients[sender] == "dev.streamlux.Streamlux"
+        if method == "ConfigureShortcuts":
+            assert args[0] == sessions[sender]
+            invocation.return_value(None)
+            return
+
+        options = args[-1]
+        request = f"{DESKTOP}/request/{suffix}/{options['handle_token']}"
+        status, response = 0, {}
+        if method == "CreateSession":
+            session = f"{DESKTOP}/session/{suffix}/{options['session_handle_token']}"
+            sessions[sender] = session
+            response["session_handle"] = GLib.Variant("o", session)
+        elif method == "ListShortcuts":
+            assert args[0] == sessions[sender]
+            response["shortcuts"] = GLib.Variant("a(sa{sv})", assigned())
+        else:
+            assert args[0] == sessions[sender]
+            assert args[1][0][0] == SHORTCUT and args[1][0][1]["preferred_trigger"] == "CTRL+SHIFT+F12"
+            if reject:
+                status = 1
+            else:
+                saved_trigger = saved_trigger or "Ctrl+Shift+F12"
+                response["shortcuts"] = GLib.Variant("a(sa{sv})", assigned())
+        invocation.return_value(GLib.Variant("(o)", (request,)))
+        bus.emit_signal(sender, request, REQUEST, "Response", GLib.Variant("(ua{sv})", (status, response)))
+
+    def get_version(*_):
+        return GLib.Variant("u", 2)
+
+    def signal(name, session, shortcut=SHORTCUT):
+        values = (session, shortcut, 1, {})
+        host.emit_signal(None, DESKTOP, GLOBAL, name, GLib.Variant("(osta{sv})", values))
+
+    for interface in xml.interfaces:
+        registration.append(host.register_object(DESKTOP, interface, call, get_version))
+    test_portal = "dev.streamlux.QaShortcutPortal"
+    name = Gio.bus_own_name_on_connection(host, test_portal, Gio.BusNameOwnerFlags.NONE, None, None)
+    app = Application(SimpleNamespace(config=None, preview=False, background=True))
+    with patch("streamlux.hardware.Hardware.scan", return_value={}), patch(
+            "streamlux.panel_shortcut.DESTINATION", test_portal):
+        try:
+            assert app.register(None) and not app.get_is_remote()
+            app.activate()
+            win = app.window
+            assert desktop in type(win.get_display()).__name__.casefold()
+            if compact:
+                win.set_default_size(960, 660)
+            shortcut = win.panel_shortcut
+            win.show_view("settings")
+            assert not calls and not shortcut.preference.exists()
+            win.panel_shortcut_enable.emit("clicked")
+            wait_until(lambda: "did not assign" in shortcut.message)
+            assert shortcut.bus is None and not shortcut.preference.exists()
+            reject = False
+            win.panel_shortcut_enable.emit("clicked")
+            wait_until(lambda: shortcut.trigger == "Ctrl+Shift+F12")
+            assert shortcut.preference.read_text().strip() == "dev.streamlux.Streamlux"
+            first = shortcut.session
+
+            signal("Activated", f"{DESKTOP}/session/other/session")
+            signal("Activated", first, "another-shortcut")
+            signal("Activated", first)
+            signal("Activated", first)
+            wait_until(lambda: win.panel_visible and win.panel.get_mapped())
+            assert not win.get_visible()
+            signal("Deactivated", first)
+            signal("Activated", first)
+            wait_until(lambda: not win.panel_visible)
+
+            win.panel_shortcut_configure.emit("clicked")
+            wait_until(lambda: calls[-1] == "ConfigureShortcuts")
+            saved_trigger = "Super+F12"
+            host.emit_signal(None, DESKTOP, GLOBAL, "ShortcutsChanged",
+                             GLib.Variant("(oa(sa{sv}))", (first, assigned())))
+            wait_until(lambda: shortcut.trigger == "Super+F12")
+            host.emit_signal(None, first, SESSION, "Closed", GLib.Variant("(a{sv})", ({},)))
+            wait_until(lambda: shortcut.bus is None)
+            assert shortcut.preference.is_file()
+            shortcut.restore()
+            wait_until(lambda: shortcut.trigger == "Super+F12")
+            assert calls[-4:] == ["Register", "CreateSession", "ListShortcuts", "BindShortcuts"]
+            assert shortcut.session != first
+            signal("Activated", shortcut.session)
+            wait_until(lambda: win.panel_visible and win.panel.get_mapped())
+            win.panel_shortcut_disable.emit("clicked")
+            assert shortcut.bus is None and not shortcut.preference.exists()
+            assert not win.get_visible()
+            print(f"{desktop}: global shortcut handled denial, consent, repeated keys, a desktop change, "
+                  "restoration, and disablement")
+        finally:
+            app.close_application()
+            Gio.bus_unown_name(name)
+            for object_id in registration:
+                host.unregister_object(object_id)
+            host.close_sync(None)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--payload", type=Path, required=True)
+    parser.add_argument("--desktop", choices=("x11", "wayland"), required=True)
+    parser.add_argument("--compact", action="store_true")
+    args = parser.parse_args()
+    payload = args.payload.resolve()
+    sys.path.insert(0, str(payload))
+    with TemporaryDirectory(prefix="streamlux-panel-shortcut-") as directory:
+        work = Path(directory)
+        data = work / "data"
+        apps = data / "applications"
+        apps.mkdir(parents=True)
+        executable = payload.parent.parent / "bin/streamlux"
+        desktop_file = "dev.streamlux.Streamlux.desktop"
+        entry = (payload.parent.parent / "share/applications" / desktop_file
+                 if executable.is_file() else payload / "packaging" / desktop_file)
+        shutil.copyfile(entry, apps / entry.name)
+        (work / "streamlux").symlink_to(executable if executable.is_file() else sys.executable)
+        os.environ["XDG_CONFIG_HOME"] = str(work / "config")
+        os.environ["XDG_DATA_HOME"] = str(data)
+        os.environ["PATH"] = str(work) + os.pathsep + os.environ["PATH"]
+        exercise(args.desktop, args.compact)
+
+
+if __name__ == "__main__":
+    main()

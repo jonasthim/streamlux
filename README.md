@@ -47,6 +47,8 @@ Enable **Settings → Runtime → Start Streamlux when I log in** from the defau
 
 On desktops with a Status Notifier tray, click the Streamlux icon to open the editor. Its menu also opens **On-screen controls** or quits Streamlux. The application menu can always reopen the editor. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)
 
+Use **Settings → Runtime → On-screen controls shortcut → Set shortcut** to show or hide the controls from another app. Your desktop assigns the key in its Global Shortcuts dialog. Streamlux restores a saved binding when the default workspace starts. Portable users need to register the desktop launcher first. You can also assign `streamlux --toggle-panel` in your desktop's shortcut settings. [Global Shortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html)
+
 ## Configure a deck
 
 Use the toolbar picker to switch between USB decks. Each deck remembers its selected profile, page, and brightness across restarts. When two connected decks share a model name, the picker adds the end of their serial numbers or their USB paths so you can tell them apart. A workspace backup keeps these assignments.
