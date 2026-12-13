@@ -390,6 +390,11 @@ def main():
                 f"{x},{y}": Binding("paste_text", value=f"Keep {x},{y}") for y in range(2) for x in range(3)
             }
             profile.page.keys["4,1"] = Binding("set_brightness", value="25")
+            folder = Page("Utilities", parent=profile.page.id, keys={
+                "1,0": Binding("set_brightness", value="50"),
+            })
+            profile.pages.append(folder)
+            profile.page.keys["4,0"] = Binding("page", "Utilities", folder.id)
             win.workspace.profiles.append(profile)
             win.choose_profile(profile)
             win.export_profile()
@@ -404,13 +409,15 @@ def main():
                           if window.get_title() == "Review profile export")
             buffer = next(descendants(review, Gtk.TextView)).get_buffer()
             details = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-            assert "Key 4,1 moves to Home · More 1 · Key 2,0." in details, details
+            assert "Key 4,0 moves to key 1,1." in details, details
+            assert "Key 4,1 moves to Home · More 1 · Key 0,1." in details, details
             assert "Key 2,1 opens Home · More 1." in details
             assert "Save profile" in [button.get_label() for button in descendants(review, Gtk.Button)]
             output = directory / "fitted-profile.streamDeckProfile"
             with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
                 review.response(Gtk.ResponseType.OK)
-            assert len(profile.pages) == 1 and profile.page.keys["4,1"].value == "25"
+            assert len(profile.pages) == 2 and profile.page.keys["4,1"].value == "25"
+            assert profile.page.keys["4,0"].value == folder.id
             review_elgato_import(win, output).response(Gtk.ResponseType.OK)
             restored = win.profile
             win.open_control_panel()
@@ -419,10 +426,16 @@ def main():
             panel.buttons["keys", 5].emit("clicked")
             assert win.page.name == "Home · More 1"
             panel.sync()
-            panel.buttons["keys", 2].emit("clicked")
+            panel.buttons["keys", 3].emit("clicked")
             assert win.workspace.brightness == 25
             panel.buttons["keys", 0].emit("clicked")
             assert win.page.name == "Home"
+            panel.sync()
+            panel.buttons["keys", 4].emit("clicked")
+            assert win.page.name == "Utilities"
+            panel.sync()
+            panel.buttons["keys", 1].emit("clicked")
+            assert win.workspace.brightness == 50
             panel.close()
             win.brightness.set_value(brightness)
             win.choose_profile(original)

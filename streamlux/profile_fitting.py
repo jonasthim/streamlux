@@ -64,9 +64,12 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
     stay_on_page = []
     overflow = []
     for address in outside:
-        if movable(address):
+        binding = page.keys[address]
+        if probe is not None and not probe(page, binding):
+            continue
+        if can_change_page(binding):
             overflow.append(address)
-        elif not windows:
+        else:
             stay_on_page.append(address)
     inline = list(zip(stay_on_page, free))
     free = free[len(inline):]
@@ -140,10 +143,14 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
     return pages, adjustments
 
 
-def fit_pinned_keys(profile, target):
+def fit_pinned_keys(profile, target, probe=None):
     occupied = {f"{int(x)},{int(y)}" for page in (*profile.pages, profile.pinned)
                 for address in page.keys if KEY_COORDINATES.fullmatch(address) for x, y in (address.split(","),)}
-    slots = deque(address for address in key_slots(target) if address not in occupied)
+    geometry = key_slots(target)
+    if probe is not None and any(page.parent for page in profile.pages):
+        # A Windows folder uses its top-left key for Back.
+        geometry = geometry[1:]
+    slots = deque(address for address in geometry if address not in occupied)
     notes = []
     for source in list(profile.pinned_keys):
         if not slots:
@@ -151,13 +158,16 @@ def fit_pinned_keys(profile, target):
         if (not KEY_ADDRESS.fullmatch(source) or profile.pinned_keys[source].kind == "empty"
                 or target.contains_key(*map(int, source.split(",")))):
             continue
+        overrides = [page for page in profile.pages if source in page.keys]
+        if probe is not None and (not probe(profile.pinned, profile.pinned_keys[source])
+                                  or any(not probe(page, page.keys[source]) for page in overrides)):
+            continue
         address = slots.popleft()
         profile.pinned_keys[address] = profile.pinned_keys.pop(source)
         notes.append(f"Pinned controls · Key {source} moves to key {address}.")
-        for page in profile.pages:
-            if source in page.keys:
-                page.keys[address] = page.keys.pop(source)
-                notes.append(f"{page.name} · The override at key {source} moves to key {address}.")
+        for page in overrides:
+            page.keys[address] = page.keys.pop(source)
+            notes.append(f"{page.name} · The override at key {source} moves to key {address}.")
     return notes
 
 

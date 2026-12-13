@@ -665,8 +665,9 @@ class ElgatoExportTests(unittest.TestCase):
             standard = prepare_elgato_profile(store, profile, "Stream Deck Mini")
             self.assertEqual(len(standard.omissions), 11)
             plan = prepare_elgato_profile(store, profile, "Stream Deck Mini", fit_keys=True)
-            self.assertEqual(len(plan.omissions), 2)
-            self.assertTrue(all(f"Key {index},2" in line for index, line in enumerate(plan.omissions)))
+            self.assertEqual(len(plan.omissions), 1)
+            self.assertIn("Key 0,2", plan.omissions[0])
+            self.assertIn("Home · Key 1,2 moves to key 0,1.", plan.adjustments)
             self.assertIn("Other · Key 3,0 moves to key 1,0.", plan.adjustments)
             self.assertEqual(home.keys, original)
             self.assertEqual(len(profile.pages), 2)
@@ -677,6 +678,7 @@ class ElgatoExportTests(unittest.TestCase):
             by_id = {page.id: page for page in restored.pages}
             restored_home, restored_other = [page for page in restored.pages if not page.parent]
             self.assertEqual(restored_home.keys["1,0"].value, restored_other.id)
+            self.assertEqual(restored_home.keys["0,1"].value, restored_other.id)
             self.assertEqual(restored_home.keys["2,1"].kind, "next")
             self.assertEqual(restored_home.keys["2,0"].value, "Keep")
             self.assertEqual(restored_other.keys["1,0"].value, "Fill a free key")
@@ -694,7 +696,42 @@ class ElgatoExportTests(unittest.TestCase):
                 more = next((binding for binding in child.keys.values() if binding.kind == "page"), None)
                 parent = child
             self.assertIsNone(more)
-            self.assertCountEqual(values, ["Displaced", *(f"Extra {index}" for index in range(3, 11))])
+            self.assertCountEqual(values, ["Displaced", "Keep here too", *(f"Extra {index}" for index in range(3, 11))])
+
+    def test_profile_key_fitting_keeps_navigation_and_pinned_overrides_when_there_is_room(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home, second = Page("Home"), Page("Second page")
+            folder = Page("Utilities", parent=home.id, keys={
+                "1,0": Binding("paste_text", value="Folder cue"),
+            })
+            home.keys = {
+                "7,0": Binding("page", "Second page", second.id),
+                "8,0": Binding("page", "Utilities", folder.id),
+            }
+            second.keys["9,0"] = Binding("paste_text", value="Page override")
+            profile = Profile("Wide profile", pages=[home, second, folder])
+            profile.pinned.keys["9,0"] = Binding("paste_text", value="Global cue")
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini", fit_keys=True)
+            self.assertEqual(plan.omissions, [])
+            self.assertIn("Pinned controls · Key 9,0 moves to key 2,0.", plan.adjustments)
+            self.assertIn("Second page · The override at key 9,0 moves to key 2,0.", plan.adjustments)
+            output = base / "navigation.streamDeckProfile"
+            plan.save(output)
+            restored, = read_profiles(output)
+            fitted_home, fitted_second, fitted_folder = restored.pages
+            self.assertEqual(fitted_home.keys["0,0"].value, fitted_second.id)
+            self.assertEqual(fitted_home.keys["1,0"].value, fitted_folder.id)
+            self.assertEqual(fitted_folder.parent, fitted_home.id)
+            self.assertEqual(fitted_folder.keys["0,0"].kind, "back")
+            self.assertEqual(fitted_folder.keys["1,0"].value, "Folder cue")
+            self.assertEqual(restored.key_binding(fitted_home, "2,0").value, "Global cue")
+            self.assertEqual(restored.key_binding(fitted_folder, "2,0").value, "Global cue")
+            self.assertEqual(restored.key_binding(fitted_second, "2,0").value, "Page override")
+            self.assertEqual(set(home.keys), {"7,0", "8,0"})
+            self.assertEqual(set(second.keys), {"9,0"})
+            self.assertEqual(set(profile.pinned.keys), {"9,0"})
 
     def test_profile_key_fitting_respects_back_timing_and_single_key_targets(self):
         with tempfile.TemporaryDirectory() as temporary:

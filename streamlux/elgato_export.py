@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import zipfile
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -62,7 +63,7 @@ from .model import (
     windows_profile_application,
 )
 from .panel_target import windows_panel_settings
-from .profile_fitting import KEY_COORDINATES, fit_page_keys
+from .profile_fitting import KEY_COORDINATES, fit_page_keys, fit_pinned_keys
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
     switch_deck_id,
@@ -837,9 +838,12 @@ def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_key
     target = EXPORT_TARGETS[target_name]
     application = windows_profile_application(profile.windows_application) if include_windows_application else ""
     options = {"windows_application": application, "backup_destinations": backup_destinations}
+    fit_keys = fit_keys and len(profile.pages) <= MAX_PROFILE_PAGES
+    if fit_keys:
+        profile = deepcopy(profile)
     archive = ActionPackage(store, profile, plugins or {}, target, **options)
     adjustments = []
-    if fit_keys and len(profile.pages) <= MAX_PROFILE_PAGES:
+    if fit_keys:
         pages = []
         budget = MAX_PROFILE_PAGES - len(profile.pages)
         for page in profile.pages:
@@ -847,8 +851,9 @@ def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_key
             pages.extend(fitted)
             budget -= len(fitted) - 1
             adjustments.extend(notes)
+        profile.pages = pages
+        adjustments.extend(fit_pinned_keys(profile, target, archive.probe_key))
         if adjustments:
-            profile = replace(profile, pages=pages)
             archive = ActionPackage(store, profile, plugins or {}, target, **options)
     archive.prepare()
     if archive.conflicting_pins:
