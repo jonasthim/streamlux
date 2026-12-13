@@ -105,6 +105,8 @@ Sequences, sequence switches, and random actions can use compatible keypad plugi
 
 Open **On-screen controls** from the editor toolbar, press **Ctrl+Shift+K**, or use the Streamlux launcher’s **Open on-screen controls** action. The window follows the active deck profile and page and runs your keys and dials with or without a USB deck. The editor can stay hidden while the controls are open.
 
+Open **Display options** in the on-screen controls to hide unassigned keys and choose a small, standard, or large key size. Assigned and pinned keys keep their layout and actions. Streamlux saves these display options with the workspace, including in workspace backups.
+
 The editor and on-screen controls expand to fit assignments across every page of the profile, including Neo Infobar controls. In **Virtual preview**, imported profiles use their recorded device model when available. Choose **Settings → Device preview** to save a different model for this profile, or return to **Use profile layout**. Virtual controls beyond the physical deck remain available in the editor and on-screen controls.
 
 On **Stream Deck Neo**, the two Touch Points change pages. The left Touch Point returns to the parent from the first page in a folder and exits the application mixer from its first page. Select the Infobar below the editor grid to choose a profile and page readout, a larger page number, a world clock, or an installed Neo plugin action. The deck, editor, and on-screen controls share the active Infobar. Reimport a Neo profile to recover its page indicator or plugin assignment.

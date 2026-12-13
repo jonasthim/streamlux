@@ -41,6 +41,7 @@ HISTORY_BYTES = 8 * 1024 * 1024
 MAX_STEPS = 32
 KEY_GESTURES = ("Press", "Double press", "Hold")
 DECK_IDLE_MINUTES = (0, 1, 5, 15, 30, 60)
+PANEL_KEY_SIZES = ("small", "standard", "large")
 DIAL_MODES = ("press", "cw", "ccw")
 MAX_DIAL_LAYERS = 64
 DECK_ID = re.compile(r"streamlux-[0-9a-f]{32}\Z")
@@ -589,6 +590,8 @@ class Workspace:
     deck_assignments: dict[str, DeckAssignment] = field(default_factory=dict)
     multi_deck: bool = False
     screensaver: Screensaver = field(default_factory=Screensaver)
+    panel_key_size: str = "standard"
+    panel_hide_empty_keys: bool = False
 
     @property
     def profile(self):
@@ -658,7 +661,8 @@ class Workspace:
                 "follow_applications": self.follow_applications, "deck_idle_minutes": self.deck_idle_minutes,
                 "preferred_deck": self.preferred_deck,
                 "deck_assignments": {identity: asdict(value) for identity, value in self.deck_assignments.items()},
-                "multi_deck": self.multi_deck, "screensaver": asdict(self.screensaver)}
+                "multi_deck": self.multi_deck, "screensaver": asdict(self.screensaver),
+                "panel_key_size": self.panel_key_size, "panel_hide_empty_keys": self.panel_hide_empty_keys}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -674,6 +678,7 @@ class Workspace:
         global_settings = data.get("plugin_settings", {})
         preferred_deck = data.get("preferred_deck")
         assignments = data.get("deck_assignments", {})
+        panel_key_size = data.get("panel_key_size")
         if (type(brightness) is not int or not 0 <= brightness <= 100
                 or not isinstance(profile_id, str) or not isinstance(global_settings, dict)
                 or type(idle) is not int or idle not in DECK_IDLE_MINUTES
@@ -687,7 +692,9 @@ class Workspace:
                    [] if backup else read_history(data.get("redo", [])),
                    data.get("keep_running") is True, data.get("follow_applications") is True, idle, preferred_deck,
                    {identity: DeckAssignment.from_data(value) for identity, value in assignments.items()},
-                   data.get("multi_deck") is True, Screensaver.from_data(data.get("screensaver", {})))
+                   data.get("multi_deck") is True, Screensaver.from_data(data.get("screensaver", {})),
+                   panel_key_size if panel_key_size in PANEL_KEY_SIZES else "standard",
+                   data.get("panel_hide_empty_keys") is True)
 
 
 class Store:

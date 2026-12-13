@@ -34,7 +34,7 @@ from .gestures import HOLD_MS, KeyGestures
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
 from .image_animation import AnimationSample, elapsed_ms
 from .infobar import INFOBAR_SIZE, sibling_pages
-from .model import DIAL_MODES
+from .model import DIAL_MODES, PANEL_KEY_SIZES
 from .plugins import format_trigger_descriptions
 from .x11 import X11Session
 
@@ -161,10 +161,15 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.title_text = Gtk.Label(ellipsize=3, max_width_chars=32)
         header.set_title_widget(self.title_text)
         header.pack_start(self.button("Open editor", owner.present, "document-edit-symbolic"))
+        self.options_button = Gtk.ToggleButton(icon_name="preferences-system-symbolic", tooltip_text="Display options")
+        self.options_button.add_css_class("quiet")
+        self.options_button.update_property([Gtk.AccessibleProperty.LABEL], ["Display options"])
+        header.pack_end(self.options_button)
         self.set_titlebar(header)
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["panel-body"])
         self.set_child(body)
+        body.append(self.build_options())
         self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         scroll = Gtk.ScrolledWindow(propagate_natural_width=True, propagate_natural_height=True,
                                     max_content_width=920, max_content_height=430, vexpand=True)
@@ -195,6 +200,37 @@ class ControlPanel(Gtk.ApplicationWindow):
         control.update_property([Gtk.AccessibleProperty.LABEL], [text])
         control.connect("clicked", lambda _: activate())
         return control
+
+    def build_options(self):
+        options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, visible=False)
+        self.options_button.connect("toggled", lambda toggle: options.set_visible(toggle.get_active()))
+        self.hide_empty = Gtk.CheckButton(label="Hide unassigned keys")
+        self.hide_empty.connect("toggled", lambda control: self.change_display("panel_hide_empty_keys", control.get_active()))
+        options.append(self.hide_empty)
+        sizes = Gtk.Box(spacing=8)
+        sizes.append(Gtk.Label(label="Key size"))
+        self.key_sizes = {}
+        for size in PANEL_KEY_SIZES:
+            control = Gtk.CheckButton(label=size.capitalize())
+            if self.key_sizes:
+                control.set_group(self.key_sizes[PANEL_KEY_SIZES[0]])
+            control.connect("toggled", self.change_key_size, size)
+            self.key_sizes[size] = control
+            sizes.append(control)
+        options.append(sizes)
+        return options
+
+    def change_key_size(self, control, size):
+        if control.get_active():
+            self.change_display("panel_key_size", size)
+
+    def change_display(self, setting, value):
+        workspace = self.owner.workspace
+        if getattr(workspace, setting) == value:
+            return
+        setattr(workspace, setting, value)
+        self.owner.save()
+        self.queue_sync()
 
     def configure_focus(self):
         backend = type(self.get_display()).__name__.casefold()
@@ -292,14 +328,17 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.dial_status.clear()
         self.dial_routes.clear()
         grid = Gtk.Grid(row_spacing=6, column_spacing=6, row_homogeneous=True, column_homogeneous=True)
+        grid.set_halign(Gtk.Align.CENTER)
         self.controls.append(grid)
+        self.empty_keys = Gtk.Label(label="No assigned keys on this page", css_classes=["subtle"], visible=False)
+        self.controls.append(self.empty_keys)
         for row in range(layout.rows):
             for col in range(layout.columns):
                 index = row * layout.columns + col
                 name = layout.pedal_label(col, row) or f"Key {index + 1}"
                 control = self.button(name, lambda index=index: self.tap("keys", index))
                 control.add_css_class("panel-key")
-                control.set_child(Gtk.Image(pixel_size=54 if layout.columns > 5 else 66))
+                control.set_child(Gtk.Image(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER))
                 gesture = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
                 gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
                 gesture.connect("pressed", self.key_pressed, index)
@@ -420,6 +459,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         if layout != self.layout:
             self.layout = layout
             self.build_controls(layout)
+        self.hide_empty.set_active(owner.workspace.panel_hide_empty_keys)
+        self.key_sizes[owner.workspace.panel_key_size].set_active(True)
         self.title_text.set_text(f"{owner.deck_profile.name} · {page.name}")
         siblings = sibling_pages(owner.deck_profile, page)
         position = siblings.index(page)
@@ -472,6 +513,10 @@ class ControlPanel(Gtk.ApplicationWindow):
     def paint_keys(self, controls, now, *, animated_only=False):
         animation = AnimationSample()
         keys = {}
+        workspace = self.owner.workspace
+        offset = {"small": -16, "standard": 0, "large": 20}[workspace.panel_key_size]
+        size = (54 if self.layout.columns > 5 else 66) + offset
+        visible_keys = False
         indices = sorted(self.animated_keys) if animated_only else range(self.layout.rows * self.layout.columns)
         for index in indices:
             if animated_only and self.animated_keys[index] > animation.elapsed:
@@ -480,11 +525,23 @@ class ControlPanel(Gtk.ApplicationWindow):
             address = self.layout.key_address_at(index)
             binding = controls.keys.get(address)
             display = self.owner.plugins.display("keys", address, binding) if binding else None
+            control = self.buttons[("keys", index)]
+            enabled = display is not None and display.kind != "empty"
+            if not animated_only:
+                visible = enabled or not workspace.panel_hide_empty_keys
+                control.set_visible(visible)
+                visible_keys |= visible
+                if not visible:
+                    control.set_sensitive(False)
+                    self.rendered.pop(index, None)
+                    continue
             animation.deadline = None
-            self.paint_button(index, display, now, self.owner.plugins.key_status(address, binding), animation)
+            self.paint_button(index, display, now, size, self.owner.plugins.key_status(address, binding), animation)
             if animation.deadline is not None:
                 keys[index] = animation.deadline
         self.animated_keys = keys
+        if not animated_only:
+            self.empty_keys.set_visible(not visible_keys and not (self.layout.dials or self.layout.infobar))
 
     def stop_artwork(self):
         if self.artwork_source is not None:
@@ -518,7 +575,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.queue_sync()
         return GLib.SOURCE_REMOVE
 
-    def paint_button(self, index, binding, now, status=None, animation=None):
+    def paint_button(self, index, binding, now, size, status, animation):
         control = self.buttons[("keys", index)]
         timer = self.owner.countdown_frames.get(id(binding))
         audio = audio_reading(binding, self.owner.audio_monitor.readings)
@@ -535,7 +592,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         if status is not None:
             paint_status(image, status)
             title = f"{title} · {status.value}"
-        signature = (title, enabled, image.tobytes())
+        signature = (title, enabled, image.tobytes(), size)
         if self.rendered.get(index) == signature:
             return
         self.rendered[index] = signature
@@ -545,9 +602,11 @@ class ControlPanel(Gtk.ApplicationWindow):
         name = f"{control_name} · {title}"
         control.set_tooltip_text(name)
         control.update_property([Gtk.AccessibleProperty.LABEL], [name])
-        buffer = BytesIO()
-        image.save(buffer, format="PNG")
-        control.get_child().set_from_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(buffer.getvalue())))
+        scaled = image.resize((size, size), Image.Resampling.LANCZOS)
+        texture = Gdk.MemoryTexture.new(size, size, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(scaled.tobytes()), size * 3)
+        picture = control.get_child()
+        picture.set_pixel_size(size)
+        picture.set_from_paintable(texture)
 
     def update_dial(self, index, page, descriptions, result=None):
         stack = page.dial_stacks.get(str(index))

@@ -73,6 +73,7 @@ def main():
         child.keys["0,0"] = Binding("set_brightness", "Stage", "35")
         child.keys["8,3"] = Binding("set_brightness", "Wide layout", "45")
         child.dials["5:press"] = Binding("set_brightness", "Sixth dial", "50")
+        workspace.profile.pinned_keys["8,2"] = Binding("set_brightness", "Pinned", "42")
         Store(path).save(workspace)
         app = Application(SimpleNamespace(config=None, preview=False, background=False))
         # A unique app receives real remote CLI invocations on the fixture's private session bus.
@@ -115,6 +116,19 @@ def main():
             assert (initial_layout.rows, initial_layout.columns, initial_layout.dials) == (4, 9, 6)
             assert editor.editor_layout == initial_layout and len(panel.buttons) == 36 + 3 * 6
             assert not panel.buttons[("keys", 35)].get_sensitive()
+            panel.options_button.set_active(True)
+            wait_until(panel.hide_empty.get_mapped)
+            key_image = panel.buttons[("keys", 0)].get_child()
+            wait_until(lambda: key_image.get_width() > 0)
+            standard = key_image.get_width()
+            panel.key_sizes["small"].set_active(True)
+            panel.hide_empty.set_active(True)
+            wait_until(lambda: 0 < key_image.get_width() < standard)
+            assert not panel.buttons[("keys", 35)].get_visible()
+            assert panel.buttons[("keys", 26)].get_visible()
+            saved = Store(path).load()
+            assert saved.panel_key_size == "small" and saved.panel_hide_empty_keys
+            panel.options_button.set_active(False)
             panel.buttons[("keys", 0)].emit("clicked")
             assert workspace.brightness != editor.workspace.brightness and editor.workspace.brightness == 65
             panel.buttons[("cw", 0)].emit("clicked")
@@ -125,6 +139,8 @@ def main():
             wait_until(lambda: panel.pages["back"].get_sensitive())
             assert panel.title_text.get_label().endswith(" · Scenes")
             assert panel.layout == initial_layout
+            assert panel.buttons[("keys", 35)].get_visible() and not panel.buttons[("keys", 1)].get_visible()
+            assert panel.buttons[("keys", 26)].get_visible()
             panel.buttons[("keys", 0)].emit("clicked")
             assert editor.workspace.brightness == 35
             panel.buttons[("keys", 35)].emit("clicked")
@@ -133,6 +149,14 @@ def main():
             assert editor.workspace.brightness == 50
             panel.pages["back"].emit("clicked")
             wait_until(lambda: not panel.pages["back"].get_sensitive())
+            panel.key_sizes["large"].set_active(True)
+            wait_until(lambda: key_image.get_width() > standard)
+            assert not panel.buttons[("keys", 35)].get_visible()
+            panel.hide_empty.set_active(False)
+            wait_until(panel.buttons[("keys", 35)].get_visible)
+            assert not panel.buttons[("keys", 35)].get_sensitive()
+            panel.key_sizes["standard"].set_active(True)
+            wait_until(lambda: key_image.get_width() == standard)
 
             if args.desktop == "x11":
                 check_x11_focus(panel, work, wait_until)
@@ -167,7 +191,7 @@ def main():
             assert editor.panel is None and not editor.sequences.active and editor.get_visible()
             assert editor.workspace.brightness == before
             print(f"{args.desktop}: fitted all pages to the Plus XL layout without USB, ran keys and dials, "
-                  "navigated a folder, "
+                  "hid empty keys, resized visible keys, kept pinned keys and positions across page changes, "
                   "checked shortcut focus, toggled the same panel using an action and the CLI, "
                   "and canceled a delayed control-window action")
         finally:
