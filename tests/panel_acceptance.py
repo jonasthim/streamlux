@@ -3,6 +3,7 @@
 import argparse
 import ctypes
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -102,16 +103,16 @@ def main():
                 time.sleep(.01)
             raise AssertionError(f"Control window did not settle. {editor.activity}")
 
-        def remote_option(option):
+        def remote_option(*options, expected=0):
             entry = "import sys; sys.path.insert(0,sys.argv.pop(1)); from streamlux.__main__ import main; sys.exit(main())"
-            command = [sys.executable, "-I", "-c", entry, str(args.payload.resolve()), option]
+            command = [sys.executable, "-I", "-c", entry, str(args.payload.resolve()), *options]
             with subprocess.Popen(command) as sender:
                 try:
                     wait_until(lambda: sender.poll() is not None)
                 finally:
                     if sender.poll() is None:
                         sender.kill()
-                assert sender.returncode == 0
+                assert sender.returncode == expected
 
         try:
             remote_option("--panel")
@@ -211,12 +212,119 @@ def main():
                 assert args.desktop == "wayland" and not args.layer
             panel.close()
             assert editor.panel is None and not editor.sequences.active and editor.get_visible()
+            check_saved_panels(editor, path, wait_until, remote_option)
             print(f"{args.desktop}: fitted all pages to the Plus XL layout without USB, ran keys and dials, "
                   "hid empty keys, resized visible keys, kept pinned keys and positions across page changes, "
                   "checked shortcut focus, toggled the same panel using an action and the CLI, "
                   "and canceled a delayed control-window action")
         finally:
             app.close_application()
+
+
+def check_saved_panels(editor, path, wait_until, remote_option):
+    from streamlux.model import Binding, Page, PreviewGrid, Profile, Store
+    from streamlux.ui import Gtk
+
+    original = editor.profile
+    brightness = editor.workspace.brightness
+    studio = Profile("Studio fixture", preview_model="Stream Deck MK.2", preview_grid=PreviewGrid(2, 3))
+    folder = Page("Cameras", parent=studio.page.id)
+    studio.pages.append(folder)
+    studio.page.keys["0,0"] = Binding("page", value=folder.id)
+    folder.keys["0,0"] = Binding("sequence", steps=[Binding("delay", value="100"),
+                                                   Binding("set_brightness", value="47")])
+    live = Profile("Live fixture", preview_model="Stream Deck +", preview_grid=PreviewGrid(3, 5))
+    live.page.keys["0,0"] = Binding("switch_profile", value=studio.id)
+    live.page.dials["3:press"] = Binding("set_brightness", value="26")
+    editor.workspace.profiles.extend((studio, live))
+    editor.refresh()
+
+    def find(parent, kind):
+        child = parent.get_first_child()
+        while child is not None:
+            if isinstance(child, kind):
+                return child
+            if found := find(child, kind):
+                return found
+            child = child.get_next_sibling()
+        return None
+
+    def add(name, profile):
+        editor.edit_virtual_panel()
+        dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Add on-screen panel")
+        find(dialog, Gtk.Entry).set_text(name)
+        find(dialog, Gtk.DropDown).set_selected(editor.workspace.profiles.index(profile))
+        dialog.response(Gtk.ResponseType.OK)
+        identity = next(key for key, config in editor.workspace.virtual_panels.items() if config.name == name)
+        panel = editor.virtual_panels[identity]
+        wait_until(panel.get_mapped)
+        return identity, panel
+
+    first_id, first = add("Cameras", studio)
+    second_id, second = add("Live", live)
+    assert first.get_mapped() and second.get_mapped() and editor.panel is None
+    assert (first.layout.rows, first.layout.columns, first.layout.dials) == (2, 3, 0)
+    assert (second.layout.rows, second.layout.columns, second.layout.dials) == (3, 5, 4)
+    assert first.settings.panel_dock == "top-left" and second.settings.panel_dock == "top-right"
+    assert {first_id, second_id} <= set(editor.plugins.devices)
+    assert (editor.plugins.devices[first_id].name, editor.plugins.devices[second_id].name) == ("Cameras", "Live")
+    copied = []
+    editor.copy_panel_command(first_id)
+    editor.get_clipboard().read_text_async(None, lambda clipboard, result: copied.append(clipboard.read_text_finish(result)))
+    wait_until(lambda: copied)
+    assert shlex.split(copied[0])[-3:] == ["--toggle-panel", "--panel-id", first_id]
+
+    first.appearance.opacity.set_value(68)
+    first.appearance.set_color("#6bc08d")
+    assert abs(first.get_opacity() - .68) < .005 and second.get_opacity() == 1
+    assert first.settings.panel_frame_color == "#6bc08d" and second.settings.panel_frame_color == ""
+    first.buttons[("keys", 0)].emit("clicked")
+    wait_until(lambda: first.title_text.get_label() == "Cameras · Cameras")
+    assert studio.page.id != folder.id and editor.profile is original
+    second.buttons[("dials", 3)].emit("clicked")
+    assert editor.deck_brightness(second.view) == 26 and editor.workspace.brightness == brightness
+    second.buttons[("keys", 0)].emit("clicked")
+    wait_until(lambda: second.layout.columns == 3)
+    assert editor.deck_position(second.view) == (studio, studio.page)
+    assert editor.deck_position(first.view) == (studio, folder)
+    first.hide_after_action.set_active(True)
+    first.buttons[("keys", 0)].emit("clicked")
+    wait_until(lambda: not first.get_visible())
+    assert second.get_mapped() and editor.deck_brightness(first.view) == 47 and editor.deck_brightness(second.view) == 26
+
+    remote_option("--panel", "--panel-id", first_id)
+    wait_until(first.get_mapped)
+    assert first.title_text.get_label() == "Cameras · Cameras" and second.get_mapped()
+    remote_option("--toggle-panel", "--panel-id", first_id)
+    assert not first.get_visible() and second.get_mapped()
+    remote_option("--panel", "--panel-id", "missing", expected=1)
+    assert editor.panel is None and second.get_mapped()
+    saved = Store(path).load().virtual_panels
+    assert (saved[first_id].page_id, saved[first_id].settings.panel_opacity) == (folder.id, 68)
+    assert (saved[second_id].page_id, saved[second_id].profile_id) == (studio.page.id, studio.id)
+    assert saved[second_id].settings.panel_opacity == 100
+
+    editor.set_visible(False)
+    first.close()
+    assert not editor.app.exiting and second.get_mapped()
+    remote_option("--panel", "--panel-id", first_id)
+    reopened = editor.virtual_panels[first_id]
+    wait_until(reopened.get_mapped)
+    assert reopened is not first and reopened.title_text.get_label() == "Cameras · Cameras"
+    assert abs(reopened.get_opacity() - .68) < .005
+    reopened.close()
+    editor.present()
+    editor.confirm_remove_virtual_panel(second_id)
+    dialog = next(window for window in Gtk.Window.list_toplevels() if isinstance(window, Gtk.MessageDialog))
+    dialog.response(Gtk.ResponseType.OK)
+    assert second_id not in Store(path).load().virtual_panels and second_id not in editor.plugins.devices
+    assert live in editor.workspace.profiles and first_id in editor.workspace.virtual_panels
+    remote_option("--panel", "--panel-id", first_id)
+    editor.workspace.profiles.remove(studio)
+    editor.refresh()
+    assert first_id not in editor.virtual_panels and first_id in editor.workspace.virtual_panels
+    remote_option("--panel", "--panel-id", first_id, expected=1)
+    print("Saved panels used independent pages, appearance, actions, SDK identities and CLI shortcuts")
 
 
 def check_appearance(editor, panel, path, wait_until):

@@ -38,7 +38,7 @@ class PanelAppearance(Gtk.Box):
         opacity_row.append(Gtk.Label(label="Opacity"))
         self.opacity = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, PANEL_MIN_OPACITY, 100, 1)
         self.opacity.add_css_class("panel-appearance-scale")
-        self.opacity.set_value(panel.owner.workspace.panel_opacity)
+        self.opacity.set_value(panel.settings.panel_opacity)
         self.opacity.set_hexpand(True)
         self.opacity.set_draw_value(True)
         self.opacity.set_value_pos(Gtk.PositionType.RIGHT)
@@ -97,7 +97,7 @@ class PanelAppearance(Gtk.Box):
         self.render_color(workspace.panel_frame_color)
 
     def change_opacity(self, scale):
-        workspace = self.panel.owner.workspace
+        workspace = self.panel.settings
         workspace.panel_opacity = round(scale.get_value())
         self.panel.set_opacity(workspace.panel_opacity / 100)
         self.queue_save()
@@ -107,7 +107,7 @@ class PanelAppearance(Gtk.Box):
         self.set_color("#" + rgb.hex())
 
     def set_color(self, value):
-        workspace = self.panel.owner.workspace
+        workspace = self.panel.settings
         if workspace.panel_frame_color == value:
             return
         workspace.panel_frame_color = value
@@ -138,7 +138,9 @@ class PanelAppearance(Gtk.Box):
         self.panel.owner.save()
         return GLib.SOURCE_REMOVE
 
-    def flush(self):
+    def flush(self, *, save=True):
         if self.save_source is not None:
             GLib.source_remove(self.save_source)
-            self.save()
+            self.save_source = None
+            if save:
+                self.panel.owner.save()

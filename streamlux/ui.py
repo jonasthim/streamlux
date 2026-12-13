@@ -1,4 +1,5 @@
 import json
+import shlex
 import zipfile
 from collections import Counter, deque
 from copy import deepcopy
@@ -116,10 +117,12 @@ from .model import (
     DialStack,
     KeyAppearance,
     Page,
+    PanelSettings,
     PluginProfileSource,
     PreviewGrid,
     Profile,
     Store,
+    VirtualPanel,
     Workspace,
     uid,
 )
@@ -221,6 +224,7 @@ class Application(Gtk.Application):
                          flags=flags)
         self.add_main_option("panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open on-screen controls", None)
         self.add_main_option("toggle-panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Toggle on-screen controls", None)
+        self.add_main_option("panel-id", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING, "Target a saved panel", None)
         self.add_main_option("mixer", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open application mixer", None)
         self.add_main_option("background", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
                              "Start with the editor hidden", None)
@@ -274,14 +278,24 @@ class Application(Gtk.Application):
                 return self.open_plugin_link(target, command_line)
             return self.open_profile_argument(target, scheme, command_line)
         if any(options.contains(name) for name in ("panel", "toggle-panel", "mixer")):
-            if self.window is None:
+            created = self.window is None
+            if created:
                 self.create_editor()
+            target = options.lookup_value("panel-id", GLib.VariantType.new("s"))
+            panel_id = target.get_string() if target is not None else ""
             if options.contains("mixer"):
                 self.window.set_application_mixer(True, show_panel=True)
-            elif options.contains("toggle-panel"):
-                self.window.toggle_control_panel()
             else:
-                self.window.open_control_panel()
+                try:
+                    if options.contains("toggle-panel"):
+                        self.window.toggle_control_panel(panel_id=panel_id)
+                    else:
+                        self.window.open_control_panel(panel_id=panel_id)
+                except ValueError as error:
+                    command_line.printerr_literal(f"{error}\n")
+                    if created:
+                        self.close_application()
+                    return 1
         elif options.contains("background"):
             if self.window is None:
                 self.create_editor()
@@ -371,6 +385,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.system_sleeping = False
         self.decks_asleep_before_suspend = set()
         self.panel = None
+        self.virtual_panels = {}
         self.panel_shortcut = (PanelShortcut(self.store.path.parent / "panel-shortcut",
                                             self.use_global_panel_shortcut, self.refresh_panel_shortcut)
                                if not (app.args.config or app.args.preview) else None)
@@ -466,14 +481,14 @@ class MainWindow(Gtk.ApplicationWindow):
         if app.load_error:
             self.flash(app.load_error, True, timeout=0)
 
-    def create_deck_view(self):
+    def create_deck_view(self, panel_id=""):
         hardware = Hardware(GLib.idle_add, lambda *args: self.on_hardware(*args, device=view))
         hardware.output_ready = self.schedule_sync
         hardware.locked_input = lambda *args: self.track_locked_input(view, *args)
         hardware.set_input_locked(self.input_paused)
         gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True, device=view),
                                plugin_event=lambda *args, **kwargs: self.gesture_plugin(*args, device=view, **kwargs))
-        view = DeckRuntime(hardware, gestures)
+        view = DeckRuntime(hardware, gestures, panel_id=panel_id)
         return view
 
     @property
@@ -543,7 +558,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def base_deck_position(self, view):
         if view is self.deck_view:
             return self.profile, self.page
-        assignment = self.workspace.deck_assignments[view.hardware.preference.sdk_id]
+        assignment = (self.workspace.virtual_panels[view.panel_id] if view.panel_id
+                      else self.workspace.deck_assignments[view.sdk_id])
         profile = self.profile_by_id(assignment.profile_id) or self.workspace.profiles[0]
         return profile, next((page for page in profile.pages if page.id == assignment.page_id), profile.pages[0])
 
@@ -581,6 +597,14 @@ class MainWindow(Gtk.ApplicationWindow):
         header.pack_end(button("Search  Ctrl K", lambda _: self.quick_search(), "quiet"))
         header.pack_end(button("Toggle on-screen controls (Ctrl+Shift+K)", lambda _: self.toggle_control_panel(),
                                "quiet", "input-dialpad-symbolic"))
+        self.saved_panel_menu = Gtk.MenuButton(icon_name="view-list-symbolic", tooltip_text="Saved on-screen panels",
+                                               css_classes=["quiet"], visible=False)
+        self.saved_panel_menu.update_property([Gtk.AccessibleProperty.LABEL], ["Saved on-screen panels"])
+        self.saved_panel_choices = box(True, 4)
+        panel_scroll = Gtk.ScrolledWindow(child=self.saved_panel_choices, max_content_height=360,
+                                          propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.saved_panel_menu.set_popover(Gtk.Popover(child=panel_scroll))
+        header.pack_end(self.saved_panel_menu)
         self.mixer_button = button("Open application mixer", lambda _: self.set_application_mixer(
             self.mixer is None, show_panel=True), "quiet", "audio-volume-high-symbolic")
         header.pack_end(self.mixer_button)
@@ -771,23 +795,72 @@ class MainWindow(Gtk.ApplicationWindow):
     def panel_visible(self):
         return self.panel is not None and self.panel.get_visible()
 
-    def open_control_panel(self, *, startup_id=None):
-        if self.panel is None:
-            self.panel = ControlPanel(self)
-            self.panel.report(self.status.get_text(), bool(self.app.load_error))
+    def control_panels(self):
+        return tuple(panel for panel in (self.panel, *self.virtual_panels.values()) if panel is not None)
+
+    def panel_for_view(self, view):
+        return self.panel if view is self.deck_view else self.virtual_panels.get(view.panel_id)
+
+    def has_control_panel(self, panel):
+        if panel.runtime is None:
+            return self.panel is panel
+        return self.virtual_panels.get(panel.runtime.panel_id) is panel
+
+    def virtual_panel_layout(self, view):
+        base, _ = self.deck_position(view, include_mixer=False)
+        layout = profile_preview(base, self.preview)
+        return layout if view.mixer is not None else fit_profile(layout, base)
+
+    def deck_layout(self, view):
+        if view is self.deck_view:
+            return self.layout
+        return self.virtual_panel_layout(view) if view.panel_id else view.hardware.layout
+
+    def panel_view_context(self, panel):
+        if panel.runtime is None:
+            return self.panel_context
+        profile, page = self.deck_position(panel.view)
+        return profile.id, page.id, self.virtual_panel_layout(panel.view)
+
+    def edit_panel_profile(self, panel):
+        if panel.runtime is not None:
+            profile, page = self.deck_position(panel.view, include_mixer=False)
+            self.choose_profile(profile)
+            self.choose_page(page)
+            self.show_view("deck")
+        self.present()
+
+    def open_control_panel(self, *, startup_id=None, panel_id=""):
+        panel = self.virtual_panels.get(panel_id) if panel_id else self.panel
+        if panel is None:
+            if panel_id:
+                config = self.workspace.virtual_panels.get(panel_id)
+                if config is None:
+                    raise ValueError("This on-screen panel is unavailable in the current workspace.")
+                if self.profile_by_id(config.profile_id) is None:
+                    raise ValueError("Assign an available profile to this on-screen panel in Settings.")
+            panel = ControlPanel(self, self.create_deck_view(panel_id) if panel_id else None)
+            if panel_id:
+                self.virtual_panels[panel_id] = panel
+                self.update_deck_view(panel.view, None)
+            else:
+                self.panel = panel
+            panel.report(self.status.get_text(), bool(self.app.load_error))
         if startup_id:
-            self.panel.set_startup_id(startup_id)
-        self.panel.show_controls()
+            panel.set_startup_id(startup_id)
+        panel.show_controls()
 
-    def toggle_control_panel(self, *, startup_id=None):
-        if self.panel is not None and (self.panel_visible or self.panel.opening):
-            self.hide_control_panel()
+    def toggle_control_panel(self, *, startup_id=None, panel_id=""):
+        panel = self.virtual_panels.get(panel_id) if panel_id else self.panel
+        if panel is not None and (panel.get_visible() or panel.opening):
+            self.hide_control_panel(panel)
         else:
-            self.open_control_panel(startup_id=startup_id)
+            self.open_control_panel(startup_id=startup_id, panel_id=panel_id)
 
-    def hide_control_panel(self, *, automatic=False):
-        self.panel.hide_controls(automatic=automatic)
-        self.sequences.stop(panel=self.panel)
+    def hide_control_panel(self, panel=None, *, automatic=False):
+        panel = panel or self.panel
+        panel.hide_controls(automatic=automatic)
+        self.sequences.stop(panel=panel)
         self.sync_deck_controls()
 
     def panel_input_pending(self, panel):
@@ -795,18 +868,26 @@ class MainWindow(Gtk.ApplicationWindow):
                 or self.text_paste.active is not None or bool(self.pending_switches) or bool(self.window_actions.active)
                 or self.plugins.has_unfinished_input(panel))
 
-    def close_control_panel(self, panel):
-        if self.panel is not panel:
+    def destroy_control_panel(self, panel, *, save_appearance=True):
+        if not self.has_control_panel(panel):
             return
-        self.panel = None
+        if panel.runtime is None:
+            self.panel = None
+        else:
+            del self.virtual_panels[panel.runtime.panel_id]
+            panel.runtime.folder_return.cancel()
         self.sequences.stop(panel=panel)
-        panel.dispose_controls()
+        panel.dispose_controls(save_appearance=save_appearance)
         panel.destroy()
-        if self.mixer is not None and self.hardware.deck is None:
+
+    def close_control_panel(self, panel):
+        self.destroy_control_panel(panel)
+        if panel.runtime is None and self.mixer is not None and self.hardware.deck is None:
             self.set_application_mixer(False)
         else:
             self.sync_deck_controls()
-        if not self.get_visible() and not (self.workspace.keep_running or getattr(self.app.args, "background", False)):
+        if (not self.get_visible() and not any(p.get_visible() or p.opening for p in self.control_panels())
+                and not (self.workspace.keep_running or getattr(self.app.args, "background", False))):
             self.app.close_application()
 
     def set_application_mixer(self, enabled, *, show_panel=False, device=None):
@@ -816,9 +897,9 @@ class MainWindow(Gtk.ApplicationWindow):
             view.key_gestures.cancel()
             view.clear_presses()
             self.sequences.stop(deck_only=True, device=view)
-            if self.panel is not None and view is self.deck_view:
-                self.panel.cancel_inputs()
-                self.sequences.stop(panel=self.panel)
+            if panel := self.panel_for_view(view):
+                panel.cancel_inputs()
+                self.sequences.stop(panel=panel)
             self.sync_deck_controls()
             if self.refresh_binding_controls is not None:
                 self.refresh_binding_controls()
@@ -855,6 +936,14 @@ class MainWindow(Gtk.ApplicationWindow):
         preview_actions.append(button("Custom key grid…", lambda _: self.edit_preview_grid(), "quiet"))
         card.append(preview_actions)
         card.append(self.preview_status)
+        panels = box(True, 12, "settings-card")
+        content.append(panels)
+        panels.append(label("Saved on-screen panels", "section-title"))
+        add_panel = button("Add panel…", lambda _: self.edit_virtual_panel(), "quiet")
+        add_panel.set_halign(Gtk.Align.START)
+        panels.append(add_panel)
+        self.saved_panel_rows = box(True, 6)
+        panels.append(self.saved_panel_rows)
         runtime = box(True, 12, "settings-card")
         content.append(runtime)
         runtime.append(label("Runtime", "section-title"))
@@ -1077,10 +1166,12 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def pause_deck_input(self, views, reason):
         self.cancel_device_check(reason)
-        if self.panel is not None:
-            self.panel.cancel_inputs()
-            self.panel.cancel_dismissal()
-            self.panel.pause_artwork()
+        for panel in self.control_panels():
+            panel.cancel_inputs()
+            panel.cancel_dismissal()
+            panel.pause_artwork()
+            if panel.runtime is not None:
+                panel.runtime.folder_return.cancel()
         for view in views:
             view.key_gestures.cancel()
             view.clear_presses()
@@ -1242,9 +1333,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.arm_deck_idle(view)
         if device_changed or (profile_changed and view.mixer is None):
             view.key_gestures.cancel()
-            if profile_changed and self.panel is not None and view is self.deck_view:
-                self.panel.cancel_inputs()
-                self.sequences.stop(panel=self.panel, except_key=sequence_key)
+            if profile_changed and (panel := self.panel_for_view(view)):
+                panel.cancel_inputs()
+                self.sequences.stop(panel=panel, except_key=sequence_key)
             view.clear_presses()
             self.sequences.stop(deck_only=True, device=view, except_key=sequence_key)
             if (self.text_paste.active is not None
@@ -1259,6 +1350,12 @@ class MainWindow(Gtk.ApplicationWindow):
         linked = match_profile(self.workspace.profiles, self.focus_identity)
         for view in self.active_deck_views():
             self.update_deck_view(view, linked, application_changed=application_changed, sequence_key=sequence_key)
+        for panel in tuple(self.virtual_panels.values()):
+            config = self.workspace.virtual_panels[panel.view.panel_id]
+            if self.profile_by_id(config.profile_id) is None:
+                self.destroy_control_panel(panel)
+            else:
+                self.update_deck_view(panel.view, None, sequence_key=sequence_key)
         linked = self.profile_by_id(self.deck_view.linked_profile_id)
         profile = linked or self.profile
         active = self.active_plugin_profile
@@ -1294,7 +1391,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def sync_deck_controls(self):
         views = self.active_deck_views()
-        for view in views:
+        panels = tuple(panel.view for panel in self.virtual_panels.values() if panel.get_visible())
+        for view in (*views, *panels):
             self.update_mixer_page(view)
             profile, page = self.deck_position(view)
             view.folder_return.visit(self.folder_position(view, profile, page))
@@ -1315,6 +1413,12 @@ class MainWindow(Gtk.ApplicationWindow):
         for view in views[1:]:
             other, current = self.deck_position(view)
             additional.append((view.sdk_id, other.visible_page(current), view.hardware.layout))
+        for view in panels:
+            other, current = self.deck_position(view)
+            layout = self.virtual_panel_layout(view)
+            name = self.workspace.virtual_panels[view.panel_id].name
+            device_layout = replace(layout, name=name, model_name=layout.model_name or layout.name)
+            additional.append((view.sdk_id, other.visible_page(current), device_layout))
         if self.hardware.deck:
             self.plugins.sync(plugin_page, sdk_device, layout, controls=fitted if fitted != layout else None,
                               additional=additional)
@@ -1348,6 +1452,11 @@ class MainWindow(Gtk.ApplicationWindow):
             if self.panel_visible:
                 targets.update(self.displayed_audio_targets(*self.deck_position(self.deck_view), self.panel_context[2]))
                 discover = self.mixer is not None
+            for panel in self.virtual_panels.values():
+                if panel.get_visible():
+                    targets.update(self.displayed_audio_targets(*self.deck_position(panel.view),
+                                                               self.virtual_panel_layout(panel.view)))
+                    discover |= panel.view.mixer is not None
             for view in self.active_deck_views():
                 if view.hardware.deck and not view.hardware.sleeping:
                     targets.update(self.displayed_audio_targets(*self.deck_position(view), view.hardware.layout))
@@ -1360,8 +1469,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         monitor = self.audio_monitor
         status = monitor.status.text if monitor.status else None
-        changed = view.mixer.update(self.layout if view is self.deck_view else view.hardware.layout,
-                                    monitor.applications, status)
+        changed = view.mixer.update(self.deck_layout(view), monitor.applications, status)
         if changed:
             view.key_gestures.cancel()
         return changed
@@ -1383,7 +1491,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_audio_feedback(self):
         self.refresh_audio_widgets()
-        changed = [self.update_mixer_page(view) for view in self.active_deck_views()]
+        views = (*self.active_deck_views(), *(panel.view for panel in self.virtual_panels.values() if panel.get_visible()))
+        changed = [self.update_mixer_page(view) for view in views]
         if any(changed):
             self.sync_deck_controls()
         else:
@@ -2168,6 +2277,136 @@ class MainWindow(Gtk.ApplicationWindow):
         self.preview_status.set_text(f"{self.profile.name} · {details}")
         self.preview_status.set_tooltip_text(self.profile.source_model or details)
 
+    def refresh_virtual_panel_controls(self):
+        for parent in (self.saved_panel_choices, self.saved_panel_rows):
+            while child := parent.get_first_child():
+                parent.remove(child)
+        self.saved_panel_menu.set_visible(bool(self.workspace.virtual_panels))
+        for identity, config in self.workspace.virtual_panels.items():
+            def toggle(_, target=identity):
+                self.saved_panel_menu.popdown()
+                self.toggle_control_panel(panel_id=target)
+
+            profile = self.profile_by_id(config.profile_id)
+            choice = button(config.name, toggle, "quiet")
+            choice.set_sensitive(profile is not None)
+            self.saved_panel_choices.append(choice)
+            row = box(spacing=8)
+            self.saved_panel_rows.append(row)
+            profile_name = profile.name if profile else "Profile unavailable"
+            caption = label(f"{config.name} · {profile_name}")
+            caption.set_hexpand(True)
+            caption.set_ellipsize(3)
+            row.append(caption)
+            toggle_button = button("Show or hide", lambda _, target=identity: self.toggle_control_panel(panel_id=target),
+                                   "quiet", "input-dialpad-symbolic")
+            toggle_button.set_sensitive(profile is not None)
+            row.append(toggle_button)
+            row.append(button("Copy shortcut command", lambda _, target=identity: self.copy_panel_command(target),
+                              "quiet", "edit-copy-symbolic"))
+            row.append(button("Edit panel", lambda _, target=identity: self.edit_virtual_panel(target),
+                              "quiet", "document-edit-symbolic"))
+            row.append(button("Remove panel", lambda _, target=identity: self.confirm_remove_virtual_panel(target),
+                              "quiet", "edit-delete-symbolic"))
+
+    def edit_virtual_panel(self, identity=""):
+        workspace = self.workspace
+        previous = workspace.virtual_panels.get(identity)
+        profiles = list(workspace.profiles)
+        profile = (self.profile_by_id(previous.profile_id) or profiles[0]) if previous else self.profile
+        dialog = Gtk.Dialog(title="Edit on-screen panel" if previous else "Add on-screen panel",
+                            transient_for=self, modal=True, default_width=400, css_classes=["streamlux"])
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(label("Panel name", "field-label"))
+        name = Gtk.Entry(max_length=80, text=previous.name if previous else profile.name[:80], activates_default=True)
+        name.update_property([Gtk.AccessibleProperty.LABEL], ["Panel name"])
+        content.append(name)
+        content.append(label("Profile", "field-label"))
+        picker = Gtk.DropDown.new_from_strings([item.name for item in profiles])
+        picker.set_selected(profiles.index(profile))
+        picker.update_property([Gtk.AccessibleProperty.LABEL], ["Profile"])
+        content.append(picker)
+        hint = label("", "error")
+        hint.set_wrap(True)
+        content.append(hint)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        dialog.add_button("Save panel" if previous else "Add panel", Gtk.ResponseType.OK).add_css_class("accent")
+        dialog.set_default_response(Gtk.ResponseType.OK)
+
+        def finish(_, response):
+            if response != Gtk.ResponseType.OK or self.workspace is not workspace:
+                dialog.destroy()
+                return
+            title = name.get_text().strip()
+            if not title or not title.isprintable():
+                hint.set_text("Enter a name for this panel.")
+                return
+            if any(config.name.casefold() == title.casefold() for key, config in workspace.virtual_panels.items()
+                   if key != identity):
+                hint.set_text("A panel already uses that name.")
+                return
+            selected = self.profile_by_id(profiles[picker.get_selected()].id)
+            if selected is None:
+                hint.set_text("Close this dialog and select an available profile.")
+                return
+            target = identity or "streamlux-panel-" + uid().replace("-", "")
+            if previous:
+                page = previous.page_id if previous.profile_id == selected.id else selected.page.id
+                workspace.virtual_panels[target] = replace(previous, name=title, profile_id=selected.id, page_id=page)
+            else:
+                occupied = {config.settings.panel_dock for config in workspace.virtual_panels.values()}
+                dock = next((position for position in ("top-left", "top-right", "bottom-left", "bottom-right",
+                                                       "top-center", "bottom-center") if position not in occupied), "")
+                workspace.virtual_panels[target] = VirtualPanel(
+                    title, selected.id, selected.page.id, settings=PanelSettings(panel_dock=dock))
+            if not self.save():
+                if previous:
+                    workspace.virtual_panels[target] = previous
+                else:
+                    del workspace.virtual_panels[target]
+                hint.set_text("The panel could not be saved.")
+                return
+            dialog.destroy()
+            self.refresh_virtual_panel_controls()
+            self.refresh_deck()
+            if previous is None:
+                self.open_control_panel(panel_id=target)
+
+        dialog.connect("response", finish)
+        dialog.present()
+
+    def confirm_remove_virtual_panel(self, identity):
+        workspace = self.workspace
+        config = workspace.virtual_panels[identity]
+
+        def remove():
+            if self.workspace is not workspace or workspace.virtual_panels.get(identity) is not config:
+                return
+            del workspace.virtual_panels[identity]
+            if not self.save():
+                workspace.virtual_panels[identity] = config
+                return
+            if panel := self.virtual_panels.get(identity):
+                self.destroy_control_panel(panel, save_appearance=False)
+            self.refresh_virtual_panel_controls()
+            self.sync_deck_controls()
+
+        self.confirm_delete(f"Remove {config.name}?", "The assigned profile and its actions stay in your workspace.",
+                            remove, "Remove panel")
+
+    def copy_panel_command(self, identity):
+        try:
+            path, appimage = running_launcher()
+            command = [str(path), "--appimage-extract-and-run"] if appimage else [str(path)]
+        except ValueError:
+            command = ["streamlux"]
+        if self.app.args.config:
+            command.extend(("--config", str(self.store.path.resolve())))
+        command.extend(("--toggle-panel", "--panel-id", identity))
+        self.get_clipboard().set(shlex.join(command))
+        self.flash("Panel shortcut command copied")
+
     def edit_preview_grid(self):
         source = self.profile
         preview = profile_preview(source, self.preview)
@@ -2253,14 +2492,19 @@ class MainWindow(Gtk.ApplicationWindow):
     def deck_brightness(self, view):
         if view is self.deck_view:
             return self.workspace.brightness
+        if view.panel_id:
+            return self.workspace.virtual_panels[view.panel_id].brightness
         return self.workspace.deck_assignments[view.sdk_id].brightness
 
     def set_deck_brightness(self, view, value):
-        layout = self.layout if view is self.deck_view else view.hardware.layout
+        layout = self.deck_layout(view)
         if layout.is_pedal:
             raise ValueError("Brightness requires a deck with a display")
         if view is self.deck_view:
             self.brightness.set_value(value)
+        elif view.panel_id:
+            self.workspace.virtual_panels[view.panel_id].brightness = value
+            self.save()
         else:
             identity = view.sdk_id
             self.workspace.deck_assignments[identity] = replace(
@@ -2280,6 +2524,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.redo_button.set_tooltip_text("Redo " + self.workspace.redo[-1]["label"])
         layout = self.editor_layout
         self.show_preview()
+        self.refresh_virtual_panel_controls()
         rows, cols, dials = layout.rows, layout.columns, layout.dials
         unit = "controls" if layout.is_pedal else "keys"
         details = f"{layout.name}  ·  {cols * rows} {unit}"
@@ -4444,6 +4689,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash(f"Restore failed. {error}", True)
             return
         self.sequences.stop()
+        for panel in tuple(self.virtual_panels.values()):
+            self.destroy_control_panel(panel, save_appearance=False)
         self.soundboard.stop()
         self.audio_devices.clear()
         self.close_other_decks()
@@ -4941,9 +5188,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.activate_plugin_profile(switch)
         return imported
 
+    def view_by_sdk_id(self, target):
+        if panel := self.virtual_panels.get(target):
+            return panel.view
+        return next((view for view in self.active_deck_views() if view.sdk_id == target), None)
+
     def switch_plugin_profile(self, plugin, name, page_index, target):
-        view = (self.deck_view if target == "streamlux-controls" else
-                next((item for item in self.active_deck_views() if item.sdk_id == target), None))
+        view = self.deck_view if target == "streamlux-controls" else self.view_by_sdk_id(target)
         if view is None:
             return
         if name is None:
@@ -4951,7 +5202,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if current and current.plugin_source.plugin == plugin.identity:
                 self.return_from_plugin_profile(device=view)
             return
-        layout = self.layout if view is self.deck_view else view.hardware.layout
+        layout = self.deck_layout(view)
         declared = plugin.profiles.get((name, self.plugins.device_type(layout)))
         if declared is None:
             raise ValueError("This plugin has no matching bundled profile for the active deck")
@@ -5166,7 +5417,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def activate_touch_point(self, index, *, device=None):
         if self.input_paused or self.checking_device(device or self.deck_view):
             return
-        layout = device.hardware.layout if device else self.layout
+        layout = self.deck_layout(device or self.deck_view)
         if not layout.infobar or index not in (0, 1):
             return
         reading = self.deck_infobar(device=device)
@@ -5174,31 +5425,32 @@ class MainWindow(Gtk.ApplicationWindow):
             self.navigate(direction, deck=True, device=device)
 
     def on_panel_input(self, panel, group, index, mode, value):
-        if (self.input_paused or self.panel is not panel or not panel.get_visible() or panel.context != self.panel_context
-                or self.checking_device(self.deck_view)):
+        if (self.input_paused or not self.has_control_panel(panel) or not panel.get_visible()
+                or panel.context != panel.current_context or self.checking_device(panel.view)):
             return
         layout = panel.layout
         limit = layout.rows * layout.columns if group == "keys" else layout.dials
         if not 0 <= index < limit:
             return
         held = panel.countdown_presses.pop((group, index), None) if mode == "press" and not value else None
-        self.route_control(group, index, mode, value, held, panel=panel)
+        self.route_control(group, index, mode, value, held, panel=panel, device=panel.view)
 
     def dial_feedback(self, page, index, *, device=None, hardware=False):
         return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"),
                                            view=device.sdk_id if device else None, hardware=hardware)
 
-    def deck_dial_binding(self, index, mode):
-        profile, page = self.deck_position(self.deck_view)
+    def deck_dial_binding(self, index, mode, *, device=None):
+        profile, page = self.deck_position(device or self.deck_view)
         return profile.dial_source(page, index).dial_binding(index, mode)
 
     def panel_dial_touch(self, panel, index, position, *, hold):
-        if self.input_paused or self.checking_device(self.deck_view):
+        if self.input_paused or not self.has_control_panel(panel) or self.checking_device(panel.view):
             return
-        profile, page = self.deck_position(self.deck_view)
-        if (self.panel is panel and panel.get_visible() and panel.context == self.panel_context
-                and self.dial_feedback(profile.dial_source(page, index), index) is not None):
-            self.plugin_dial_touch(index, position, hold=hold, panel=panel)
+        view = panel.view
+        profile, page = self.deck_position(view)
+        if (panel.get_visible() and panel.context == panel.current_context
+                and self.dial_feedback(profile.dial_source(page, index), index, device=view) is not None):
+            self.plugin_dial_touch(index, position, hold=hold, panel=panel, device=view)
 
     def plugin_dial_touch(self, index, position, *, hold, device=None, panel=None):
         address = f"{index}:press"
@@ -5429,9 +5681,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def available():
             return (not self.app.exiting and not transport.sleeping
-                    and view in self.active_deck_views()
+                    and (self.view_by_sdk_id(view.sdk_id) is view if view.panel_id else view in self.active_deck_views())
                     and (session is None or transport.owns_input(session))
-                    and (panel is None or (view is self.deck_view and panel is self.panel
+                    and (panel is None or (self.has_control_panel(panel) and view is panel.view
                                            and (panel.get_visible() or panel.automatically_hidden)))
                     and self.folder_position(view, *self.deck_position(view)) == position)
 
@@ -5442,7 +5694,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.navigate("back", deck=True, device=view)
 
     def plugin_action_used(self, sdk_id, binding, panel):
-        view = next((view for view in self.active_deck_views() if view.sdk_id == sdk_id), None)
+        view = self.view_by_sdk_id(sdk_id)
         if view is not None and (complete := self.folder_action_started(view, binding, panel)):
             complete()
         if panel and (dismiss := panel.after_action(binding)):
@@ -5528,13 +5780,19 @@ class MainWindow(Gtk.ApplicationWindow):
                 positions[profile.id] = page.id
                 view.key_gestures.cancel()
                 view.clear_presses()
-                if self.panel is not None and view is self.deck_view:
-                    self.panel.cancel_inputs()
+                if panel := self.panel_for_view(view):
+                    panel.cancel_inputs()
                 self.refresh_deck()
                 if self.refresh_binding_controls is not None:
                     self.refresh_binding_controls()
             elif not deck or view is self.deck_view:
                 self.choose_page(page)
+            elif view.panel_id:
+                self.workspace.virtual_panels[view.panel_id].page_id = page.id
+                if panel := self.panel_for_view(view):
+                    panel.cancel_inputs()
+                self.save()
+                self.sync_deck_controls()
             else:
                 identity = view.sdk_id
                 self.workspace.deck_assignments[identity] = replace(
@@ -5731,12 +5989,16 @@ class MainWindow(Gtk.ApplicationWindow):
         view.key_gestures.cancel()
         view.clear_presses()
         self.sequences.stop(deck_only=True, device=view, except_key=sequence_key)
-        if self.panel is not None and view is self.deck_view:
-            self.panel.cancel_inputs()
-            self.sequences.stop(panel=self.panel, except_key=sequence_key)
+        if panel := self.panel_for_view(view):
+            panel.cancel_inputs()
+            self.sequences.stop(panel=panel, except_key=sequence_key)
         if view is self.deck_view:
             self.workspace.profile_id = profile.id
             profile.page_id = page.id
+        elif view.panel_id:
+            config = self.workspace.virtual_panels[view.panel_id]
+            config.profile_id, config.page_id = profile.id, page.id
+            self.refresh_virtual_panel_controls()
         else:
             identity = view.sdk_id
             self.workspace.deck_assignments[identity] = replace(
@@ -5845,7 +6107,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_application_mixer(True, device=view)
             return None
         if binding.kind == "toggle_panel":
-            self.toggle_control_panel()
+            self.toggle_control_panel(panel_id=view.panel_id)
             return None
         if binding.kind == "switch_profile":
             self.run_profile_switch(binding, view, sequence_key=sequence_key)
@@ -6021,8 +6283,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.update_activity()
         self.status.set_text(message)
         self.status.set_tooltip_text(message)
-        if self.panel is not None:
-            self.panel.report(message, error)
+        for panel in self.control_panels():
+            panel.report(message, error)
         if error:
             self.status.add_css_class("error")
         else:
@@ -6036,8 +6298,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.status.remove_css_class("error")
         text = self.device_status()
         self.status.set_text(text)
-        if self.panel is not None:
-            self.panel.report(text, False)
+        for panel in self.control_panels():
+            panel.report(text, False)
         self.status.set_tooltip_text(text)
         return False
 
@@ -6125,8 +6387,9 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def schedule_sync(self):
-        if self.panel_visible:
-            self.panel.queue_sync()
+        for panel in self.control_panels():
+            if panel.get_visible():
+                panel.queue_sync()
         if self.sync_source is None and any(view.hardware.deck for view in self.active_deck_views()):
             self.sync_source = GLib.idle_add(self.sync_deck)
 
@@ -6225,17 +6488,15 @@ class MainWindow(Gtk.ApplicationWindow):
             self.cancel_device_check("The window closed before the check finished.")
             self.sync_usb_view(self.deck_view)
         background = self.workspace.keep_running or getattr(self.app.args, "background", False)
-        if (background or self.panel_visible) and not self.app.exiting:
+        if (background or any(p.get_visible() or p.opening for p in self.control_panels())) and not self.app.exiting:
             self.set_visible(False)
             return True
         if self.text_paste.finish_before(self.close):
             return True
         if self.panel_shortcut is not None:
             self.panel_shortcut.close()
-        if self.panel is not None:
-            panel, self.panel = self.panel, None
-            panel.dispose_controls()
-            panel.destroy()
+        for panel in self.control_panels():
+            self.destroy_control_panel(panel)
         if self.tutorial_window is not None:
             self.tutorial_window.destroy()
             self.tutorial_window = None

@@ -68,10 +68,11 @@ class DeckRuntime:
     mixer: object = None
     folder_return: FolderReturn = field(default_factory=FolderReturn)
     pinned_folder_origins: dict[tuple[str, str], str] = field(default_factory=dict)
+    panel_id: str = ""
 
     @property
     def sdk_id(self):
-        return self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
+        return self.panel_id or (self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview")
 
     def clear_presses(self):
         self.countdown_presses.clear()

@@ -48,6 +48,7 @@ DIAL_MODES = ("press", "cw", "ccw")
 MAX_DIAL_LAYERS = 64
 MAX_PREVIEW_GRID = 8
 DECK_ID = re.compile(r"streamlux-[0-9a-f]{32}\Z")
+PANEL_ID = re.compile(r"streamlux-panel-[0-9a-f]{32}\Z")
 PINNED_PARENT = "streamlux-pinned-keys"
 KEY_ADDRESS = re.compile(r"(?:[0-9]|[1-9][0-9]),(?:[0-9]|[1-9][0-9])\Z")
 IMAGE_ID = re.compile(r"[0-9a-f]{64}\.png\Z")
@@ -595,6 +596,54 @@ class DeckAssignment:
 
 
 @dataclass
+class PanelSettings:
+    panel_key_size: str = "standard"
+    panel_hide_empty_keys: bool = False
+    panel_hide_after_action: bool = False
+    panel_dock: str = ""
+    panel_display: str = ""
+    panel_hide_on_leave: bool = False
+    panel_opacity: int = 100
+    panel_frame_color: str = ""
+
+    @classmethod
+    def from_data(cls, data):
+        size = data.get("panel_key_size")
+        dock = data.get("panel_dock")
+        display = data.get("panel_display")
+        opacity = data.get("panel_opacity")
+        color = data.get("panel_frame_color")
+        return cls(size if size in PANEL_KEY_SIZES else "standard",
+                   data.get("panel_hide_empty_keys") is True, data.get("panel_hide_after_action") is True,
+                   dock if dock in PANEL_DOCKS else "",
+                   display if isinstance(display, str) and len(display) <= 128 and "\0" not in display else "",
+                   data.get("panel_hide_on_leave") is True,
+                   opacity if type(opacity) is int and PANEL_MIN_OPACITY <= opacity <= 100 else 100,
+                   color.lower() if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color) else "")
+
+
+@dataclass
+class VirtualPanel:
+    name: str
+    profile_id: str
+    page_id: str
+    brightness: int = 70
+    settings: PanelSettings = field(default_factory=PanelSettings)
+
+    @classmethod
+    def from_data(cls, data):
+        if not isinstance(data, dict):
+            raise TypeError("Invalid on-screen panel")
+        name, profile, page = (data.get(key) for key in ("name", "profile_id", "page_id"))
+        brightness, settings = data.get("brightness", 70), data.get("settings", {})
+        if (not isinstance(name, str) or not name.strip() or len(name) > 80 or not name.isprintable()
+                or not isinstance(profile, str) or not isinstance(page, str)
+                or type(brightness) is not int or not 0 <= brightness <= 100 or not isinstance(settings, dict)):
+            raise ValueError("Invalid on-screen panel")
+        return cls(name, profile, page, brightness, PanelSettings.from_data(settings))
+
+
+@dataclass
 class Workspace:
     brightness: int = 70
     profiles: list[Profile] = field(default_factory=lambda: [Profile("Default")])
@@ -617,6 +666,7 @@ class Workspace:
     panel_hide_on_leave: bool = False
     panel_opacity: int = 100
     panel_frame_color: str = ""
+    virtual_panels: dict[str, VirtualPanel] = field(default_factory=dict)
 
     @property
     def profile(self):
@@ -691,7 +741,8 @@ class Workspace:
                 "panel_hide_after_action": self.panel_hide_after_action,
                 "panel_dock": self.panel_dock, "panel_display": self.panel_display,
                 "panel_hide_on_leave": self.panel_hide_on_leave,
-                "panel_opacity": self.panel_opacity, "panel_frame_color": self.panel_frame_color}
+                "panel_opacity": self.panel_opacity, "panel_frame_color": self.panel_frame_color,
+                "virtual_panels": {identity: asdict(panel) for identity, panel in self.virtual_panels.items()}}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -707,18 +758,16 @@ class Workspace:
         global_settings = data.get("plugin_settings", {})
         preferred_deck = data.get("preferred_deck")
         assignments = data.get("deck_assignments", {})
-        panel_key_size = data.get("panel_key_size")
-        panel_dock = data.get("panel_dock")
-        panel_display = data.get("panel_display")
-        panel_opacity = data.get("panel_opacity")
-        panel_frame_color = data.get("panel_frame_color")
+        panels = data.get("virtual_panels", {})
         if (type(brightness) is not int or not 0 <= brightness <= 100
                 or not isinstance(profile_id, str) or not isinstance(global_settings, dict)
                 or type(idle) is not int or idle not in DECK_IDLE_MINUTES
                 or (preferred_deck is not None and
                     (not isinstance(preferred_deck, str) or preferred_deck and not DECK_ID.fullmatch(preferred_deck)))
                 or not isinstance(assignments, dict)
-                or any(not isinstance(key, str) or not DECK_ID.fullmatch(key) for key in assignments)):
+                or any(not isinstance(key, str) or not DECK_ID.fullmatch(key) for key in assignments)
+                or not isinstance(panels, dict)
+                or any(not isinstance(key, str) or not PANEL_ID.fullmatch(key) for key in panels)):
             raise ValueError("Invalid workspace settings")
         return cls(brightness, profiles, profile_id, global_settings,
                    [] if backup else read_history(data.get("undo", [])),
@@ -726,14 +775,8 @@ class Workspace:
                    data.get("keep_running") is True, data.get("follow_applications") is True, idle, preferred_deck,
                    {identity: DeckAssignment.from_data(value) for identity, value in assignments.items()},
                    data.get("multi_deck") is True, Screensaver.from_data(data.get("screensaver", {})),
-                   panel_key_size if panel_key_size in PANEL_KEY_SIZES else "standard",
-                   data.get("panel_hide_empty_keys") is True, data.get("panel_hide_after_action") is True,
-                   panel_dock if panel_dock in PANEL_DOCKS else "",
-                   panel_display if isinstance(panel_display, str) and len(panel_display) <= 128 and "\0" not in panel_display
-                   else "", data.get("panel_hide_on_leave") is True,
-                   panel_opacity if type(panel_opacity) is int and PANEL_MIN_OPACITY <= panel_opacity <= 100 else 100,
-                   panel_frame_color.lower() if isinstance(panel_frame_color, str)
-                   and re.fullmatch(r"#[0-9a-fA-F]{6}", panel_frame_color) else "")
+                   **asdict(PanelSettings.from_data(data)),
+                   virtual_panels={identity: VirtualPanel.from_data(value) for identity, value in panels.items()})
 
 
 class Store:

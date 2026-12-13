@@ -9,7 +9,16 @@ from PIL import Image
 
 from streamlux.backup import export_backup, read_backup, restore_backup
 from streamlux.importer import store_image
-from streamlux.model import Binding, Page, PreviewGrid, Profile, Store, Workspace
+from streamlux.model import (
+    Binding,
+    Page,
+    PanelSettings,
+    PreviewGrid,
+    Profile,
+    Store,
+    VirtualPanel,
+    Workspace,
+)
 from streamlux.resource_assets import store_resource
 from streamlux.screensaver import Screensaver, store_artwork
 from streamlux.sound_assets import store_sound
@@ -87,6 +96,9 @@ class BackupTests(unittest.TestCase):
                                   panel_dock="top-right", panel_display="HDMI-A-1", panel_hide_on_leave=True,
                                   panel_opacity=73, panel_frame_color="#e64895")
             workspace.profile.preview_grid = PreviewGrid(5, 6)
+            workspace.virtual_panels["streamlux-panel-" + "a" * 32] = VirtualPanel(
+                "Production", workspace.profile.id, workspace.profile.page.id, 65,
+                PanelSettings(panel_dock="top-left", panel_opacity=73, panel_frame_color="#e64895"))
             image = BytesIO()
             Image.new("RGB", (4, 4), "red").save(image, format="PNG")
             picture = store_image(store.images, image.getvalue())

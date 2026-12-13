@@ -12,12 +12,16 @@ def main():
     parser.add_argument("--background", action="store_true", help="Keep the deck active with the editor hidden")
     parser.add_argument("--panel", action="store_true", help="Open the on-screen deck controls")
     parser.add_argument("--toggle-panel", action="store_true", help="Show or hide the on-screen deck controls")
+    parser.add_argument("--panel-id", help="Target a saved panel with --panel or --toggle-panel")
     parser.add_argument("--mixer", action="store_true", help="Open the application mixer")
     parser.add_argument("--config", type=Path, help="Use a separate workspace JSON file")
     parser.add_argument("--list-devices", action="store_true", help="List supported connected decks")
     parser.add_argument("--install-desktop", action="store_true", help="Register this copy in the application menu")
     parser.add_argument("target", nargs="?", help="Review a local profile archive or open a Stream Deck plugin link")
     args = parser.parse_args()
+    if args.panel_id is not None and (not args.panel_id or not (args.panel or args.toggle_panel) or args.mixer
+                                      or args.target is not None):
+        parser.error("--panel-id requires --panel or --toggle-panel")
     if args.install_desktop:
         from .launcher import install_desktop
         try:
@@ -36,6 +40,8 @@ def main():
     from .ui import Application
     options = [flag for flag, enabled in (("--panel", args.panel), ("--toggle-panel", args.toggle_panel),
                                           ("--mixer", args.mixer), ("--background", args.background)) if enabled]
+    if args.panel_id is not None:
+        options.append(f"--panel-id={args.panel_id}")
     if args.target is not None:
         options.append(f"./{args.target}" if args.target.startswith("-") else args.target)
     return Application(args).run([sys.argv[0], *options])

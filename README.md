@@ -105,6 +105,8 @@ Sequences, sequence switches, and random actions can use compatible keypad plugi
 
 Open **On-screen controls** from the editor toolbar, press **Ctrl+Shift+K**, or use the Streamlux launcher’s **Open on-screen controls** action. The window follows the active deck profile and page and runs your keys and dials with or without a USB deck. The editor can stay hidden while the controls are open.
 
+Use **Settings → Saved on-screen panels → Add panel** to open several panels at once. Each panel keeps its own profile, page, position and display options. The toolbar’s **Saved on-screen panels** menu can show or hide them individually. Use **Copy shortcut command** to assign a panel its own key in your desktop shortcut settings. Saved panels travel with workspace backups.
+
 Open **Display options** in the on-screen controls to hide unassigned keys and choose a small, standard, or large key size. Assigned and pinned keys keep their layout and actions. Streamlux saves these display options with the workspace, including in workspace backups.
 
 Set **Opacity** from 40% to 100% to see the desktop behind the controls. Transparency on X11 requires a compositor. Use **Frame color** to pick a color and **Reset frame color** to restore the theme’s frame.

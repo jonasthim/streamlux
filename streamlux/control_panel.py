@@ -137,11 +137,12 @@ class StatusOverlay(Gtk.Overlay):
 
 
 class ControlPanel(Gtk.ApplicationWindow):
-    def __init__(self, owner):
+    def __init__(self, owner, runtime=None):
         super().__init__(application=owner.app, title="Streamlux Controls")
         self.add_css_class("streamlux")
         self.add_css_class("control-panel")
         self.owner = owner
+        self.runtime = runtime
         self.context = None
         self.layout = None
         self.update_source = None
@@ -164,8 +165,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.animated_keys = {}
         self.held = set()
         self.countdown_presses = {}
-        self.gestures = KeyGestures(lambda *args: owner.trigger(*args, deck=True, panel=self),
-                                    plugin_event=lambda *args, **kwargs: owner.gesture_plugin(*args, panel=self, **kwargs))
+        self.gestures = KeyGestures(
+            lambda *args: owner.trigger(*args, deck=True, panel=self, device=self.view),
+            plugin_event=lambda *args, **kwargs: owner.gesture_plugin(*args, panel=self, device=self.view, **kwargs))
         self.connect("close-request", self.close_panel)
         self.pointer_motion = Gtk.EventControllerMotion()
         self.pointer_motion.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -176,7 +178,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         header.add_css_class("topbar")
         self.title_text = Gtk.Label(ellipsize=3, max_width_chars=32)
         header.set_title_widget(self.title_text)
-        header.pack_start(self.button("Open editor", owner.present, "document-edit-symbolic"))
+        header.pack_start(self.button("Open editor", lambda: owner.edit_panel_profile(self), "document-edit-symbolic"))
         self.options_button = Gtk.ToggleButton(icon_name="preferences-system-symbolic", tooltip_text="Display options")
         self.options_button.add_css_class("quiet")
         self.options_button.update_property([Gtk.AccessibleProperty.LABEL], ["Display options"])
@@ -198,7 +200,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         for action, text, icon in (("previous", "Previous page", "go-previous-symbolic"),
                                    ("back", "Parent page", "go-up-symbolic"),
                                    ("next", "Next page", "go-next-symbolic")):
-            control = self.button(text, lambda action=action: owner.navigate(action, deck=True), icon)
+            control = self.button(text, lambda action=action: owner.navigate(action, deck=True, device=self.view), icon)
             self.pages[action] = control
             footer.append(control)
         self.status = Gtk.Label(xalign=0, ellipsize=3, hexpand=True, max_width_chars=32, css_classes=["subtle"])
@@ -220,6 +222,20 @@ class ControlPanel(Gtk.ApplicationWindow):
             frame.append(header)
             frame.append(body)
             self.set_child(frame)
+
+    @property
+    def view(self):
+        return self.runtime or self.owner.deck_view
+
+    @property
+    def settings(self):
+        if self.runtime is not None:
+            return self.owner.workspace.virtual_panels[self.runtime.panel_id].settings
+        return self.owner.workspace
+
+    @property
+    def current_context(self):
+        return self.owner.panel_view_context(self)
 
     @staticmethod
     def button(text, activate, icon=None):
@@ -276,10 +292,10 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.change_display("panel_hide_on_leave", enabled)
 
     def change_display(self, setting, value):
-        workspace = self.owner.workspace
-        if getattr(workspace, setting) == value:
+        settings = self.settings
+        if getattr(settings, setting) == value:
             return
-        setattr(workspace, setting, value)
+        setattr(settings, setting, value)
         self.owner.save()
         self.queue_sync()
 
@@ -364,14 +380,14 @@ class ControlPanel(Gtk.ApplicationWindow):
 
     def after_action(self, binding):
         workspace = self.owner.workspace
-        if (not workspace.panel_hide_after_action or not can_exit_folder(binding.kind)
+        if (not self.settings.panel_hide_after_action or not can_exit_folder(binding.kind)
                 or binding.kind in {"audio_mixer", "switch_profile", "toggle_panel", "tutorial"}):
             return None
         presentation = self.presentation
 
         def dismiss():
             if (self.presentation is presentation and self.owner.workspace is workspace and self.get_visible()
-                    and workspace.panel_hide_after_action and self.dismiss_source is None):
+                    and self.settings.panel_hide_after_action and self.dismiss_source is None):
                 self.dismiss_source = GLib.timeout_add(75, self.dismiss_when_ready)
 
         return dismiss
@@ -383,14 +399,15 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.pointer_visited = True
             self.cancel_pointer_leave()
         elif (self.pointer_visited and self.pointer_leave_source is None
-                and self.owner.workspace.panel_hide_on_leave and not self.options_button.get_active()):
+                and self.settings.panel_hide_on_leave and not self.options_button.get_active()):
             self.pointer_leave_source = GLib.timeout_add(POINTER_LEAVE_MS, self.dismiss_when_ready, True)
 
     def dismiss_when_ready(self, pointer_left=False):
         owner = self.owner
-        enabled = (owner.workspace.panel_hide_on_leave and not self.pointer_motion.contains_pointer()
-                   and not self.options_button.get_active()) if pointer_left else owner.workspace.panel_hide_after_action
-        allowed = enabled and owner.panel is self and self.get_visible() and not (owner.input_paused or owner.app.exiting)
+        enabled = (self.settings.panel_hide_on_leave and not self.pointer_motion.contains_pointer()
+                   and not self.options_button.get_active()) if pointer_left else self.settings.panel_hide_after_action
+        allowed = (enabled and owner.has_control_panel(self) and self.get_visible()
+                   and not (owner.input_paused or owner.app.exiting))
         if allowed and (self.held or self.feedback_presses or self.gestures.pending or owner.panel_input_pending(self)):
             return GLib.SOURCE_CONTINUE
         if pointer_left:
@@ -398,7 +415,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         else:
             self.dismiss_source = None
         if allowed:
-            owner.hide_control_panel(automatic=True)
+            owner.hide_control_panel(self, automatic=True)
         return GLib.SOURCE_REMOVE
 
     def cancel_action_dismissal(self):
@@ -524,31 +541,31 @@ class ControlPanel(Gtk.ApplicationWindow):
                 self.buttons[("cw", i)] = right
 
     def touch_point(self, index):
-        if self.get_visible() and self.context == self.owner.panel_context:
-            self.owner.activate_touch_point(index)
+        if self.get_visible() and self.context == self.current_context:
+            self.owner.activate_touch_point(index, device=self.view if self.runtime is not None else None)
 
     def dial_touch(self, index, position, *, hold=False):
-        if self.get_visible() and self.context == self.owner.panel_context:
+        if self.get_visible() and self.context == self.current_context:
             self.owner.panel_dial_touch(self, index, position, hold=hold)
 
     def feedback_pressed(self, gesture, _count, _x, _y, index):
-        if self.context != self.owner.panel_context:
+        if self.context != self.current_context:
             return
-        binding = self.owner.deck_dial_binding(index, "press")
+        binding = self.owner.deck_dial_binding(index, "press", device=self.view)
         self.feedback_presses[index] = (self.context, binding, self.owner.countdowns.clock())
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
 
     def feedback_released(self, _gesture, _count, x, y, index):
         press = self.feedback_presses.pop(index, None)
-        if press and press[0] == self.context and press[1] is self.owner.deck_dial_binding(index, "press"):
+        if press and press[0] == self.context and press[1] is self.owner.deck_dial_binding(index, "press", device=self.view):
             _, picture = self.dial_feedback[index]
             if position := picture.position(x, y):
                 self.dial_touch(index, position, hold=self.owner.countdowns.clock() - press[2] >= HOLD_MS / 1000)
 
     def key_pressed(self, gesture, _count, _x, _y, index):
-        if self.context != self.owner.panel_context:
+        if self.context != self.current_context:
             return
-        profile, page = self.owner.deck_position(self.owner.deck_view)
+        profile, page = self.owner.deck_position(self.view)
         binding = profile.key_binding(page, self.layout.key_address_at(index))
         if binding and (binding.kind in {"key_gestures", "countdown"}
                         or binding.kind == "app" and hold_to_close(binding.settings)):
@@ -575,9 +592,10 @@ class ControlPanel(Gtk.ApplicationWindow):
     def sync(self):
         self.update_source = None
         owner = self.owner
-        profile, page = owner.deck_position(owner.deck_view)
+        view = self.view
+        profile, page = owner.deck_position(view)
         controls = profile.visible_page(page)
-        context = owner.panel_context
+        context = self.current_context
         layout = context[2]
         if context != self.context:
             self.cancel_inputs()
@@ -585,21 +603,27 @@ class ControlPanel(Gtk.ApplicationWindow):
         if layout != self.layout:
             self.layout = layout
             self.build_controls(layout)
-        self.hide_empty.set_active(owner.workspace.panel_hide_empty_keys)
-        self.hide_after_action.set_active(owner.workspace.panel_hide_after_action)
-        self.hide_on_leave.set_active(owner.workspace.panel_hide_on_leave)
-        self.key_sizes[owner.workspace.panel_key_size].set_active(True)
-        self.appearance.sync(owner.workspace)
+        settings = self.settings
+        self.hide_empty.set_active(settings.panel_hide_empty_keys)
+        self.hide_after_action.set_active(settings.panel_hide_after_action)
+        self.hide_on_leave.set_active(settings.panel_hide_on_leave)
+        self.key_sizes[settings.panel_key_size].set_active(True)
+        self.appearance.sync(settings)
         if self.dock is not None:
             self.dock.sync()
-        self.title_text.set_text(f"{owner.deck_profile.name} · {page.name}")
-        siblings = sibling_pages(owner.deck_profile, page)
+        name = owner.workspace.virtual_panels[view.panel_id].name if view.panel_id else profile.name
+        if view.panel_id:
+            title = f"{name} · Streamlux Controls"
+            if self.get_title() != title:
+                self.set_title(title)
+        self.title_text.set_text(f"{name} · {page.name}")
+        siblings = sibling_pages(profile, page)
         position = siblings.index(page)
         self.pages["previous"].set_sensitive(position > 0)
         self.pages["next"].set_sensitive(position + 1 < len(siblings))
-        root_override = owner.active_plugin_profile is not None and not page.parent
-        self.pages["back"].set_sensitive(owner.mixer is not None or bool(page.parent) or root_override)
-        if owner.mixer is not None:
+        root_override = owner.plugin_profile(view) is not None and not page.parent
+        self.pages["back"].set_sensitive(view.mixer is not None or bool(page.parent) or root_override)
+        if view.mixer is not None:
             back_label = "Exit application mixer"
         else:
             back_label = "Return to previous profile" if root_override else "Parent page"
@@ -609,7 +633,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             control.set_visible(self.infobar is None)
         now = clocks.clock_now()
         if self.infobar is not None:
-            reading = owner.deck_infobar(now)
+            reading = owner.deck_infobar(now, device=view)
             self.infobar.sync(reading)
             for index, action in enumerate((reading.left, reading.right)):
                 touch = self.buttons[("touch_point", index)]
@@ -622,12 +646,13 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.paint_keys(controls, now)
         for index in range(layout.dials):
             address = f"{index}:press"
-            descriptions = owner.plugins.dial_trigger_descriptions(address, controls.dial_binding(index, "press"))
-            status = owner.plugins.dial_status(controls, index)
+            descriptions = owner.plugins.dial_trigger_descriptions(address, controls.dial_binding(index, "press"),
+                                                                  view=view.sdk_id)
+            status = owner.plugins.dial_status(controls, index, view=view.sdk_id)
             self.dial_status[index].sync(status)
             self.update_dial(index, controls, descriptions, status)
             feedback, picture = self.dial_feedback[index]
-            frame = owner.dial_feedback(controls, index)
+            frame = owner.dial_feedback(controls, index, device=view)
             picture.sync(frame)
             touch = format_trigger_descriptions(descriptions, ("touch", "longTouch"))
             name = f"Touch strip above dial {index + 1}"
@@ -644,8 +669,9 @@ class ControlPanel(Gtk.ApplicationWindow):
     def paint_keys(self, controls, now, *, animated_only=False):
         animation = AnimationSample()
         keys = {}
-        workspace = self.owner.workspace
-        offset = {"small": -16, "standard": 0, "large": 20}[workspace.panel_key_size]
+        settings = self.settings
+        offset = {"small": -16, "standard": 0, "large": 20}[settings.panel_key_size]
+        view = self.view.sdk_id
         size = (54 if self.layout.columns > 5 else 66) + offset
         visible_keys = False
         indices = sorted(self.animated_keys) if animated_only else range(self.layout.rows * self.layout.columns)
@@ -655,11 +681,11 @@ class ControlPanel(Gtk.ApplicationWindow):
                 continue
             address = self.layout.key_address_at(index)
             binding = controls.keys.get(address)
-            display = self.owner.plugins.display("keys", address, binding) if binding else None
+            display = self.owner.plugins.display("keys", address, binding, view=view) if binding else None
             control = self.buttons[("keys", index)]
             enabled = display is not None and display.kind != "empty"
             if not animated_only:
-                visible = enabled or not workspace.panel_hide_empty_keys
+                visible = enabled or not settings.panel_hide_empty_keys
                 control.set_visible(visible)
                 visible_keys |= visible
                 if not visible:
@@ -667,7 +693,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                     self.rendered.pop(index, None)
                     continue
             animation.deadline = None
-            self.paint_button(index, display, now, size, self.owner.plugins.key_status(address, binding), animation)
+            self.paint_button(index, display, now, size, self.owner.plugins.key_status(address, binding, view=view), animation)
             if animation.deadline is not None:
                 keys[index] = animation.deadline
         self.animated_keys = keys
@@ -698,8 +724,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.artwork_source = None
         if not self.can_animate():
             return GLib.SOURCE_REMOVE
-        if self.context == self.owner.panel_context:
-            profile, page = self.owner.deck_position(self.owner.deck_view)
+        if self.context == self.current_context:
+            profile, page = self.owner.deck_position(self.view)
             self.paint_keys(profile.visible_page(page), clocks.clock_now(), animated_only=True)
             self.schedule_artwork()
         else:
@@ -741,7 +767,7 @@ class ControlPanel(Gtk.ApplicationWindow):
 
     def update_dial(self, index, page, descriptions, result=None):
         stack = page.dial_stacks.get(str(index))
-        bindings = {mode: self.owner.plugins.display("dials", f"{index}:{mode}", binding)
+        bindings = {mode: self.owner.plugins.display("dials", f"{index}:{mode}", binding, view=self.view.sdk_id)
                     for mode in DIAL_MODES if (binding := page.dial_binding(index, mode)) is not None}
         press = bindings.get("press")
         binding = next((b for b in bindings.values() if b and b.kind != "empty"), None)
@@ -752,7 +778,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         readings = self.owner.audio_monitor.readings
         audio = audio_reading(binding, readings)
         middle = self.buttons[("dials", index)]
-        mixer = self.owner.mixer is not None
+        mixer = self.view.mixer is not None
         middle.set_size_request(70 if mixer else -1, 56 if audio and binding.show_title and not mixer else -1)
         content = middle.get_child()
         path = None
@@ -811,8 +837,8 @@ class ControlPanel(Gtk.ApplicationWindow):
             turn.set_tooltip_text(detail)
             turn.update_property([Gtk.AccessibleProperty.LABEL], [detail])
 
-    def dispose_controls(self):
-        self.appearance.flush()
+    def dispose_controls(self, *, save_appearance=True):
+        self.appearance.flush(save=save_appearance)
         self.cancel_dismissal()
         self.cancel_inputs()
         self.pause_artwork()

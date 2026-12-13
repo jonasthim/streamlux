@@ -84,7 +84,7 @@ class PanelDock:
         self.sync()
 
     def refresh_choices(self):
-        saved = self.panel.owner.workspace.panel_display
+        saved = self.panel.settings.panel_display
         choices = [("", "Automatic", None)]
         for monitor in self.monitors:
             if connector := monitor.get_connector():
@@ -112,7 +112,7 @@ class PanelDock:
             self.panel.change_display("panel_display", self.choices[picker.get_selected()][0])
 
     def sync(self):
-        workspace = self.panel.owner.workspace
+        workspace = self.panel.settings
         self.refresh_choices()
         selected = next(index for index, (connector, _, _) in enumerate(self.choices)
                         if connector == workspace.panel_display)
