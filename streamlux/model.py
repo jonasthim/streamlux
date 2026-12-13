@@ -695,6 +695,7 @@ class Store:
         config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
         self.path = Path(path) if path else config / "streamlux" / "workspace.json"
         self.images = self.path.parent / "images"
+        self.icon_packs = self.path.parent / "icon-packs"
         self.sounds = self.path.parent / "sounds"
         self.plugins = self.path.parent / "plugins"
         self.resources = self.path.parent / RESOURCE_DIRECTORY

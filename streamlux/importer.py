@@ -112,14 +112,18 @@ def profile_folder(identity):
     return encoded.translate(str.maketrans("UV", "VW")) + "Z"
 
 
-def normalize_image(data):
+def normalize_image(data, *, svg=False, size=(512, 512)):
+    if svg:
+        with svg_image(data, size) as image, io.BytesIO() as output:
+            image.save(output, format="PNG")
+            return output.getvalue()
     with warnings.catch_warnings():
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "GIF", "WEBP", "BMP"]) as image:
             if max(image.size) > 4096:
                 raise ValueError("Images must be at most 4096 pixels per side")
             result = image.convert("RGBA")
-            result.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            result.thumbnail(size, Image.Resampling.LANCZOS)
             with io.BytesIO() as output:
                 result.save(output, format="PNG")
                 return output.getvalue()
@@ -157,12 +161,7 @@ def svg_image(data, size):
 def store_image(directory, data, *, svg=False):
     if len(data) > MAX_IMAGE:
         raise ValueError("Images must be at most 8 MB")
-    if svg:
-        with svg_image(data, (512, 512)) as pixels, io.BytesIO() as output:
-            pixels.save(output, format="PNG")
-            image = output.getvalue()
-    else:
-        image = normalize_image(data)
+    image = normalize_image(data, svg=svg)
     filename = hashlib.sha256(image).hexdigest() + ".png"
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / filename

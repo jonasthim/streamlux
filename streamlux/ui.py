@@ -86,6 +86,7 @@ from .hardware import (
     Hardware,
     paint_clock,
 )
+from .icon_library import IconLibrary
 from .importer import MAX_IMAGE, read_profiles, store_image
 from .infobar import INFOBAR_ADDRESS, read_infobar, sibling_pages
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
@@ -2583,12 +2584,18 @@ class MainWindow(Gtk.ApplicationWindow):
                       "quiet", "image-x-generic-symbolic")
         remove = button("Remove image", lambda _: self.remove_image(draft, caption),
                         "quiet", "edit-clear-symbolic")
+        library = button("Icon library", lambda _: self.choose_library_icon(draft, caption), "quiet")
+        library.set_halign(Gtk.Align.START)
         if second:
             pick.update_property([Gtk.AccessibleProperty.LABEL], ["Choose second image"])
             remove.update_property([Gtk.AccessibleProperty.LABEL], ["Remove second image"])
+            library.update_property([Gtk.AccessibleProperty.LABEL], ["Choose second image from icon library"])
         row.append(pick)
         row.append(remove)
-        return row
+        images = box(True, 5)
+        images.append(row)
+        images.append(library)
+        return images
 
     def plugin_faces_editor(self, state_names, appearances, initial, *, user_title_enabled):
         fields = box(True, 7)
@@ -3739,6 +3746,7 @@ class MainWindow(Gtk.ApplicationWindow):
         controls.append(caption)
         row = box(spacing=8)
         row.append(button("Choose icon", lambda _: self.choose_image(image, caption, page_icon=True), "quiet"))
+        row.append(button("Icon library", lambda _: self.choose_library_icon(image, caption), "quiet"))
         row.append(button("Remove icon", lambda _: self.remove_image(image, caption), "quiet"))
         controls.append(row)
 
@@ -4636,6 +4644,13 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_deck()
             if self.refresh_binding_controls is not None:
                 self.refresh_binding_controls()
+
+    def choose_library_icon(self, image, message):
+        def apply(identity):
+            image[0] = identity
+            message.set_text("Custom icon selected")
+
+        IconLibrary(message.get_root(), self.store, self.pick_file, apply).present()
 
     def choose_image(self, image, message, *, page_icon=False):
         def apply(path):
