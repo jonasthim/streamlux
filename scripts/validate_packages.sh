@@ -20,6 +20,7 @@ appimage="$assets/Streamlux-${tag#v}-x86_64.AppImage"
 for name in portable deb arch rpm; do
     verify_root="$scratch/$name"
     [[ $("$verify_root/usr/bin/streamlux" --version) == "$expect" ]]
+    cmp "$assets/RELEASE_NOTES.md" "$verify_root/usr/share/doc/streamlux/RELEASE_NOTES.md"
     desktop-file-validate "$verify_root/usr/share/applications/dev.streamlux.Streamlux.desktop"
     cmp "$repo/packaging/dev.streamlux.Streamlux.mime.xml" \
         "$verify_root/usr/share/mime/packages/dev.streamlux.Streamlux.mime.xml"
@@ -31,7 +32,9 @@ for name in portable deb arch rpm; do
 done
 recipe="$scratch/aur-recipe"
 mkdir -p "$recipe"/{source,build,packages,unpacked}
-tar -xzf "$assets/streamlux-bin-${tag#v}-aur.tar.gz" -C "$recipe"
+aur_archive="streamlux-bin-${tag#v}-aur.tar.gz"
+grep -Fq "https://github.com/jonasthim/streamlux/releases/download/$tag/$aur_archive" "$assets/RELEASE_NOTES.md"
+tar -xzf "$assets/$aur_archive" -C "$recipe"
 cp -- "$assets/"*.pkg.tar.zst "$recipe/source/"
 (
     cd "$recipe"
@@ -43,6 +46,7 @@ bsdtar -xf "$recipe/packages/"streamlux-bin-*.pkg.tar.* -C "$recipe/unpacked"
 [[ $("$recipe/unpacked/usr/bin/streamlux" --version) == "$expect" ]]
 diff -r --exclude=__pycache__ "$scratch/arch/usr" "$recipe/unpacked/usr"
 test -f "$scratch/image/squashfs-root/usr/share/doc/streamlux/APPIMAGE_RUNTIME.json"
+cmp "$assets/RELEASE_NOTES.md" "$scratch/image/squashfs-root/usr/share/doc/streamlux/RELEASE_NOTES.md"
 diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux"     "$scratch/image/squashfs-root/usr/lib/streamlux"
 image_copy="$scratch/image/Streamlux QA.AppImage"
 cp -- "$appimage" "$image_copy"

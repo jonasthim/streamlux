@@ -18,8 +18,10 @@ META = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
 PY_VERSION = META["version"]
 RELEASE = re.sub(r"rc(\d+)$", r"-rc.\1", PY_VERSION)
 TAG = "v" + RELEASE
+DOWNLOADS = f"https://github.com/jonasthim/streamlux/releases/download/{TAG}"
 ARCH_VERSION = RELEASE.replace("-", "")
 ARCH_PACKAGE = f"streamlux-{ARCH_VERSION}-1-any.pkg.tar.zst"
+AUR_RECIPE = f"streamlux-bin-{RELEASE}-aur.tar.gz"
 USB_WHEEL = "streamdeck-0.10.0-py3-none-any.whl"
 USB_SHA = "c1b9acee34c186eeb3a954cf873bbaac4b1ffda26dac12d9f7c475d89f70ef0c"
 DESKTOP = "dev.streamlux.Streamlux"
@@ -47,6 +49,32 @@ def install(source, destination, mode=0o644):
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
     destination.chmod(mode)
+
+
+def write_release_notes(destination):
+    notes = (ROOT / f"docs/releases/{TAG}.md").read_text().rstrip()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(notes + f"""
+
+## Install on Arch with makepkg
+
+Run this command from Fish, Bash, or Zsh. It downloads this release's recipe into a fresh directory.
+
+```sh
+bash -c '
+  set -e
+  build_dir=$(mktemp -d)
+  cd "$build_dir"
+  curl -fsSLo recipe.tar.gz \\
+    {DOWNLOADS}/{AUR_RECIPE}
+  tar -xzf recipe.tar.gz
+  makepkg -si
+'
+```
+
+After installation, search your app menu for **Streamlux**.
+""")
+    destination.chmod(0o644)
 
 
 def stage(destination, tools):
@@ -78,7 +106,7 @@ def stage(destination, tools):
     install(ROOT / "LICENSE", destination / "usr/share/licenses/streamlux/LICENSE")
     install(ROOT / f"packaging/{DESKTOP}.svg", lib / f"streamlux/{DESKTOP}.svg")
     install(lib / "StreamDeck-LICENSE", destination / "usr/share/licenses/streamlux/StreamDeck-LICENSE")
-    install(ROOT / f"docs/releases/{TAG}.md", notes / "RELEASE_NOTES.md")
+    write_release_notes(notes / "RELEASE_NOTES.md")
     install(ROOT / "README.md", notes / "README.md")
 
 
@@ -125,7 +153,7 @@ def arch(out, payload, epoch):
 def aur(out, build, epoch):
     contents = build / "aur"
     contents.mkdir()
-    source = f"https://github.com/jonasthim/streamlux/releases/download/{TAG}/{ARCH_PACKAGE}"
+    source = f"{DOWNLOADS}/{ARCH_PACKAGE}"
     digest = sha(out / ARCH_PACKAGE)
     (contents / "PKGBUILD").write_text(
         "# Maintainer: Jonas Thim\n"
@@ -146,7 +174,7 @@ def aur(out, build, epoch):
         + f"\toptdepends = {ARCH_LAYER_SHELL}\n"
         + "\tprovides = streamlux\n\tconflicts = streamlux\n"
         + f"\tsource = {source}\n\tsha256sums = {digest}\n\npkgname = streamlux-bin\n")
-    archive(out / f"streamlux-bin-{RELEASE}-aur.tar.gz", contents, ["PKGBUILD", ".SRCINFO"], epoch, "gzip")
+    archive(out / AUR_RECIPE, contents, ["PKGBUILD", ".SRCINFO"], epoch, "gzip")
 
 
 def rpm(out, payload, build):
@@ -214,6 +242,7 @@ def main():
         build = Path(work)
         payload = build / "Streamlux.AppDir"
         stage(payload, tools)
+        install(payload / "usr/share/doc/streamlux/RELEASE_NOTES.md", out / "RELEASE_NOTES.md")
         run(str(payload / "usr/bin/streamlux"), "--version")
         archive(out / f"streamlux-{RELEASE}-linux.tar.gz", payload, ["usr"], epoch, "gzip")
         debian(out, payload, build, epoch)
@@ -222,7 +251,6 @@ def main():
         rpm(out, payload, build)
         image = appimage(out, payload, tools, epoch)
         run(str(image), "--appimage-extract-and-run", "--version")
-    install(ROOT / f"docs/releases/{TAG}.md", out / "RELEASE_NOTES.md")
     assets = {asset.name: sha(asset) for asset in sorted(out.iterdir())}
     (out / "release.json").write_text(json.dumps({"tag": TAG, "source": source, "assets": assets},
                                                 indent=2) + "\n")

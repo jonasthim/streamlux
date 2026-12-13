@@ -235,7 +235,7 @@ def check_saved_panels(editor, path, wait_until, remote_option, output_change=Fa
     studio = Profile("Studio fixture", preview_model="Stream Deck MK.2", preview_grid=PreviewGrid(2, 3))
     folder = Page("Cameras", parent=studio.page.id)
     studio.pages.append(folder)
-    studio.page.keys["0,0"] = Binding("page", value=folder.id)
+    studio.page.keys["0,0"] = Binding("page", "Camera folder", folder.id)
     folder.keys["0,0"] = Binding("sequence", "Camera prep", steps=[Binding("delay", value="100"),
                                                                   Binding("set_brightness", value="47")])
     live = Profile("Live fixture", preview_model="Stream Deck +", preview_grid=PreviewGrid(3, 5))
@@ -286,8 +286,19 @@ def check_saved_panels(editor, path, wait_until, remote_option, output_change=Fa
     finder.search.emit("activate")
     assert first.finder is finder
     first_brightness = editor.deck_brightness(first.view)
-    finder.search.set_text("camera prep cameras")
-    assert [match.title for match in finder.matches] == ["Camera prep"]
+    if hasattr(finder.results, "scroll_to"):
+        finder.search.set_text("camera")
+        assert [match.title for match in finder.matches] == ["Camera folder", "Camera prep"]
+        finder.search.emit("next-match")
+        assert finder.selection.get_selected() == 1
+        finder.search.emit("next-match")
+        assert finder.selection.get_selected() == 1
+        finder.search.emit("previous-match")
+        assert finder.selection.get_selected() == 0
+        finder.search.emit("next-match")
+    else:
+        finder.search.set_text("camera prep cameras")
+        assert [match.title for match in finder.matches] == ["Camera prep"]
     finder.search.emit("activate")
     wait_until(lambda: first.title_text.get_label() == "Cameras · Cameras" and first.reveal_tick is None)
     assert first.finder is None and first.highlighted_control is first.buttons[("keys", 0)]

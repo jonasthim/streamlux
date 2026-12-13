@@ -103,6 +103,14 @@ class PanelFinder(Gtk.Window):
         self.scroller = Gtk.ScrolledWindow(child=self.results, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         content.append(self.scroller)
         self.search.connect("changed", self.filter_results)
+        if hasattr(self.results, "scroll_to"):
+            shortcuts = Gtk.ShortcutController(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            for key, signal, direction in ((Gdk.KEY_Up, "previous-match", -1), (Gdk.KEY_Down, "next-match", 1)):
+                self.search.connect(signal, self.move_selection, direction)
+                shortcuts.add_shortcut(Gtk.Shortcut.new(
+                    Gtk.KeyvalTrigger.new(key, 0), Gtk.SignalAction.new(signal)
+                ))
+            self.search.add_controller(shortcuts)
         self.filter_results()
 
     def configure_layer(self, panel, layer_shell):
@@ -144,3 +152,9 @@ class PanelFinder(Gtk.Window):
         self.scroller.set_visible(bool(self.matches))
         self.empty.set_visible(not self.matches)
         self.empty.set_text("No matching controls" if self.controls else "This profile has no assigned keys or dials")
+
+    def move_selection(self, _entry, direction):
+        if self.matches:
+            index = min(max(self.selection.get_selected() + direction, 0), len(self.matches) - 1)
+            self.selection.set_selected(index)
+            self.results.scroll_to(index, Gtk.ListScrollFlags(0), None)

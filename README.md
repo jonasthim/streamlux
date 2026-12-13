@@ -117,7 +117,7 @@ Set **Opacity** from 40% to 100% to see the desktop behind the controls. Transpa
 
 On smaller displays, the panel fits its window to the available space and keeps the title bar and page navigation visible. Scroll to reach the rest of the keys, dials, or display options. Opening **Display options** scrolls to the settings. The selected key size remains in effect.
 
-Use the search icon in a panel’s title bar to find an assigned key or dial by name, action, or page. The finder includes pinned keys and the active layer of each dial. Choose a result to open its page and highlight the control on that panel.
+Use the search icon in a panel’s title bar to find an assigned key or dial by name, action, or page. The finder includes pinned keys and the active layer of each dial. Choose a result to open its page and highlight the control on that panel. On GTK 4.12 or later, use the up and down arrow keys from the search field and press Enter to choose the selected result.
 
 Enable **Hide after running an action** in the same menu to dismiss the controls after use. Sequences finish and held keys release before the panel hides. Page navigation and dial layer selection keep the controls available for your next action. An action failure stays visible in the panel.
 
