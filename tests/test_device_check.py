@@ -80,10 +80,19 @@ class DeviceCheckTests(unittest.TestCase):
         self.collect_inputs()
         self.assertEqual(self.check.phase, "restore")
         self.assertTrue(self.check.active)
+        self.check.confirm_display()
+        self.assertEqual(self.check.phase, "restore")
         self.check.frame_written(reopened, 67)
+        self.assertEqual(self.check.phase, "verify_restored_display")
+        self.assertTrue(self.check.confirmable)
+        self.assertFalse(self.check.test_pattern)
+        with self.assertRaisesRegex(ValueError, "did not complete"):
+            verify_report(self.check.report("wayland"))
+        self.check.confirm_display()
         report = self.check.report("wayland")
         self.assertEqual(report["status"], "complete")
-        self.assertEqual(report["version"], 2)
+        self.assertEqual(report["version"], 3)
+        self.assertTrue(report["observed"]["restored_display_confirmed"])
         self.assertEqual(report["starting_brightness"], 67)
         self.assertEqual(report["observed"]["restored_brightness"], 67)
         self.assertEqual(report["observed"]["reconnected_input"]["key_press"], {"control": 2})
@@ -142,7 +151,7 @@ class DeviceCheckTests(unittest.TestCase):
         self.assertTrue(self.check.observed["same_device_reopened"])
         self.assertFalse(self.check.retryable)
 
-    def completed_report(self):
+    def restore_profile_display(self):
         self.check.frame_written(self.session, self.check.test_brightness)
         self.collect_inputs()
         self.check.confirm_display()
@@ -153,7 +162,25 @@ class DeviceCheckTests(unittest.TestCase):
         self.check.confirm_display()
         self.collect_inputs()
         self.check.frame_written(self.session, self.check.starting_brightness)
+
+    def completed_report(self):
+        self.restore_profile_display()
+        self.check.confirm_display()
         return self.check.report("wayland")
+
+    def test_disconnect_before_restored_display_confirmation_cancels_the_check(self):
+        self.restore_profile_display()
+        self.check.observe_connection(False, None)
+        self.check.confirm_display()
+        self.assertEqual(self.check.phase, "canceled")
+        self.assertNotIn("restored_display_confirmed", self.check.observed)
+
+    def test_a_brightness_change_during_restored_display_confirmation_cancels_the_check(self):
+        self.restore_profile_display()
+        self.check.frame_written(self.session, 20)
+        self.check.confirm_display()
+        self.assertEqual(self.check.phase, "canceled")
+        self.assertNotIn("restored_display_confirmed", self.check.observed)
 
     def test_report_requires_a_distinct_test_brightness_at_the_previous_fixed_level(self):
         self.check = DeviceCheck(PREVIEWS[0], self.identity, self.session, 40)
@@ -175,11 +202,13 @@ class DeviceCheckTests(unittest.TestCase):
             for path, value, message in (
                 (("source",), "2" * 40, "release source commit"),
                 (("streamlux_version",), "0.0.0", "Streamlux 0.0.0"),
+                (("version",), 2, "Unsupported USB device check report version"),
                 (("status",), "in_progress", "did not complete"),
                 (("finished",), "2010-01-01T00:00:00+00:00", "start or finish times"),
                 (("hardware", "product"), "00c6", "does not identify"),
                 (("observed", "same_device_reopened"), False, "reopening the same deck"),
                 (("observed", "reconnected_display_confirmed"), False, "display confirmation after reconnect"),
+                (("observed", "restored_display_confirmed"), False, "restored profile display confirmation"),
                 (("observed", "reconnected_input", "clockwise", "ticks"), -1, "clockwise turn"),
                 (("observed", "reconnected_input", "touch_tap"), None, "touch-strip tap"),
                 (("observed", "restored_brightness"), 68, "restoration of the starting brightness"),

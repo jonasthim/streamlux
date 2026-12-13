@@ -409,11 +409,24 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     transport.press(dial, True)
     wait_until(lambda: dial in win.hardware.held_dials)
     transport.touch(left + 30, 30)
-    wait_until(lambda: check.phase == "complete")
+    wait_until(lambda: check.phase == "verify_restored_display")
+    assert check.active and win.check_confirm.get_visible()
+    assert "profile is back" in win.check_prompt.get_text()
     assert win.hardware.last_brightness == transport.brightness == win.workspace.brightness == 40
     assert transport.brightness_writes[first_write:] == [80, 80, 40]
     print("The USB check wrote 80% before and after reconnect, then restored the saved 40%.")
     assert transport.screen not in {pattern, reconnected_pattern}
+    queued = []
+    with patch.object(win.hardware, "dispatch", side_effect=lambda *event: queued.append(event)):
+        transport.key(0)
+        wait_until(lambda: len(queued) == 2)
+        assert check.report("x11")["status"] == "in_progress"
+        win.check_confirm.emit("clicked")
+    assert check.phase == "complete"
+    for callback, *args in queued:
+        callback(*args)
+    assert win.deck_page.id == page_id, "A key queued during display confirmation ran on the restored profile"
+    print("The USB check waited for the restored profile confirmation before resuming key actions.")
     assert ("dials", dial) in win.deck_view.locked_presses
     transport.press(dial, False)
     wait_until(lambda: ("dials", dial) not in win.deck_view.locked_presses)
@@ -422,13 +435,15 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
         win.check_save.emit("clicked")
     report = json.loads(output.read_text())
-    assert report["version"] == 2 and report["status"] == "complete"
+    assert report["version"] == 3 and report["status"] == "complete"
     assert report["starting_brightness"] == report["observed"]["restored_brightness"] == 40
     assert report["test_brightness"] == 80
     assert set(report["observed"]) == {"key_press", "counterclockwise", "clockwise", "dial_press", "touch_tap",
                                       "initial_frame_written", "initial_display_confirmed", "device_disappeared",
                                       "same_device_reopened", "reconnected_frame_written",
-                                      "reconnected_display_confirmed", "reconnected_input", "restored_brightness"}
+                                      "reconnected_display_confirmed", "reconnected_input", "restored_brightness",
+                                      "restored_display_confirmed"}
+    assert report["observed"]["restored_display_confirmed"] is True
     assert report["observed"]["key_press"] == {"control": 1}
     assert report["observed"]["reconnected_input"] == {
         "key_press": {"control": 2}, "counterclockwise": {"dial": reopened_dial + 1, "ticks": -1},
@@ -520,7 +535,9 @@ def exercise_check_with_another_deck(win, inventory, deck, transport, other_deck
     assert other_view.hardware.session is other_session and other_transport.brightness == 72
     win.check_confirm.emit("clicked")
     provide_test_inputs()
-    wait_until(lambda: check.phase == "complete")
+    wait_until(lambda: check.phase == "verify_restored_display")
+    win.check_confirm.emit("clicked")
+    assert check.phase == "complete"
     assert win.deck_page is start_page
     other_transport.key(1)
     wait_until(lambda: win.deck_page is switch_page)

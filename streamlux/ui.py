@@ -1433,7 +1433,8 @@ class MainWindow(Gtk.ApplicationWindow):
         profile = self.deck_profile
         sdk_device = self.deck_view.sdk_id
         page = profile.visible_page(self.deck_page)
-        plugin_page = Page("Device check") if self.checking_device(self.deck_view) else page
+        showing_test_pattern = self.checking_device(self.deck_view) and self.device_check.test_pattern
+        plugin_page = Page("Device check") if showing_test_pattern else page
         layout = self.layout
         fitted = layout if self.mixer is not None else fit_profile(layout, profile)
         plugin_profile = self.mixer is None and self.active_plugin_profile is not None
@@ -1987,11 +1988,22 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.schedule_sync()
 
     def confirm_device_check(self):
-        if self.checking_device(self.deck_view) and self.device_check.confirmable:
-            if self.device_check.phase == "verify_reconnected_display":
-                self.discard_device_check_input(self.deck_view)
-            self.device_check.confirm_display()
+        check = self.device_check
+        if not self.checking_device(self.deck_view) or not check.confirmable:
+            return
+        if check.phase == "verify_reconnected_display":
+            self.discard_device_check_input(self.deck_view)
+        elif check.phase == "verify_restored_display":
+            self.scan()
+            if check.active:
+                self.sync_usb_view(self.deck_view)
+            if not check.active:
+                return
+        check.confirm_display()
+        if check.active:
             self.update_device_check()
+        else:
+            self.device_check_finished()
 
     def cancel_device_check(self, reason):
         if self.checking_device(self.deck_view):
@@ -5487,8 +5499,9 @@ class MainWindow(Gtk.ApplicationWindow):
             check.capture(hardware.session, group, index, mode, value)
             if phase != check.phase and check.phase == "restore":
                 hardware.invalidate_outputs()
-                self.schedule_sync()
-            self.update_device_check()
+                self.sync_deck_controls()
+            else:
+                self.update_device_check()
             return
         held = view.countdown_presses.pop(physical_address, None) if mode == "press" and not value else None
         if mode == "press" and view.wake_release == (group, index):

@@ -10,6 +10,7 @@ from .layouts import PREVIEW_MODELS
 from .model import Binding, Page
 
 CHECK_MODELS = {"Stream Deck +": "0084", "Stream Deck + XL": "00c6"}
+REPORT_VERSION = 3
 INPUT_PROMPTS = {
     "key_press": "Press and release a key.",
     "counterclockwise": "Turn a dial counterclockwise.",
@@ -19,6 +20,7 @@ INPUT_PROMPTS = {
 }
 INPUT_PHASES = {"input", "reconnected_input"}
 RECONNECTED_PHASES = {"repaint", "verify_reconnected_display", "reconnected_input"}
+RESTORE_PHASES = {"restore", "verify_restored_display"}
 PROMPTS = {
     "verify_first_display": "Look for CHECK 1 on the deck keys and touch strip.",
     "unplug": "Unplug the deck and wait for Streamlux to detect it.",
@@ -26,6 +28,7 @@ PROMPTS = {
     "repaint": "Waiting for the deck to redraw.",
     "verify_reconnected_display": "Look for CHECK 2 on the deck keys and touch strip.",
     "restore": "Restoring the profile display and saved brightness.",
+    "verify_restored_display": "Check that your profile is back on the keys and touch strip at its saved brightness.",
     "complete": "Device check complete.",
     "canceled": "Device check canceled.",
 }
@@ -36,6 +39,7 @@ REQUIRED_OBSERVATIONS = {
     "same_device_reopened": "reopening the same deck",
     "reconnected_frame_written": "test pattern after reconnect",
     "reconnected_display_confirmed": "display confirmation after reconnect",
+    "restored_display_confirmed": "restored profile display confirmation",
 }
 
 
@@ -84,10 +88,12 @@ def verify_inputs(events, layout, phase):
 
 def verify_report(report):
     if (not isinstance(report, dict) or report.get("format") != "streamlux-device-check"
-            or type(report.get("version")) is not int or report["version"] != 2):
+            or type(report.get("version")) is not int):
         raise ValueError("Expected a Streamlux USB device check report")
     if report.get("streamlux_version") != __version__:
         raise ValueError(f"Open this report with Streamlux {report.get('streamlux_version', '(version missing)')}")
+    if report["version"] != REPORT_VERSION:
+        raise ValueError("Unsupported USB device check report version")
     source = release_source()
     if source is not None and report.get("source") != source:
         raise ValueError("This report does not match the installed release source commit")
@@ -163,7 +169,7 @@ class DeviceCheck:
 
     @property
     def confirmable(self):
-        return self.phase in {"verify_first_display", "verify_reconnected_display"}
+        return self.phase in {"verify_first_display", "verify_reconnected_display", "verify_restored_display"}
 
     @property
     def retryable(self):
@@ -171,7 +177,7 @@ class DeviceCheck:
 
     @property
     def test_pattern(self):
-        return self.active and self.phase != "restore"
+        return self.active and self.phase not in RESTORE_PHASES
 
     @property
     def page(self):
@@ -230,13 +236,13 @@ class DeviceCheck:
         elif self.phase == "repaint" and brightness == self.test_brightness:
             self.observed["reconnected_frame_written"] = True
             self.phase = "verify_reconnected_display"
-        elif self.phase == "restore":
+        elif self.phase in RESTORE_PHASES:
             if brightness != self.starting_brightness:
                 self.observed["final_brightness"] = brightness
                 self.cancel("Saved brightness changed during the check. Run it again to verify brightness recovery.")
                 return
             self.observed["restored_brightness"] = brightness
-            self.finish("complete")
+            self.phase = "verify_restored_display"
 
     def confirm_display(self):
         if self.phase == "verify_first_display":
@@ -247,6 +253,9 @@ class DeviceCheck:
             self.observed["reconnected_input"] = {}
             self.held.clear()
             self.phase = "reconnected_input"
+        elif self.phase == "verify_restored_display":
+            self.observed["restored_display_confirmed"] = True
+            self.finish("complete")
 
     def observe_connection(self, present, session):
         if not self.active:
@@ -264,7 +273,7 @@ class DeviceCheck:
                 self.observed["same_device_reopened"] = True
                 self.phase = "repaint"
         elif not present or session is None:
-            if self.phase in RECONNECTED_PHASES or self.phase == "restore":
+            if self.phase in RECONNECTED_PHASES or self.phase in RESTORE_PHASES:
                 self.cancel("The deck disconnected again before the check finished.")
             else:
                 self.cancel("The deck disconnected before the check reached the reconnect step.")
@@ -287,7 +296,7 @@ class DeviceCheck:
             self.finish("canceled")
 
     def report(self, desktop):
-        return {"format": "streamlux-device-check", "version": 2, "streamlux_version": __version__,
+        return {"format": "streamlux-device-check", "version": REPORT_VERSION, "streamlux_version": __version__,
                 "source": release_source(), "desktop": desktop, "hardware": dict(self.hardware), "started": self.started,
                 "finished": self.finished, "status": "in_progress" if self.active else self.phase,
                 "step": self.phase, "starting_brightness": self.starting_brightness,

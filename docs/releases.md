@@ -15,7 +15,7 @@ Streamlux 1.0 uses these gates:
 | Hardware | Real input and output on the supported release model, reconnect and brightness recovery |
 | Compatibility | Shipped profile and SDK coverage documented explicitly, with pending scope called out |
 
-For a hands-on Stream Deck + or + XL run, open **Activity → USB device check**. Confirm **CHECK 1** on the deck before unplugging it and **CHECK 2** after reconnecting. If Streamlux detects the deck and cannot reopen it immediately, the check shows the error and retries. Use **Retry connection** to try again immediately. The report records both sets of physical inputs, the USB inventory change, the visual confirmations, and the brightness values. A successful report requires a final USB write at the starting brightness. Save the JSON report after completion and verify it with the same packaged release.
+For a hands-on Stream Deck + or + XL run, open **Activity → USB device check**. Confirm **CHECK 1** on the deck before unplugging it and **CHECK 2** after reconnecting. If Streamlux detects the deck and cannot reopen it immediately, the check shows the error and retries. Use **Retry connection** to try again immediately. After the second set of inputs, confirm that your profile has returned on the keys and touch strip at its saved brightness. The report records both sets of physical inputs, the USB inventory change, the visual confirmations, and the brightness values. Save the JSON report after completion and verify it with the same packaged release.
 
 ```sh
 streamlux --verify-device-check streamlux-device-check.json
