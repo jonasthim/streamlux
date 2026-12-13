@@ -24,6 +24,7 @@ from .audio_monitor import AudioReading, audio_reading, audio_target, audio_titl
 from .image_animation import AnimationSample
 from .infobar import INFOBAR_LAYOUT_SIZE
 from .layouts import (
+    CLASSIC_USB_MODELS,
     PREVIEWS,
     fit_profile,  # noqa: F401
 )
@@ -397,7 +398,8 @@ class Hardware:
         self.preference = self.identities[identifier]
         self.preferred_name = deck.deck_type()
         infobar = getattr(deck, "TOUCH_KEY_COUNT", 0) == 2 and getattr(deck, "SCREEN_PIXEL_WIDTH", 0) > 0
-        self.layout = Layout(self.preferred_name, *deck.key_layout(), deck.dial_count(), infobar)
+        model = CLASSIC_USB_MODELS.get(self.preference.product, "") if self.preference.vendor == 0x0FD9 else ""
+        self.layout = Layout(self.preferred_name, *deck.key_layout(), deck.dial_count(), infobar, model_name=model)
         key_count = deck.key_count()
         session = object()
 

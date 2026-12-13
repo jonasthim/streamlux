@@ -200,6 +200,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$backup_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$backup_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+classic_acceptance="$repo/tests/classic_profile_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$classic_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$classic_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 
 python3 - "$assets" "$source_commit" "$tag" <<'PY'
 import json
@@ -221,6 +226,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "review, export and reimport a complete Elgato profile with pages, folders and pins",
                                  "review and save an Elgato backup containing selected profiles on different deck models",
                                  "import selected Elgato backup profiles and include linked destinations in one undoable edit",
+                                 "preview all 15 positions and retain the first-generation model when exporting an edited profile",
                                  "preserve an unassigned Windows key and recover a missing plugin owner from matching actions in the same archive",
                                  "preserve Windows Close targets, Force quit settings and unassigned Close keys during profile export",
                                  "preserve a modifier-only right Control shortcut through Windows profile export and reimport",

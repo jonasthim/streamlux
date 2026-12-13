@@ -6,6 +6,7 @@ from .model import PEDAL_MODEL, Layout
 
 GALLEON_100_NAME = "Galleon 100 SD"
 GALLEON_100_MODEL = "GRETSCH"
+CLASSIC_USB_MODELS = {0x0060: "Stream Deck (2017)", 0x006D: "Stream Deck (2019)"}
 
 PREVIEWS = [
     Layout("Stream Deck +", 2, 4, 4),
@@ -16,6 +17,7 @@ PREVIEWS = [
     Layout("Stream Deck + XL", 4, 9, 6),
     Layout("Stream Deck Studio", 2, 16, 2),
     Layout("Stream Deck (2019)", 3, 5),
+    Layout("Stream Deck (2017)", 3, 5),
     Layout(PEDAL_MODEL, 1, 3),
     Layout(GALLEON_100_NAME, 4, 3, 2),
     Layout("Galleon PRO 80 SD", 3, 2),
@@ -31,6 +33,7 @@ DEVICE_MODELS = {
     "Stream Deck +": "20GBD9901",
     "Stream Deck MK.2": "20GBA9901",
     "Stream Deck (2019)": "20GAA9902",
+    "Stream Deck (2017)": "20GAA9901",
     "Stream Deck Mini": "20GAI9901",
     "Stream Deck XL": "20GAT9902",
     "Stream Deck Neo": "20GBJ9901",
