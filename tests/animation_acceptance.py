@@ -107,6 +107,7 @@ def exercise(config, desktop, compact):
         assert isinstance(dial_artwork, AnimatedImage)
         assert content.path.name == image and not content.caption.get_visible()
         observe_playback([key, icon, dial, dial_artwork], panel)
+        assert dial.get_width() >= 26 and dial_artwork.get_width() >= 26
         assert panel.artwork_source is not None
         panel.hide_controls()
         assert panel.artwork_source is None and dial_artwork.source is None

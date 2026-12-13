@@ -13,7 +13,7 @@ from .image_animation import elapsed_ms, stored_animation
 
 class AnimatedImage(Gtk.Image):
     def __init__(self, path, size):
-        super().__init__()
+        super().__init__(pixel_size=size)
         self.path = path
         self.size = size
         self.frame_index = None
