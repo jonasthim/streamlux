@@ -104,6 +104,7 @@ from .layouts import (
     fit_profile,
     profile_preview,
 )
+from .login_startup import login_enabled, running_launcher, set_login_enabled
 from .model import (
     DECK_IDLE_MINUTES,
     DIAL_MODES,
@@ -216,6 +217,8 @@ class Application(Gtk.Application):
         self.add_main_option("panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open on-screen controls", None)
         self.add_main_option("toggle-panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Toggle on-screen controls", None)
         self.add_main_option("mixer", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open application mixer", None)
+        self.add_main_option("background", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
+                             "Start with the editor hidden", None)
         self.args = args
         self.store = Store(args.config)
         self.load_error = None
@@ -263,6 +266,11 @@ class Application(Gtk.Application):
                 self.window.toggle_control_panel()
             else:
                 self.window.open_control_panel()
+        elif options.contains("background"):
+            if self.window is None:
+                self.create_editor()
+                if self.load_error:
+                    self.window.present()
         else:
             self.activate()
         return 0
@@ -716,6 +724,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def show_view(self, name):
         if name != "activity" and self.checking_device(self.deck_view):
             self.cancel_device_check("Device check canceled when leaving Activity.")
+        if name == "settings":
+            self.refresh_login_startup()
         self.views.set_visible_child_name(name)
         for key, item in self.rail_buttons.items():
             if key == name:
@@ -802,6 +812,9 @@ class MainWindow(Gtk.ApplicationWindow):
         runtime = box(True, 12, "settings-card")
         content.append(runtime)
         runtime.append(label("Runtime", "section-title"))
+        self.login_switch = Gtk.CheckButton(label="Start Streamlux when I log in")
+        self.login_handler = self.login_switch.connect("toggled", self.toggle_login_startup)
+        runtime.append(self.login_switch)
         self.background_switch = Gtk.CheckButton(label="Keep the deck active when I close the editor",
                                                 active=self.workspace.keep_running)
         self.background_switch.connect("toggled", self.toggle_background)
@@ -1592,6 +1605,34 @@ class MainWindow(Gtk.ApplicationWindow):
     def toggle_background(self, switch):
         self.workspace.keep_running = switch.get_active()
         self.save()
+
+    def refresh_login_startup(self):
+        enabled = False
+        hint = "Start the deck in the background when the desktop session begins."
+        try:
+            if self.app.args.config or self.app.args.preview:
+                raise ValueError("This setting is available from the default workspace.")
+            enabled = login_enabled()
+            if not enabled:
+                running_launcher()
+            available = True
+        except (OSError, ValueError, GLib.Error) as error:
+            hint, available = str(error), False
+        self.login_switch.handler_block(self.login_handler)
+        self.login_switch.set_active(enabled)
+        self.login_switch.handler_unblock(self.login_handler)
+        self.login_switch.set_sensitive(available)
+        self.login_switch.set_tooltip_text(hint)
+
+    def toggle_login_startup(self, switch):
+        enabled = switch.get_active()
+        try:
+            set_login_enabled(enabled)
+        except (OSError, ValueError, GLib.Error) as error:
+            self.flash(f"Could not change login startup. {error}", True)
+        else:
+            self.flash("Streamlux will start at login" if enabled else "Streamlux login startup is off")
+        self.refresh_login_startup()
 
     def build_activity(self):
         content = box(True, 14, "workspace-view")

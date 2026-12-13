@@ -18,6 +18,12 @@ MARKER = "X-Streamlux-Managed"
 PROFILE_MIME = Path("mime/packages") / f"{DESKTOP_NAME}.mime.xml"
 
 
+def desktop_exec_argument(value):
+    escaped = "".join(f"\\{char}" if char in '\\"\x60$' else "%%" if char == "%" else char
+                      for char in str(value))
+    return f'"{escaped}"'
+
+
 def owned_launcher(path, local_share=None):
     if path.is_symlink() or not path.is_file():
         return False
@@ -86,14 +92,13 @@ def install_desktop():
     except GLib.Error as error:
         raise ValueError(error.message) from error
 
-    escaped = "".join(f"\\{char}" if char in '\\"\x60$' else "%%" if char == "%" else char
-                      for char in str(executable))
-    entry.set_string(GROUP, "Exec", f'"{escaped}" %u')
+    command = desktop_exec_argument(executable)
+    entry.set_string(GROUP, "Exec", f"{command} %u")
     entry.set_string(GROUP, "TryExec", str(executable))
     entry.set_string(GROUP, "Name", "Streamlux (Portable)")
     entry.set_string(GROUP, "Icon", PORTABLE_NAME)
     for action, option in (("Controls", "--panel"), ("Mixer", "--mixer")):
-        entry.set_string(f"Desktop Action {action}", "Exec", f'"{escaped}" {option}')
+        entry.set_string(f"Desktop Action {action}", "Exec", f"{command} {option}")
     entry.set_boolean(GROUP, MARKER, True)
     if (definition := share / PROFILE_MIME).is_file():
         with atomic_file(local_share / PROFILE_MIME, "wb") as mime:

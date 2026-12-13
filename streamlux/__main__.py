@@ -35,7 +35,7 @@ def main():
         return 0
     from .ui import Application
     options = [flag for flag, enabled in (("--panel", args.panel), ("--toggle-panel", args.toggle_panel),
-                                          ("--mixer", args.mixer)) if enabled]
+                                          ("--mixer", args.mixer), ("--background", args.background)) if enabled]
     if args.target is not None:
         options.append(f"./{args.target}" if args.target.startswith("-") else args.target)
     return Application(args).run([sys.argv[0], *options])
