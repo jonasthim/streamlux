@@ -64,7 +64,9 @@ from gi.repository import Gio, GLib
 info = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.Portable.desktop")
 assert info is not None and info.should_show()
 assert info.get_name() == "Streamlux (Portable)"
-assert shlex.split(info.get_commandline()) == [sys.argv[1]]
+assert shlex.split(info.get_commandline()) == [sys.argv[1], "%u"]
+assert "x-scheme-handler/streamdeck" in info.get_supported_types()
+assert info.get_id() in {app.get_id() for app in Gio.AppInfo.get_all_for_type("x-scheme-handler/streamdeck")}
 assert info.get_string("TryExec") == sys.argv[1]
 assert (Path(GLib.get_user_data_dir()) / "icons/hicolor/scalable/apps/dev.streamlux.Streamlux.Portable.svg").is_file()
 keyfile = GLib.KeyFile.new()
@@ -74,7 +76,8 @@ assert "Controls" in info.list_actions()
 assert shlex.split(keyfile.get_string("Desktop Action Controls", "Exec")) == [sys.argv[1], "--panel"]
 assert shlex.split(keyfile.get_string("Desktop Action Mixer", "Exec")) == [sys.argv[1], "--mixer"]
 native = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.desktop")
-assert native is not None and native.get_commandline() == "streamlux"
+assert native is not None and native.get_commandline() == "streamlux %u"
+assert "x-scheme-handler/streamdeck" in native.get_supported_types()
 PY
 done
 python_for_desktop=${STREAMLUX_TEST_PYTHON:-/usr/bin/python3}
@@ -160,6 +163,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$repo/tests/browser_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$repo/tests/browser_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
+sdk_links_acceptance="$repo/tests/plugin_links_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$sdk_links_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$sdk_links_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/sound_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
@@ -228,6 +236,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "render Plus and Plus XL SDK dial feedback with SVG assets and route live turn, press, touch and sleep reports",
                                  "show manifest and live SDK dial descriptions in the editor and on-screen controls, then restore defaults and retire stale contexts",
                                  "show temporary SDK results on USB and desktop keys and dial strips, then restore their artwork and retire stale results",
+                                 "open SDK plugin and settings links in the default browser and route active and passive desktop callbacks to their plugin",
                                  "guide a USB device check through simulated inputs, inventory removal, reconnect, visual confirmation, and brightness restoration",
                                  "assign and import keypad plugins on dials, route rotary detents and short taps, and release a held action on page change",
                                  "edit and round-trip Key Logic plugins, route their three input patterns, and balance holds on release, page change and panel close",

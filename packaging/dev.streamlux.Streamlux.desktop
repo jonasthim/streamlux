@@ -2,12 +2,13 @@
 Type=Application
 Name=Streamlux
 Comment=Configure Elgato Stream Deck profiles and actions
-Exec=streamlux
+Exec=streamlux %u
 Icon=dev.streamlux.Streamlux
 Terminal=false
 Categories=Settings;HardwareSettings;
 Keywords=Stream Deck;Elgato;Keypad;Macros;
 StartupWMClass=dev.streamlux.Streamlux
+MimeType=x-scheme-handler/streamdeck;
 Actions=Controls;Mixer;
 
 [Desktop Action Controls]

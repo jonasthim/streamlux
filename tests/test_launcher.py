@@ -38,7 +38,10 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(target.name, "dev.streamlux.Streamlux.Portable.desktop")
         self.assertEqual(backup.read_text(), contents)
         self.assertFalse(self.legacy.exists())
-        self.assertIn("Name=Streamlux (Portable)", target.read_text())
+        registered = target.read_text()
+        self.assertIn("Name=Streamlux (Portable)", registered)
+        self.assertIn(f'Exec="{self.binary}" %u', registered)
+        self.assertIn("MimeType=x-scheme-handler/streamdeck;", registered)
         self.assertEqual(launcher.install_desktop(), (target, None))
 
     def test_installed_launcher_recovers_the_known_legacy_bootstrap_but_preserves_custom_entries(self):

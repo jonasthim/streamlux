@@ -227,6 +227,9 @@ class Application(Gtk.Application):
 
     def do_command_line(self, command_line):
         options = command_line.get_options_dict()
+        arguments = command_line.get_arguments()
+        if len(arguments) > 1:
+            return self.open_plugin_link(arguments[1], command_line)
         if any(options.contains(name) for name in ("panel", "toggle-panel", "mixer")):
             if self.window is None:
                 self.create_editor()
@@ -238,6 +241,23 @@ class Application(Gtk.Application):
                 self.window.open_control_panel()
         else:
             self.activate()
+        return 0
+
+    def open_plugin_link(self, url, command_line):
+        created = self.window is None
+        if created:
+            self.create_editor()
+        try:
+            passive = self.window.plugins.receive_deep_link(url)
+        except ValueError as error:
+            command_line.printerr_literal(f"{error}\n")
+            if created:
+                self.close_application()
+            else:
+                self.window.flash(str(error), True)
+            return 1
+        if not passive:
+            self.window.present()
         return 0
 
     def create_editor(self):

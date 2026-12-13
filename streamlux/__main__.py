@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--config", type=Path, help="Use a separate workspace JSON file")
     parser.add_argument("--list-devices", action="store_true", help="List supported connected decks")
     parser.add_argument("--install-desktop", action="store_true", help="Register this copy in the application menu")
+    parser.add_argument("link", nargs="?", help="Open a Stream Deck plugin link")
     args = parser.parse_args()
     if args.install_desktop:
         from .launcher import install_desktop
@@ -35,6 +36,8 @@ def main():
     from .ui import Application
     options = [flag for flag, enabled in (("--panel", args.panel), ("--toggle-panel", args.toggle_panel),
                                           ("--mixer", args.mixer)) if enabled]
+    if args.link is not None:
+        options.append(args.link)
     return Application(args).run([sys.argv[0], *options])
 
 

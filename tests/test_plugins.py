@@ -22,8 +22,10 @@ from streamlux.plugin_logs import (
     sdk_log_text,
 )
 from streamlux.plugins import (
+    DEEP_LINK_LIMIT,
     STARTUP_INPUT_LIMIT,
     GLib,
+    Plugin,
     PluginHost,
     PluginPackage,
     Soup,
@@ -33,6 +35,33 @@ from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_queued_browser_callbacks_expire_before_late_registration(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            report = Mock()
+            host = PluginHost(root, Workspace(), Mock(), Mock(), report)
+            self.addCleanup(host.close)
+            plugin = Plugin(root, root / "plugin.mjs", {}, "fixture.links", "1.0", process=Mock(), name="Fixture")
+            host.add(plugin)
+            prefix = "streamdeck://plugins/message/"
+            with self.assertRaisesRegex(ValueError, "No installed plugin"):
+                host.receive_deep_link(prefix + "unknown/callback?code=example")
+            with patch.object(GLib, "timeout_add", return_value=42) as schedule:
+                for index in range(DEEP_LINK_LIMIT):
+                    self.assertFalse(host.receive_deep_link(prefix + f"{plugin.identity}/return?code={index}"))
+                with self.assertRaisesRegex(ValueError, "too many browser callbacks"):
+                    host.receive_deep_link(prefix + f"{plugin.identity}/return?code=extra")
+                schedule.assert_called_once()
+                timeout, callback, target = schedule.call_args.args
+                self.assertGreater(timeout, 0)
+                self.assertEqual(callback(target), GLib.SOURCE_REMOVE)
+
+            socket = plugin.socket = Mock()
+            socket.get_state.return_value = Soup.WebsocketState.OPEN
+            host._deliver_pending_links(plugin)
+            socket.send_text.assert_not_called()
+            report.assert_called_once_with("Fixture did not connect in time to receive its browser callbacks", True)
+
     def test_action_status_replaces_its_timer_and_is_scoped_to_the_live_device_context(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

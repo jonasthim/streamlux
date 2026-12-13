@@ -47,6 +47,7 @@ from .resource_assets import (
 )
 from .sequence import MULTI_ACTION_KINDS
 from .title_style import TitleStyle
+from .web_links import plugin_link, website_url
 
 PLUGIN_SUFFIX = ".sdPlugin"
 PROFILE_SUFFIX = ".streamDeckProfile"
@@ -60,6 +61,8 @@ PLUGIN_UPDATE_TIMEOUT_MS = 8000
 DIAL_TRIGGER_LABELS = {"rotate": "Turn", "push": "Press", "touch": "Tap strip", "longTouch": "Hold strip"}
 MAX_TRIGGER_DESCRIPTION = 256
 ACTION_STATUS_MS = 1800
+DEEP_LINK_TIMEOUT_MS = 8000
+DEEP_LINK_LIMIT = 16
 
 
 def trigger_descriptions(data, *, manifest=False):
@@ -192,6 +195,8 @@ class Plugin:
     pending_inputs: deque["PendingInput"] = field(default_factory=deque)
     input_timeout: int | None = None
     input_deadline: int = 0
+    pending_links: deque[str] = field(default_factory=deque)
+    link_timeout: int | None = None
     name: str = ""
     restarting: bool = False
     update: "PluginUpdate | None" = None
@@ -447,6 +452,7 @@ class PluginHost:
         self._image_files = WeakValueDictionary()
         self.selected_device = ""
         self.connections = set()
+        self.browser_launches = Gio.Cancellable.new()
         self._process_outputs = {}
         self.server = None
         self.port = None
@@ -574,6 +580,7 @@ class PluginHost:
         plugin.restarting = True
         plugin.token = ""
         self._clear_pending_input(plugin)
+        self._clear_pending_links(plugin)
         if self.inspector and self.inspector.slot.plugin is plugin:
             self.close_inspector()
         for slot in self._slots.values():
@@ -746,7 +753,9 @@ class PluginHost:
         event = body.get("event")
         payload = body.get("payload")
         request_id = body.get("id")
-        if event == "getGlobalSettings":
+        if event == "openUrl":
+            self._open_browser(plugin, payload)
+        elif event == "getGlobalSettings":
             session.send(self.global_message(plugin, request_id))
         elif event == "setGlobalSettings" and isinstance(payload, dict):
             self.workspace.plugin_settings[plugin.identity] = payload
@@ -909,6 +918,7 @@ class PluginHost:
                 self._rollback_plugin_update(plugin, RuntimeError("The selected version exited before connecting."))
                 return
             self._clear_pending_input(plugin)
+            self._clear_pending_links(plugin)
             if not self._disconnect(plugin):
                 self.plugin_changed(plugin)
             self.report(f"{plugin.root.stem} stopped", True)
@@ -980,6 +990,7 @@ class PluginHost:
                     self.application_monitor.subscribe(plugin.identity, plugin.monitored_applications,
                                                        lambda packet: self._send(plugin, packet))
                     self.plugin_changed(plugin)
+                    self._deliver_pending_links(plugin)
                     self._deliver_pending_input(plugin)
                     if plugin.update is not None:
                         self._complete_plugin_update(plugin)
@@ -998,6 +1009,9 @@ class PluginHost:
             payload = body.get("payload")
             if payload is None:
                 payload = {}
+            if event == "openUrl":
+                self._open_browser(plugin, payload)
+                return
             if not isinstance(payload, dict):
                 return
             if event == "getGlobalSettings":
@@ -1304,6 +1318,66 @@ class PluginHost:
             plugin.socket.send_text(json.dumps(body))
             return True
         return False
+
+    def _open_browser(self, plugin, payload):
+        url = payload.get("url") if isinstance(payload, dict) else None
+        message = f"{plugin.name} could not open a browser link"
+        try:
+            url = website_url(url if isinstance(url, str) else "", scheme=None)
+            if not GLib.Uri.parse(url, GLib.UriFlags.ENCODED).get_host():
+                raise ValueError
+        except (ValueError, GLib.Error):
+            self.report(f"{message}. Expected an HTTP or HTTPS address.", True)
+            return
+
+        def finished(_, result, _data):
+            try:
+                Gio.AppInfo.launch_default_for_uri_finish(result)
+            except GLib.Error:
+                if not self.browser_launches.is_cancelled():
+                    self.report(message, True)
+
+        Gio.AppInfo.launch_default_for_uri_async(url, None, self.browser_launches, finished, None)
+
+    def receive_deep_link(self, url):
+        identity, relative, passive = plugin_link(url)
+        plugin = self.installed.get(identity)
+        if plugin is None:
+            raise ValueError("No installed plugin matches this Stream Deck link")
+        if plugin.restarting or plugin.update is not None:
+            raise ValueError(f"Wait for {plugin.name} to finish restarting before opening its link")
+        if not self._send_deep_link(plugin, relative):
+            if len(plugin.pending_links) >= DEEP_LINK_LIMIT:
+                raise ValueError(f"{plugin.name} is already waiting for too many browser callbacks")
+            self._start(plugin)
+            if plugin.process is None:
+                raise ValueError(f"Could not start {plugin.name} to deliver its browser callback")
+            if plugin.link_timeout is None:
+                plugin.link_timeout = GLib.timeout_add(DEEP_LINK_TIMEOUT_MS, self._expire_pending_links, plugin)
+            plugin.pending_links.append(relative)
+        return passive
+
+    def _send_deep_link(self, plugin, url):
+        return self._send(plugin, {"event": "didReceiveDeepLink", "payload": {"url": url}})
+
+    def _deliver_pending_links(self, plugin):
+        pending = tuple(plugin.pending_links)
+        self._clear_pending_links(plugin)
+        for url in pending:
+            self._send_deep_link(plugin, url)
+
+    @staticmethod
+    def _clear_pending_links(plugin):
+        if plugin.link_timeout is not None:
+            GLib.source_remove(plugin.link_timeout)
+            plugin.link_timeout = None
+        plugin.pending_links.clear()
+
+    def _expire_pending_links(self, plugin):
+        plugin.link_timeout = None
+        self._clear_pending_links(plugin)
+        self.report(f"{plugin.name} did not connect in time to receive its browser callbacks", True)
+        return GLib.SOURCE_REMOVE
 
     def _action_message(self, slot, event, *, request_id=None, **extra):
         group, address = slot.address
@@ -1648,6 +1722,7 @@ class PluginHost:
 
     def close(self):
         self.application_monitor.close()
+        self.browser_launches.cancel()
         self.close_inspector()
         for output in tuple(self._process_outputs.values()):
             output.close()
@@ -1657,6 +1732,7 @@ class PluginHost:
             if connection.get_state() == Soup.WebsocketState.OPEN:
                 connection.close(Soup.WebsocketCloseCode.GOING_AWAY, None)
         for plugin in self.installed.values():
+            self._clear_pending_links(plugin)
             if plugin.process:
                 process, plugin.process = plugin.process, None
                 process.force_exit()

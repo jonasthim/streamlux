@@ -1,6 +1,8 @@
 """Register an unpacked release or AppImage in the current user's app menu."""
 
 import os
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -85,7 +87,7 @@ def install_desktop():
 
     escaped = "".join(f"\\{char}" if char in '\\"\x60$' else "%%" if char == "%" else char
                       for char in str(executable))
-    entry.set_string(GROUP, "Exec", f'"{escaped}"')
+    entry.set_string(GROUP, "Exec", f'"{escaped}" %u')
     entry.set_string(GROUP, "TryExec", str(executable))
     entry.set_string(GROUP, "Name", "Streamlux (Portable)")
     entry.set_string(GROUP, "Icon", PORTABLE_NAME)
@@ -96,4 +98,7 @@ def install_desktop():
         icon.write((share / icons / f"{DESKTOP_NAME}.svg").read_bytes())
     with atomic_file(target, "w") as launcher:
         launcher.write(entry.to_data()[0])
-    return target, archive_launcher(previous, local_share) if recognized else None
+    backup = archive_launcher(previous, local_share) if recognized else None
+    if updater := shutil.which("update-desktop-database"):
+        subprocess.run([updater, str(target.parent)], check=False)
+    return target, backup

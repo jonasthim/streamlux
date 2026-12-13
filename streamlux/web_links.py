@@ -1,19 +1,26 @@
 """Translate Elgato web targets and validate links before passing them to a browser."""
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 ELGATO_WEBSITE = "com.elgato.streamdeck.system.website"
 EDGE_LAUNCHER = "microsoft-edge:"
 URI_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+PLUGIN_LINK_PREFIX = "streamdeck://plugins/message/"
+
+
+def _invalid_uri_characters(value):
+    return "\\" in value or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)
 
 
 def website_url(text, *, scheme="https"):
     value = text.strip()
     message = "Enter a website hostname or an HTTP or HTTPS address"
-    if not value or "\\" in value or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
+    if not value or _invalid_uri_characters(value):
         raise ValueError(message)
     if not URI_SCHEME.match(value):
+        if scheme is None:
+            raise ValueError(message)
         try:
             target = urlsplit("//" + value)
         except ValueError as error:
@@ -31,6 +38,24 @@ def website_url(text, *, scheme="https"):
     if target.scheme not in {"http", "https"} or not target.hostname:
         raise ValueError(message)
     return value
+
+
+def plugin_link(value):
+    message = "Expected a Stream Deck plugin link"
+    if not value or len(value) > 8192 or _invalid_uri_characters(value):
+        raise ValueError(message)
+    try:
+        target = urlsplit(value)
+    except ValueError as error:
+        raise ValueError(message) from error
+    if (target.scheme != "streamdeck" or target.netloc.lower() != "plugins"
+            or not target.path.startswith("/message/")):
+        raise ValueError(message)
+    identity = target.path[len("/message/"):].partition("/")[0]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", identity):
+        raise ValueError(message)
+    passive = parse_qs(target.query).get("streamdeck", [None])[0] == "hidden"
+    return identity, value[len(PLUGIN_LINK_PREFIX) + len(identity):], passive
 
 
 def elgato_website(settings):

@@ -157,6 +157,8 @@ Select an SDK dial action in the editor to see the plugin’s descriptions for t
 
 SDK keys and dials show a temporary check or warning when the plugin reports an outcome. The badge appears on the deck, in the editor, and in **On-screen controls**. **Activity** keeps the result after the badge clears.
 
+Plugins and their settings pages can open sign-in or help links in your default browser. The installed Streamlux launcher handles `streamdeck://plugins/message/…` callbacks for installed plugins, including callbacks that ask to keep the editor hidden. Register a portable copy with `--install-desktop` to make it available for these links. If your desktop already has a handler for `streamdeck://`, choose Streamlux when it asks which app to use.
+
 Open **Settings → SDK plugins** to see installed plugin versions and connection status. Use **Start** for a stopped plugin or **Restart** to reload a running one. Its active controls reconnect with their saved settings. If its browser inspector was open, reopen **Open plugin settings** from the action.
 
 To update an installed plugin, choose its replacement package through **Install SDK plugin**. Streamlux matches the plugin ID and shows both versions before replacing it. Existing bindings, settings, and attached files stay saved. If the replacement process exits or fails to connect within eight seconds during activation, Streamlux restores the previous package.
