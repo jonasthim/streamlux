@@ -250,6 +250,17 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, ani
     return image
 
 
+def generated_key_state(binding, audio, status):
+    """Snapshot the visible inputs to a text or symbol key."""
+    if binding is None:
+        return (None, status)
+    if binding.image or binding.kind in {"clock", "countdown"} or binding.kind in SWITCH_FACE_KINDS:
+        return None
+    return (binding.kind, binding.title, binding.value, binding.show_title, binding.title_style,
+            mixer_step_key(binding), binding.settings.get("mixer_message") is True,
+            audio, audio_title(binding) if audio else "", status)
+
+
 def paint_infobar(size, reading):
     image = Image.new("RGB", size, "#0d0d0f")
     if reading is None:
@@ -336,6 +347,7 @@ class Hardware:
         self.sleeping = False
         self.held_buttons = set()
         self.last = {}
+        self.generated_keys = {}
         self.last_strip = None
         self.last_screen = None
         self.last_touch_colors = {}
@@ -479,6 +491,7 @@ class Hardware:
 
     def invalidate_outputs(self):
         self.last.clear()
+        self.generated_keys.clear()
         self.last_strip = None
         self.last_screen = None
         self.last_touch_colors.clear()
@@ -528,13 +541,21 @@ class Hardware:
                 continue
             address = self.layout.key_address_at(index)
             binding = page.keys.get(address)
+            audio = audio_reading(binding, audio_frames)
+            status = key_statuses.get(address)
+            generated_state = generated_key_state(binding, audio, status)
+            if generated_state is not None and self.generated_keys.get(index) == generated_state:
+                continue
+            self.generated_keys.pop(index, None)
             animation.deadline = None
             image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
-                              audio=audio_reading(binding, audio_frames), animation=animation)
+                              audio=audio, animation=animation)
             if animation.deadline is not None:
                 animated_keys.add(index)
-            paint_status(image, key_statuses.get(address))
+            paint_status(image, status)
             self.sync_key(deck, index, PILHelper.to_native_key_format(deck, image))
+            if generated_state is not None:
+                self.generated_keys[index] = generated_state
         self.animated_keys = animated_keys
 
         if deck.is_touch() and self.layout.dials and (not animated_only or self.animated_strip):
@@ -593,6 +614,7 @@ class Hardware:
         frame = frame if brightness else None
         if self.last_idle is not None and self.last_idle[0] is frame and self.last_idle[1] == fit:
             return
+        self.generated_keys.clear()
         key_size = deck.key_image_format()["size"]
         key_width, key_height = key_size
         strip = deck.is_touch() and self.layout.dials

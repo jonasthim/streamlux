@@ -9,6 +9,8 @@ from unittest.mock import patch
 from PIL import Image, ImageChops
 from StreamDeck.Transport.Transport import TransportError
 
+from streamlux.action_status import ActionStatus
+from streamlux.audio_monitor import AudioReading
 from streamlux.hardware import IDLE, DeviceIdentity, Hardware, paint_key
 from streamlux.importer import store_image
 from streamlux.model import Binding, DialStack, Page
@@ -212,6 +214,45 @@ class HardwareTest(unittest.TestCase):
                 clock.return_value = 200
                 self.hardware.sync(page, 67, directory, animated_only=True)
                 self.assertEqual((deck.key_images[0], deck.strip), first)
+
+    def test_audio_updates_skip_unchanged_generated_keys_and_repaint_after_idle(self):
+        deck = Deck("usb-1", "demo-A")
+        self.scan(deck)
+        self.hardware.open(deck.id())
+        audio = Binding("audio_app", "Music", settings={"audio_target": "test"})
+        shortcut = Binding("hotkey", "Save", "Ctrl+S")
+        page = Page("Home", keys={"0,0": audio, "1,0": shortcut})
+        directory = Path(".")
+
+        with patch("streamlux.hardware.paint_key", wraps=paint_key) as render:
+            self.hardware.sync(page, 67, directory, audio_frames={"test": AudioReading("20%", "mint")})
+            self.assertEqual(render.call_count, 8)
+            saved = deck.key_images.copy()
+            render.reset_mock()
+            deck.writes.clear()
+            levels = {"test": AudioReading("40%", "mint")}
+            self.hardware.sync(page, 67, directory, audio_frames=levels)
+            self.assertEqual(render.call_count, 1)
+            self.assertEqual(deck.writes, [("key", 0)])
+            self.assertNotEqual(deck.key_images[0], saved[0])
+
+            shortcut.title = "Save As"
+            self.hardware.sync(page, 67, directory, audio_frames=levels)
+            edited = deck.key_images[1]
+            self.assertNotEqual(edited, saved[1])
+            self.hardware.sync(page, 67, directory, audio_frames=levels, key_statuses={"1,0": ActionStatus.OK})
+            self.assertNotEqual(deck.key_images[1], edited)
+            self.hardware.sync(page, 67, directory, audio_frames=levels)
+            self.assertEqual(deck.key_images[1], edited)
+            self.assertEqual(render.call_count, 4)
+
+            active = deck.key_images.copy()
+            self.hardware.sync_idle()
+            self.assertNotEqual(deck.key_images[1], edited)
+            render.reset_mock()
+            self.hardware.sync(page, 67, directory, audio_frames=levels)
+            self.assertEqual(render.call_count, 8)
+            self.assertEqual(deck.key_images, active)
 
     def test_input_queued_across_a_lock_is_discarded(self):
         deck = Deck("usb-1", "demo-A")
