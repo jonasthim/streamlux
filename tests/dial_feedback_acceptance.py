@@ -447,6 +447,81 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     print("USB check reported the failed reopen and recovered on retry.")
 
 
+def exercise_check_with_another_deck(win, inventory, deck, transport, other_deck, other_transport, other_id, wait_until):
+    from streamlux.model import Binding, DeckAssignment, Page, Profile
+
+    profile = win.profile
+    win.choose_page(profile.pages[0])
+    start_page, switch_page = profile.pages[:2]
+    primary = win.deck_view
+    other_page = Page("Other deck", keys={
+        "0,0": Binding("set_brightness", value="71"),
+        "1,0": Binding("switch_profile", value=profile.id,
+                       settings={"target_deck": primary.sdk_id, "target_page": switch_page.id}),
+        "2,0": Binding("set_brightness", value="72"),
+    })
+    other_profile = Profile("Other deck", pages=[other_page])
+    win.workspace.profiles.append(other_profile)
+    win.workspace.deck_assignments[other_id] = DeckAssignment(primary.hardware.layout, other_profile.id, other_page.id, 70)
+    inventory.append(other_deck)
+    win.multi_deck_switch.set_active(True)
+    wait_until(lambda: other_id in win.usb_views and win.usb_views[other_id].hardware.deck is other_deck)
+    other_view = win.usb_views[other_id]
+    other_session = other_view.hardware.session
+
+    win.show_view("activity")
+    win.check_start.emit("clicked")
+    check = win.device_check
+    wait_until(lambda: check.observed.get("initial_frame_written"))
+    other_transport.key(0)
+    wait_until(lambda: other_transport.brightness == 71)
+    other_transport.key(1)
+    error = ("Finish the USB device check before switching this deck’s profile.", True)
+    wait_until(lambda: error in win.activity or win.deck_page is not start_page)
+    assert win.deck_page is start_page, "The other deck switched the profile under the active USB check"
+    assert check.phase == "input"
+    try:
+        win.switch_plugin_profile(win.plugins.installed["fixture.dial"], None, None, primary.sdk_id)
+    except ValueError as rejected:
+        assert str(rejected) == error[0]
+    else:
+        raise AssertionError("The SDK route accepted a profile switch for the deck under test")
+
+    def provide_test_inputs():
+        transport.key(0)
+        transport.turn(0, -1)
+        transport.turn(0, 1)
+        transport.press(0, True)
+        transport.press(0, False)
+        transport.touch(30, 30)
+
+    provide_test_inputs()
+    wait_until(lambda: win.check_confirm.get_visible())
+    win.check_confirm.emit("clicked")
+    inventory.remove(deck)
+    win.scan(now=True)
+    wait_until(lambda: check.phase == "reconnect" and win.hardware.deck is None)
+    other_transport.key(2)
+    wait_until(lambda: other_transport.brightness == 72)
+    win.scan(now=True)
+    assert other_view.hardware.session is other_session
+    assert check.phase == "reconnect" and not check.retryable
+    assert "same_device_reopened" not in check.observed
+
+    inventory.append(deck)
+    win.scan(now=True)
+    wait_until(lambda: check.phase == "verify_reconnected_display")
+    assert win.deck_view is primary and win.hardware.deck is deck
+    assert other_view.hardware.session is other_session and other_transport.brightness == 72
+    win.check_confirm.emit("clicked")
+    provide_test_inputs()
+    wait_until(lambda: check.phase == "complete")
+    assert win.deck_page is start_page
+    other_transport.key(1)
+    wait_until(lambda: win.deck_page is switch_page)
+    print("The checked deck kept its profile and reconnected while the other deck stayed active.")
+
+
 def exercise(path, desktop, compact, xl):
     from PIL import Image
     from StreamDeck.DeviceManager import USBProductIDs, USBVendorIDs
@@ -523,11 +598,14 @@ def exercise(path, desktop, compact, xl):
 
     transport = PlusTransport("fixture-plus")
     deck = model(transport)
+    other_transport = PlusTransport("fixture-other-plus")
+    other_deck = model(other_transport)
+    identities = {item.id(): DeviceIdentity(item.id(), USBVendorIDs.USB_VID_ELGATO, product, serial)
+                  for item, serial in ((deck, "plus"), (other_deck, "other-plus"))}
     inventory = [deck]
 
     def hardware(dispatch, on_event):
-        manager = Hardware(dispatch, on_event,
-                           identity=lambda _: DeviceIdentity(deck.id(), USBVendorIDs.USB_VID_ELGATO, product, "plus"))
+        manager = Hardware(dispatch, on_event, identity=lambda item: identities[item.id()])
         manager.manager = SimpleNamespace(enumerate=lambda: inventory)
         return manager
 
@@ -753,6 +831,8 @@ def exercise(path, desktop, compact, xl):
         exercise_panel_toggle(win, transport, wait_until)
         print(f"{desktop}: toggled on-screen controls from USB without changing the active page or connection")
         exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left)
+        exercise_check_with_another_deck(win, inventory, deck, transport, other_deck, other_transport,
+                                         identities[other_deck.id()].sdk_id, wait_until)
         print(f"{desktop}: {deck.deck_type()} routed dial triggers, keypad gestures and Multi Action plugin steps")
         print(f"{desktop}: guided check sent different key and strip frames after reconnect and restored brightness")
     finally:

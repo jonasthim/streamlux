@@ -21,7 +21,7 @@ For a hands-on Stream Deck + or + XL run, open **Activity → USB device check**
 streamlux --verify-device-check streamlux-device-check.json
 ```
 
-The verifier checks the release version and source commit, the USB model, both sets of inputs, display confirmations, reconnect, and brightness recovery. The report keeps the recorded observations alongside the tester’s hands-on result. Hosted package acceptance exercises the report and verifier with simulated HID input.
+The verifier checks the release version and source commit, the USB model, both sets of inputs, display confirmations, reconnect, and brightness recovery. The report keeps the recorded observations alongside the tester’s hands-on result. Other connected decks can keep running their own actions during the check. A profile switch targeting the deck under test needs to wait until the check finishes. Hosted package acceptance exercises the report and verifier with simulated HID input.
 
 Local development can use `scripts/fetch_release_tools.py`, `scripts/package_release.py`, and `scripts/validate_packages.sh`. The AppImage uses the exact verified Razinux runtime and its accompanying source and relink materials. No vendor application or private analysis artifacts are included. The portable builds depend on the host's Python and GTK libraries.
 

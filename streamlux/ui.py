@@ -5345,10 +5345,15 @@ class MainWindow(Gtk.ApplicationWindow):
             return panel.view
         return next((view for view in self.active_deck_views() if view.sdk_id == target), None)
 
+    def require_profile_switch_available(self, view):
+        if self.checking_device(view):
+            raise ValueError("Finish the USB device check before switching this deck’s profile.")
+
     def switch_plugin_profile(self, plugin, name, page_index, target):
         view = self.deck_view if target == "streamlux-controls" else self.view_by_sdk_id(target)
         if view is None:
             return
+        self.require_profile_switch_available(view)
         if name is None:
             current = self.plugin_profile(view)
             if current and current.plugin_source.plugin == plugin.identity:
@@ -6125,6 +6130,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 if target else source)
         if view is None:
             raise ValueError("The destination deck is offline or inactive")
+        self.require_profile_switch_available(view)
         profile = switch_profile_target(binding, self.workspace.profiles)
         if profile is None:
             raise ValueError("Choose an available destination profile")
