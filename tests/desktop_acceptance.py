@@ -799,6 +799,38 @@ def main():
             finder = search("no matching fixture assignment")
             assert not finder.matches and finder.empty.get_visible()
             assert finder.navigate_results(None, Gdk.KEY_Escape, 0, 0)
+
+            home_tools, settings_tools = Page("Tools", parent=home.id), Page("Tools", parent=settings.id)
+            home_output = Page("Output", parent=home_tools.id, keys={"0,0": Binding("hotkey", "Start capture", "Ctrl+F9")})
+            settings_output = Page("Output", parent=settings_tools.id, keys={
+                "0,0": Binding("hotkey", "Start capture", "Ctrl+F10"),
+                "1,0": Binding("hotkey_switch", steps=[
+                    Binding("hotkey", "Lower gain", "Ctrl+F11"), Binding("hotkey", "Raise gain", "Ctrl+Shift+F11"),
+                ]),
+            })
+            profile.pages.extend((home_tools, settings_tools, home_output, settings_output))
+            finder = search("start capture")
+            assert [result.description for result in finder.matches] == [
+                f"{profile.name} / Home / Tools / Output · Key 0,0 · Ctrl+F9",
+                f"{profile.name} / Settings / Tools / Output · Key 0,0 · Ctrl+F10",
+            ]
+            finder.close()
+            finder = search("settings tools output")
+            page_hit, = [result for result in finder.matches if result.control is None and result.title == "Output"]
+            assert page_hit.page is settings_output and page_hit.description.endswith("Settings / Tools")
+            finder.close()
+            finder = search("settings output start capture")
+            assert [result.page.id for result in finder.matches] == [settings_output.id]
+            finder.search.emit("activate")
+            assert win.page is settings_output and win.selection == ("keys", "0,0")
+            finder = search("ctrl+shift+f11")
+            assert [result.title for result in finder.matches] == ["Raise gain"]
+            finder.search.emit("activate")
+            assert win.selection == ("keys", "1,0")
+            focus = win.get_focus()
+            focused_entry = focus if isinstance(focus, Gtk.Entry) else focus.get_ancestor(Gtk.Entry)
+            assert focused_entry.get_text() == "Ctrl+Shift+F11"
+
             win.choose_profile(original)
             win.workspace.profiles.remove(profile)
             win.save()
@@ -1133,6 +1165,7 @@ def main():
                 check_profile_setup(win)
                 complete.add("jump from profile setup to a pin, an inactive dial layer and an Infobar action")
                 complete.add("find and open a page, pinned key, nested dial step and Infobar through workspace search")
+                complete.add("distinguish same-named folders and jump to a hotkey state by its shortcut")
                 check_profile_bundle(win)
                 complete.add("export, merge and undo linked Streamlux profiles")
 
@@ -1411,8 +1444,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 29:
-            raise RuntimeError(f"Expected 29 desktop workflows, completed {len(complete)}")
+        if len(complete) != 30:
+            raise RuntimeError(f"Expected 30 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

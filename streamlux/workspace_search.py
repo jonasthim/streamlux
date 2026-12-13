@@ -19,16 +19,31 @@ class SearchResult:
     control: ControlLocation | None = None
 
 
+def parent_names(page, pages):
+    names = []
+    seen = {page.id}
+    while page.parent and page.parent not in seen and (parent := pages.get(page.parent)) is not None:
+        names.append(parent.name)
+        seen.add(parent.id)
+        page = parent
+    return tuple(reversed(names))
+
+
 def workspace_results(profiles, plugins):
     for profile in profiles:
+        pages = {page.id: page for page in (*profile.pages, profile.pinned)}
+        paths = {page.id: " / ".join((profile.name, *parent_names(page, pages))) for page in pages.values()}
         for page in profile.pages:
-            yield SearchResult(profile, page, page.name, profile.name, f"{profile.name} {page.name}".casefold())
+            description = paths[page.id]
+            yield SearchResult(profile, page, page.name, description, f"{description} {page.name}".casefold())
         for control, _, binding in profile_controls(profile):
             plugin_name = plugins.action_name(binding.value) if binding.kind == "plugin" else None
             kind = plugin_name or ACTIONS.get(binding.kind, ("Page indicator",))[0]
             app = binding.settings.get("app_name") if binding.kind in APPLICATION_ACTIONS else None
             title = binding.title.strip() or (app if isinstance(app, str) else "") or kind
-            description = f"{profile.name} / {control.location}"
+            description = f"{paths[control.page.id]} / {control.location}"
+            if binding.kind == "hotkey" and binding.value:
+                description += f" · {binding.value}"
             terms = f"{title} {kind} {description}".casefold()
             yield SearchResult(profile, control.page, title, description, terms, control)
 
@@ -70,15 +85,23 @@ class WorkspaceSearch(Gtk.Window):
     def setup_row(_factory, item):
         row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, css_classes=["finder-row"])
         row.append(Gtk.Label(xalign=0, ellipsize=3))
-        row.append(Gtk.Label(xalign=0, ellipsize=3, css_classes=["subtle"]))
+        location = Gtk.Label(xalign=0, ellipsize=3, css_classes=["subtle"], has_tooltip=True)
+        location.connect("query-tooltip", WorkspaceSearch.location_tooltip)
+        row.append(location)
         item.set_child(row)
+
+    @staticmethod
+    def location_tooltip(label, _x, _y, _keyboard_mode, tooltip):
+        if label.get_layout().is_ellipsized():
+            tooltip.set_text(label.get_text())
+            return True
+        return False
 
     def bind_row(self, _factory, item):
         result = self.matches[item.get_position()]
         row = item.get_child()
         row.get_first_child().set_text(result.title)
         row.get_last_child().set_text(result.description)
-        row.set_tooltip_text(result.description if len(result.description) > 65 else None)
 
     def filter_results(self, *_):
         text = self.search.get_text().casefold().strip()

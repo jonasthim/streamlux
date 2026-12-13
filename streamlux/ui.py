@@ -4000,6 +4000,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 edit_steps(None, setup_steps[0])
             elif binding.kind == "key_gestures":
                 edit_gestures(None, setup_steps[0])
+            elif binding.kind == "hotkey_switch":
+                (second_shortcut if setup_steps[0] == 1 else value).grab_focus()
 
     def pick(self, group, address, *, setup_steps=()):
         self.selection = (group, address)
