@@ -76,7 +76,7 @@ class PanelDock:
             surface = panel.get_surface()
             self.bindings.append((surface, surface.connect("layout", lambda *_: self.queue_x11_move())))
             self.bindings.append((panel, panel.connect_after("map", self.mapped)))
-        elif self.pointer_supported:
+        else:
             self.bindings.append((panel, panel.connect("realize", self.watch_layer_surface)))
             self.watch_layer_surface(panel)
         self.refresh_monitors()
@@ -161,6 +161,7 @@ class PanelDock:
             if self.target != monitor:
                 self.last_origin = None
                 self.target = monitor
+            self.fit_monitor(monitor or self.monitor_at_panel())
             if changed:
                 self.queue_x11_move()
         else:
@@ -178,6 +179,8 @@ class PanelDock:
         self.layer_size = (width, height)
         if self.position == "pointer":
             self.place_layer(None)
+        else:
+            self.fit_monitor(self.target or self.monitor_at_panel())
 
     def prepare_show(self, show):
         if self.position != "pointer":
@@ -252,6 +255,7 @@ class PanelDock:
 
     def apply_layer_dock(self, position, monitor, offsets=None):
         shell = self.layer
+        self.fit_monitor(monitor or self.monitor_at_panel())
         state = (position, offsets)
         if state != self.layer_state:
             anchored = position.upper().split("-")
@@ -271,22 +275,25 @@ class PanelDock:
         self.queue_x11_move()
 
     def queue_x11_move(self):
-        if self.position and self.panel.get_mapped() and self.source is None:
+        if self.panel.get_mapped() and self.source is None:
             self.source = GLib.idle_add(self.apply_x11_dock)
 
     def apply_x11_dock(self):
         self.source = None
         panel, position = self.panel, self.position
-        if not panel.get_mapped() or panel.x11 is None or not position or panel.is_maximized():
+        if not panel.get_mapped() or panel.x11 is None:
             self.last_origin = None
             return GLib.SOURCE_REMOVE
         surface = panel.get_surface()
         pointer = self.pointer if position == "pointer" else None
         monitor = (self.monitor_at_pointer(pointer) if pointer is not None else self.target)
         if monitor is None or monitor not in self.monitors:
-            current = self.display.get_monitor_at_surface(surface)
-            monitor = current if current is not None and current in self.monitors else self.monitors.get_item(0)
+            monitor = self.monitor_at_panel()
+        self.fit_monitor(monitor)
         if monitor is None:
+            return GLib.SOURCE_REMOVE
+        if not position or panel.is_maximized():
+            self.last_origin = None
             return GLib.SOURCE_REMOVE
         scale = monitor.get_scale_factor()
         area = monitor.get_workarea()
@@ -308,6 +315,16 @@ class PanelDock:
         except OSError:
             self.last_origin = None
         return GLib.SOURCE_REMOVE
+
+    def monitor_at_panel(self):
+        surface = self.panel.get_surface()
+        current = self.display.get_monitor_at_surface(surface) if surface is not None else None
+        return current if current is not None and current in self.monitors else self.monitors.get_item(0)
+
+    def fit_monitor(self, monitor):
+        if monitor is not None:
+            area = monitor.get_workarea() if self.layer is None else monitor.get_geometry()
+            self.panel.fit_output(area.width - MARGIN * 2, area.height - MARGIN * 2)
 
     def monitor_at_pointer(self, pointer):
         x, y = pointer

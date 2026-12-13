@@ -38,7 +38,7 @@ from .image_animation import AnimationSample, elapsed_ms
 from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES, PANEL_KEY_SIZES
 from .panel_appearance import PanelAppearance
-from .panel_dock import PanelDock
+from .panel_dock import MARGIN, PanelDock
 from .plugins import format_trigger_descriptions
 from .x11 import X11Session
 
@@ -137,6 +137,9 @@ class StatusOverlay(Gtk.Overlay):
 
 
 class ControlPanel(Gtk.ApplicationWindow):
+    controls_width = 920
+    controls_height = 430
+
     def __init__(self, owner, runtime=None):
         super().__init__(application=owner.app, title="Streamlux Controls")
         self.add_css_class("streamlux")
@@ -155,6 +158,11 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.x11 = None
         self.layered = False
         self.dock = None
+        self.output_limit = None
+        self.window_limit = None
+        self.size_before_limit = None
+        self.output_watch = None
+        self.surface_watches = []
         self.buttons = {}
         self.infobar = None
         self.dial_feedback = {}
@@ -174,7 +182,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.pointer_motion.connect("notify::contains-pointer", self.pointer_crossed)
         self.add_controller(self.pointer_motion)
 
-        header = Gtk.HeaderBar()
+        header = self.panel_header = Gtk.HeaderBar()
         header.add_css_class("topbar")
         self.title_text = Gtk.Label(ellipsize=3, max_width_chars=32)
         header.set_title_widget(self.title_text)
@@ -185,16 +193,19 @@ class ControlPanel(Gtk.ApplicationWindow):
         header.pack_end(self.options_button)
         self.set_titlebar(header)
 
-        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["panel-body"])
+        body = self.panel_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["panel-body"])
         self.set_child(body)
-        options = self.build_options()
-        body.append(options)
+        options = self.panel_options = self.build_options()
+        content = self.panel_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        content.append(options)
         self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        scroll = Gtk.ScrolledWindow(propagate_natural_width=True, propagate_natural_height=True,
-                                    max_content_width=920, max_content_height=430, vexpand=True)
-        scroll.set_child(self.controls)
-        body.append(scroll)
-        footer = Gtk.Box(spacing=5)
+        content.append(self.controls)
+        self.scroller = Gtk.ScrolledWindow(child=content, propagate_natural_width=True, propagate_natural_height=True,
+                                          max_content_width=self.controls_width, max_content_height=self.controls_height,
+                                          vexpand=True)
+        body.append(self.scroller)
+        self.options_button.connect("toggled", self.toggle_display_options)
+        footer = self.panel_footer = Gtk.Box(spacing=5)
         body.append(footer)
         self.pages = {}
         for action, text, icon in (("previous", "Previous page", "go-previous-symbolic"),
@@ -210,6 +221,11 @@ class ControlPanel(Gtk.ApplicationWindow):
         if self.x11 is not None or self.layered:
             self.dock = PanelDock(self, LayerShell if self.layered else None)
             options.append(self.dock.options)
+        else:
+            self.connect("realize", self.watch_standard_surface)
+            self.connect("map", self.fit_standard_window)
+            if self.get_surface() is not None:
+                self.watch_standard_surface(self)
         if self.layered:
             header.set_show_title_buttons(False)
             header.remove(self.options_button)
@@ -222,6 +238,86 @@ class ControlPanel(Gtk.ApplicationWindow):
             frame.append(header)
             frame.append(body)
             self.set_child(frame)
+
+    def watch_standard_surface(self, _window):
+        for surface, handler in self.surface_watches:
+            surface.disconnect(handler)
+        surface = self.get_surface()
+        self.surface_watches = [(surface, surface.connect(signal, self.fit_standard_window))
+                                for signal in ("enter-monitor", "leave-monitor", "layout")]
+        self.fit_standard_window()
+
+    def fit_standard_window(self, *_):
+        display, surface = self.get_display(), self.get_surface()
+        if surface is None:
+            return
+        monitor = display.get_monitor_at_surface(surface) or display.get_monitors().get_item(0)
+        watched = self.output_watch[0] if self.output_watch is not None else None
+        if monitor != watched:
+            if self.output_watch is not None:
+                watched.disconnect(self.output_watch[1])
+            self.output_watch = ((monitor, monitor.connect("notify::geometry", self.fit_standard_window))
+                                 if monitor is not None else None)
+        if monitor is not None:
+            area = monitor.get_geometry()
+            self.fit_output(area.width - MARGIN * 2, area.height - MARGIN * 2)
+
+    def toggle_display_options(self, toggle):
+        opened = toggle.get_active()
+        self.panel_options.set_visible(opened)
+        self.update_scroll_limits()
+        if opened:
+            toggle.grab_focus()
+            for adjustment in (self.scroller.get_hadjustment(), self.scroller.get_vadjustment()):
+                adjustment.set_value(adjustment.get_lower())
+
+    def update_scroll_limits(self):
+        horizontal, vertical = Gtk.Orientation.HORIZONTAL, Gtk.Orientation.VERTICAL
+        width, height = self.output_limit or (self.controls_width, None)
+        if self.output_limit is not None:
+            padding = self.panel_body.get_style_context().get_padding()
+            width = max(1, width - padding.left - padding.right)
+            height -= padding.top + padding.bottom + self.panel_body.get_spacing()
+            for widget in (self.panel_header, self.panel_footer):
+                minimum = widget.measure(horizontal, -1)[0]
+                height -= widget.measure(vertical, max(width, minimum))[1]
+        options = self.panel_options
+        max_width = self.controls_width
+        max_height = self.controls_height
+        if options.get_visible():
+            minimum, natural, *_ = options.measure(horizontal, -1)
+            max_width = max(max_width, natural)
+            options_height = options.measure(vertical, max(minimum, min(width, max_width)))[1]
+            max_height += options_height + self.panel_content.get_spacing()
+        viewport_width = min(width, max_width)
+        viewport_height = max_height if height is None else max(1, min(height, max_height))
+        if viewport_width != self.scroller.get_max_content_width():
+            self.scroller.set_max_content_width(viewport_width)
+        if viewport_height != self.scroller.get_max_content_height():
+            self.scroller.set_max_content_height(viewport_height)
+
+    def fit_output(self, width, height):
+        if width <= 0 or height <= 0:
+            return
+        limit = (width, height)
+        changed = limit != self.output_limit
+        self.output_limit = limit
+        if changed:
+            self.update_scroll_limits()
+        if not self.get_mapped() or self.is_maximized():
+            return
+        new_window_limit = self.window_limit != limit
+        self.window_limit = limit
+        size = (self.get_width(), self.get_height())
+        oversized = any(current > maximum for current, maximum in zip(size, limit, strict=True))
+        if oversized and self.size_before_limit is None:
+            self.size_before_limit = size
+        if self.size_before_limit is not None and (oversized or new_window_limit):
+            requested = tuple(min(normal, maximum) for normal, maximum in zip(self.size_before_limit, limit, strict=True))
+            if self.get_default_size() != requested:
+                self.set_default_size(*requested)
+            if requested == self.size_before_limit:
+                self.size_before_limit = None
 
     @property
     def view(self):
@@ -248,7 +344,6 @@ class ControlPanel(Gtk.ApplicationWindow):
 
     def build_options(self):
         options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, visible=False)
-        self.options_button.connect("toggled", lambda toggle: options.set_visible(toggle.get_active()))
         self.hide_empty = Gtk.CheckButton(label="Hide unassigned keys")
         self.hide_empty.connect("toggled", lambda control: self.change_display("panel_hide_empty_keys", control.get_active()))
         options.append(self.hide_empty)
@@ -848,6 +943,13 @@ class ControlPanel(Gtk.ApplicationWindow):
         if self.dock is not None:
             self.dock.close()
             self.dock = None
+        for surface, handler in self.surface_watches:
+            surface.disconnect(handler)
+        self.surface_watches.clear()
+        if self.output_watch is not None:
+            monitor, handler = self.output_watch
+            monitor.disconnect(handler)
+            self.output_watch = None
         if self.update_source is not None:
             GLib.source_remove(self.update_source)
             self.update_source = None

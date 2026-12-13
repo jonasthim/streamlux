@@ -675,6 +675,7 @@ def check_docking(panel, path, wait_until, output_change):
             wait_until(lambda: dock.target is not None and dock.target.get_connector() == connector)
             wait_until(lambda: panel.get_mapped() and dock.display.get_monitor_at_surface(panel.get_surface()) == dock.target)
             print("Returned to the selected display after a virtual disconnect and reconnect")
+            check_compact_display(panel, wait_until, connector, environment)
         editor.workspace.panel_display = "disconnected-display-fixture"
         dock.sync()
         assert "(disconnected)" in dock.monitor_picker.get_selected_item().get_string()
@@ -703,6 +704,54 @@ def check_docking(panel, path, wait_until, output_change):
     else:
         wait_until(lambda: x11_at_dock(panel, "bottom-right"))
     print(f"Docked at both corners, retained placement on reopening, and checked {len(dock.choices) - 1} selectable displays")
+
+
+def check_compact_display(panel, wait_until, connector, environment):
+    from streamlux.ui import Gtk
+
+    dock = panel.dock
+    before_width = panel.get_width()
+    panel.key_sizes["large"].set_active(True)
+    control = panel.buttons[("keys", 26)]
+    scroller = control.get_ancestor(Gtk.ScrolledWindow)
+
+    def fits():
+        monitor = dock.target
+        if not panel.get_mapped() or monitor is None:
+            return False
+        area = monitor.get_geometry()
+        surface = panel.get_surface()
+        return surface.get_width() <= area.width and surface.get_height() <= area.height
+
+    try:
+        subprocess.run(["kscreen-doctor", f"output.{connector}.scale.3"], env=environment, check=True)
+        wait_until(lambda: dock.target.get_geometry().width < 500)
+        wait_until(fits)
+        panel.options_button.set_active(True)
+        wait_until(lambda: fits() and panel.hide_empty.get_mapped())
+        horizontal, vertical = scroller.get_hadjustment(), scroller.get_vadjustment()
+        wait_until(lambda: horizontal.get_upper() > horizontal.get_page_size()
+                   and vertical.get_upper() > vertical.get_page_size())
+        wait_until(lambda: horizontal.get_value() == 0 and vertical.get_value() == 0)
+        valid, bounds = control.compute_bounds(panel.panel_content)
+        assert valid
+        center = (bounds.get_x() + bounds.get_width() / 2, bounds.get_y() + bounds.get_height() / 2)
+        adjustments = horizontal, vertical
+        for adjustment, coordinate in zip(adjustments, center, strict=True):
+            adjustment.set_value(coordinate - adjustment.get_page_size() / 2)
+
+        assert all(adjustment.get_value() <= coordinate < adjustment.get_value() + adjustment.get_page_size()
+                   for adjustment, coordinate in zip(adjustments, center, strict=True))
+        assert fits() and panel.pages["next"].get_mapped()
+        control.emit("clicked")
+        assert panel.owner.deck_brightness(panel.view) == 42
+    finally:
+        panel.options_button.set_active(False)
+        panel.key_sizes["standard"].set_active(True)
+        subprocess.run(["kscreen-doctor", f"output.{connector}.scale.1"], env=environment, check=True)
+    wait_until(lambda: panel.get_mapped() and dock.target.get_geometry().width >= 1000
+               and panel.get_width() >= before_width)
+    print("A wide control grid fit a small display and kept its settings, navigation, and far key reachable")
 
 
 def x11_at_dock(panel, position):
