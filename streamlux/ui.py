@@ -166,6 +166,7 @@ from .storage import atomic_file
 from .text_editor import TextField
 from .text_paste import DEFAULT_PASTE, TextPaste
 from .title_style_editor import TitleStyleField, style_preview_title
+from .tray import Tray
 from .tutorial_editor import TutorialField
 from .tutorials import ELGATO_GUIDES, TUTORIALS
 from .web_links import browser_target, website_url
@@ -223,6 +224,7 @@ class Application(Gtk.Application):
         self.store = Store(args.config)
         self.load_error = None
         self.window = None
+        self.tray = None
         self.exiting = False
 
     def do_startup(self):
@@ -236,9 +238,19 @@ class Application(Gtk.Application):
         if self.window and self.window.text_paste.finish_before(self.close_application):
             return
         self.exiting = True
+        self.close_tray()
         if self.window:
             self.window.close()
         self.quit()
+
+    def do_shutdown(self):
+        self.close_tray()
+        Gtk.Application.do_shutdown(self)
+
+    def close_tray(self):
+        if self.tray is not None:
+            self.tray.close()
+            self.tray = None
 
     def do_activate(self):
         if self.window:
@@ -326,6 +338,19 @@ class Application(Gtk.Application):
             workspace = Workspace()
             self.load_error = f"Workspace could not be opened. {error}"
         self.window = MainWindow(self, workspace)
+        if not (self.args.config or self.args.preview) and (bus := self.get_dbus_connection()) is not None:
+            self.tray = Tray(bus, self.show_editor_from_tray, self.show_controls_from_tray,
+                             lambda _token: self.close_application())
+
+    def show_editor_from_tray(self, token):
+        if self.window is not None and not self.exiting:
+            if token:
+                self.window.set_startup_id(token)
+            self.window.present()
+
+    def show_controls_from_tray(self, token):
+        if self.window is not None and not self.exiting:
+            self.window.open_control_panel(startup_id=token)
 
 
 class MainWindow(Gtk.ApplicationWindow):
@@ -737,10 +762,12 @@ class MainWindow(Gtk.ApplicationWindow):
     def panel_visible(self):
         return self.panel is not None and self.panel.get_visible()
 
-    def open_control_panel(self):
+    def open_control_panel(self, *, startup_id=None):
         if self.panel is None:
             self.panel = ControlPanel(self)
             self.panel.report(self.status.get_text(), bool(self.app.load_error))
+        if startup_id:
+            self.panel.set_startup_id(startup_id)
         self.panel.show_controls()
         self.sync_deck_controls()
 

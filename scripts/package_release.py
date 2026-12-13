@@ -76,6 +76,7 @@ def stage(destination, tools):
     ):
         install(ROOT / "packaging" / app_file, target, mode)
     install(ROOT / "LICENSE", destination / "usr/share/licenses/streamlux/LICENSE")
+    install(ROOT / f"packaging/{DESKTOP}.svg", lib / f"streamlux/{DESKTOP}.svg")
     install(lib / "StreamDeck-LICENSE", destination / "usr/share/licenses/streamlux/StreamDeck-LICENSE")
     install(ROOT / f"docs/releases/{TAG}.md", notes / "RELEASE_NOTES.md")
     install(ROOT / "README.md", notes / "README.md")

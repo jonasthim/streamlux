@@ -45,6 +45,8 @@ With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` 
 
 Enable **Settings → Runtime → Start Streamlux when I log in** from the default workspace to start the deck in the background when your desktop session begins. Open Streamlux from the menu to show the same editor. The setting registers the launcher for your Linux user. If you move a portable copy or an AppImage, open it from the new location and enable the setting again. [Desktop autostart specification](https://specifications.freedesktop.org/autostart/latest/)
 
+On desktops with a Status Notifier tray, click the Streamlux icon to open the editor. Its menu also opens **On-screen controls** or quits Streamlux. The application menu can always reopen the editor. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)
+
 ## Configure a deck
 
 Use the toolbar picker to switch between USB decks. Each deck remembers its selected profile, page, and brightness across restarts. When two connected decks share a model name, the picker adds the end of their serial numbers or their USB paths so you can tell them apart. A workspace backup keeps these assignments.
