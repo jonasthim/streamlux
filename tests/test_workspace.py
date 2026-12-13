@@ -10,6 +10,7 @@ from PIL import Image
 from streamlux.backup import export_backup, read_backup, restore_backup
 from streamlux.importer import store_image
 from streamlux.model import Binding, Page, Profile, Store, Workspace
+from streamlux.resource_assets import store_resource
 from streamlux.screensaver import Screensaver, store_artwork
 from streamlux.sound_assets import store_sound
 
@@ -67,6 +68,93 @@ class HistoryTests(unittest.TestCase):
 
 
 class BackupTests(unittest.TestCase):
+    def test_workspace_backup_and_recovery_include_media_used_only_by_undo_and_redo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = Store(base / "original" / "workspace.json")
+            workspace = Workspace()
+            image = BytesIO()
+            Image.new("RGB", (4, 4), "red").save(image, format="PNG")
+            picture = store_image(store.images, image.getvalue())
+            sound = store_sound(store.sounds, b"History audio fixture", ".wav")
+            attached = store_resource(store.resources, "preset.json", b'{"value":6}')
+
+            keys = workspace.profile.page.keys
+            keys["0,0"] = Binding("plugin", image=picture, value="fake.test.preset",
+                                  resources={"preset": attached})
+            before = workspace.snapshot()
+            del keys["0,0"]
+            workspace.record("Remove artwork", before)
+            before = workspace.snapshot()
+            keys["0,0"] = Binding("sound", settings={"sound_asset": sound})
+            workspace.record("Add audio", before)
+            self.assertEqual(workspace.move_history(revert=True), "Add audio")
+            self.assertEqual(workspace.profile.page.keys, {})
+
+            path = base / "history.streamlux"
+            export_backup(path, workspace, store.images, include_history=True)
+            target = Store(base / "new" / "workspace.json")
+            restored, _ = restore_backup(path, target, Workspace())
+            self.assertEqual(restored, workspace)
+            self.assertEqual(target.load(), restored)
+            self.assertEqual((target.images / picture).read_bytes(), (store.images / picture).read_bytes())
+            self.assertEqual((target.sounds / sound).read_bytes(), b"History audio fixture")
+            self.assertEqual((target.resources / attached).read_bytes(), b'{"value":6}')
+            self.assertEqual(restored.move_history(revert=True), "Remove artwork")
+            self.assertEqual(restored.profile.page.keys["0,0"].image, picture)
+            self.assertEqual(restored.profile.page.keys["0,0"].resources, {"preset": attached})
+            self.assertEqual(restored.move_history(revert=False), "Remove artwork")
+            self.assertEqual(restored.move_history(revert=False), "Add audio")
+            self.assertEqual(restored.profile.page.keys["0,0"].settings["sound_asset"], sound)
+
+            replacement = base / "replacement.streamlux"
+            export_backup(replacement, Workspace(), target.images)
+            old = target.load()
+            _, recovery = restore_backup(replacement, target, old)
+            historical, media = read_backup(recovery)
+            self.assertEqual(historical, old)
+            self.assertEqual(set(media), {picture, sound, attached})
+
+    def test_malformed_backup_history_cannot_replace_the_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = Store(base / "workspace.json")
+            old = Workspace()
+            target.save(old)
+            contents = old.to_data()
+            contents["undo"] = [{"label": "Broken old page",
+                                 "state": {"profiles": [], "profile_id": ""}}]
+            bad = base / "invalid.streamlux"
+            with zipfile.ZipFile(bad, "w") as archive:
+                archive.writestr("workspace.json",
+                                 json.dumps({"format": "streamlux-workspace", "includes_history": True,
+                                             "workspace": contents}))
+            with self.assertRaisesRegex(ValueError, "profiles with unique identifiers"):
+                restore_backup(bad, target, old)
+            self.assertEqual(target.load(), old)
+            self.assertFalse((base / "backups").exists())
+
+    def test_recovery_can_preserve_current_state_when_history_media_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = Store(base / "workspace.json")
+            old = Workspace()
+            old.profile.page.keys["0,0"] = Binding("mute", image=f"{'0' * 64}.png")
+            before = old.snapshot()
+            del old.profile.page.keys["0,0"]
+            old.record("Remove missing artwork", before)
+            store.save(old)
+            incoming = base / "backup.streamlux"
+            intended = Workspace(brightness=20)
+            export_backup(incoming, intended, store.images)
+            warnings = []
+            _, recovery = restore_backup(incoming, store, old, recovery_warning=warnings.append)
+            previous, _ = read_backup(recovery)
+            self.assertEqual(previous.to_data(include_history=False), old.to_data(include_history=False))
+            self.assertEqual(previous.undo, [])
+            self.assertEqual(store.load(), intended)
+            self.assertEqual(len(warnings), 1)
+
     def test_round_trip_and_recovery_before_replacing_workspace(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

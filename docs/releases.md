@@ -8,7 +8,7 @@ Streamlux 1.0 uses these gates:
 
 | Gate | Expected evidence |
 | --- | --- |
-| Profile editing and recovery | Persistent undo and redo, movement and copy, verified backup restore and pre-restore recovery |
+| Profile editing and recovery | Persistent undo and redo, movement and copy, verified backup restore and pre-restore recovery with edit history and historical media |
 | Action execution | Ordered and stoppable sequences, clear failure feedback, key and dial triggers |
 | Desktop | Normal and compact windows on X11 and Wayland, optional hidden runtime that reopens the same editor |
 | Packages | Portable, Debian, Arch, RPM, AppImage and pinned binary AUR recipe from one staged payload, plus an installed upgrade from RC 12 |

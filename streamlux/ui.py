@@ -830,6 +830,8 @@ class MainWindow(Gtk.ApplicationWindow):
         description = label("Keep profiles, icons and settings in a single archive.", "subtle")
         description.set_wrap(True)
         backups.append(description)
+        self.backup_history = Gtk.CheckButton(label="Include undo and redo history", active=True)
+        backups.append(self.backup_history)
         shortcuts = box(spacing=8)
         shortcuts.append(button("Export backup", lambda _: self.export_workspace(), "accent"))
         shortcuts.append(button("Restore backup", lambda _: self.restore_workspace(), "quiet"))
@@ -3829,12 +3831,14 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.show()
 
     def export_workspace(self):
+        include_history = self.backup_history.get_active()
+
         def write(path):
             if path.resolve() == self.store.path.resolve():
                 self.flash("Choose a path outside the active workspace file", True)
                 return
             try:
-                export_backup(path, self.workspace, self.store.images)
+                export_backup(path, self.workspace, self.store.images, include_history=include_history)
             except (OSError, ValueError, TypeError) as error:
                 self.flash(f"Backup failed. {error}", True)
                 return
@@ -4242,8 +4246,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.app.load_error:
             self.flash(self.app.load_error, True, timeout=0)
             return
+        warnings = []
         try:
-            restored, recovery = restore_backup(path, self.store, self.workspace)
+            restored, recovery = restore_backup(path, self.store, self.workspace, recovery_warning=warnings.append)
         except (OSError, TypeError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
             self.flash(f"Restore failed. {error}", True)
             return
@@ -4286,7 +4291,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh()
         self.scan(now=True)
         self.save()
-        self.flash(f"Workspace restored. Previous workspace saved to {recovery}", timeout=0)
+        status = f"Workspace restored. Previous workspace saved to {recovery}"
+        self.flash("\n".join((status, *warnings)), bool(warnings), timeout=0)
 
     def import_profiles(self):
         self.pick_file("Import profile", [f"*{PROFILE_EXTENSION}", "*.streamDeckProfile", f"*{ELGATO_BACKUP_EXTENSION}",

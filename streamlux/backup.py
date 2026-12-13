@@ -4,13 +4,22 @@ import hashlib
 import io
 import json
 import zipfile
+from itertools import chain
 from pathlib import Path
 
 from PIL import Image
 
 from .actions import ACTIONS
 from .image_animation import MAX_IMAGE, decode_animation
-from .model import IMAGE_ID, Workspace
+from .model import (
+    DECK_ID,
+    HISTORY_BYTES,
+    HISTORY_LIMIT,
+    IMAGE_ID,
+    Workspace,
+    read_history,
+    read_profiles,
+)
 from .resource_assets import (
     RESOURCE_DIRECTORY,
     RESOURCE_LIMIT,
@@ -32,15 +41,31 @@ from .storage import atomic_file
 FORMAT = "streamlux-workspace"
 PROFILE_FORMAT = "streamlux-profiles"
 MAX_WORKSPACE = 8 * 1024 * 1024
+MAX_WORKSPACE_WITH_HISTORY = MAX_WORKSPACE + 2 * HISTORY_BYTES
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 MAX_ASSETS = 2048
 
 
-def assets(workspace):
+def historical_profiles(workspace):
+    for stack in (workspace.undo, workspace.redo):
+        entries = read_history(stack)
+        if len(stack) > HISTORY_LIMIT:
+            raise ValueError("Workspace backup contains too many edits")
+        for entry in entries:
+            deck = entry.get("deck")
+            state = entry["state"]
+            if ((deck is not None and (not isinstance(deck, str) or deck and not DECK_ID.fullmatch(deck)))
+                    or not isinstance(state.get("profile_id"), str)):
+                raise ValueError("Invalid workspace edit history")
+            yield from read_profiles(state.get("profiles"), strict=True)
+
+
+def assets(workspace, *, include_history=False):
     names = {"images": set(), "sounds": set(), RESOURCE_DIRECTORY: set(), SCREENSAVER_DIRECTORY: set()}
     if asset := workspace.screensaver.asset:
         names[SCREENSAVER_DIRECTORY].add(asset)
-    for profile in workspace.profiles:
+    profiles = chain(workspace.profiles, historical_profiles(workspace)) if include_history else workspace.profiles
+    for profile in profiles:
         pages = (*profile.pages, profile.pinned)
         for page in pages:
             if page.icon:
@@ -89,13 +114,18 @@ def asset_checks(names):
             yield folder, name, limit, verify
 
 
-def export_backup(path, workspace, image_dir, *, format_name=FORMAT, media=None):
-    names = assets(workspace)
+def export_backup(path, workspace, image_dir, *, format_name=FORMAT, media=None, include_history=False):
+    include_history = include_history and format_name == FORMAT and bool(workspace.undo or workspace.redo)
+    names = assets(workspace, include_history=include_history)
     if sum(map(len, names.values())) > MAX_ASSETS:
         raise ValueError("Workspace contains too many media assets")
-    manifest = json.dumps({"format": format_name, "workspace": workspace.to_data(include_history=False)},
-                          ensure_ascii=False, indent=2).encode()
-    if len(manifest) > MAX_WORKSPACE:
+    record = {"format": format_name, "workspace": workspace.to_data(include_history=include_history)}
+    if include_history:
+        record["includes_history"] = True
+        manifest = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
+    else:
+        manifest = json.dumps(record, ensure_ascii=False, indent=2).encode()
+    if len(manifest) > (MAX_WORKSPACE_WITH_HISTORY if include_history else MAX_WORKSPACE):
         raise ValueError("Workspace exceeds the backup manifest limit")
     size = len(manifest)
     with atomic_file(path, "w+b") as output, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -124,14 +154,21 @@ def read_backup(path, *, format_name=FORMAT):
                 or sum(m.file_size for m in files) > MAX_ARCHIVE_BYTES):
             raise ValueError("Invalid or oversized workspace backup")
         member = archive.getinfo("workspace.json")
-        if member.file_size > MAX_WORKSPACE:
+        if member.file_size > (MAX_WORKSPACE_WITH_HISTORY if format_name == FORMAT else MAX_WORKSPACE):
             raise ValueError("Workspace backup manifest is too large")
         manifest = json.loads(archive.read(member))
         if not isinstance(manifest, dict) or manifest.get("format") != format_name:
             expected = {FORMAT: "workspace backup", PROFILE_FORMAT: "profile bundle"}.get(format_name, "shared action")
             raise ValueError(f"Expected a Streamlux {expected}")
-        workspace = Workspace.from_data(manifest["workspace"], backup=True)
-        expected = list(asset_checks(assets(workspace)))
+        include_history = format_name == FORMAT and manifest.get("includes_history") is True
+        if not include_history and member.file_size > MAX_WORKSPACE:
+            raise ValueError("Workspace backup manifest is too large")
+        data = manifest["workspace"]
+        workspace = Workspace.from_data(data, backup=True)
+        if include_history:
+            workspace.undo = data.get("undo", [])
+            workspace.redo = data.get("redo", [])
+        expected = list(asset_checks(assets(workspace, include_history=include_history)))
         if names != {"workspace.json", *(f"{folder}/{name}" for folder, name, _, _ in expected)}:
             raise ValueError("Workspace backup has missing or unexpected entries")
         media = {}
@@ -173,7 +210,7 @@ def store_media(store, media):
     store_assets(store, media.items())
 
 
-def restore_backup(path, store, current):
+def restore_backup(path, store, current, *, recovery_warning=None):
     workspace, media = read_backup(path)
     if Path(path).resolve() == store.path.resolve():
         raise ValueError("Choose a backup archive outside the active workspace file")
@@ -181,7 +218,14 @@ def restore_backup(path, store, current):
 
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
     recovery = store.path.parent / "backups" / f"before-restore-{timestamp}.streamlux"
-    export_backup(recovery, current, store.images)
+    try:
+        export_backup(recovery, current, store.images, include_history=True)
+    except (OSError, ValueError, TypeError):
+        if not (current.undo or current.redo):
+            raise
+        export_backup(recovery, current, store.images)
+        if recovery_warning is not None:
+            recovery_warning("The recovery archive omits edit history because it could not be saved.")
     store_media(store, media)
     store.save(workspace)
     return workspace, recovery
