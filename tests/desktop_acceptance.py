@@ -147,7 +147,7 @@ def main():
         from streamlux.backup import export_backup
         from streamlux.gestures import HOLD_MS
         from streamlux.importer import read_profiles
-        from streamlux.model import Binding, Page, Profile, Store
+        from streamlux.model import Binding, DialStack, Page, Profile, Store
         from streamlux.ui import Application, Gdk, Gtk
 
         app = Application(SimpleNamespace(config=path, preview=True, background=False))
@@ -568,6 +568,62 @@ def main():
         def editor_button(parent, title):
             return next(item for item in descendants(parent, Gtk.Button) if item.get_label() == title)
 
+        def open_profile_setup(win):
+            editor_button(win.sidebar, "Review profile setup").emit("clicked")
+            dialog = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Review profile setup")
+            entries = {}
+            for item in descendants(dialog, Gtk.Button):
+                row = item.get_child()
+                if isinstance(row, Gtk.Box):
+                    entries[row.get_first_child().get_text()] = item
+            return dialog, entries
+
+        def check_profile_setup(win):
+            original = win.profile
+            home, settings = Page("Home"), Page("Settings")
+            profile = Profile("Setup checklist fixture", pages=[home, settings])
+            profile.pinned_keys.update({"0,0": Binding("app"), "1,0": Binding("file")})
+            home.keys.update({"0,0": Binding("mute"), "1,0": Binding("mute")})
+            settings.keys["1,0"] = Binding("back")
+            settings.infobar = Binding("plugin", "Missing Infobar", "test.streamlux.missing-infobar")
+            settings.dial_stacks["1"] = DialStack([
+                {"press": Binding("mute")},
+                {"press": Binding("sequence_switch", steps=[
+                    Binding("sequence", steps=[Binding("mute")]),
+                    Binding("sequence", steps=[Binding("delay", value="10"), Binding("file")]),
+                ])},
+            ])
+            win.workspace.profiles.append(profile)
+            win.choose_profile(profile)
+            _, entries = open_profile_setup(win)
+            assert not entries["Pinned controls · Key 1,0"].get_sensitive()
+            entries["Pinned controls · Key 0,0"].emit("clicked")
+            assert win.page is settings and win.selection == ("keys", "0,0")
+            source, address = win.binding_target()
+            assert source is profile.pinned_keys and address == "0,0"
+
+            _, entries = open_profile_setup(win)
+            location = "Settings · Dial 2 · Layer 2 · Press · State 2 · Step 2"
+            entries[location].emit("clicked")
+            editor = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Edit second sequence")
+            focus = editor.get_focus()
+            target = editor.fields[1][2]
+            assert focus is target or focus.get_ancestor(Gtk.DropDown) is target
+            assert win.selection == ("dials", "1:press")
+            assert settings.dial_stacks["1"].selected == 0
+            assert win.editing_layer(settings.dial_stacks["1"]) == 1
+            editor.response(Gtk.ResponseType.CANCEL)
+            _, entries = open_profile_setup(win)
+            entries["Settings · Infobar"].emit("clicked")
+            editor = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Neo Infobar")
+            editor.response(Gtk.ResponseType.CANCEL)
+            win.choose_profile(original)
+            win.workspace.profiles.remove(profile)
+            win.save()
+            win.refresh()
+
         def check_action_sharing(win):
             from gi.repository import Gio
 
@@ -643,7 +699,9 @@ def main():
                        for entry in descendants(parent, Gtk.Entry))
 
         def reassign_imported_targets(win):
-            win.pick("keys", "3,0")
+            _, entries = open_profile_setup(win)
+            entries["Entry · Key 3,0"].emit("clicked")
+            assert win.selection == ("keys", "3,0")
             check_original(win.editor, FOREIGN_APP)
             assert not editor_button(win.editor, "Run action").get_sensitive()
             app_field = next(descendants(win.editor, ApplicationField))
@@ -657,7 +715,9 @@ def main():
             assert app_binding.value == APP_ID and app_binding.settings["path"] == FOREIGN_APP
             win.on_hardware("keys", 3, "press", True)
 
-            win.pick("keys", "0,1")
+            _, entries = open_profile_setup(win)
+            assert "Entry · Key 3,0" not in entries
+            entries["Entry · Key 0,1"].emit("clicked")
             check_original(win.editor, FOREIGN_FOLDER)
             assert not editor_button(win.editor, "Run action").get_sensitive()
 
@@ -672,8 +732,9 @@ def main():
             assert folder_binding.value == str(local_folder) and folder_binding.settings["path"] == FOREIGN_FOLDER
             win.on_hardware("keys", 4, "press", True)
 
-            win.pick("keys", "1,1")
-            editor_button(win.editor, "Edit 1 step").emit("clicked")
+            _, entries = open_profile_setup(win)
+            assert "Entry · Key 0,1" not in entries
+            entries["Entry · Key 1,1 · Step 1"].emit("clicked")
             editor = next(window for window in Gtk.Window.list_toplevels()
                           if window.get_title() == "Edit action sequence")
             check_original(editor.get_content_area(), FOREIGN_FILE)
@@ -688,6 +749,9 @@ def main():
             editor_button(win.editor, "Save binding").emit("clicked")
             file_binding = Store(path).load().profile.page.keys["1,1"].steps[0]
             assert file_binding.value == str(local_file) and file_binding.settings["path"] == FOREIGN_FILE
+            review, entries = open_profile_setup(win)
+            assert set(entries) == {"Mix · Key 1,0 · Step 3"}
+            review.response(Gtk.ResponseType.CLOSE)
             win.on_hardware("keys", 5, "press", True)
 
         def assign_switch(win):
@@ -882,6 +946,8 @@ def main():
                 check_page_icons(win)
                 complete.add("import, edit, undo and export page icons")
                 complete.add("cancel an Elgato import before adding profiles or staged media")
+                check_profile_setup(win)
+                complete.add("jump from profile setup to a pin, an inactive dial layer and an Infobar action")
                 check_profile_bundle(win)
                 complete.add("export, merge and undo linked Streamlux profiles")
 
@@ -1160,8 +1226,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 24:
-            raise RuntimeError(f"Expected 24 desktop workflows, completed {len(complete)}")
+        if len(complete) != 25:
+            raise RuntimeError(f"Expected 25 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

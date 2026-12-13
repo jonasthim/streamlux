@@ -118,6 +118,7 @@ from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_fitting import prepare_fitted_profile
 from .profile_import import prepare_elgato_import
+from .profile_setup import setup_editor_page, setup_issues
 from .profile_sharing import (
     PROFILE_EXTENSION,
     add_profile_bundle,
@@ -543,6 +544,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sidebar.append(profile_scroll)
         self.sidebar.append(button("New profile", lambda _: self.new_profile(), "quiet"))
         self.sidebar.append(button("Import profile", lambda _: self.import_profiles(), "quiet"))
+        self.sidebar.append(button("Review profile setup", lambda _: self.review_profile_setup(), "quiet"))
         self.sidebar.append(button("Fit keys to deck", lambda _: self.fit_profile_keys(), "quiet"))
         self.sidebar.append(self.profile_export_menu())
         self.sidebar.append(Gtk.Separator())
@@ -2620,7 +2622,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         return fields, read
 
-    def build_editor(self):
+    def build_editor(self, *, setup_steps=()):
         clear(self.editor)
         self.refresh_dial_hint = None
         group, address = self.selection
@@ -2862,13 +2864,13 @@ class MainWindow(Gtk.ApplicationWindow):
         branch_fields = box(True, 7)
         branch_steps = [first_face.steps, second_face.steps] if binding.kind == "sequence_switch" else [[], []]
 
-        def edit_branch(index):
+        def edit_branch(index, step=None):
             def use_steps(steps):
                 branch_steps[index] = steps
                 describe_branches()
 
             title = "Edit first sequence" if index == 0 else "Edit second sequence"
-            SequenceEditor(self, branch_steps[index], use_steps, title=title).present()
+            SequenceEditor(self, branch_steps[index], use_steps, title=title, focus_step=step).present()
 
         def describe_branches():
             for index, control in enumerate(branch_buttons):
@@ -2911,7 +2913,7 @@ class MainWindow(Gtk.ApplicationWindow):
         avoid_repeat = Gtk.CheckButton(label="Avoid repeating the last choice",
                                       active=binding.settings.get("avoid_repeat") is True)
 
-        def edit_steps(_):
+        def edit_steps(_, step=None):
             choices = actions[kind_picker.get_selected()][0] == "random_action"
             draft = draft_choices if choices else draft_steps
 
@@ -2919,7 +2921,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 draft[0] = steps
                 show_step_count()
 
-            SequenceEditor(self, draft[0], use_steps, choices=choices).present()
+            SequenceEditor(self, draft[0], use_steps, choices=choices, focus_step=step).present()
 
         def show_step_count():
             choices = actions[kind_picker.get_selected()][0] == "random_action"
@@ -2932,12 +2934,13 @@ class MainWindow(Gtk.ApplicationWindow):
         show_step_count()
         self.editor.append(sequence_button)
         self.editor.append(avoid_repeat)
-        def update_gestures(steps):
-            draft_gestures[0] = steps
+        def edit_gestures(_, step=None):
+            def use_gestures(steps):
+                draft_gestures[0] = steps
 
-        gestures_button = button("Edit gestures",
-                                 lambda _: SequenceEditor(self, draft_gestures[0], update_gestures,
-                                                          gestures=True).present(), "quiet")
+            SequenceEditor(self, draft_gestures[0], use_gestures, gestures=True, focus_step=step).present()
+
+        gestures_button = button("Edit gestures", edit_gestures, "quiet")
         self.editor.append(gestures_button)
         primary = button("Save binding", lambda _: save_binding(), "accent")
         self.editor.append(primary)
@@ -3323,13 +3326,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_binding_controls = visibility
         visibility()
 
-    def pick(self, group, address):
+        if setup_steps:
+            if binding.kind == "sequence_switch" and len(setup_steps) == 2:
+                edit_branch(*setup_steps)
+            elif binding.kind in {"sequence", "random_action"}:
+                edit_steps(None, setup_steps[0])
+            elif binding.kind == "key_gestures":
+                edit_gestures(None, setup_steps[0])
+
+    def pick(self, group, address, *, setup_steps=()):
         self.selection = (group, address)
         if group == "dials":
             index, self.dial_mode = address.split(":")
             self.dial_index = int(index)
         self.build_console()
-        self.build_editor()
+        self.build_editor(setup_steps=setup_steps)
 
     def choose_dial(self, index):
         self.pick("dials", f"{index}:{self.dial_mode}")
@@ -4152,6 +4163,66 @@ class MainWindow(Gtk.ApplicationWindow):
     def import_profiles(self):
         self.pick_file("Import profile", [f"*{PROFILE_EXTENSION}", "*.streamDeckProfile", "*.streamDeckProfilesBackup",
                                          "*.streamdeckprofile", "*.zip"], self.import_file)
+
+    def review_profile_setup(self):
+        profile = self.profile
+        dialog = Gtk.Dialog(title="Review profile setup", transient_for=self, modal=True,
+                            default_width=540, default_height=400)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        heading = Gtk.Label(label=profile.name, xalign=0, wrap=True, css_classes=["section-title"])
+        content.append(heading)
+        issues = list(setup_issues(profile, self.workspace.profiles, self.plugins))
+        if issues:
+            scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+            rows = box(True, 6)
+            scroll.set_child(rows)
+            content.append(scroll)
+
+            def open_issue(issue):
+                dialog.destroy()
+                self.open_setup_issue(profile, issue)
+
+            for issue in issues:
+                page = setup_editor_page(profile, issue)
+                entry = button("", lambda _, issue=issue: open_issue(issue), "quiet")
+                row = box(True, 3)
+                head = Gtk.Label(label=issue.location, wrap=True, max_width_chars=60, xalign=0)
+                row.append(head)
+                detail = f"{issue.title}. {issue.message}"
+                if page is None:
+                    detail += " This pinned assignment is overridden on every page."
+                row.append(Gtk.Label(label=detail, wrap=True, max_width_chars=60, xalign=0, css_classes=["subtle"]))
+                entry.set_child(row)
+                entry.set_sensitive(page is not None and not profile.readonly)
+                entry.update_property([Gtk.AccessibleProperty.LABEL], [f"{issue.location}. {detail}"])
+                rows.append(entry)
+        else:
+            content.append(label("No setup items for this profile.", "subtle"))
+        dialog.add_button("Close", Gtk.ResponseType.CLOSE).add_css_class("quiet")
+        dialog.connect("response", lambda *_: dialog.destroy())
+        dialog.present()
+
+    def open_setup_issue(self, profile, issue):
+        if profile.readonly or not any(item is profile for item in self.workspace.profiles):
+            return
+        page = setup_editor_page(profile, issue)
+        if page is None:
+            return
+        self.show_view("deck")
+        if self.profile is not profile:
+            self.choose_profile(profile)
+        if self.page is not page:
+            self.choose_page(page)
+        if issue.group == "infobar":
+            self.edit_infobar()
+            return
+        if issue.group == "dials":
+            index = int(issue.address.partition(":")[0])
+            self.dial_layer_selection = ((profile.id, page.id, index, issue.layer)
+                                         if issue.layer is not None else None)
+        self.pick(issue.group, issue.address, setup_steps=issue.steps)
 
     def import_file(self, path):
         if path.suffix.casefold() == PROFILE_EXTENSION:

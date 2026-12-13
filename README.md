@@ -169,6 +169,8 @@ After Linux resumes from suspend or hibernation, Streamlux refreshes the deck di
 
 **Review Elgato import** shows the profile names, deck models, page and folder counts, and assignments that need setup. It identifies individual keys, dial inputs and layers, Infobar controls, and steps inside sequences. Choose **Add profiles** to import the reviewed profiles and their artwork, sounds, and plugin files in one edit.
 
+Open **Review profile setup** under **Profiles** to see setup items for the selected profile. Choose an item to open its key, dial layer, Infobar action, or step editor. Reopen the checklist after saving to see which items still need setup.
+
 Choose **Open Streamlux help** and a topic to put a short guide on a key or dial. Tutorial keys in Elgato’s bundled profiles open the matching Streamlux guides. Reopening an older workspace upgrades these tutorial keys in place. Windows export writes the Elgato tutorial action for the chosen topic.
 
 **Install SDK plugin** accepts a local `.streamDeckPlugin` ZIP containing a `.sdPlugin` directory and a bundled JavaScript entry point. Node.js must be on your path. An installed plugin runs as your Linux user when you bind one of its actions. SDK compatibility covers key and dial events, touch taps, action and global settings, key titles, raster key images, and status events. Neo Infobar and Plus dial layouts display live text, raster and SVG images, progress bars, and gauges. Plus dial actions can use SDK layout presets or a layout bundled with the plugin. Tap the dial’s image in **On-screen controls** to send a touch event. Source and portable builds use the host GTK SVG loader for vector images.

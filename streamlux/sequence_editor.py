@@ -24,7 +24,7 @@ from .web_links import website_url
 
 
 class SequenceEditor(Gtk.Dialog):
-    def __init__(self, owner, steps, update, *, gestures=False, choices=False, title=None):
+    def __init__(self, owner, steps, update, *, gestures=False, choices=False, title=None, focus_step=None):
         if title is None:
             title = "Edit random choices" if choices else ("Edit key gestures" if gestures else "Edit action sequence")
         super().__init__(transient_for=owner, title=title, modal=True,
@@ -59,6 +59,8 @@ class SequenceEditor(Gtk.Dialog):
         content.append(self.error)
         self.fields = []
         self.render()
+        if focus_step is not None and 0 <= focus_step < len(self.fields):
+            self.set_focus(self.fields[focus_step][2])
 
     def render(self):
         while child := self.rows.get_first_child():
