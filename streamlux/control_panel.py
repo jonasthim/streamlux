@@ -328,6 +328,7 @@ class ControlPanel(Gtk.ApplicationWindow):
     def cancel_inputs(self):
         self.feedback_presses.clear()
         self.gestures.cancel()
+        self.owner.plugins.cancel_pending_input(source=self)
         self.countdown_presses.clear()
         self.held.clear()
 

@@ -4379,6 +4379,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stop_screensaver(view)
         if sleeping:
             view.folder_return.cancel()
+            self.plugins.cancel_pending_input(view=view.sdk_id)
         self.arm_deck_idle(view)
         if view is self.deck_view:
             self.wake_button.set_visible(sleeping and not self.session_locked)

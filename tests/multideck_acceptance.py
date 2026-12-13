@@ -50,10 +50,13 @@ def install_fixture(store, target):
             ("Temporary", {"0,0": {"UUID": RETURN, "States": [{"Title": "Return"}]}}),
         ]))
         archive.writestr(root + "plugin.mjs", """
+            import { existsSync } from 'node:fs';
+            import { setTimeout } from 'node:timers/promises';
             const args = process.argv.slice(2);
             const options = Object.fromEntries(args.filter((_, n) => n % 2 === 0)
                 .map((key, n) => [key, args[n * 2 + 1]]));
             const target = """ + json.dumps(target) + """;
+            while (!existsSync(new URL('startup.ready', import.meta.url))) await setTimeout(15);
             const socket = new WebSocket('ws://127.0.0.1:' + options['-port']);
             const send = body => socket.send(JSON.stringify(body));
             const history = [];
@@ -167,6 +170,7 @@ def exercise(folder, desktop, compact):
     page_b.keys["3,0"] = Binding("sleep_deck")
     page_b.keys["2,1"] = Binding("plugin", value=CACHE, settings={"hardware": "#c018b3", "software": "#19c4f2"})
     page_b.keys["0,1"] = Binding("sequence", steps=[Binding("sleep_deck")])
+    page_b.keys["1,1"] = Binding("plugin", value=ACTION, settings={"title": "Startup"})
     page_b.dials["0:cw"] = Binding("brightness", value="2")
     store = Store(folder / "workspace.json")
     imported = folder / "Two faces.streamDeckProfile"
@@ -242,12 +246,44 @@ def exercise(folder, desktop, compact):
         return win.workspace.plugin_settings.get(PLUGIN, {}).get("history", [])
 
     try:
+        plugin = win.plugins.actions[ACTION]
+        wait_until(lambda: first.opened and second.opened and plugin.process is not None)
+        retired = win.plugins._slot("keys", "0,0", first_id)
+        startup = win.plugins._slot("keys", "1,1", second_id)
+        key(first, 0)
+        key(second, 5)
+        wait_until(lambda: len(plugin.pending_inputs) == 4)
+        assert not plugin.connected
+        win.navigate("page", extra_a.id, deck=True)
+        win.navigate("page", page_a.id, deck=True)
+        assert len(plugin.pending_inputs) == 2
+        win.open_control_panel()
+        win.panel.tap("keys", 0)
+        assert len(plugin.pending_inputs) == 4
+        win.toggle_control_panel()
+        assert len(plugin.pending_inputs) == 2
+        key(first, 0)
+        wait_until(lambda: len(plugin.pending_inputs) == 4)
+        win.set_deck_sleep(True)
+        win.set_deck_sleep(False)
+        assert len(plugin.pending_inputs) == 2
+        (plugin.root / "startup.ready").touch()
+        wait_until(lambda: startup.title == "Startup!" and any(p["context"] == startup.context
+                   and p["event"] == "keyUp" for p in packet_history()))
+        assert [(p["event"], p["device"]) for p in packet_history() if p["context"] == startup.context] == [
+            ("willAppear", second_id), ("keyDown", second_id), ("keyUp", second_id),
+        ]
+        studio_slot = win.plugins._slot("keys", "0,0", first_id)
+        assert studio_slot is not retired
+        assert not any(p.get("context") in {retired.context, studio_slot.context}
+                       and p["event"] in {"keyDown", "keyUp"} for p in packet_history())
+        print(f"{desktop}: delivered startup input on the live deck and canceled input on page change, panel hide and sleep")
+
         wait_until(lambda: slot_title(first_id, "Studio") and slot_title(second_id, "Office"))
         assert first.opened and second.opened and win.hardware.deck is first
         assert set(win.plugins.devices) == {first_id, second_id}
         assert first.key_images[0] != second.key_images[0] and win.brightness.get_value() == 35
         wait_until(lambda: ("brightness", 61) in second.writes)
-        studio_slot = win.plugins._slot("keys", "0,0", first_id)
         office_slot = win.plugins._slot("keys", "0,0", second_id)
         studio_image = first.key_images[0]
         office_image = second.key_images[0]

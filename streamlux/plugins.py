@@ -8,9 +8,10 @@ import re
 import stat
 import tempfile
 import zipfile
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
@@ -46,6 +47,8 @@ CONTROLLERS = {"keys": "Keypad", "dials": "Encoder", "infobar": "Neo", "gestures
 ACTION_FLAGS = {"gestures": "SupportedInKeyLogicActions", "multi": "SupportedInMultiActions"}
 MAX_LAYOUT_SIZE = 128 * 1024
 INACTIVE_IMAGE_CACHE_BYTES = 64 * 1024 * 1024
+STARTUP_INPUT_TIMEOUT_MS = 2000
+STARTUP_INPUT_LIMIT = 32
 
 
 def plugin_path(root, filename):
@@ -159,6 +162,13 @@ class Plugin:
     devices: dict = field(default_factory=dict)
     profiles: dict = field(default_factory=dict)
     monitored_applications: MonitoredApplications = field(default_factory=MonitoredApplications)
+    pending_inputs: deque["PendingInput"] = field(default_factory=deque)
+    input_timeout: int | None = None
+    input_deadline: int = 0
+
+    @property
+    def connected(self):
+        return self.socket is not None and self.socket.get_state() == Soup.WebsocketState.OPEN
 
     @classmethod
     def load(cls, root):
@@ -280,6 +290,13 @@ class Slot:
     @property
     def prefers_saved_face(self):
         return self.controller == "Keypad" and self.binding.plugin_alternate is not None
+
+
+@dataclass
+class PendingInput:
+    slot: Slot
+    source: object
+    deliver: Callable[[], None]
 
 
 class PluginHost:
@@ -621,6 +638,11 @@ class PluginHost:
         if plugin.process is process:
             plugin.process = None
             plugin.token = ""
+            self._clear_pending_input(plugin)
+            if socket := plugin.socket:
+                self._closed(socket)
+                if socket.get_state() == Soup.WebsocketState.OPEN:
+                    socket.close(Soup.WebsocketCloseCode.GOING_AWAY, None)
             self.report(f"{plugin.root.stem} stopped", True)
 
     def _client(self, server, message, path, connection):
@@ -670,6 +692,7 @@ class PluginHost:
                         self._emit(self.inspector.slot, "propertyInspectorDidAppear")
                     self.application_monitor.subscribe(plugin.identity, plugin.monitored_applications,
                                                        lambda packet: self._send(plugin, packet))
+                    self._deliver_pending_input(plugin)
                 else:
                     connection.close(Soup.WebsocketCloseCode.POLICY_VIOLATION, "Unknown plugin")
                 return
@@ -929,7 +952,7 @@ class PluginHost:
 
     @staticmethod
     def _send(plugin, body):
-        if plugin.socket and plugin.socket.get_state() == Soup.WebsocketState.OPEN:
+        if plugin.connected:
             plugin.socket.send_text(json.dumps(body))
             return True
         return False
@@ -961,10 +984,12 @@ class PluginHost:
             self._emit(slot, "keyUp" if slot.controller == "Keypad" else "dialUp")
 
     def release_buttons(self):
+        self.cancel_pending_input()
         for slot in self._slots.values():
             self._release(slot)
 
     def _retire(self, slot):
+        self._filter_pending_input(slot.plugin, lambda pending: pending.slot is slot)
         self._release(slot)
         self._emit(slot, "willDisappear")
         slot.faces.clear()
@@ -986,7 +1011,7 @@ class PluginHost:
             total -= entry.size
 
     def _sync_devices(self, plugin):
-        if not plugin.socket or plugin.socket.get_state() != Soup.WebsocketState.OPEN:
+        if not plugin.connected:
             return
         for name, grid in plugin.devices.items():
             if self.devices.get(name) != grid:
@@ -1129,56 +1154,125 @@ class PluginHost:
             return slot.hardware_frame if hardware else slot.frame
         return None
 
+    @staticmethod
+    def _stop_input_timeout(plugin):
+        if plugin.input_timeout is not None:
+            GLib.source_remove(plugin.input_timeout)
+            plugin.input_timeout = None
+
+    def _clear_pending_input(self, plugin):
+        self._stop_input_timeout(plugin)
+        plugin.pending_inputs.clear()
+
+    def _filter_pending_input(self, plugin, matches):
+        if plugin.pending_inputs:
+            plugin.pending_inputs = deque(pending for pending in plugin.pending_inputs if not matches(pending))
+            if not plugin.pending_inputs:
+                self._stop_input_timeout(plugin)
+
+    def cancel_pending_input(self, *, view=None, source=None):
+        for plugin in {id(plugin): plugin for plugin in self.actions.values()}.values():
+            self._filter_pending_input(plugin, lambda pending: (view is None or pending.slot.view == view)
+                                       and (source is None or pending.source is source))
+
+    def _expire_input(self, plugin):
+        plugin.input_timeout = None
+        plugin.pending_inputs.clear()
+        self._report_input_timeout(plugin)
+        return GLib.SOURCE_REMOVE
+
+    def _report_input_timeout(self, plugin):
+        self.report(f"{plugin.root.stem} did not connect in time to receive input", True)
+
+    def _queue_input(self, slot, source, deliver):
+        plugin = slot.plugin
+        if not plugin.process:
+            self._start(plugin)
+        if not plugin.process:
+            return
+        now = GLib.get_monotonic_time()
+        if plugin.pending_inputs and now >= plugin.input_deadline:
+            self._clear_pending_input(plugin)
+            self._report_input_timeout(plugin)
+        if len(plugin.pending_inputs) == STARTUP_INPUT_LIMIT:
+            self._clear_pending_input(plugin)
+            self.report(f"{plugin.root.stem} received too much input while connecting", True)
+            return
+        if plugin.input_timeout is None:
+            plugin.input_timeout = GLib.timeout_add(STARTUP_INPUT_TIMEOUT_MS, self._expire_input, plugin)
+            plugin.input_deadline = now + STARTUP_INPUT_TIMEOUT_MS * 1000
+        plugin.pending_inputs.append(PendingInput(slot, source, deliver))
+
+    def _deliver_pending_input(self, plugin):
+        self._stop_input_timeout(plugin)
+        try:
+            if plugin.pending_inputs and GLib.get_monotonic_time() >= plugin.input_deadline:
+                self._report_input_timeout(plugin)
+                return
+            while plugin.pending_inputs and plugin.connected:
+                pending = plugin.pending_inputs.popleft()
+                slot = pending.slot
+                if self._slots.get((slot.view, slot.address)) is slot:
+                    pending.deliver()
+        finally:
+            plugin.pending_inputs.clear()
+
+    def _deliver_input(self, slot, event, source, notify, completion_binding, **data):
+        down = event in {"keyDown", "dialDown"}
+        up = event in {"keyUp", "dialUp"}
+        if (down and source in slot.pressed_by) or (up and source not in slot.pressed_by):
+            return
+        if down:
+            slot.pressed_by.add(source)
+            if len(slot.pressed_by) > 1:
+                return
+        elif up:
+            slot.pressed_by.remove(source)
+            if slot.pressed_by:
+                return
+        if event == "dialRotate":
+            data["pressed"] = bool(slot.pressed_by)
+        if (event == "keyDown" and slot.controller == "Keypad" and slot.address[0] != "multi"
+                and len(slot.defaults) == 2
+                and slot.plugin.actions[slot.binding.value].get("DisableAutomaticStates") is not True):
+            self._set_state(slot, 1 - slot.state)
+        self._emit(slot, event, **data)
+        if notify and self.action_used is not None and (up or event in {"dialRotate", "touchTap"}):
+            self.action_used(slot.view, completion_binding or slot.binding, source)
+
     def event(self, group, address, event, *, source=None, view=None, notify=True, completion_binding=None, **data):
-        if (slot := self._slot(group, address, view)) and slot.controller != "Neo":
-            if group == "dials" and slot.controller == "Keypad":
-                if event in {"dialRotate", "touchTap"}:
-                    return False
-                event = {"dialDown": "keyDown", "dialUp": "keyUp"}.get(event, event)
-            down = event in {"keyDown", "dialDown"}
-            up = event in {"keyUp", "dialUp"}
-            if (down and source in slot.pressed_by) or (up and source not in slot.pressed_by):
-                return True
-            if not slot.plugin.process:
-                self._start(slot.plugin)
-            socket = slot.plugin.socket
-            if not socket or socket.get_state() != Soup.WebsocketState.OPEN:
-                self.report(f"{slot.plugin.root.stem} is waiting for its SDK connection", True)
-                return True
-            if down:
-                slot.pressed_by.add(source)
-                if len(slot.pressed_by) > 1:
-                    return True
-            elif up:
-                slot.pressed_by.remove(source)
-                if slot.pressed_by:
-                    return True
-            if event == "dialRotate":
-                data["pressed"] = bool(slot.pressed_by)
-            if (event == "keyDown" and slot.controller == "Keypad" and group != "multi"
-                    and len(slot.defaults) == 2
-                    and slot.plugin.actions[slot.binding.value].get("DisableAutomaticStates") is not True):
-                self._set_state(slot, 1 - slot.state)
-            self._emit(slot, event, **data)
-            if notify and self.action_used is not None and (up or event in {"dialRotate", "touchTap"}):
-                self.action_used(slot.view, completion_binding or slot.binding, source)
-            return True
-        return False
+        if not (slot := self._slot(group, address, view)) or slot.controller == "Neo":
+            return False
+        if group == "dials" and slot.controller == "Keypad":
+            if event in {"dialRotate", "touchTap"}:
+                return False
+            event = {"dialDown": "keyDown", "dialUp": "keyUp"}.get(event, event)
+        if slot.plugin.connected:
+            self._deliver_input(slot, event, source, notify, completion_binding, **data)
+        elif event not in {"keyUp", "dialUp"} or slot.plugin.pending_inputs:
+            self._queue_input(slot, source, partial(self._deliver_input, slot, event, source, notify,
+                                                    completion_binding, **data))
+        return True
 
     def tap(self, group, address, *, view=None, source=None, notify=True, count=1, keypad_only=False,
             completion_binding=None):
         if (not (slot := self._slot(group, address, view)) or slot.controller == "Neo"
                 or keypad_only and slot.controller != "Keypad"):
             return False
+        if slot.plugin.connected:
+            self._deliver_tap(slot, source, notify, count, completion_binding)
+        else:
+            self._queue_input(slot, source, partial(self._deliver_tap, slot, source, notify, count, completion_binding))
+        return True
+
+    def _deliver_tap(self, slot, source, notify, count, completion_binding):
         if not slot.pressed_by:
             prefix = "key" if slot.controller == "Keypad" else "dial"
             for index in range(count):
-                self.event(group, address, prefix + "Down", view=view, source=source)
+                self._deliver_input(slot, prefix + "Down", source, False, None)
                 if source not in slot.pressed_by:
                     break
-                self.event(group, address, prefix + "Up", view=view, source=source,
-                           notify=notify and index == count - 1, completion_binding=completion_binding)
-        return True
+                self._deliver_input(slot, prefix + "Up", source, notify and index == count - 1, completion_binding)
 
     def has_pressed_actions(self, view):
         return any(slot.view == view and slot.pressed_by for slot in self._slots.values())
@@ -1193,8 +1287,7 @@ class PluginHost:
             self._start(slot.plugin)
         if not slot.plugin.process:
             raise ValueError(f"{binding.title or binding.value} could not start its plugin")
-        socket = slot.plugin.socket
-        if not socket or socket.get_state() != Soup.WebsocketState.OPEN:
+        if not slot.plugin.connected:
             return False
         return self.tap("multi", address, view=view, notify=False)
 

@@ -12,11 +12,67 @@ from PIL import Image
 from streamlux.feedback_layout import FeedbackLayout, encoder_preset
 from streamlux.hardware import PREVIEWS, fit_profile
 from streamlux.model import Binding, DialStack, KeyAppearance, Page, Workspace
-from streamlux.plugins import GLib, PluginHost, Soup, install
+from streamlux.plugins import STARTUP_INPUT_LIMIT, GLib, PluginHost, Soup, install
 from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_expired_or_interrupted_startup_cannot_deliver_old_actions(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            directory = root / "sample.startup.sdPlugin"
+            directory.mkdir()
+            action = "sample.startup.key"
+            (directory / "manifest.json").write_text(json.dumps({
+                "CodePath": "plugin.mjs", "Actions": [{"UUID": action, "States": [{}, {}]}],
+            }))
+            (directory / "plugin.mjs").touch()
+            reports = []
+            host = PluginHost(root, Workspace(), lambda: None, lambda: None, lambda *args: reports.append(args))
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            page = Page("Studio", keys={"0,0": Binding("plugin", value=action)})
+
+            def register():
+                socket = Mock()
+                socket.get_state.return_value = Soup.WebsocketState.OPEN
+                data = GLib.Bytes.new(json.dumps({"event": "registerPlugin", "uuid": plugin.token}).encode())
+                host._message(socket, Soup.WebsocketDataType.TEXT, data)
+                return [json.loads(call.args[0])["event"] for call in socket.send_text.call_args_list]
+
+            plugin.process = Mock()
+            plugin.token = "first-process"
+            host.sync(page, "preview", PREVIEWS[0])
+            host.event("keys", "0,0", "keyDown", source="usb")
+            host.tap("keys", "0,0", source="panel")
+            host.release_buttons()
+            self.assertFalse(plugin.pending_inputs)
+            self.assertIsNone(plugin.input_timeout)
+
+            for _ in range(STARTUP_INPUT_LIMIT + 1):
+                host.tap("keys", "0,0")
+            self.assertFalse(plugin.pending_inputs)
+            self.assertIn("too much input", reports[-1][0])
+
+            host.tap("keys", "0,0")
+            host._exited(plugin.process, Mock(), plugin)
+            self.assertIsNone(plugin.process)
+            self.assertFalse(plugin.pending_inputs)
+            self.assertIsNone(plugin.input_timeout)
+
+            plugin.process = Mock()
+            plugin.token = "second-process"
+            host.tap("keys", "0,0")
+            with patch("streamlux.plugins.GLib.get_monotonic_time", return_value=plugin.input_deadline + 1):
+                self.assertEqual(register(), ["deviceDidConnect", "willAppear"])
+            self.assertIn("did not connect in time", reports[-1][0])
+            self.assertFalse(host.has_pressed_actions("preview"))
+
+            host.tap("keys", "0,0")
+            self.assertEqual(host.slots["keys", "0,0"].state, 1)
+            self.assertEqual([json.loads(call.args[0])["event"] for call in plugin.socket.send_text.call_args_list],
+                             ["deviceDidConnect", "willAppear", "keyDown", "keyUp"])
+
     def test_feedback_images_follow_binding_state_target_and_view_across_pages(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -552,7 +608,6 @@ class PluginTest(unittest.TestCase):
             page = workspace.profile.page
             binding = page.keys["0,0"]
             host.sync(page, "preview", PREVIEWS[0])
-            self.wait_for(lambda: host.display("keys", "0,0", binding).title == "Connected")
             self.assertTrue(host.event("keys", "0,0", "keyDown"))
             self.assertTrue(host.event("keys", "0,0", "keyUp"))
             self.wait_for(lambda: host.display("keys", "0,0", binding).title == "Released")

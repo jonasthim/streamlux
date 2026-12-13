@@ -153,6 +153,8 @@ Choose **Open Streamlux help** and a topic to put a short guide on a key or dial
 
 **Install SDK plugin** accepts a local `.streamDeckPlugin` ZIP containing a `.sdPlugin` directory and a bundled JavaScript entry point. Node.js must be on your path. An installed plugin runs as your Linux user when you bind one of its actions. SDK compatibility covers key and dial events, touch taps, action and global settings, key titles, raster key images, and status events. Neo Infobar and Plus dial layouts display live text, raster and SVG images, progress bars, and gauges. Plus dial actions can use SDK layout presets or a layout bundled with the plugin. Tap the dial’s image in **On-screen controls** to send a touch event. Source and portable builds use the host GTK SVG loader for vector images.
 
+Streamlux holds input for up to two seconds while a plugin connects, then delivers it in order to the active controls. Leaving the page, closing the on-screen controls, sleeping the deck, or locking the session cancels the affected input. **Activity** reports when a plugin takes too long to connect.
+
 Saving a title or appearance edit for an active SDK binding sends the plugin a `titleParametersDidChange` event. Title-only edits keep the existing plugin context and finish any held input on that context.
 
 SDK plugins can set separate titles and images for each action state, and target the USB deck, the editor and on-screen controls, or both. SDK-driven state changes immediately show the corresponding feedback. Clearing an override restores the saved binding’s appearance or the plugin’s manifest default.
