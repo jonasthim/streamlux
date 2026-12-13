@@ -201,6 +201,7 @@ output, source, tag = sys.argv[1:]
 receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch", "rpm", "appimage"],
            "desktops": ["x11", "wayland"], "platform": platform.platform(),
            "desktop_workflows": ["editing and history", "key and dial routing", "backup and recovery",
+                                 "fit profile keys in a Linux copy and route simulated deck input",
                                  "share Streamlux and Elgato actions with export, import, drop and undo",
                                  "review, export and reimport a complete Elgato profile with pages, folders and pins",
                                  "preserve an unassigned Windows key and recover a missing plugin owner from matching actions in the same archive",

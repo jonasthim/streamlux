@@ -75,6 +75,8 @@ Use **Export profiles → Export Elgato profile** for a complete `.streamDeckPro
 
 Enable **Fit extra keys to the target deck** to move compatible keys that fall outside the selected grid. Streamlux fills unused positions and can add **More** folders when the page is full. The review lists each new position and any keys that still need reassignment. The moves apply to the exported copy.
 
+To adapt a profile for Linux, choose **Fit keys to deck** under **Profiles**, select a target, and review the new positions before creating a copy. Keys use open positions first, with **More** folders when a page needs extra space. The review identifies any keys that still sit outside the selected grid. **Undo edit** removes the fitted copy and returns to the previous selection.
+
 The Windows preview includes left-half, right-half, and maximize window actions, local or named-zone clocks, and default input or output mute controls. A portable default-device volume dial uses the same step in both directions and toggles mute when pressed.
 
 The deck can follow the focused application on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland. Select a profile, open **Settings → Application profiles**, choose an installed application, and enable automatic switching. The profile selected in the editor is the fallback for unlinked apps. The editor keeps its selection and unsaved changes while the deck switches, and the bottom bar shows the deck's active profile. Switching continues when the editor is hidden if **Keep the deck active when I close the editor** is enabled. An automatic profile remembers its current deck page for that session.

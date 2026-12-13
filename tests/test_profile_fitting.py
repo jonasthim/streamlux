@@ -1,0 +1,94 @@
+import unittest
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from streamlux.layouts import PREVIEW_MODELS
+from streamlux.model import Binding, Page, Profile, Store, Workspace
+from streamlux.profile_fitting import key_slots, prepare_fitted_profile
+from streamlux.profile_sharing import add_profiles
+
+MINI = PREVIEW_MODELS["Stream Deck Mini"]
+
+
+class ProfileFittingTest(unittest.TestCase):
+    def test_move_pin_and_override_keep_local_links_and_leave_timed_action_on_its_page(self):
+        source = Profile("Live", application_id="live.desktop")
+        home = source.page
+        timed = Page("Timed", parent=home.id, folder_exit_ms=1000)
+        source.pages.append(timed)
+        source.page_id = timed.id
+        source.pinned_keys["7,0"] = Binding("play", "Pinned")
+        home.keys["7,0"] = Binding("mute", "Override")
+        home.keys["4,0"] = Binding("page", "Open timed", timed.id)
+        remote_id = "streamlux-" + "0" * 32
+        home.dials["0:press"] = Binding("switch_profile", "Local", source.id,
+                                       settings={"target_page": timed.id})
+        home.dials["0:cw"] = Binding("switch_profile", "Remote", source.id,
+                                    settings={"target_deck": remote_id, "target_page": timed.id})
+        timed.keys = {address: Binding("command", title=address, value="true")
+                      for address in key_slots(MINI) if address != "0,0"}
+        timed.keys["4,0"] = Binding("play", "Bottom")
+        workspace = Workspace(profiles=[source, Profile("Live · Stream Deck Mini")], profile_id=source.id)
+        before = deepcopy(workspace)
+
+        fitted, notes, remaining = prepare_fitted_profile(workspace, source, MINI)
+
+        self.assertEqual(workspace, before)
+        self.assertEqual(fitted.name, "Live · Stream Deck Mini (2)")
+        self.assertEqual(fitted.preview_model, MINI.name)
+        self.assertEqual(fitted.application_id, "")
+        self.assertTrue(any("automatic application link" in note for note in notes))
+        self.assertEqual(fitted.pinned_keys, {"0,0": Binding("play", "Pinned")})
+        root, folder = fitted.pages
+        self.assertIs(fitted.page, folder)
+        self.assertEqual(folder.parent, root.id)
+        self.assertEqual(folder.folder_exit_ms, timed.folder_exit_ms)
+        self.assertEqual(root.keys["0,0"], Binding("mute", "Override"))
+        self.assertEqual(root.keys["1,0"], Binding("page", "Open timed", folder.id))
+        self.assertEqual((root.dials["0:press"].value, root.dials["0:press"].settings["target_page"]),
+                         (fitted.id, folder.id))
+        self.assertEqual(root.dials["0:cw"], home.dials["0:cw"])
+        self.assertEqual(folder.keys["4,0"], Binding("play", "Bottom"))
+        self.assertEqual(remaining, ["Timed · Key 4,0 stays outside the selected grid."])
+
+    def test_chain_keeps_pins_visible_and_allows_returning_from_each_folder(self):
+        source = Profile("Live")
+        source.pinned_keys["0,0"] = Binding("mute", "Pinned")
+        source.pinned_keys["8,0"] = Binding("play", "Overflow pin")
+        keys = source.page.keys
+        keys.update({address: Binding("command", title=address, value="true")
+                     for address in [*key_slots(MINI)[1:], *(f"{index},0" for index in range(3, 8))]})
+        fitted, _, remaining = prepare_fitted_profile(Workspace(profiles=[source]), source, MINI)
+
+        self.assertEqual(remaining, ["Pinned controls · Key 8,0 stays outside the selected grid."])
+        self.assertEqual(len(fitted.pages), 3)
+        for parent, child in zip(fitted.pages, fitted.pages[1:]):
+            self.assertEqual(child.parent, parent.id)
+            self.assertEqual(child.keys["1,0"], Binding("back", "Back"))
+            self.assertEqual(fitted.key_binding(child, "0,0"), source.pinned_keys["0,0"])
+            self.assertIn(Binding("page", "More", child.id), parent.keys.values())
+        self.assertCountEqual([binding.title for page in fitted.pages for binding in page.keys.values()
+                               if binding.kind == "command"], list(keys))
+        self.assertTrue(all(address in key_slots(MINI) for page in fitted.pages for address in page.keys))
+
+    def test_save_selected_copy_and_deck_assignment_together(self):
+        source = Profile("Live")
+        deck_id = "streamlux-" + "0" * 32
+        workspace = Workspace(profiles=[source], profile_id=source.id, preferred_deck=deck_id)
+        workspace.remember_deck(MINI)
+        fitted, _, _ = prepare_fitted_profile(workspace, source, MINI)
+        with TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "workspace.json")
+            store.save(workspace)
+            before = workspace.to_data()
+            with patch.object(store, "save", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                add_profiles(store, workspace, [fitted], "fit profile keys", selected=fitted.id, deck_layout=MINI)
+            self.assertEqual(workspace.to_data(), before)
+            self.assertEqual(store.load().to_data(), before)
+            add_profiles(store, workspace, [fitted], "fit profile keys", selected=fitted.id, deck_layout=MINI)
+            saved = store.load()
+            self.assertEqual(saved.profile.id, fitted.id)
+            self.assertEqual(saved.deck_assignments[deck_id].profile_id, fitted.id)
+            self.assertEqual(saved.undo[-1]["state"]["profile_id"], source.id)

@@ -133,19 +133,30 @@ def prepare_profile_import(path, workspace):
 
 def add_profile_bundle(store, workspace, bundle):
     """Commit a prepared import as one edit after all assets are on disk."""
-    incoming = {profile.id for profile in bundle.profiles}
-    if (len(incoming) != len(bundle.profiles) or not incoming
+    add_profiles(store, workspace, bundle.profiles, "import profile bundle", media=bundle.media)
+
+
+def add_profiles(store, workspace, profiles, description, *, media=None, selected=None, deck_layout=None):
+    incoming = {profile.id for profile in profiles}
+    if (len(incoming) != len(profiles) or not incoming or (selected is not None and selected not in incoming)
             or any(profile.id in incoming for profile in workspace.profiles)):
-        raise ValueError("Review this profile bundle again before importing it")
-    names = {profile.name for profile in bundle.profiles}
-    applications = {profile.application_id for profile in bundle.profiles if profile.application_id}
+        raise ValueError("Review these profiles again before saving")
+    names = {profile.name for profile in profiles}
+    applications = {profile.application_id for profile in profiles if profile.application_id}
     if any(profile.name in names or profile.application_id in applications for profile in workspace.profiles):
-        raise ValueError("The workspace has changed. Review the bundle again before importing it")
-    staged = replace(workspace, profiles=[*workspace.profiles, *bundle.profiles],
+        raise ValueError("The workspace has changed. Review these profiles again before saving")
+    staged = replace(workspace, profiles=[*workspace.profiles, *profiles],
+                     profile_id=selected if selected is not None else workspace.profile_id,
+                     deck_assignments=workspace.deck_assignments.copy(),
                      undo=workspace.undo.copy(), redo=workspace.redo.copy())
-    staged.record("import profile bundle", workspace.snapshot())
-    store_media(store, bundle.media)
+    if deck_layout is not None:
+        staged.remember_deck(deck_layout)
+    staged.record(description, workspace.snapshot())
+    if media is not None:
+        store_media(store, media)
     store.save(staged)
     workspace.profiles[:] = staged.profiles
+    workspace.profile_id = staged.profile_id
+    workspace.deck_assignments.update(staged.deck_assignments)
     workspace.undo[:] = staged.undo
     workspace.redo[:] = staged.redo

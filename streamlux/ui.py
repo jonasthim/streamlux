@@ -109,9 +109,11 @@ from .model import (
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
+from .profile_fitting import prepare_fitted_profile
 from .profile_sharing import (
     PROFILE_EXTENSION,
     add_profile_bundle,
+    add_profiles,
     prepare_profile_export,
     prepare_profile_import,
     save_profile_bundle,
@@ -533,6 +535,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sidebar.append(profile_scroll)
         self.sidebar.append(button("New profile", lambda _: self.new_profile(), "quiet"))
         self.sidebar.append(button("Import profile", lambda _: self.import_profiles(), "quiet"))
+        self.sidebar.append(button("Fit keys to deck", lambda _: self.fit_profile_keys(), "quiet"))
         self.sidebar.append(self.profile_export_menu())
         self.sidebar.append(Gtk.Separator())
         self.brightness_bar = box(spacing=10)
@@ -3841,6 +3844,53 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pick_file("Save Streamlux profiles", [f"*{PROFILE_EXTENSION}"], write,
                        save_name=f"streamlux{PROFILE_EXTENSION}")
 
+    def fit_profile_keys(self):
+        source = self.profile
+        layout = self.usb_layout or profile_preview(source, self.preview)
+        targets = {**PREVIEW_MODELS, layout.name: layout}
+        dialog = Gtk.Dialog(title="Fit keys to deck", transient_for=self, modal=True, default_width=400)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(label(source.name, "section-title"))
+        content.append(label("Target deck", "field-label"))
+        picker = Gtk.DropDown.new_from_strings(list(targets))
+        picker.set_selected(list(targets).index(layout.name))
+        content.append(picker)
+        hint = label("Adapt this profile for the selected deck and save it as a new profile.", "muted")
+        hint.set_wrap(True)
+        content.append(hint)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        dialog.add_button("Review copy", Gtk.ResponseType.OK).add_css_class("accent")
+
+        def review(_, response):
+            dialog.destroy()
+            if response != Gtk.ResponseType.OK:
+                return
+            target = targets[picker.get_selected_item().get_string()]
+            profile, notes, remaining = prepare_fitted_profile(self.workspace, source, target)
+            self.review_profile_changes("Review fitted profile", profile.name, [*notes, *remaining],
+                                        "Create fitted copy", lambda: self.save_fitted_profile(profile))
+
+        dialog.connect("response", review)
+        dialog.present()
+
+    def save_fitted_profile(self, profile):
+        if self.app.load_error:
+            self.flash(self.app.load_error, True, timeout=0)
+            return
+        try:
+            add_profiles(self.store, self.workspace, [profile], "fit profile keys", selected=profile.id,
+                         deck_layout=self.hardware.layout if self.auto_connect else None)
+        except (OSError, ValueError, TypeError) as error:
+            self.flash(f"Could not create fitted profile. {error}", True)
+            return
+        self.deck_view.sdk_profiles.clear()
+        self.deck_view.sdk_pages.clear()
+        self.deck_view.suppressed_focus = self.focus_identity
+        self.refresh()
+        self.flash(f"Created fitted profile {profile.name}")
+
     def export_profile(self):
         profile = self.profile
         targets = list(EXPORT_TARGETS)
@@ -3882,26 +3932,33 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.present()
 
     def review_profile_export(self, archive):
-        dialog = Gtk.Dialog(title="Review profile export", transient_for=self, modal=True,
+        caption = "Export compatible controls" if archive.omissions else "Save profile"
+        self.review_profile_changes("Review profile export", "Review the changes for this Windows profile",
+                                    [*archive.adjustments, *archive.omissions], caption,
+                                    lambda: self.save_profile_export(archive, compatible_only=True))
+
+    def review_profile_changes(self, title, heading, changes, caption, finish):
+        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True,
                             default_width=580, default_height=320)
         dialog.add_css_class("streamlux")
         content = dialog.get_content_area()
         content.add_css_class("dialog-body")
-        content.append(label("Review the changes for this Windows profile", "field-label"))
+        title_label = label(heading, "field-label")
+        title_label.set_wrap(True)
+        content.append(title_label)
         scroll = Gtk.ScrolledWindow(vexpand=True)
         details = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
                                top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
-        details.get_buffer().set_text("\n\n".join([*archive.adjustments, *archive.omissions]))
+        details.get_buffer().set_text("\n\n".join(changes))
         scroll.set_child(details)
         content.append(scroll)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
-        caption = "Export compatible controls" if archive.omissions else "Save profile"
         dialog.add_button(caption, Gtk.ResponseType.OK).add_css_class("accent")
 
         def confirm(_, response):
             dialog.destroy()
             if response == Gtk.ResponseType.OK:
-                self.save_profile_export(archive, compatible_only=True)
+                finish()
 
         dialog.connect("response", confirm)
         dialog.present()

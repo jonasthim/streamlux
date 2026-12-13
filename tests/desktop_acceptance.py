@@ -408,6 +408,61 @@ def main():
             win.save()
             win.refresh()
 
+        def check_native_profile_fit(win):
+            original_id = win.profile.id
+            brightness = win.workspace.brightness
+            source = Profile("Wide Linux profile", preview_model="Stream Deck +")
+            source.page.keys = {
+                f"{x},{y}": Binding("paste_text", value=f"Keep {x},{y}") for y in range(2) for x in range(4)
+            }
+            source.page.keys["4,1"] = Binding("set_brightness", value="25")
+            source.page.keys["4,2"] = Binding("command", title="Linux command", value="true")
+            win.workspace.profiles.append(source)
+            win.choose_profile(source)
+
+            def open_review():
+                editor_button(win.sidebar, "Fit keys to deck").emit("clicked")
+                settings = next(window for window in Gtk.Window.list_toplevels()
+                                if window.get_title() == "Fit keys to deck")
+                picker = next(descendants(settings, Gtk.DropDown))
+                assert picker.get_selected_item().get_string() == "Stream Deck +"
+                settings.response(Gtk.ResponseType.OK)
+                return next(window for window in Gtk.Window.list_toplevels()
+                            if window.get_title() == "Review fitted profile")
+
+            open_review().response(Gtk.ResponseType.CANCEL)
+            assert win.profile is source
+            count = len(win.workspace.profiles)
+            review = open_review()
+            buffer = next(descendants(review, Gtk.TextView)).get_buffer()
+            details = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            assert "Key 4,1 moves to Home · More 1 · Key 2,0." in details, details
+            editor_button(review, "Create fitted copy").emit("clicked")
+            fitted_id = win.profile.id
+            assert len(win.workspace.profiles) == count + 1 and fitted_id != source.id
+            saved = Store(path).load()
+            assert saved.profile.id == fitted_id
+            assert next(item for item in saved.profiles if item.id == source.id) == source
+            assert saved.profile.pages[1].keys["3,0"].kind == "command"
+            win.change_history(True)
+            assert win.profile.id == source.id and len(win.workspace.profiles) == count
+            win.change_history(False)
+            assert win.profile.id == fitted_id
+            win.on_hardware("keys", 7, "press", True)
+            win.on_hardware("keys", 7, "press", False)
+            assert win.page.name == "Home · More 1"
+            win.on_hardware("keys", 2, "press", True)
+            win.on_hardware("keys", 2, "press", False)
+            assert win.workspace.brightness == 25
+            win.on_hardware("keys", 0, "press", True)
+            win.on_hardware("keys", 0, "press", False)
+            assert win.page.name == "Home"
+            win.brightness.set_value(brightness)
+            win.choose_profile(next(item for item in win.workspace.profiles if item.id == original_id))
+            win.workspace.profiles[:] = [item for item in win.workspace.profiles if item.id not in {source.id, fitted_id}]
+            win.save()
+            win.refresh()
+
         def assign_application(win):
             win.pick("keys", "3,1")
             choices = next(descendants(win.editor, Gtk.DropDown))
@@ -743,6 +798,8 @@ def main():
                 complete.add("preview, run and export the single Nightsword action at its source address")
                 check_profile_key_fit(win)
                 complete.add("review fitted Windows export keys and trigger an action from its More folder")
+                check_native_profile_fit(win)
+                complete.add("fit profile keys in a Linux copy and route simulated deck input")
                 check_profile_bundle(win)
                 complete.add("export, merge and undo linked Streamlux profiles")
 
@@ -1020,8 +1077,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 20:
-            raise RuntimeError(f"Expected 20 desktop workflows, completed {len(complete)}")
+        if len(complete) != 21:
+            raise RuntimeError(f"Expected 21 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 
