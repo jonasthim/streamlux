@@ -126,11 +126,12 @@ for format in portable appimage; do
     desktop-file-validate "$data_home/applications/dev.streamlux.Streamlux.Portable.desktop"
     diagnostics=$(env -u DISPLAY -u WAYLAND_DISPLAY XDG_DATA_HOME="$data_home" XDG_DATA_DIRS="$scratch/deb/usr/share" \
         PATH="$scratch/deb/usr/bin:$PATH" "${invoke[@]}" --doctor)
-    grep -Fx "$expect" <<< "$diagnostics"
-    grep -Fx "Shell command · $scratch/deb/usr/bin/streamlux" <<< "$diagnostics"
-    grep -Fx "Streamlux menu entry · launches $scratch/deb/usr/bin/streamlux · $scratch/deb/usr/share/applications/$desktop_id.desktop" \
+    printf '%s\n' "$diagnostics"
+    grep -Fqx "$expect" <<< "$diagnostics"
+    grep -Fqx "Shell command · $scratch/deb/usr/bin/streamlux" <<< "$diagnostics"
+    grep -Fqx "Streamlux menu entry · launches $scratch/deb/usr/bin/streamlux · $scratch/deb/usr/share/applications/$desktop_id.desktop" \
         <<< "$diagnostics"
-    grep -Fx "Streamlux (Portable) menu entry · launches $launcher · $data_home/applications/$desktop_id.Portable.desktop" \
+    grep -Fqx "Streamlux (Portable) menu entry · launches $launcher · $data_home/applications/$desktop_id.Portable.desktop" \
         <<< "$diagnostics"
     XDG_DATA_HOME="$data_home" XDG_DATA_DIRS="$scratch/deb/usr/share" PATH="$scratch/deb/usr/bin:$PATH" \
         /usr/bin/python3 - "$launcher" <<'PY'

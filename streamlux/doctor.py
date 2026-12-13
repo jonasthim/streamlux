@@ -20,7 +20,7 @@ def desktop_status():
         filename = f"{identity}.desktop"
         if entry := desktop_application(filename):
             status = desktop_command_status(entry, GLib)
-            yield f"{label} menu entry · {status} · {entry.get_filename()}"
+            yield f"{label} menu entry · {status} · {entry.get_property('filename')}"
         else:
             paths = [Path(directory) / "applications" / filename for directory in data_dirs]
             existing = next((path for path in paths if path.is_file() or path.is_symlink()), None)
