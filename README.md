@@ -89,6 +89,8 @@ The editor and on-screen controls expand to fit assignments across every page of
 
 On **Stream Deck Neo**, the two Touch Points change pages. The left Touch Point returns to the parent from the first page in a folder and exits the application mixer from its first page. Select the Infobar below the editor grid to choose a profile and page readout, a larger page number, a world clock, or an installed Neo plugin action. The deck, editor, and on-screen controls share the active Infobar. Reimport a Neo profile to recover its page indicator or plugin assignment.
 
+On **Stream Deck Pedal**, assign actions to the left, center, and right pedals. Use **Stream Deck Pedal** in the profile preview picker to configure them without USB, or choose it as the target when exporting an Elgato profile for Windows. The Pedal can run alongside a visual deck in simultaneous USB mode. Its inputs stay active when a deck display sleeps.
+
 Focus the destination app before using an on-screen keyboard shortcut, paste, or window placement. X11 can keep that focus when you click the controls. On Wayland those actions require a compositor that supports Layer Shell and the optional GTK4 Layer Shell library, available as `gtk4-layer-shell` on Arch. [GTK4 Layer Shell](https://github.com/wmww/gtk4-layer-shell#supported-wayland-compositors)
 
 An **Action sequence switch** alternates between two sequences on a key or a dial's press or tap binding. Edit the two sequences independently and give each its own title and image. The switch saves the next sequence after the current one completes. A failure or cancellation keeps the current sequence selected. Steps that already ran still take effect.

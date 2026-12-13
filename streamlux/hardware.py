@@ -329,8 +329,7 @@ class Hardware:
     def scan(self):
         if self.manager is None:
             self.manager = DeviceManager()
-        self.options = {d.id(): d for d in self.manager.enumerate()
-                        if d.key_count() and d.is_visual()}
+        self.options = {deck.id(): deck for deck in self.manager.enumerate() if deck.key_count()}
         self.identities = {path: self.identify(deck) for path, deck in self.options.items()}
         self.check_connection()
         return {key: deck.deck_type() for key, deck in self.options.items()}
@@ -412,6 +411,10 @@ class Hardware:
         return session is not None and session is self.session and self.deck is not None and self.deck.is_open()
 
     @property
+    def has_display(self):
+        return self.deck is not None and self.deck.is_visual()
+
+    @property
     def held_dials(self):
         return {index for group, index in self.held_buttons if group == "dials"}
 
@@ -454,9 +457,9 @@ class Hardware:
 
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
              infobar=None, dial_frames=None, key_statuses=None, dial_statuses=None):
-        deck = self.deck
-        if not deck:
+        if not self.has_display:
             return
+        deck = self.deck
         if self.sleeping:
             self.sync_idle()
             return
@@ -508,6 +511,8 @@ class Hardware:
             self.last_screen = payload
 
     def sync_idle(self, frame=None, brightness=0, fit="fill"):
+        if not self.has_display:
+            return
         deck = self.deck
         brightness = brightness if frame is not None else 0
         self.sync_brightness(deck, brightness)

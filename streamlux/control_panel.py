@@ -258,7 +258,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         for row in range(layout.rows):
             for col in range(layout.columns):
                 index = row * layout.columns + col
-                control = self.button(f"Key {index + 1}", lambda index=index: self.tap("keys", index))
+                name = layout.pedal_label(col, row) or f"Key {index + 1}"
+                control = self.button(name, lambda index=index: self.tap("keys", index))
                 control.add_css_class("panel-key")
                 control.set_child(Gtk.Image(pixel_size=54 if layout.columns > 5 else 66))
                 gesture = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
@@ -454,7 +455,9 @@ class ControlPanel(Gtk.ApplicationWindow):
             return
         self.rendered[index] = signature
         control.set_sensitive(enabled)
-        name = f"Key {index + 1} · {title}"
+        row, col = divmod(index, self.layout.columns)
+        control_name = self.layout.pedal_label(col, row) or f"Key {index + 1}"
+        name = f"{control_name} · {title}"
         control.set_tooltip_text(name)
         control.update_property([Gtk.AccessibleProperty.LABEL], [name])
         buffer = BytesIO()

@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from .model import Layout
+from .model import PEDAL_MODEL, Layout
 
 PREVIEWS = [
     Layout("Stream Deck +", 2, 4, 4),
@@ -13,6 +13,7 @@ PREVIEWS = [
     Layout("Stream Deck + XL", 4, 9, 6),
     Layout("Stream Deck Studio", 2, 16, 2),
     Layout("Stream Deck (2019)", 3, 5),
+    Layout(PEDAL_MODEL, 1, 3),
 ]
 PREVIEW_MODELS = {layout.name: layout for layout in PREVIEWS}
 DEVICE_MODELS = {
@@ -23,6 +24,7 @@ DEVICE_MODELS = {
     "Stream Deck XL": "20GAT9902",
     "Stream Deck Neo": "20GBJ9901",
     "Stream Deck + XL": "20GBX9901",
+    PEDAL_MODEL: "20GBF9901",
 }
 ELGATO_LAYOUTS = {model: PREVIEW_MODELS[name] for name, model in DEVICE_MODELS.items()}
 ELGATO_LAYOUTS.update({

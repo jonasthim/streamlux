@@ -531,13 +531,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sidebar.append(button("Import profile", lambda _: self.import_profiles(), "quiet"))
         self.sidebar.append(self.profile_export_menu())
         self.sidebar.append(Gtk.Separator())
-        brightbar = box(spacing=10)
-        brightbar.append(label("Brightness", "field-label"))
+        self.brightness_bar = box(spacing=10)
+        self.brightness_bar.append(label("Brightness", "field-label"))
         self.brightness_label = label(f"{self.workspace.brightness}%")
         self.brightness_label.set_hexpand(True)
         self.brightness_label.set_xalign(1)
-        brightbar.append(self.brightness_label)
-        self.sidebar.append(brightbar)
+        self.brightness_bar.append(self.brightness_label)
+        self.sidebar.append(self.brightness_bar)
         self.brightness = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         self.brightness.set_draw_value(False)
         self.brightness.set_value(self.workspace.brightness)
@@ -861,7 +861,7 @@ class MainWindow(Gtk.ApplicationWindow):
             control.handler_unblock(handler)
         self.saver_preview.set_visible(artwork is not None)
         self.saver_lock_status.set_visible(settings.on_lock)
-        self.saver_test.set_sensitive(artwork is not None and self.hardware.deck is not None and not self.session_locked)
+        self.saver_test.set_sensitive(artwork is not None and self.hardware.has_display and not self.session_locked)
         if artwork is None:
             self.saver_preview.set_paintable(None)
             self.saver_status.set_text(self.saver_error or "Blank display")
@@ -984,7 +984,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.plugins.system_did_wake(previous_contexts)
 
     def sleep_for_session_lock(self, view):
-        if view.hardware.deck and not view.hardware.sleeping:
+        if view.hardware.has_display and not view.hardware.sleeping:
             view.lock_sleep_session = view.hardware.session
             self.set_deck_sleep(True, device=view)
 
@@ -1148,7 +1148,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.unlink_button.set_sensitive(bool(application_id) and not self.profile.readonly)
         self.link_button.set_sensitive(not self.profile.readonly)
         self.wake_button.set_visible(self.hardware.sleeping and not self.input_paused)
-        self.saver_test.set_sensitive(self.saver_artwork is not None and self.hardware.deck is not None
+        brightness_visible = not self.layout.is_pedal
+        self.brightness_bar.set_visible(brightness_visible)
+        self.brightness.set_visible(brightness_visible)
+        self.saver_test.set_sensitive(self.saver_artwork is not None and self.hardware.has_display
                                       and not self.session_locked)
         self.sync_deck_controls()
 
@@ -1840,12 +1843,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_picker.set_selected(ids.index(selected) if selected in ids else 0)
         self.device_picker.handler_unblock(self.device_handler)
 
-    def deck_target_choices(self):
+    def deck_target_choices(self, *, displays_only=False):
         decks = {identity: f"{entry.layout.name} · {identity[-6:]} (offline)"
-                 for identity, entry in self.workspace.deck_assignments.items()}
+                 for identity, entry in self.workspace.deck_assignments.items()
+                 if not displays_only or not entry.layout.is_pedal}
         for path, name in self.device_labels.items():
             identity = self.hardware.identities.get(path)
-            if identity is not None:
+            if identity is not None and (not displays_only or self.hardware.options[path].is_visual()):
                 decks[identity.sdk_id] = name
         return decks
 
@@ -1997,6 +2001,9 @@ class MainWindow(Gtk.ApplicationWindow):
         return self.workspace.deck_assignments[view.sdk_id].brightness
 
     def set_deck_brightness(self, view, value):
+        layout = self.layout if view is self.deck_view else view.hardware.layout
+        if layout.is_pedal:
+            raise ValueError("Brightness requires a deck with a display")
         if view is self.deck_view:
             self.brightness.set_value(value)
         else:
@@ -2019,7 +2026,8 @@ class MainWindow(Gtk.ApplicationWindow):
         layout = self.editor_layout
         self.show_preview()
         rows, cols, dials = layout.rows, layout.columns, layout.dials
-        details = f"{layout.name}  ·  {cols * rows} keys"
+        unit = "controls" if layout.is_pedal else "keys"
+        details = f"{layout.name}  ·  {cols * rows} {unit}"
         if dials:
             details += f"  ·  {dials} dials"
         self.details.set_text(f"{details}  ·  Read-only plugin profile" if self.profile.readonly else details)
@@ -2093,7 +2101,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 coordinate = f"{col},{row}"
                 inherited = coordinate in keys and coordinate not in self.page.keys
                 binding = self.plugins.display("keys", coordinate, keys.get(coordinate, Binding()))
-                item = self.make_key(binding, "keys", coordinate, row * layout.columns + col + 1,
+                name = layout.pedal_label(col, row) or f"Key {row * layout.columns + col + 1}"
+                item = self.make_key(binding, "keys", coordinate, name,
                                      compact=layout.columns > 5, pinned=inherited)
                 if binding.kind == "plugin":
                     content = item.get_child()
@@ -2193,7 +2202,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_audio_widgets()
         self.update_clock_timer()
 
-    def make_key(self, binding, group, address, number, *, compact, pinned=False):
+    def make_key(self, binding, group, address, name, *, compact, pinned=False):
         kind, icon, color, _ = ACTIONS[binding.kind]
         switch_state = switch_next(binding) if binding.kind in SWITCH_FACE_KINDS else None
         if switch_state is not None:
@@ -2204,8 +2213,8 @@ class MainWindow(Gtk.ApplicationWindow):
         item.set_size_request(57 if compact else 78, 62 if compact else 89)
         item.add_css_class(color)
         detail = f"{binding.title or kind} · Pinned" if pinned else binding.title or kind
-        item.set_tooltip_text(f"Key {number} · {detail}")
-        item.update_property([Gtk.AccessibleProperty.LABEL], [f"Key {number}, {detail}"])
+        item.set_tooltip_text(f"{name} · {detail}")
+        item.update_property([Gtk.AccessibleProperty.LABEL], [f"{name}, {detail}"])
         if self.selection == (group, address):
             item.add_css_class("selected")
         content = box(True, 7)
@@ -2595,7 +2604,8 @@ class MainWindow(Gtk.ApplicationWindow):
         inherited = source is self.profile.pinned_keys
         if group == "keys":
             x, y = map(int, address.split(","))
-            name = f"Key {y * self.editor_layout.columns + x + 1:02}"
+            layout = self.editor_layout
+            name = layout.pedal_label(x, y) or f"Key {y * layout.columns + x + 1:02}"
         else:
             name = f"Dial {self.dial_index + 1}"
         self.editor.append(label("Binding", "field-label"))
@@ -4445,7 +4455,11 @@ class MainWindow(Gtk.ApplicationWindow):
             elif mode == "turn":
                 message = f"Dial {index + 1} · {value:+d}"
             else:
-                message = f"{'Key' if group == 'keys' else 'Dial'} {index + 1} · {'down' if value else 'up'}"
+                name = f"Dial {index + 1}"
+                if group == "keys":
+                    row, col = divmod(index, hardware.layout.columns)
+                    name = hardware.layout.pedal_label(col, row) or f"Key {index + 1}"
+                message = f"{name} · {'down' if value else 'up'}"
             self.flash(f"{hardware.layout.name} · {message}" if self.workspace.multi_deck else message)
         if group == "touch_point":
             if value:
@@ -4628,7 +4642,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def set_deck_sleep(self, sleeping, *, device=None):
         view = device or self.deck_view
-        if (not view.hardware.deck or view.hardware.sleeping == sleeping
+        if (not view.hardware.has_display or view.hardware.sleeping == sleeping
                 or sleeping and self.checking_device(view) or not sleeping and self.session_locked):
             return
         view.hardware.sleeping = sleeping
@@ -4661,7 +4675,8 @@ class MainWindow(Gtk.ApplicationWindow):
             view.deck_idle_source = None
         session = view.hardware.session
         minutes = self.workspace.deck_idle_minutes
-        if (minutes and not self.input_paused and not self.checking_device(view) and not view.hardware.sleeping
+        if (minutes and view.hardware.has_display and not self.input_paused
+                and not self.checking_device(view) and not view.hardware.sleeping
                 and view.hardware.owns_input(session)):
             view.deck_idle_source = GLib.timeout_add_seconds(minutes * 60, self.sleep_idle_deck, view, session)
 
@@ -4957,7 +4972,10 @@ class MainWindow(Gtk.ApplicationWindow):
             if target not in {"", ALL_DECKS}:
                 raise ValueError("The deck selected for Sleep is offline or inactive")
             raise ValueError("Connect a Stream Deck to use Sleep deck")
-        for view in matches:
+        displays = [view for view in matches if view.hardware.has_display]
+        if not displays:
+            raise ValueError("Sleep deck requires a deck with a display")
+        for view in displays:
             self.set_deck_sleep(True, device=view)
 
     def run_profile_switch(self, binding, source, *, sequence_key=None):
@@ -5390,9 +5408,9 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def sync_usb_view(self, view):
-        if self.system_sleeping:
-            return
         transport = view.hardware
+        if self.system_sleeping or not transport.has_display:
+            return
         check = self.device_check if self.checking_device(view) else None
         if check is not None and not transport.owns_input(check.session):
             return

@@ -473,6 +473,9 @@ def read_history(data):
     return data[-HISTORY_LIMIT:]
 
 
+PEDAL_MODEL = "Stream Deck Pedal"
+
+
 @dataclass(frozen=True)
 class Layout:
     name: str
@@ -481,6 +484,15 @@ class Layout:
     dials: int = 0
     infobar: bool = False
     model_name: str = ""
+
+    @property
+    def is_pedal(self):
+        return (self.model_name or self.name) == PEDAL_MODEL
+
+    def pedal_label(self, column, row):
+        if self.is_pedal and row == 0 and 0 <= column < 3:
+            return ("Left pedal", "Center pedal", "Right pedal")[column]
+        return ""
 
 
 @dataclass(frozen=True)

@@ -21,7 +21,8 @@ for name in portable deb arch rpm; do
     verify_root="$scratch/$name"
     [[ $("$verify_root/usr/bin/streamlux" --version) == "$expect" ]]
     desktop-file-validate "$verify_root/usr/share/applications/dev.streamlux.Streamlux.desktop"
-    test -f "$verify_root/usr/lib/udev/rules.d/70-streamlux.rules"
+    grep -Eq 'ATTR\{idVendor\}=="0fd9".*\|0086\|.*TAG\+="uaccess"' \
+        "$verify_root/usr/lib/udev/rules.d/70-streamlux.rules"
     diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux" "$verify_root/usr/lib/streamlux"
 done
 recipe="$scratch/aur-recipe"
@@ -96,6 +97,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$multideck_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$multideck_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+pedal_acceptance="$repo/tests/pedal_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$pedal_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$pedal_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 profile_switch_acceptance="$repo/tests/profile_switch_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$profile_switch_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
@@ -216,6 +222,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "observe isolated logind lock state, cancel queued deck actions, preserve manual sleep, and retain the screensaver after reconnect during lock",
                                  "recall each USB deck's profile, page and brightness after restart, port change and backup restore",
                                  "operate two USB decks concurrently, target SDK profiles per deck and reconnect independently",
+                                 "route three Pedal HID inputs beside a visual deck, keep Pedal input active during deck sleep, round-trip a Pedal profile and reconnect independently",
                                  "deliver the first SDK tap after registration and cancel queued input on page change, panel hide and deck sleep",
                                  "restart an SDK plugin from Settings while both USB decks retain their sessions and saved action settings",
                                  "confirm or cancel a local SDK plugin update, retain saved bindings, and restore the prior package after failed registration",
@@ -262,7 +269,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "control an application's playback streams together and resolve them after restart",
                                  "show external volume and mute changes in the editor, controls, USB key faces and touch strip",
                                  "discover and page through app mixer controls and return to the saved deck profile"],
-           "package_checks": ["extract", "compare payload", "verify installed CLI version",
+           "package_checks": ["extract", "compare payload", "verify installed CLI version", "include the Pedal USB access rule",
                               "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers alongside the native desktop entry"],
            "physical_events": "outside of hosted desktop tests"}

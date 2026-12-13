@@ -75,7 +75,7 @@ def plugin_fixture(store, target, version="1.0.0", *, broken=False):
                 send({event: 'logMessage', payload: {message: 'Startup SDK message'}});
             };
             socket.onmessage = ({ data }) => {
-                const { event, action, context, payload, device } = JSON.parse(data);
+                const { event, action, context, payload, device, deviceInfo } = JSON.parse(data);
                 if (action?.endsWith('.face')) {
                     if (event === 'willAppear') {
                         send({event: 'setTitle', context, payload: {title: 'USB ready', state: 1, target: 1}});
@@ -93,7 +93,7 @@ def plugin_fixture(store, target, version="1.0.0", *, broken=False):
                 if (event === 'willAppear' || event === 'willDisappear' || event === 'keyDown' || event === 'keyUp'
                     || event === 'titleParametersDidChange'
                     || event === 'deviceDidDisconnect' || event === 'deviceDidConnect' || event === 'systemDidWakeUp') {
-                    history.push({event, action, context, device, payload});
+                    history.push({event, action, context, device, payload, deviceInfo});
                     send({event: 'setGlobalSettings', payload: {history}});
                 }
                 if (action?.endsWith('.toggle')) {

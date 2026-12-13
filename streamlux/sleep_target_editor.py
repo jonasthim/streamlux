@@ -10,7 +10,7 @@ class SleepTargetField(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         settings = binding.settings if binding.kind == "sleep_deck" else {}
         preferred = sleep_target(settings)
-        targets = {"": "This deck", ALL_DECKS: "All connected decks", **owner.deck_target_choices()}
+        targets = {"": "This deck", ALL_DECKS: "All connected decks", **owner.deck_target_choices(displays_only=True)}
         if preferred not in targets:
             targets = {**targets, preferred: "Choose a local deck" if preferred is None else "Saved deck unavailable"}
         self.targets = tuple(targets)
