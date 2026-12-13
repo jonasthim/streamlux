@@ -9,6 +9,7 @@ trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$scratch"' EXI
 tag=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag"])' "$assets/release.json")
 version=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "$repo/pyproject.toml")
 expect="Streamlux $version"
+desktop_id=dev.streamlux.Streamlux
 mkdir -p "$scratch"/{portable,deb,arch,rpm,image}
 tar -xzf "$assets/streamlux-${tag#v}-linux.tar.gz" -C "$scratch/portable"
 ar p "$assets/streamlux_${tag#v}_all.deb" data.tar.gz | tar -xzf - -C "$scratch/deb"
@@ -31,21 +32,81 @@ for name in portable deb arch rpm; do
         "$verify_root/usr/lib/udev/rules.d/70-streamlux.rules"
     diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux" "$verify_root/usr/lib/streamlux"
 done
+build_arch_recipe() {
+    local directory=$1 archive=$2 binary=$3
+    mkdir -p "$directory"/{source,build,packages}
+    tar -xzf "$archive" -C "$directory"
+    cp -- "$binary" "$directory/source/"
+    (
+        cd "$directory"
+        export SRCDEST="$directory/source" BUILDDIR="$directory/build" PKGDEST="$directory/packages"
+        makepkg --noconfirm --verifysource
+        makepkg --noconfirm --nodeps
+    )
+}
+
 recipe="$scratch/aur-recipe"
-mkdir -p "$recipe"/{source,build,packages,unpacked}
 aur_archive="streamlux-bin-${tag#v}-aur.tar.gz"
 grep -Fq "https://github.com/jonasthim/streamlux/releases/download/$tag/$aur_archive" "$assets/RELEASE_NOTES.md"
-tar -xzf "$assets/$aur_archive" -C "$recipe"
-cp -- "$assets/"*.pkg.tar.zst "$recipe/source/"
-(
-    cd "$recipe"
-    export SRCDEST="$recipe/source" BUILDDIR="$recipe/build" PKGDEST="$recipe/packages"
-    makepkg --noconfirm --verifysource
-    makepkg --noconfirm --nodeps
-)
+build_arch_recipe "$recipe" "$assets/$aur_archive" "$assets/"*.pkg.tar.zst
+mkdir "$recipe/unpacked"
 bsdtar -xf "$recipe/packages/"streamlux-bin-*.pkg.tar.* -C "$recipe/unpacked"
 [[ $("$recipe/unpacked/usr/bin/streamlux" --version) == "$expect" ]]
 diff -r --exclude=__pycache__ "$scratch/arch/usr" "$recipe/unpacked/usr"
+
+prior_archive=streamlux-bin-1.0.0-rc.12-aur.tar.gz
+prior_binary=streamlux-1.0.0rc.12-1-any.pkg.tar.zst
+prior_url=https://github.com/jonasthim/streamlux/releases/download/v1.0.0-rc.12
+curl -fsSL --retry 2 -o "$scratch/$prior_archive" "$prior_url/$prior_archive"
+curl -fsSL --retry 2 -o "$scratch/$prior_binary" "$prior_url/$prior_binary"
+printf '%s  %s\n' \
+    012161ccb0a4c61c7734dddcfd376aeb2f68b8ccece9a31f122b891c851602bf "$scratch/$prior_archive" \
+    67ce634fc301afa8a95d667ff2f4c29b743579883a2862aa3193c212f5471cd2 "$scratch/$prior_binary" | sha256sum --check
+prior_recipe="$scratch/aur-rc12"
+build_arch_recipe "$prior_recipe" "$scratch/$prior_archive" "$scratch/$prior_binary"
+
+(
+    root="$scratch/arch-installed"
+    mkdir -p "$root"/{var/lib/pacman,var/cache/pacman/pkg,var/log,etc/pacman.d/hooks,etc/pacman.d/gnupg}
+    printf '[options]\nSigLevel = Never\n' > "$scratch/arch-pacman.conf"
+    pacman=(fakeroot -- pacman --root "$root" --config "$scratch/arch-pacman.conf"
+        --dbpath "$root/var/lib/pacman" --cachedir "$root/var/cache/pacman/pkg"
+        --logfile "$root/var/log/pacman.log" --hookdir "$root/etc/pacman.d/hooks"
+        --gpgdir "$root/etc/pacman.d/gnupg")
+    export XDG_CONFIG_HOME="$scratch/arch-upgrade-config" XDG_DATA_HOME="$scratch/arch-upgrade-data"
+    installed="$root/usr/bin/streamlux"
+    fixture="$repo/tests/upgrade_acceptance.py"
+    receipt="$scratch/arch-upgrade.json"
+
+    "${pacman[@]}" -Udd --noconfirm --noscriptlet "$prior_recipe/packages/"streamlux-bin-*.pkg.tar.*
+    [[ $("${pacman[@]}" -Q streamlux-bin) == "streamlux-bin 1.0.0rc.12-1" ]]
+    [[ $("$installed" --version) == "Streamlux 1.0.0rc12" ]]
+    /usr/bin/python3 -I "$fixture" before "$receipt" --payload "$root/usr/lib/streamlux"
+
+    "${pacman[@]}" -Udd --noconfirm --noscriptlet "$recipe/packages/"streamlux-bin-*.pkg.tar.*
+    arch_version=${tag#v}
+    [[ $("${pacman[@]}" -Q streamlux-bin) == "streamlux-bin ${arch_version//-/}-1" ]]
+    [[ $("${pacman[@]}" -Qoq "$installed") == "streamlux-bin" ]]
+    [[ $("$installed" --version) == "$expect" ]]
+    desktop-file-validate "$root/usr/share/applications/$desktop_id.desktop"
+    cmp "$repo/packaging/$desktop_id.mime.xml" "$root/usr/share/mime/packages/$desktop_id.mime.xml"
+    cmp "$repo/packaging/70-streamlux.rules" "$root/usr/lib/udev/rules.d/70-streamlux.rules"
+    /usr/bin/python3 -I "$fixture" after "$receipt" --payload "$root/usr/lib/streamlux"
+    XDG_DATA_DIRS="$root/usr/share" PATH="$root/usr/bin:$PATH" /usr/bin/python3 - "$root" <<'PY'
+import sys
+from pathlib import Path
+
+from gi.repository import Gio
+
+root = Path(sys.argv[1])
+entry = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.desktop")
+assert entry is not None and entry.get_name() == "Streamlux" and entry.should_show()
+assert Path(entry.get_filename()) == root / "usr/share/applications/dev.streamlux.Streamlux.desktop"
+assert entry.get_executable() == "streamlux"
+assert "application/x-elgato-streamdeck-profile" in entry.get_supported_types()
+print("The upgraded Arch package exposes the Streamlux launcher and profile file association.")
+PY
+)
 test -f "$scratch/image/squashfs-root/usr/share/doc/streamlux/APPIMAGE_RUNTIME.json"
 cmp "$assets/RELEASE_NOTES.md" "$scratch/image/squashfs-root/usr/share/doc/streamlux/RELEASE_NOTES.md"
 diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux"     "$scratch/image/squashfs-root/usr/lib/streamlux"
@@ -401,6 +462,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "discover and page through app mixer controls and return to the saved deck profile"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version", "include the Pedal and Galleon USB access rules",
                               "build the Arch recipe from its pinned binary",
+                              "upgrade the installed RC 12 streamlux-bin package and preserve its launcher, file association, and workspace",
                               "register portable and AppImage launchers alongside the native desktop entry",
                               "verify both Windows dial check profiles for Plus and Plus XL through the packaged CLI",
                               "verify saved Plus and Plus XL USB check reports against the exact release source"],
