@@ -129,7 +129,7 @@ from .model import (
     uid,
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
-from .panel_shortcut import PanelShortcut
+from .panel_shortcut import SHORTCUT, PanelShortcut
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .panel_target_editor import PanelTargetField
 from .plugin_logs import sdk_log_text
@@ -398,7 +398,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.decks_asleep_before_suspend = set()
         self.panel = None
         self.virtual_panels = {}
-        self.panel_shortcut = (PanelShortcut(self.store.path.parent / "panel-shortcut",
+        self.saved_panel_shortcuts = {}
+        self.panel_shortcut = (PanelShortcut(self.store.path.parent / "panel-shortcut", self.panel_shortcut_targets,
                                             self.use_global_panel_shortcut, self.refresh_panel_shortcut)
                                if not (app.args.config or app.args.preview) else None)
         self.tutorial_window = None
@@ -1797,17 +1798,54 @@ class MainWindow(Gtk.ApplicationWindow):
         self.workspace.keep_running = switch.get_active()
         self.save()
 
-    def use_global_panel_shortcut(self, token):
-        if not (self.app.exiting or self.input_paused):
+    def panel_shortcut_targets(self):
+        return {SHORTCUT: "Show or hide Streamlux on-screen controls",
+                **{identity: f"Show or hide {panel.name}"
+                   for identity, panel in self.workspace.virtual_panels.items()}}
+
+    def use_global_panel_shortcut(self, identity, token):
+        if self.app.exiting or self.input_paused:
+            return
+        if identity == SHORTCUT:
             self.toggle_control_panel(startup_id=token)
+        elif (panel := self.workspace.virtual_panels.get(identity)) and self.profile_by_id(panel.profile_id):
+            self.toggle_control_panel(startup_id=token, panel_id=identity)
 
     def refresh_panel_shortcut(self):
         shortcut = self.panel_shortcut
-        self.panel_shortcut_status.set_text(shortcut.message)
-        self.panel_shortcut_enable.set_visible(shortcut.bus is None and not shortcut.busy)
-        self.panel_shortcut_configure.set_visible(shortcut.can_configure)
-        self.panel_shortcut_disable.set_visible(shortcut.bus is not None or shortcut.busy
-                                                or shortcut.preference.is_file())
+        controls = {SHORTCUT: (self.panel_shortcut_status, self.panel_shortcut_enable,
+                              self.panel_shortcut_configure, self.panel_shortcut_disable),
+                    **self.saved_panel_shortcuts}
+        for identity, (status, enable, configure, disable) in controls.items():
+            bound = identity in shortcut.bindings
+            status.set_text(shortcut.status(identity))
+            enable.set_visible(not bound)
+            enable.set_sensitive(not shortcut.busy)
+            configure.set_visible(bound and shortcut.can_configure)
+            disable.set_visible(bound or identity in shortcut.enabled)
+            pending = shortcut.busy and identity == shortcut.adding and identity not in shortcut.enabled
+            disable.set_label("Cancel setup" if pending else "Disable shortcut")
+            disable.set_sensitive(not shortcut.busy or pending)
+
+    def saved_panel_shortcut_menu(self, identity, name):
+        tooltip = f"Global shortcut for {name}"
+        menu = Gtk.MenuButton(icon_name="input-keyboard-symbolic", tooltip_text=tooltip, css_classes=["quiet"])
+        menu.update_property([Gtk.AccessibleProperty.LABEL], [tooltip])
+        content = box(vertical=True, spacing=8, css="dialog-body")
+        status = label("", "subtle")
+        status.set_wrap(True)
+        status.set_max_width_chars(32)
+        content.append(status)
+        shortcut = self.panel_shortcut
+        enable = button("Set shortcut", lambda _: shortcut.enable(identity), "quiet")
+        configure = button("Change desktop shortcuts", lambda _: shortcut.configure(), "quiet")
+        disable = button("Disable shortcut", lambda _: shortcut.disable(identity), "quiet")
+        for control in (enable, configure, disable):
+            content.append(control)
+        popover = Gtk.Popover(child=content)
+        menu.set_popover(popover)
+        self.saved_panel_shortcuts[identity] = status, enable, configure, disable
+        return menu
 
     def refresh_login_startup(self):
         enabled = False
@@ -2300,6 +2338,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.preview_status.set_tooltip_text(self.profile.source_model or details)
 
     def refresh_virtual_panel_controls(self):
+        self.saved_panel_shortcuts.clear()
         for parent in (self.saved_panel_choices, self.saved_panel_rows):
             while child := parent.get_first_child():
                 parent.remove(child)
@@ -2324,6 +2363,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                    "quiet", "input-dialpad-symbolic")
             toggle_button.set_sensitive(profile is not None)
             row.append(toggle_button)
+            if self.panel_shortcut is not None:
+                row.append(self.saved_panel_shortcut_menu(identity, config.name))
             if not self.app.get_flags() & Gio.ApplicationFlags.NON_UNIQUE:
                 row.append(button("Copy shortcut command", lambda _, target=identity: self.copy_panel_command(target),
                                   "quiet", "edit-copy-symbolic"))
@@ -2331,6 +2372,9 @@ class MainWindow(Gtk.ApplicationWindow):
                               "quiet", "document-edit-symbolic"))
             row.append(button("Remove panel", lambda _, target=identity: self.confirm_remove_virtual_panel(target),
                               "quiet", "edit-delete-symbolic"))
+        if self.panel_shortcut is not None:
+            self.panel_shortcut.sync_targets()
+            self.refresh_panel_shortcut()
 
     def edit_virtual_panel(self, identity=""):
         workspace = self.workspace

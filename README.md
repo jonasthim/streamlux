@@ -105,7 +105,7 @@ Sequences, sequence switches, and random actions can use compatible keypad plugi
 
 Open **On-screen controls** from the editor toolbar, press **Ctrl+Shift+K**, or use the Streamlux launcher’s **Open on-screen controls** action. The window follows the active deck profile and page and runs your keys and dials with or without a USB deck. The editor can stay hidden while the controls are open.
 
-Use **Settings → Saved on-screen panels → Add panel** to open several panels at once. Each panel keeps its own profile, page, position and display options. The toolbar’s **Saved on-screen panels** menu can show or hide them individually. Use **Copy shortcut command** to assign a panel its own key in your desktop shortcut settings. Saved panels travel with workspace backups.
+Use **Settings → Saved on-screen panels → Add panel** to open several panels at once. Each panel keeps its own profile, page, position and display options. The toolbar’s **Saved on-screen panels** menu can show or hide them individually. In the default workspace, open the keyboard menu next to a saved panel and select **Set shortcut**. Your desktop assigns the key and Streamlux restores it when it starts. **Copy shortcut command** also works with desktop launchers and other workspaces. Saved panels travel with workspace backups. Global key assignments belong to the desktop.
 
 Assign **Toggle on-screen controls** to a key or sequence step to open or hide a panel from another deck. Choose **This panel**, **Main controls**, or a saved panel by name. **Profile when opening** can switch the destination before it appears. Imported Elgato actions with a Windows device target can be assigned to a local panel in **Review profile setup**.
 
