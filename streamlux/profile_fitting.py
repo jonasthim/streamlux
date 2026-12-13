@@ -272,34 +272,56 @@ def fit_page_dials(profile, pages, target, *, displaced, probe_dial, probe_key, 
         overflow = [index for index in overflow if probe_dial(source, index)]
     if not slots or not overflow:
         return []
-    portable = {index for index in overflow if portable_dial(source, index)}
-    pending = deque(sorted(overflow, key=lambda index: index in portable))
+    local, portable = deque(), deque()
+    for index in overflow:
+        (portable if portable_dial(source, index) else local).append(index)
     notes = []
 
-    def place(destination, indices):
+    def relocate(index, destination, slot):
+        move_dial(source, index, destination, slot)
+        where = f"dial {int(slot) + 1}" if destination is source else f"{destination.name} · Dial {int(slot) + 1}"
+        notes.append(f"{source.name} · Dial {int(index) + 1} moves to {where}.")
+
+    def place_inline(indices):
         for slot in slots:
             if not indices:
                 break
-            if destination.has_dial(slot):
-                continue
-            index = indices.popleft()
-            move_dial(source, index, destination, slot)
-            where = f"dial {int(slot) + 1}" if destination is source else f"{destination.name} · Dial {int(slot) + 1}"
-            notes.append(f"{source.name} · Dial {int(index) + 1} moves to {where}.")
+            if not source.has_dial(slot):
+                relocate(indices.popleft(), source, slot)
 
-    place(source, pending)
+    place_inline(local)
     if source.folder_exit_ms is not None:
+        place_inline(portable)
         return notes
-    pending = deque(index for index in pending if index in portable)
-    for folder in pages[1:]:
-        place(folder, pending)
-    while pending and (folder_budget is None or folder_budget > 0):
-        folder = add_dial_folder(profile, pages, target, notes, probe_key)
-        if folder is None:
+
+    def continuation_slots():
+        for folder in pages[1:]:
+            for slot in slots:
+                if not folder.has_dial(slot):
+                    yield folder, slot
+        added = 0
+        while folder_budget is None or added < folder_budget:
+            folder = add_dial_folder(profile, pages, target, notes, probe_key)
+            if folder is None:
+                break
+            added += 1
+            for slot in slots:
+                yield folder, slot
+
+    continuation = continuation_slots()
+    for slot in reversed(slots):
+        if not local:
             break
-        if folder_budget is not None:
-            folder_budget -= 1
-        place(folder, pending)
+        if portable_dial(source, slot) and (probe_dial is None or probe_dial(source, slot)):
+            destination = next(continuation, None)
+            if destination is None:
+                break
+            relocate(slot, *destination)
+            relocate(local.popleft(), source, slot)
+
+    place_inline(portable)
+    for index, destination in zip(portable, continuation):
+        relocate(index, *destination)
     return notes
 
 

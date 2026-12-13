@@ -846,6 +846,61 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(more.keys["0,0"].kind, "back")
             self.assertIn(more.id, [key.value for key in studio.keys.values() if key.kind == "page"])
 
+    def test_profile_dial_fitting_keeps_a_folder_opening_on_its_original_page(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home, folder = Page("Home"), Page("Utilities")
+            folder.parent = home.id
+            folder.keys["1,0"] = Binding("paste_text", value="Deploy cue")
+            profile = Profile("Stage", pages=[home, folder])
+            home.dials = {f"{index}:press": Binding("paste_text", value=f"Dial {index + 1}") for index in range(3)}
+            home.dials["4:press"] = Binding("page", "Open Utilities", folder.id)
+            home.dials["5:press"] = Binding("command", "Run Linux command", "true")
+            home.dial_stacks["3"] = DialStack([
+                {"press": Binding("paste_text", value="Cue A")}, {"press": Binding("paste_text", value="Cue B")},
+            ], selected=1)
+
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +", fit_keys=True, fit_dials=True)
+            self.assertEqual(plan.omissions, [
+                "Home · Dial 6. Run Linux command cannot be represented in a Windows action share",
+            ])
+            self.assertIn("Home · Dial 5 moves to dial 4.", plan.adjustments)
+            self.assertIn("Home · Dial 4 moves to Home · More 1 · Dial 1.", plan.adjustments)
+            output = base / "stage.streamDeckProfile"
+            plan.save(output, compatible_only=True)
+            restored, = read_profiles(output)
+            pages = {page.name: page for page in restored.pages}
+            root, utilities, more = (pages[name] for name in ("Home", "Utilities", "Home · More 1"))
+            self.assertEqual(root.dial_binding(3, "press").value, utilities.id)
+            self.assertEqual(root.keys["3,1"].value, more.id)
+            self.assertEqual((utilities.parent, more.parent), (root.id, root.id))
+            self.assertEqual(more.keys["0,0"].kind, "back")
+            stack = more.dial_stacks["0"]
+            self.assertEqual(stack.selected, 1)
+            self.assertEqual([layer["press"].value for layer in stack.layers], ["Cue A", "Cue B"])
+            self.assertEqual(home.dial_binding(4, "press").value, folder.id)
+            self.assertEqual(folder.keys["1,0"].value, "Deploy cue")
+
+    def test_profile_dial_fitting_reviews_unavailable_positions_on_a_timed_page(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = Store(Path(temporary) / "workspace.json")
+            profile = Profile("Timed")
+            folder = Page("Cues", parent=profile.page.id, folder_exit_ms=4000)
+            profile.pages.append(folder)
+            profile.page.keys["0,0"] = Binding("page", value=folder.id)
+            folder.dials = {f"{index}:press": Binding("paste_text", value=f"Cue {index}") for index in range(4)}
+            folder.dials.update({
+                "4:press": Binding("back"),
+                "5:press": Binding("paste_text", value="Extra cue"),
+            })
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +", fit_dials=True)
+            self.assertEqual(plan.omissions, [
+                "Cues · Dial 5. This dial needs an available position on its original page",
+                "Cues · Dial 6. There is no available position on this page or in a More folder",
+            ])
+            self.assertFalse(any("More" in note for note in plan.adjustments))
+
     def test_profile_round_trips_neo_infobar_and_plugin_resources(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

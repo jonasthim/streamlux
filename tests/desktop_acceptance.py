@@ -391,12 +391,17 @@ def main():
             }
             profile.page.keys["4,1"] = Binding("set_brightness", value="25")
             profile.page.dials = {f"{index}:press": Binding("set_brightness", value="50") for index in range(4)}
-            profile.page.dials["4:press"] = Binding("set_brightness", value="75")
+            profile.page.dials["3:press"] = Binding("set_brightness", value="75")
             folder = Page("Utilities", parent=profile.page.id, keys={
                 "1,0": Binding("set_brightness", value="50"),
             })
-            profile.pages.append(folder)
+            dial_folder = Page("Dial cues", parent=profile.page.id, keys={
+                "1,0": Binding("set_brightness", value="100"),
+            })
+            profile.pages.extend((folder, dial_folder))
             profile.page.keys["4,0"] = Binding("page", "Utilities", folder.id)
+            profile.page.dials["4:press"] = Binding("page", "Dial cues", dial_folder.id)
+            profile.page.dials["5:press"] = Binding("command", "Linux cue", "true")
             win.workspace.profiles.append(profile)
             win.choose_profile(profile)
             win.export_profile()
@@ -414,13 +419,16 @@ def main():
             assert "Key 4,0 moves to key 2,1." in details, details
             assert "Key 4,1 moves to Home · More 1 · Key 3,0." in details, details
             assert "Key 3,1 opens Home · More 1." in details
-            assert "Dial 5 moves to Home · More 1 · Dial 1." in details, details
-            assert "Save profile" in [button.get_label() for button in descendants(review, Gtk.Button)]
+            assert "Dial 4 moves to Home · More 1 · Dial 1." in details, details
+            assert "Dial 5 moves to dial 4." in details, details
+            assert "Dial 6. Linux cue cannot be represented in a Windows action share" in details, details
+            assert "Export compatible controls" in [button.get_label() for button in descendants(review, Gtk.Button)]
             output = directory / "fitted-profile.streamDeckProfile"
             with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
                 review.response(Gtk.ResponseType.OK)
-            assert len(profile.pages) == 2 and profile.page.keys["4,1"].value == "25"
+            assert len(profile.pages) == 3 and profile.page.keys["4,1"].value == "25"
             assert profile.page.keys["4,0"].value == folder.id
+            assert profile.page.dial_binding(4, "press").value == dial_folder.id
             review_elgato_import(win, output).response(Gtk.ResponseType.OK)
             restored = win.profile
             win.open_control_panel()
@@ -442,6 +450,13 @@ def main():
             panel.sync()
             panel.buttons["keys", 1].emit("clicked")
             assert win.workspace.brightness == 50
+            panel.buttons["keys", 0].emit("clicked")
+            win.on_hardware("dials", 3, "press", True)
+            win.on_hardware("dials", 3, "press", False)
+            assert win.page.name == "Dial cues"
+            panel.sync()
+            panel.buttons["keys", 1].emit("clicked")
+            assert win.workspace.brightness == 100
             panel.close()
             win.brightness.set_value(brightness)
             win.choose_profile(original)
@@ -1034,7 +1049,7 @@ def main():
                 check_corsair_preview(win)
                 complete.add("preview, run and export the single Nightsword action at its source address")
                 check_windows_profile_fit(win)
-                complete.add("review fitted Windows export keys and dials and trigger them from its More folder")
+                complete.add("review fitted Windows export keys and dials and open the preserved folders")
                 check_native_profile_fit(win)
                 complete.add("fit profile keys and dials in a Linux copy and route simulated deck input")
                 check_custom_key_grid(win)

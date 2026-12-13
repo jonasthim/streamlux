@@ -68,6 +68,7 @@ from .profile_fitting import (
     fit_page_keys,
     fit_pinned_keys,
     fit_profile_dials,
+    portable_dial,
 )
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
@@ -268,13 +269,14 @@ class BackupDestination:
 
 
 class ActionPackage:
-    def __init__(self, store, profile, plugins, target=None, *, exclude_pins=(), windows_application="",
+    def __init__(self, store, profile, plugins, target=None, *, exclude_pins=(), windows_application="", fit_dials=False,
                  backup_destinations=None):
         self.store = store
         self.profile = profile
         self.plugins = plugins
         self.target = target
         self.windows_application = windows_application
+        self.fit_dials = fit_dials
         self.target_model = target_device_model(profile, target) if target is not None else STORAGE_DEVICE
         self.backup_destinations = backup_destinations
         self.pages = {page.id: page for page in profile.pages}
@@ -679,8 +681,20 @@ class ActionPackage:
         return self.action(binding, page)
 
     def profile_dial(self, page, index):
-        if self.target is not None and (not re.fullmatch(r"[0-9]{1,2}", index) or int(index) >= self.target.dials):
-            raise ValueError("The target deck has no dial at this position")
+        if self.target is not None:
+            if not re.fullmatch(r"[0-9]{1,2}", index):
+                raise ValueError("Invalid dial position")
+            if not self.target.dials:
+                raise ValueError(f"{self.target.name} has no dials")
+            if int(index) >= self.target.dials:
+                if self.fit_dials:
+                    self.dial(page, index)
+                    if self.profile.pinned.has_dial(index):
+                        raise ValueError("This pin and its page overrides could not be fitted together")
+                    if not portable_dial(page, index):
+                        raise ValueError("This dial needs an available position on its original page")
+                    raise ValueError("There is no available position on this page or in a More folder")
+                raise ValueError("The target deck has no dial at this position")
         stack = page.dial_stacks.get(index)
         if stack and stack.routed and self.target_model == GALLEON_100_MODEL:
             slots = {}
@@ -761,8 +775,10 @@ class ActionPackage:
         indexed = {address.partition(":")[0] for address in page.dials} | page.dial_stacks.keys()
         dials, routes = {}, {}
         for index in sorted(indexed):
-            pin = ("dial", index) if self.profile.pinned.has_dial(index) else None
-            number = int(index) + 1 if re.fullmatch(r"[0-9]{1,2}", index) else index
+            valid = re.fullmatch(r"[0-9]{1,2}", index) is not None
+            in_range = valid and (self.target is None or int(index) < self.target.dials)
+            pin = ("dial", index) if in_range and self.profile.pinned.has_dial(index) else None
+            number = int(index) + 1 if valid else index
             action = self.profile_control(page, f"Dial {number}", self.profile_dial, page, index, pin=pin)
             if action is not None:
                 slots, active = action
@@ -849,9 +865,9 @@ def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_key
         raise ValueError("Choose a supported Stream Deck model for the export")
     target = EXPORT_TARGETS[target_name]
     application = windows_profile_application(profile.windows_application) if include_windows_application else ""
-    options = {"windows_application": application, "backup_destinations": backup_destinations}
     fit_keys = fit_keys and len(profile.pages) <= MAX_PROFILE_PAGES
     fit_dials = fit_dials and target.dials > 0 and len(profile.pages) <= MAX_PROFILE_PAGES
+    options = {"windows_application": application, "backup_destinations": backup_destinations, "fit_dials": fit_dials}
     if fit_keys or fit_dials:
         profile = deepcopy(profile)
     archive = ActionPackage(store, profile, plugins or {}, target, **options)
