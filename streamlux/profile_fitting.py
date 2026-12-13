@@ -1,19 +1,24 @@
-"""Fit profile keys to the addressable positions on a target deck."""
+"""Fit profile controls to the addressable positions on a target deck."""
 
 import re
 from collections import deque
 from copy import deepcopy
 from dataclasses import replace
 
-from .model import KEY_ADDRESS, Binding, Page, uid
+from .model import DIAL_MODES, KEY_ADDRESS, Binding, Page, uid
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 
 KEY_COORDINATES = re.compile(r"[0-9]{1,2},[0-9]{1,2}")
+DIAL_INDEX = re.compile(r"0|[1-9][0-9]?")
 PAGE_ACTIONS = {"back", "next", "previous", "page", "switch_profile"}
 
 
 def key_slots(layout):
     return [layout.key_address_at(index) for index in range(layout.rows * layout.columns)]
+
+
+def can_change_page(binding):
+    return all(part.kind not in PAGE_ACTIONS and part.folder_exit_ms is None for part in binding.walk())
 
 
 def fit_page_keys(profile, page, target, folder_budget, probe=None):
@@ -42,7 +47,7 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
     def movable(address):
         binding = page.keys[address]
         return (address not in profile.pinned_keys and binding.kind != "empty"
-                and all(part.kind not in PAGE_ACTIONS and part.folder_exit_ms is None for part in binding.walk())
+                and can_change_page(binding)
                 and (probe is None or probe(page, binding)))
 
     outside = sorted((address for address, coordinate in coordinates.items() if KEY_ADDRESS.fullmatch(address)
@@ -57,7 +62,8 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
             stay_on_page.append(address)
     inline = list(zip(stay_on_page, free))
     free = free[len(inline):]
-    if not overflow and not inline:
+    waiting = stay_on_page[len(inline):]
+    if not overflow and not inline and not waiting:
         return [page], []
 
     available = [address for address in geometry if address not in profile.pinned_keys]
@@ -67,14 +73,23 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
     gain = len(continuation_slots) - 1
     door = None
     folder_count = 0
-    excess = len(overflow) - len(free)
-    if excess > 0 and gain > 0 and folder_budget and page.folder_exit_ms is None:
+    displaced = []
+    if len(overflow) + len(waiting) > len(free) and gain > 0 and folder_budget and page.folder_exit_ms is None:
         door = free[-1] if free else next((address for address in reversed(open_slots)
                                          if address in page.keys and movable(address)), None)
         if door:
-            folder_count = min(folder_budget, (excess + gain - 1) // gain)
+            if waiting:
+                # Page-relative actions need space on this page. Shift ordinary actions into More.
+                displaced = [address for address in reversed(open_slots)
+                             if address != door and address in page.keys and movable(address)][:len(waiting)]
+            excess = len(overflow) + len(displaced) - len(free)
+            if excess > 0:
+                folder_count = min(folder_budget, (excess + gain - 1) // gain)
+            else:
+                door = None
 
-    selected = overflow[:len(free) + folder_count * max(0, gain)]
+    selected = [*displaced, *overflow][:len(free) + folder_count * max(0, gain)]
+    inline.extend(zip(waiting, (address for address in selected if address in displaced)))
     if not selected and not inline:
         return [page], []
     current = replace(page, keys=page.keys.copy())
@@ -138,6 +153,110 @@ def fit_pinned_keys(profile, target):
     return notes
 
 
+def extra_dials(page, target):
+    indices = set(page.dial_stacks) | {address.partition(":")[0] for address in page.dials}
+    return sorted((index for index in indices
+                   if DIAL_INDEX.fullmatch(index) and int(index) >= target.dials and page.has_dial(index)), key=int)
+
+
+def move_dial(source, index, destination, slot):
+    if index in source.dial_stacks:
+        destination.dial_stacks[slot] = source.dial_stacks.pop(index)
+    for mode in DIAL_MODES:
+        if (binding := source.dials.pop(f"{index}:{mode}", None)) is not None:
+            destination.dials[f"{slot}:{mode}"] = binding
+
+
+def fit_pinned_dials(profile, groups, target):
+    notes = []
+    for index in extra_dials(profile.pinned, target):
+        candidates = [str(slot) for slot in range(target.dials) if not profile.pinned.has_dial(slot)
+                      and not any(page.has_dial(slot) for pages in groups for page in pages[1:])]
+        candidates.sort(key=lambda slot: sum(pages[0].has_dial(slot) for pages in groups))
+        for slot in candidates:
+            trial = deepcopy(groups)
+            moves = []
+            for pages in trial:
+                root = pages[0]
+                if root.has_dial(slot):
+                    moves.extend(fit_page_dials(profile, pages, target, displaced=slot))
+                    if root.has_dial(slot):
+                        break
+            else:
+                groups = trial
+                notes.extend(moves)
+                for page in (profile.pinned, *(pages[0] for pages in groups)):
+                    if page.has_dial(index):
+                        move_dial(page, index, page, slot)
+                        notes.append(f"{page.name} · Dial {int(index) + 1} moves to dial {int(slot) + 1}.")
+                break
+    return groups, notes
+
+
+def portable_dial(page, index):
+    bindings = [page.dials[f"{index}:{mode}"] for mode in DIAL_MODES if f"{index}:{mode}" in page.dials]
+    if stack := page.dial_stacks.get(index):
+        bindings.extend(binding for layer in stack.layers for binding in layer.values())
+    return all(can_change_page(binding) for binding in bindings)
+
+
+def add_dial_folder(pages, keys, notes):
+    parent = pages[-1]
+    if not keys:
+        return None
+    door = next((address for address in reversed(keys) if address not in parent.keys), None)
+    if door is None and len(keys) >= 2:
+        door = next((address for address in reversed(keys)
+                     if parent.keys[address].kind != "empty" and can_change_page(parent.keys[address])), None)
+    if door is None:
+        return None
+
+    folder = Page(f"{pages[0].name} · More {len(pages)}", parent=parent.id)
+    folder.keys[keys[0]] = Binding("back", "Back")
+    if (binding := parent.keys.get(door)) is not None:
+        folder.keys[keys[1]] = binding
+        notes.append(f"{parent.name} · Key {door} moves to {folder.name} · Key {keys[1]}.")
+    parent.keys[door] = Binding("page", "More", folder.id)
+    notes.append(f"{parent.name} · Key {door} opens {folder.name}.")
+    pages.append(folder)
+    return folder
+
+
+def fit_page_dials(profile, pages, target, *, displaced=None):
+    source = pages[0]
+    slots = [str(index) for index in range(target.dials)
+             if str(index) != displaced and not profile.pinned.has_dial(index)]
+    overflow = ([displaced] if displaced is not None
+                else [index for index in extra_dials(source, target) if not profile.pinned.has_dial(index)])
+    if not slots or not overflow:
+        return []
+    portable = {index for index in overflow if portable_dial(source, index)}
+    pending = deque(sorted(overflow, key=lambda index: index in portable))
+    notes = []
+
+    def place(destination, indices):
+        for slot in slots:
+            if not indices:
+                break
+            if destination.has_dial(slot):
+                continue
+            index = indices.popleft()
+            move_dial(source, index, destination, slot)
+            where = f"dial {int(slot) + 1}" if destination is source else f"{destination.name} · Dial {int(slot) + 1}"
+            notes.append(f"{source.name} · Dial {int(index) + 1} moves to {where}.")
+
+    place(source, pending)
+    if source.folder_exit_ms is not None:
+        return notes
+    pending = deque(index for index in pending if index in portable)
+    for folder in pages[1:]:
+        place(folder, pending)
+    keys = [address for address in key_slots(target) if address not in profile.pinned_keys]
+    while pending and (folder := add_dial_folder(pages, keys, notes)) is not None:
+        place(folder, pending)
+    return notes
+
+
 def remap_fitted_pages(copy, source, profiles):
     page_ids = {page.id: uid() for page in copy.pages}
     for page in copy.pages:
@@ -171,20 +290,29 @@ def prepare_fitted_profile(workspace, source, target):
     copy.preview_model = target.name
     notes = fit_pinned_keys(copy, target)
     budget = sum(len(page.keys) for page in copy.pages)
-    pages = []
+    groups = []
     for page in copy.pages:
         fitted, moves = fit_page_keys(copy, page, target, budget)
-        pages.extend(fitted)
         notes.extend(moves)
         budget -= len(fitted) - 1
-    copy.pages = pages
+        groups.append(fitted)
+    groups, moves = fit_pinned_dials(copy, groups, target)
+    notes.extend(moves)
+    for pages in groups:
+        notes.extend(fit_page_dials(copy, pages, target))
+    copy.pages = [page for pages in groups for page in pages]
     remap_fitted_pages(copy, source, workspace.profiles)
     slots = set(key_slots(target))
     remaining = [f"{page.name} · Key {address} stays outside the selected grid."
                  for page in (copy.pinned, *copy.pages) for address, binding in page.keys.items()
                  if address not in slots and binding.kind != "empty"]
+    for page in (copy.pinned, *copy.pages):
+        remaining.extend(f"{page.name} · Dial {int(index) + 1} stays outside the selected layout."
+                         for index in extra_dials(page, target))
+        if page.infobar is not None and not target.infobar:
+            remaining.append(f"{page.name} · The Infobar stays outside the selected layout.")
     if not notes and not remaining:
-        notes.append(f"All assigned keys fit the {target.name} grid.")
+        notes.append(f"All assigned controls fit the {target.name} layout.")
     if source.application_id:
         notes.append(f"The automatic application link belongs to {source.name}.")
     return copy, notes, remaining

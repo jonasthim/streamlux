@@ -75,7 +75,7 @@ Use **Export profiles → Export Elgato profile** for a complete `.streamDeckPro
 
 Enable **Fit extra keys to the target deck** to move compatible keys that fall outside the selected grid. Streamlux fills unused positions and can add **More** folders when the page is full. The review lists each new position and any keys that still need reassignment. The moves apply to the exported copy.
 
-To adapt a profile for Linux, choose **Fit keys to deck** under **Profiles**, select a target, and review the new positions before creating a copy. Keys use open positions first, with **More** folders when a page needs extra space. The review identifies any keys that still sit outside the selected grid. **Undo edit** removes the fitted copy and returns to the previous selection.
+To adapt a profile for Linux, choose **Fit profile to deck** under **Profiles**, select a target, and review the new positions before creating a copy. Keys and dials use open positions and move into **More** folders when a page needs extra space. A dial moves with its turns, press action, stack, and selected layer. Page shortcuts stay on their original page. The review lists controls that still need a larger layout. **Undo edit** removes the fitted copy and returns to the previous selection.
 
 Page icons appear beside page names in the editor. Open **Edit profile and page** above the deck to choose or remove an icon. Imported page artwork travels with Streamlux profile bundles, workspace backups, and Windows profile exports. Reimport an older Elgato archive to recover its page icons.
 

@@ -201,7 +201,7 @@ output, source, tag = sys.argv[1:]
 receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch", "rpm", "appimage"],
            "desktops": ["x11", "wayland"], "platform": platform.platform(),
            "desktop_workflows": ["editing and history", "key and dial routing", "backup and recovery",
-                                 "fit profile keys in a Linux copy and route simulated deck input",
+                                 "fit profile keys and dials in a Linux copy and route simulated deck input",
                                  "import, edit, undo and export page icons",
                                  "review Elgato import setup and cancel without adding profiles or staged media",
                                  "jump from profile setup to pins, inactive dial layers, sequence steps and Infobar actions",

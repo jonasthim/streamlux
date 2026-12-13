@@ -433,13 +433,17 @@ def main():
             }
             source.page.keys["4,1"] = Binding("set_brightness", value="25")
             source.page.keys["4,2"] = Binding("command", title="Linux command", value="true")
+            source.page.dials = {f"{index}:press": Binding("set_brightness", value="61") for index in range(4)}
+            source.page.dial_stacks["4"] = DialStack([
+                {"cw": Binding("set_brightness", value="31")}, {"cw": Binding("set_brightness", value="42")},
+            ], selected=1)
             win.workspace.profiles.append(source)
             win.choose_profile(source)
 
             def open_review():
-                editor_button(win.sidebar, "Fit keys to deck").emit("clicked")
+                editor_button(win.sidebar, "Fit profile to deck").emit("clicked")
                 settings = next(window for window in Gtk.Window.list_toplevels()
-                                if window.get_title() == "Fit keys to deck")
+                                if window.get_title() == "Fit profile to deck")
                 picker = next(descendants(settings, Gtk.DropDown))
                 assert picker.get_selected_item().get_string() == "Stream Deck +"
                 settings.response(Gtk.ResponseType.OK)
@@ -453,6 +457,7 @@ def main():
             buffer = next(descendants(review, Gtk.TextView)).get_buffer()
             details = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
             assert "Key 4,1 moves to Home · More 1 · Key 2,0." in details, details
+            assert "Dial 5 moves to Home · More 1 · Dial 1." in details, details
             editor_button(review, "Create fitted copy").emit("clicked")
             fitted_id = win.profile.id
             assert len(win.workspace.profiles) == count + 1 and fitted_id != source.id
@@ -460,6 +465,7 @@ def main():
             assert saved.profile.id == fitted_id
             assert next(item for item in saved.profiles if item.id == source.id) == source
             assert saved.profile.pages[1].keys["3,0"].kind == "command"
+            assert saved.profile.pages[1].dial_stacks["0"] == source.page.dial_stacks["4"]
             win.change_history(True)
             assert win.profile.id == source.id and len(win.workspace.profiles) == count
             win.change_history(False)
@@ -470,6 +476,8 @@ def main():
             win.on_hardware("keys", 2, "press", True)
             win.on_hardware("keys", 2, "press", False)
             assert win.workspace.brightness == 25
+            win.on_hardware("dials", 0, "turn", 1)
+            assert win.workspace.brightness == 42
             win.on_hardware("keys", 0, "press", True)
             win.on_hardware("keys", 0, "press", False)
             assert win.page.name == "Home"
@@ -942,7 +950,7 @@ def main():
                 check_profile_key_fit(win)
                 complete.add("review fitted Windows export keys and trigger an action from its More folder")
                 check_native_profile_fit(win)
-                complete.add("fit profile keys in a Linux copy and route simulated deck input")
+                complete.add("fit profile keys and dials in a Linux copy and route simulated deck input")
                 check_page_icons(win)
                 complete.add("import, edit, undo and export page icons")
                 complete.add("cancel an Elgato import before adding profiles or staged media")

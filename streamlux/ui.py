@@ -545,7 +545,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sidebar.append(button("New profile", lambda _: self.new_profile(), "quiet"))
         self.sidebar.append(button("Import profile", lambda _: self.import_profiles(), "quiet"))
         self.sidebar.append(button("Review profile setup", lambda _: self.review_profile_setup(), "quiet"))
-        self.sidebar.append(button("Fit keys to deck", lambda _: self.fit_profile_keys(), "quiet"))
+        self.sidebar.append(button("Fit profile to deck", lambda _: self.fit_profile_to_deck(), "quiet"))
         self.sidebar.append(self.profile_export_menu())
         self.sidebar.append(Gtk.Separator())
         self.brightness_bar = box(spacing=10)
@@ -3893,11 +3893,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.pick_file("Save Streamlux profiles", [f"*{PROFILE_EXTENSION}"], write,
                        save_name=f"streamlux{PROFILE_EXTENSION}")
 
-    def fit_profile_keys(self):
+    def fit_profile_to_deck(self):
         source = self.profile
         layout = self.usb_layout or profile_preview(source, self.preview)
         targets = {**PREVIEW_MODELS, layout.name: layout}
-        dialog = Gtk.Dialog(title="Fit keys to deck", transient_for=self, modal=True, default_width=400)
+        dialog = Gtk.Dialog(title="Fit profile to deck", transient_for=self, modal=True, default_width=400)
         dialog.add_css_class("streamlux")
         content = dialog.get_content_area()
         content.add_css_class("dialog-body")
@@ -3906,7 +3906,7 @@ class MainWindow(Gtk.ApplicationWindow):
         picker = Gtk.DropDown.new_from_strings(list(targets))
         picker.set_selected(list(targets).index(layout.name))
         content.append(picker)
-        hint = label("Adapt this profile for the selected deck and save it as a new profile.", "muted")
+        hint = label("Fit keys and dials to the selected deck and save a new profile.", "muted")
         hint.set_wrap(True)
         content.append(hint)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
@@ -3929,7 +3929,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash(self.app.load_error, True, timeout=0)
             return
         try:
-            add_profiles(self.store, self.workspace, [profile], "fit profile keys", selected=profile.id,
+            add_profiles(self.store, self.workspace, [profile], "fit profile to deck", selected=profile.id,
                          deck_layout=self.hardware.layout if self.auto_connect else None)
         except (OSError, ValueError, TypeError) as error:
             self.flash(f"Could not create fitted profile. {error}", True)

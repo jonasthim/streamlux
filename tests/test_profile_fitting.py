@@ -5,11 +5,12 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from streamlux.layouts import PREVIEW_MODELS
-from streamlux.model import Binding, Page, Profile, Store, Workspace
+from streamlux.model import Binding, DialStack, Page, Profile, Store, Workspace
 from streamlux.profile_fitting import key_slots, prepare_fitted_profile
 from streamlux.profile_sharing import add_profiles
 
 MINI = PREVIEW_MODELS["Stream Deck Mini"]
+PLUS = PREVIEW_MODELS["Stream Deck +"]
 
 
 class ProfileFittingTest(unittest.TestCase):
@@ -51,7 +52,59 @@ class ProfileFittingTest(unittest.TestCase):
                          (fitted.id, folder.id))
         self.assertEqual(root.dials["0:cw"], home.dials["0:cw"])
         self.assertEqual(folder.keys["4,0"], Binding("play", "Bottom"))
-        self.assertEqual(remaining, ["Timed · Key 4,0 stays outside the selected grid."])
+        self.assertEqual(remaining, ["Timed · Key 4,0 stays outside the selected grid.",
+                                     "Home · Dial 1 stays outside the selected layout."])
+
+    def test_move_a_pinned_dial_and_its_override_with_all_target_dials_occupied(self):
+        source = Profile("Live")
+        original = source.page
+        pinned = source.pinned.dial_stacks["5"] = DialStack([
+            {"cw": Binding("volume", value="5")}, {"press": Binding("mute")},
+        ], selected=1)
+        override = Binding("hotkey", value="Ctrl+F1")
+        original.dials["5:press"] = override
+        shifted_stack = original.dial_stacks["0"] = DialStack([
+            {"press": Binding("sound", value="/studio/intro.wav")}, {"ccw": Binding("scroll", value="down")},
+        ], selected=1)
+        for index in range(1, PLUS.dials):
+            original.dials[f"{index}:press"] = Binding("play", title=f"Dial {index + 1}")
+        extra_turn = Binding("set_brightness", value="66")
+        original.dials["4:cw"] = extra_turn
+        original.keys = {address: Binding("mute", title=address) for address in key_slots(PLUS)}
+        before = deepcopy(source)
+
+        fitted, _, remaining = prepare_fitted_profile(Workspace(profiles=[source]), source, PLUS)
+
+        self.assertEqual(source, before)
+        self.assertEqual(remaining, [])
+        self.assertEqual(fitted.pinned.dial_stacks, {"0": pinned})
+        home, more = fitted.pages
+        self.assertEqual(home.dials["0:press"], override)
+        self.assertEqual(more.dial_stacks["1"], shifted_stack)
+        self.assertEqual(more.dials["2:cw"], extra_turn)
+        self.assertEqual(more.keys["0,0"].kind, "back")
+        self.assertEqual(home.keys["3,1"].value, more.id)
+        self.assertEqual(more.keys["1,0"], original.keys["3,1"])
+        self.assertIs(fitted.dial_source(more, 0), fitted.pinned)
+
+    def test_timed_folders_keep_dial_actions_local(self):
+        source = Profile("Live")
+        timed = Page("Timed", parent=source.page.id, folder_exit_ms=1000)
+        source.pages.append(timed)
+        source.pinned.dials["5:press"] = Binding("mute")
+        for index in range(PLUS.dials):
+            timed.dials[f"{index}:press"] = Binding("play")
+        timed.dials["4:cw"] = Binding("next")
+        timed.infobar = Binding("clock", value="UTC")
+
+        fitted, _, remaining = prepare_fitted_profile(Workspace(profiles=[source]), source, PLUS)
+
+        self.assertEqual(fitted.pinned.dials, source.pinned.dials)
+        self.assertEqual(len(fitted.pages), 2)
+        self.assertEqual(fitted.pages[1].dials, timed.dials)
+        self.assertEqual(remaining, ["Pinned controls · Dial 6 stays outside the selected layout.",
+                                     "Timed · Dial 5 stays outside the selected layout.",
+                                     "Timed · The Infobar stays outside the selected layout."])
 
     def test_chain_keeps_pins_visible_and_allows_returning_from_each_folder(self):
         source = Profile("Live")
@@ -72,6 +125,27 @@ class ProfileFittingTest(unittest.TestCase):
         self.assertCountEqual([binding.title for page in fitted.pages for binding in page.keys.values()
                                if binding.kind == "command"], list(keys))
         self.assertTrue(all(address in key_slots(MINI) for page in fitted.pages for address in page.keys))
+
+    def test_move_folder_shortcuts_onto_a_full_page_without_changing_their_parent(self):
+        source = Profile("Live")
+        original = source.page
+        folder = Page("Utilities", parent=original.id)
+        source.pages.append(folder)
+        original.keys = {address: Binding("mute", title=address) for address in key_slots(MINI)}
+        original.keys["4,0"] = Binding("page", "Utilities", folder.id)
+        original.keys["5,0"] = Binding("next", "Next page")
+
+        fitted, _, remaining = prepare_fitted_profile(Workspace(profiles=[source]), source, MINI)
+
+        self.assertEqual(remaining, [])
+        home, more, utilities = fitted.pages
+        self.assertEqual(utilities.parent, home.id)
+        self.assertEqual(home.keys["1,1"], Binding("page", "Utilities", utilities.id))
+        self.assertEqual(home.keys["0,1"], Binding("next", "Next page"))
+        self.assertEqual(home.keys["2,1"].value, more.id)
+        self.assertEqual(more.keys["0,0"].kind, "back")
+        self.assertCountEqual([binding.title for page in (home, more) for binding in page.keys.values()
+                               if binding.kind == "mute"], key_slots(MINI))
 
     def test_save_selected_copy_and_deck_assignment_together(self):
         source = Profile("Live")
