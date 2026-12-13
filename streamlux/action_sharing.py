@@ -11,14 +11,12 @@ from tempfile import TemporaryDirectory
 from .backup import (
     MAX_ARCHIVE_BYTES,
     MAX_ASSETS,
-    asset_checks,
-    assets,
     export_backup,
     read_backup,
+    staged_assets,
 )
 from .importer import MAX_MANIFEST, read_profiles
 from .model import DIAL_MODES, Page, Profile, Store, Workspace, uid
-from .resource_assets import RESOURCE_DIRECTORY, resource_path
 from .sound_assets import EXTENSIONS, SOUND_LIMIT
 
 ACTION_FORMAT = "streamlux-action"
@@ -168,10 +166,5 @@ def prepare_action(path, page, group, address):
         folders = copy_folders(profile, source_page, control)
         if elgato:
             collection = Profile(control.name, pages=[control, *folders])
-            for folder, name, limit, verify in asset_checks(assets(Workspace(profiles=[collection]))):
-                local = resource_path(staging.resources, name) if folder == RESOURCE_DIRECTORY else staging.path.parent / folder / name
-                with local.open("rb") as handle:
-                    data = handle.read(limit + 1)
-                verify(name, data)
-                media[name] = data
+            media = dict(staged_assets(staging, Workspace(profiles=[collection])))
     return control, folders, media

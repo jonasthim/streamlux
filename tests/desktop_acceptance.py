@@ -54,6 +54,13 @@ def register_file_handler(directory):
     return receipt
 
 
+def review_elgato_import(window, path):
+    from gi.repository import Gtk
+
+    window.import_file(path)
+    return next(dialog for dialog in Gtk.Window.list_toplevels() if dialog.get_title() == "Review Elgato import")
+
+
 def import_profile(window, path):
     root = "test.sdProfile"
     with zipfile.ZipFile(path, "w") as archive:
@@ -99,7 +106,16 @@ def import_profile(window, path):
                         ]}]},
             },
         }))
-    window.import_file(path)
+    from gi.repository import Gtk
+
+    review = review_elgato_import(window, path)
+    scroller = review.get_content_area().get_last_child()
+    buffer = scroller.get_child().get_buffer()
+    text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+    assert "Entry · Key 3,0 · Acceptance Browser. Choose an installed Linux application." in text
+    assert "Entry · Key 1,1 · Step 1" in text and "Choose a local file or folder." in text
+    assert "Mix · Key 1,0 · Step 3" in text and "Install an SDK plugin that provides test.streamlux.missing." in text
+    review.response(Gtk.ResponseType.OK)
 
 
 def main():
@@ -205,9 +221,9 @@ def main():
             review = open_review()
             with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
                 review.response(Gtk.ResponseType.OK)
-            win.import_file(output)
+            review_elgato_import(win, output).response(Gtk.ResponseType.OK)
             exported = win.profile
-            assert exported is not profile and exported.name == profile.name
+            assert exported is not profile and exported.name == f"{profile.name} (2)"
             assert [page.name for page in exported.pages] == ["Export home", "Export mixing", "Export folder"]
             assert exported.page.keys["0,0"].value == exported.pages[1].id
             assert exported.page.keys["0,1"].kind == "unavailable"
@@ -250,7 +266,7 @@ def main():
                         "1,0": {"UUID": "com.elgato.streamdeck.system.digitaltime"},
                     }}],
                 }))
-            win.import_file(neo_file)
+            review_elgato_import(win, neo_file).response(Gtk.ResponseType.OK)
             neo = win.profile
             assert win.editor_layout.infobar and win.editor_layout.dials == 0
             assert win.preview_picker.get_selected() == 0
@@ -329,7 +345,7 @@ def main():
                         "0,7": {"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": 5}},
                     },
                 }))
-            win.import_file(source)
+            review_elgato_import(win, source).response(Gtk.ResponseType.OK)
             imported = win.profile
             layout = win.editor_layout
             assert layout.name == "Nightsword v2 Wireless SD" and (layout.columns, layout.rows) == (1, 1)
@@ -388,7 +404,7 @@ def main():
             with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
                 review.response(Gtk.ResponseType.OK)
             assert len(profile.pages) == 1 and profile.page.keys["4,1"].value == "25"
-            win.import_file(output)
+            review_elgato_import(win, output).response(Gtk.ResponseType.OK)
             restored = win.profile
             win.open_control_panel()
             panel = win.panel
@@ -473,7 +489,13 @@ def main():
                     "Name": "Page artwork", "Icon": "Images/page.svg", "Actions": {},
                 }))
                 archive.writestr("source.sdProfile/Images/page.svg", vector)
-            win.import_file(source)
+            before = win.workspace.to_data()
+            files = set(win.store.images.glob("*"))
+            review_elgato_import(win, source).response(Gtk.ResponseType.CANCEL)
+            assert before == win.workspace.to_data() and files == set(win.store.images.glob("*"))
+            review = review_elgato_import(win, source)
+            source.unlink()
+            editor_button(review, "Add profiles").emit("clicked")
             profile_id, imported = win.profile.id, win.page.icon
             assert imported and (win.store.images / imported).is_file()
             assert next(descendants(win.pages, Gtk.Image)).get_paintable() is not None
@@ -859,6 +881,7 @@ def main():
                 complete.add("fit profile keys in a Linux copy and route simulated deck input")
                 check_page_icons(win)
                 complete.add("import, edit, undo and export page icons")
+                complete.add("cancel an Elgato import before adding profiles or staged media")
                 check_profile_bundle(win)
                 complete.add("export, merge and undo linked Streamlux profiles")
 
@@ -892,6 +915,7 @@ def main():
                 complete.add("hide and reopen with the same workspace")
 
                 import_profile(win, Path(directory) / "actions.streamDeckProfile")
+                complete.add("review Elgato import setup for an application and nested actions")
                 assert win.page.name == "Entry"
                 reassign_imported_targets(win)
                 win.pick("keys", "1,0")
@@ -1136,8 +1160,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 22:
-            raise RuntimeError(f"Expected 22 desktop workflows, completed {len(complete)}")
+        if len(complete) != 24:
+            raise RuntimeError(f"Expected 24 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

@@ -48,7 +48,13 @@ from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
-from .backup import export_backup, restore_backup, store_media
+from .backup import (
+    export_backup,
+    restore_backup,
+    staged_assets,
+    store_assets,
+    store_media,
+)
 from .browser_editor import BrowserField
 from .deck_runtime import DeckRuntime
 from .device_check import CHECK_MODELS, TEST_BRIGHTNESS, DeviceCheck
@@ -111,6 +117,7 @@ from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_fitting import prepare_fitted_profile
+from .profile_import import prepare_elgato_import
 from .profile_sharing import (
     PROFILE_EXTENSION,
     add_profile_bundle,
@@ -3968,7 +3975,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                     [*archive.adjustments, *archive.omissions], caption,
                                     lambda: self.save_profile_export(archive, compatible_only=True))
 
-    def review_profile_changes(self, title, heading, changes, caption, finish):
+    def review_profile_changes(self, title, heading, changes, caption, finish, *, cleanup=None):
         dialog = Gtk.Dialog(title=title, transient_for=self, modal=True,
                             default_width=580, default_height=320)
         dialog.add_css_class("streamlux")
@@ -3988,8 +3995,12 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def confirm(_, response):
             dialog.destroy()
-            if response == Gtk.ResponseType.OK:
-                finish()
+            try:
+                if response == Gtk.ResponseType.OK:
+                    finish()
+            finally:
+                if cleanup is not None:
+                    cleanup()
 
         dialog.connect("response", confirm)
         dialog.present()
@@ -4146,16 +4157,38 @@ class MainWindow(Gtk.ApplicationWindow):
         if path.suffix.casefold() == PROFILE_EXTENSION:
             self.import_streamlux_profiles(path)
             return
+        if self.app.load_error:
+            self.flash(self.app.load_error, True, timeout=0)
+            return
+        temporary = None
         try:
-            profiles = read_profiles(path, self.store.images, sound_dir=self.store.sounds, resource_dir=self.store.resources)
+            temporary = TemporaryDirectory(prefix="streamlux-profile-")
+            staging = Store(Path(temporary.name) / "workspace.json")
+            profiles, contents, notes = prepare_elgato_import(path, staging, self.workspace, self.plugins)
         except (OSError, TypeError, KeyError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+            if temporary is not None:
+                temporary.cleanup()
             self.flash(f"Profile import failed. {error}", True)
             return
-        before = self.workspace.snapshot()
-        self.workspace.profiles.extend(profiles)
-        self.workspace.profile_id = profiles[0].id
-        self.commit_edit("import profiles", before,
-                         f"Imported {len(profiles)} profile{'s' if len(profiles) != 1 else ''}")
+
+        def finish():
+            try:
+                store_assets(self.store, staged_assets(staging, Workspace(profiles=profiles)))
+                add_profiles(self.store, self.workspace, profiles, "import profiles", selected=profiles[0].id,
+                             deck_layout=self.hardware.layout if self.auto_connect else None)
+            except (OSError, TypeError, ValueError) as error:
+                self.flash(f"Profile import failed. {error}", True)
+                return
+            self.deck_view.sdk_profiles.clear()
+            self.deck_view.sdk_pages.clear()
+            self.deck_view.suppressed_focus = self.focus_identity
+            self.refresh()
+            self.flash(f"Imported {len(profiles)} profile{'s' if len(profiles) != 1 else ''}")
+
+        if notes:
+            contents.extend(["Actions to set up", *notes])
+        self.review_profile_changes("Review Elgato import", "Profiles to add", contents, "Add profiles", finish,
+                                    cleanup=temporary.cleanup)
 
     def import_streamlux_profiles(self, path):
         if self.app.load_error:

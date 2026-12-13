@@ -108,6 +108,16 @@ def save_profile_bundle(path, store, bundle):
     export_backup(path, selection, store.images, format_name=PROFILE_FORMAT, media=bundle.media)
 
 
+def distinct_profile_name(original, names):
+    name = original
+    suffix = 2
+    while name in names:
+        name = f"{original} ({suffix})"
+        suffix += 1
+    names.add(name)
+    return name
+
+
 def prepare_profile_import(path, workspace):
     source, media = read_backup(path, format_name=PROFILE_FORMAT)
     identity_map = {profile.id: uid() for profile in source.profiles}
@@ -116,12 +126,7 @@ def prepare_profile_import(path, workspace):
     names = {profile.name for profile in workspace.profiles}
     linked_apps = {profile.application_id: profile.name for profile in workspace.profiles if profile.application_id}
     for profile in profiles:
-        original = profile.name
-        suffix = 2
-        while profile.name in names:
-            profile.name = f"{original} ({suffix})"
-            suffix += 1
-        names.add(profile.name)
+        profile.name = distinct_profile_name(profile.name, names)
         if profile.application_id in linked_apps:
             notes.append(f"{profile.name} · {profile.application_id} is already linked to "
                          f"{linked_apps[profile.application_id]}.")

@@ -63,8 +63,6 @@ def assets(workspace):
                         raise ValueError("Workspace contains an invalid sound reference")
                     names["sounds"].add(sound)
                 names[RESOURCE_DIRECTORY].update(resource_map(item.resources, valid_reference).values())
-    if sum(map(len, names.values())) > MAX_ASSETS:
-        raise ValueError("Workspace contains too many media assets")
     return names
 
 
@@ -91,6 +89,8 @@ def asset_checks(names):
 
 def export_backup(path, workspace, image_dir, *, format_name=FORMAT, media=None):
     names = assets(workspace)
+    if sum(map(len, names.values())) > MAX_ASSETS:
+        raise ValueError("Workspace contains too many media assets")
     manifest = json.dumps({"format": format_name, "workspace": workspace.to_data(include_history=False)},
                           ensure_ascii=False, indent=2).encode()
     if len(manifest) > MAX_WORKSPACE:
@@ -143,8 +143,20 @@ def read_backup(path, *, format_name=FORMAT):
     return workspace, media
 
 
-def store_media(store, media):
-    for name, data in media.items():
+def staged_assets(staging, workspace):
+    for folder, name, limit, verify in asset_checks(assets(workspace)):
+        local = resource_path(staging.resources, name) if folder == RESOURCE_DIRECTORY else staging.path.parent / folder / name
+        if folder == RESOURCE_DIRECTORY:
+            data = read_resource(local, limit)
+        else:
+            with local.open("rb") as handle:
+                data = handle.read(limit + 1)
+        verify(name, data)
+        yield name, data
+
+
+def store_assets(store, entries):
+    for name, data in entries:
         if valid_reference(name):
             target = resource_path(store.resources, name)
         elif SCREENSAVER_ID.fullmatch(name):
@@ -153,6 +165,10 @@ def store_media(store, media):
             target = (store.sounds if SOUND_ID.fullmatch(name) else store.images) / name
         with atomic_file(target, "wb") as handle:
             handle.write(data)
+
+
+def store_media(store, media):
+    store_assets(store, media.items())
 
 
 def restore_backup(path, store, current):
