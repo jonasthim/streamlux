@@ -66,3 +66,28 @@ class ProfileSwitchImportTest(unittest.TestCase):
         other = Workspace().profile
         other.source_uuid = identity
         self.assertIsNone(switch_profile_target(step, [workspace.profile, other]))
+
+    def test_import_maps_an_explicit_source_deck_and_keeps_other_decks_for_setup(self):
+        source_id, target_id, device_uuid, other_device = (str(uuid4()) for _ in range(4))
+        for source_device, action_device in ((device_uuid.upper(), device_uuid), ("@(0)[]", "@(0)[]")):
+            with self.subTest(source_device=source_device), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "switch.streamDeckProfilesBackup"
+                with zipfile.ZipFile(path, "w") as archive:
+                    root = f"Profiles/{source_id}.sdProfile"
+                    archive.writestr(root + "/manifest.json", json.dumps({
+                        "Name": "Source", "Device": {"UUID": source_device}, "Actions": {
+                            f"{index},0": {"UUID": ELGATO_SWITCH_PROFILE, "Settings": {
+                                "ProfileUUID": target_id, "DeviceUUID": device,
+                            }}
+                            for index, device in enumerate((action_device, other_device, ""))
+                        },
+                    }))
+                    root = f"Profiles/{target_id}.sdProfile"
+                    archive.writestr(root + "/manifest.json", json.dumps({"Name": "Destination", "Actions": {}}))
+                profiles = read_profiles(path)
+            source = next(profile for profile in profiles if profile.source_uuid == source_id)
+            target = next(profile for profile in profiles if profile.source_uuid == target_id)
+            bindings = [source.page.keys[f"{index},0"] for index in range(3)]
+            self.assertEqual([switch_deck_id(step.settings) for step in bindings], ["", None, ""])
+            self.assertEqual(bindings[0].settings["DeviceUUID"], action_device)
+            self.assertTrue(all(switch_profile_target(step, profiles) is target for step in bindings))

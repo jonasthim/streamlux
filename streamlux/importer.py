@@ -594,9 +594,16 @@ def _required_plugins(package):
             and re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", item)}
 
 
+def _source_deck_id(value):
+    if not isinstance(value, str):
+        return ""
+    return source_profile_uuid(value) or value
+
+
 def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
     """Import profile versions with Controllers or the legacy Actions map."""
     profiles = []
+    steps = []
     with zipfile.ZipFile(path) as archive:
         package = _package_metadata(archive)
         required_plugins = _required_plugins(package)
@@ -619,7 +626,9 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
             manifest = _manifest(archive, root_member)
             metadata = manifest.get("Pages") or {}
             device = manifest.get("Device")
-            source_model = source_device_model(device.get("Model")) if isinstance(device, dict) else ""
+            device = device if isinstance(device, dict) else {}
+            source_model = source_device_model(device.get("Model"))
+            source_deck = _source_deck_id(device.get("UUID"))
             if not source_model and len(roots) == 1:
                 source_model = source_device_model(package.get("DeviceModel"))
             source_layout = ELGATO_LAYOUTS.get(source_model.upper())
@@ -718,7 +727,13 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
                 if current and (selected := pages.get(profile_folder(current))) is not None and selected is not pinned:
                     profile.page_id = selected.id
             profiles.append(profile)
-    steps = [step for profile in profiles for binding in profile.bindings() for step in binding.walk()]
+            for binding in profile.bindings():
+                for step in binding.walk():
+                    # A Windows deck ID matching the containing profile refers to its own deck.
+                    if (source_deck and step.kind == "switch_profile" and "target_deck" not in step.settings
+                            and _source_deck_id(step.settings.get("DeviceUUID")) == source_deck):
+                        step.settings["target_deck"] = ""
+                    steps.append(step)
     owners = {}
     for step in steps:
         if step.kind == "plugin" and step.plugin_source.get("UUID"):
