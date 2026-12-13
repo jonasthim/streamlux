@@ -18,6 +18,7 @@ KEEPALIVE_INTERVAL = 0.5
 HOST_MODE_TIMEOUT = 2.0
 HOST_MODE_SETTLE = 1.0
 DEVICE_OPEN_SETTLE = 0.2
+FEATURE_REPORT_SPACING = 0.002
 
 
 def host_clock():
@@ -63,12 +64,15 @@ class Galleon100SD(StreamDeckPlus):
     DIAL_COUNT = 2
     TOUCHSCREEN_PIXEL_WIDTH = 720
     TOUCHSCREEN_PIXEL_HEIGHT = 384
+    # Hardware LED indices in clockwise order, starting at the top of each ring.
+    RING_LEDS = ((5, 4, 7, 6), (3, 2, 1, 0))
 
     def __init__(self, transport, *, sysfs=USB_SYSFS):
         super().__init__(transport)
         self.sysfs = sysfs
         self.host_lock = Lock()
         self.last_keepalive = None
+        self.next_feature_at = 0.0
         self.display_ready_at = 0.0
         self.display_reset = False
 
@@ -95,8 +99,15 @@ class Galleon100SD(StreamDeckPlus):
             self.display_ready_at = now + HOST_MODE_SETTLE
             self.display_reset = True
         if self.last_keepalive is None or now - self.last_keepalive >= KEEPALIVE_INTERVAL:
-            self.device.write_feature(b"\x03\x27" + bytes(30))
+            self._write_feature(0x27)
             self.last_keepalive = now
+
+    def _write_feature(self, command, *args):
+        delay = self.next_feature_at - host_clock()
+        if delay > 0:
+            sleep(delay)
+        self.device.write_feature(bytes((0x03, command, *args)).ljust(32, b"\0"))
+        self.next_feature_at = host_clock() + FEATURE_REPORT_SPACING
 
     def prepare_display(self):
         """Keep the host active and report when retained output needs redrawing."""
@@ -141,3 +152,14 @@ class Galleon100SD(StreamDeckPlus):
 
     def set_screen_image(self, image):
         self.set_touchscreen_image(image, width=self.TOUCHSCREEN_PIXEL_WIDTH, height=self.TOUCHSCREEN_PIXEL_HEIGHT)
+
+    def set_brightness(self, percent):
+        if isinstance(percent, float):
+            percent = int(100 * percent)
+        with self.host_lock:
+            self._write_feature(0x08, min(max(percent, 0), 100))
+
+    def set_encoder_ring_colors(self, index, colors):
+        with self.host_lock:
+            for led, rgb in zip(self.RING_LEDS[index], colors, strict=True):
+                self._write_feature(0x24, led, *rgb)

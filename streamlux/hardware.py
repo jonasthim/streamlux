@@ -26,7 +26,7 @@ from .usb import Galleon100SD, USBDeviceManager
 
 WHEEL_SIDE_FRACTION = .22
 DIAL_LAYOUT_SIZE = (200, 100)
-STUDIO_AUDIO_COLORS = {"mint": (83, 164, 135), "amber": (255, 166, 68), "neutral": (150, 150, 160)}
+DIAL_AUDIO_COLORS = {"mint": (83, 164, 135), "amber": (255, 166, 68), "neutral": (150, 150, 160)}
 
 IDLE = "preview"
 AUTO = "auto"
@@ -491,17 +491,16 @@ class Hardware:
                                 timer_frames=timer_frames, audio_frames=audio_frames, dial_frames=dial_frames,
                                 dial_statuses=dial_statuses)
             self.sync_strip(deck, strip)
-        if isinstance(deck, Galleon100SD):
+        if isinstance(deck, (StreamDeckStudio, Galleon100SD)):
             dials = page.visible_dials() if display_dials is None else display_dials
-            screen = paint_galleon_display(deck.screen_image_format()["size"], page, dials, image_dir, now,
-                                           timer_frames=timer_frames, audio_frames=audio_frames,
-                                           dial_frames=dial_frames or {}, dial_statuses=dial_statuses or {})
-            self.sync_screen(deck, screen)
+            if isinstance(deck, Galleon100SD):
+                screen = paint_galleon_display(deck.screen_image_format()["size"], page, dials, image_dir, now,
+                                               timer_frames=timer_frames, audio_frames=audio_frames,
+                                               dial_frames=dial_frames or {}, dial_statuses=dial_statuses or {})
+                self.sync_screen(deck, screen)
+            self.sync_dial_lights(deck, brightness, dials, audio_frames)
         if self.layout.infobar:
             self.sync_infobar(deck, brightness, infobar)
-        if isinstance(deck, StreamDeckStudio):
-            dials = page.visible_dials() if display_dials is None else display_dials
-            self.sync_studio_dial_lights(deck, brightness, dials, audio_frames)
 
     def sync_brightness(self, deck, brightness):
         if brightness != self.last_brightness:
@@ -533,8 +532,8 @@ class Hardware:
             self.invalidate_outputs()
         brightness = brightness if frame is not None else 0
         self.sync_brightness(deck, brightness)
-        if isinstance(deck, StreamDeckStudio):
-            self.sync_studio_dial_lights(deck, 0, {}, {})
+        if isinstance(deck, (StreamDeckStudio, Galleon100SD)):
+            self.sync_dial_lights(deck, 0, {}, {})
         frame = frame if brightness else None
         if self.last_idle is not None and self.last_idle[0] is frame and self.last_idle[1] == fit:
             return
@@ -566,7 +565,7 @@ class Hardware:
                     self.sync_touch_colors(deck, 0, None)
         self.last_idle = frame, fit
 
-    def sync_studio_dial_lights(self, deck, brightness, dials, readings):
+    def sync_dial_lights(self, deck, brightness, dials, readings):
         for index in range(self.layout.dials):
             targets = {target for mode in ("cw", "ccw") if (target := audio_target(dials.get(f"{index}:{mode}")))}
             if not targets and (target := audio_target(dials.get(f"{index}:press"))):
@@ -574,9 +573,18 @@ class Hardware:
             reading = readings.get(next(iter(targets))) if len(targets) == 1 else None
             rgb, level = (0, 0, 0), 0
             if brightness and reading and (reading.level is not None or reading.color == "amber"):
-                rgb = tuple(round(component * brightness / 100) for component in STUDIO_AUDIO_COLORS[reading.color])
+                rgb = tuple(round(component * brightness / 100) for component in DIAL_AUDIO_COLORS[reading.color])
                 level = max(0, min(100, reading.level or 0))
-            if self.last_dial_lights.get(index) != (rgb, level):
+            if isinstance(deck, Galleon100SD):
+                segments = len(deck.RING_LEDS[index])
+                lit = (level * segments + 99) // 100
+                if brightness and reading and reading.color == "amber":
+                    lit = max(1, lit)
+                colors = (rgb,) * lit + ((0, 0, 0),) * (segments - lit)
+                if self.last_dial_lights.get(index) != colors:
+                    deck.set_encoder_ring_colors(index, colors)
+                    self.last_dial_lights[index] = colors
+            elif self.last_dial_lights.get(index) != (rgb, level):
                 deck.set_encoder_ring_percentage(index, rgb, level)
                 deck.set_encoder_knob_color(index, rgb)
                 self.last_dial_lights[index] = rgb, level

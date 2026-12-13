@@ -21,6 +21,7 @@ def exercise(path, desktop, compact):
 
     from streamlux.__main__ import main as streamlux_main
     from streamlux.actions import ELGATO_BRIGHTNESS
+    from streamlux.audio_monitor import CHECKING, AudioMonitor, summarize_application
     from streamlux.elgato_export import prepare_elgato_profile
     from streamlux.hardware import Hardware, physical_identity
     from streamlux.importer import read_profiles
@@ -57,7 +58,8 @@ def exercise(path, desktop, compact):
         (sysfs / name).symlink_to(address)
         fixture = ReportTransport(name)
         return SimpleNamespace(path=name, number=number, product=product, reports=fixture.reports, present=True,
-                               opens=0, closes=0, pings=0, screen=None, screen_writes=0, brightness=None, keys={})
+                               opens=0, closes=0, pings=0, screen=None, screen_writes=0, brightness=None, keys={},
+                               last_feature_at=None, leds={}, ring_writes=[])
 
     first, moved = module("1-1", 0), module("1-2", 0)
     keypad, consumer, keyboard = module("1-1", 1), module("1-1", 2), module("1-3", 0, 0x2B0C)
@@ -93,9 +95,18 @@ def exercise(path, desktop, compact):
 
         def write_feature(self, payload):
             assert self.opened and len(payload) == 32
+            now = time.monotonic()
+            if self.module.last_feature_at is not None:
+                assert now - self.module.last_feature_at >= .0019, "Galleon feature reports arrived too quickly"
+            self.module.last_feature_at = now
             if payload[:2] == b"\x03\x27":
                 assert not any(payload[2:])
                 self.module.pings += 1
+            elif payload[:2] == b"\x03\x24":
+                index = payload[2]
+                assert self.module.pings and index < 8 and not any(payload[6:])
+                self.module.leds[index] = tuple(payload[3:6])
+                self.module.ring_writes.append(index)
             else:
                 assert self.module.pings and payload[:2] == b"\x03\x08"
                 self.module.brightness = payload[2]
@@ -208,7 +219,14 @@ def exercise(path, desktop, compact):
     assert len(generic.omissions) == 1 and "Key 2,3" in generic.omissions[0]
     assert any("regular dial stack" in note for note in generic.adjustments)
 
+    left_target, right_target = "id:org.streamlux.Left", "id:org.streamlux.Right"
+    home.dials["0:press"] = Binding("audio_app", settings={"audio_target": left_target})
+    stack.layers[1]["cw"] = Binding("audio_app", settings={"audio_target": right_target})
+    store.save(state)
+
     app = Application(SimpleNamespace(config=path, preview=False, background=False))
+    audio_start = patch.object(AudioMonitor, "start", lambda monitor: monitor.publish_status(CHECKING))
+    audio_start.start()
     with patch("streamlux.ui.Hardware", side_effect=hardware):
         app.register(None)
         app.activate()
@@ -248,6 +266,17 @@ def exercise(path, desktop, compact):
         with Image.open(io.BytesIO(image)) as frame:
             return frame.getpixel(point)
 
+    def publish_audio(left, right=0):
+        readings = {}
+        for target, percent, muted in ((left_target, left, False), (right_target, right, True)):
+            stream = SimpleNamespace(percent=percent, muted=muted)
+            readings[target] = summarize_application(SimpleNamespace(streams=[stream]))
+        win.audio_monitor.publish(readings, {}, None)
+
+    def ring(module, index):
+        leds = (5, 4, 7, 6) if index == 0 else (3, 2, 1, 0)
+        return tuple(module.leds.get(led) for led in leds)
+
     host_offset = 0.0
     clock = patch("streamlux.usb.host_clock", side_effect=lambda: host_clock() + host_offset)
     clock.start()
@@ -261,12 +290,23 @@ def exercise(path, desktop, compact):
         with Image.open(io.BytesIO(first.screen)) as frame:
             assert frame.size == (720, 384)
         assert first.pings >= 3
+        dark = (0, 0, 0)
+        assert ring(first, 0) == ring(first, 1) == (dark,) * 4
+        assert win.audio_monitor.targets == {left_target, right_target}
+        publish_audio(40)
+        wait_until(lambda: ring(first, 0) == ((58, 115, 94), (58, 115, 94), dark, dark))
+        assert ring(first, 1) == ((178, 116, 48), dark, dark, dark)
+        ring_writes = len(first.ring_writes)
+        publish_audio(41)
+        win.sync_deck()
+        assert len(first.ring_writes) == ring_writes
         screen_writes = first.screen_writes
         win.sync_deck()
         assert first.screen_writes == screen_writes
         host_offset += 3.0
         win.sync_deck()
         assert first.screen_writes == screen_writes + 1 and first.brightness == 70
+        assert first.ring_writes[ring_writes:] == [5, 4, 7, 6, 3, 2, 1, 0]
         assert pixel(first.screen, (500, 198))[1] > 170
         assert pixel(first.screen, (500, 6))[1] < 100
         current = win.page.dial_stacks["1"]
@@ -280,13 +320,14 @@ def exercise(path, desktop, compact):
         wait_until(lambda: first.brightness == 65)
         dial(first, turn=True, left=2)
         wait_until(lambda: first.brightness == 75)
+        assert ring(first, 0) == ((62, 123, 101), (62, 123, 101), dark, dark)
 
         press(True)
         now[0] += 3
         press(False)
         wait_until(lambda: route.get_label() == "Layer 1/2 · Switch")
         assert current.selected == 0 and win.brightness.get_value() == 75
-        wait_until(lambda: pixel(first.screen, (500, 6))[1] > 170)
+        wait_until(lambda: pixel(first.screen, (500, 6))[1] > 170 and ring(first, 1) == (dark,) * 4)
         win.panel.buttons["dials", 1].emit("clicked")
         wait_until(lambda: win.brightness.get_value() == 25)
 
@@ -300,14 +341,19 @@ def exercise(path, desktop, compact):
         route.emit("clicked")
         wait_until(lambda: current.selected == 1)
         assert store.load().profile.page.dial_stacks["1"].selected == 1
+        publish_audio(41, right=51)
+        wait_until(lambda: ring(first, 1) == ((64, 42, 17), (64, 42, 17), (64, 42, 17), dark))
         key(first, 11)
         wait_until(lambda: not win.panel_visible)
 
         win.set_deck_sleep(True)
         wait_until(lambda: first.brightness == 20 and pixel(first.screen, (360, 192))[0] > 200)
         assert pixel(first.keys[11], (80, 80))[2] > 200
+        assert ring(first, 0) == ring(first, 1) == (dark,) * 4
         dial(first, turn=True, left=1)
         wait_until(lambda: not win.hardware.sleeping and first.brightness == 25)
+        publish_audio(41, right=51)
+        wait_until(lambda: ring(first, 0) == ((21, 41, 34), (21, 41, 34), dark, dark))
 
         first.present = False
         wait_until(lambda: first.closes == 1)
@@ -319,15 +365,19 @@ def exercise(path, desktop, compact):
         assert win.page.dial_stacks["1"].selected == 1 and moved.brightness == 25
         wait_until(lambda: moved.pings >= 2)
         assert first.pings == pings and not any(state.opens for state in (keypad, consumer, keyboard))
+        publish_audio(41, right=51)
+        wait_until(lambda: ring(moved, 1) == ((64, 42, 17), (64, 42, 17), (64, 42, 17), dark))
         press(True, moved)
         now[0] += .2
         press(False, moved)
         wait_until(lambda: moved.brightness == 75)
         print(f"{desktop}: Galleon restored both dial slots and their route, recognized tap and hold, and exported the selection")
         print(f"{desktop}: Galleon USB discovery, keepalive recovery, key images, upper display, sleep, and reconnect passed")
+        print(f"{desktop}: Galleon dial rings followed volume and mute, respected brightness, and recovered after sleep and reconnect")
     finally:
         app.close_application()
         clock.stop()
+        audio_start.stop()
 
 
 def main():
