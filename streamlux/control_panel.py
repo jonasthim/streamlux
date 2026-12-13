@@ -113,6 +113,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.infobar = None
         self.dial_feedback = {}
         self.dial_status = {}
+        self.dial_routes = {}
         self.feedback_presses = {}
         self.rendered = {}
         self.held = set()
@@ -253,6 +254,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.infobar = None
         self.dial_feedback.clear()
         self.dial_status.clear()
+        self.dial_routes.clear()
         grid = Gtk.Grid(row_spacing=6, column_spacing=6, row_homogeneous=True, column_homogeneous=True)
         self.controls.append(grid)
         for row in range(layout.rows):
@@ -314,6 +316,10 @@ class ControlPanel(Gtk.ApplicationWindow):
                 for control in (left, middle, right):
                     dial.append(control)
                 column.append(dial)
+                route = self.button("Switch dial layer", lambda i=i: self.tap("dials", i, "layer"))
+                route.set_visible(False)
+                column.append(route)
+                self.dial_routes[i] = route
                 self.buttons[("dials", i)] = middle
                 self.buttons[("ccw", i)] = left
                 self.buttons[("cw", i)] = right
@@ -490,13 +496,23 @@ class ControlPanel(Gtk.ApplicationWindow):
         else:
             dial_label.set_label(name)
             dial_label.set_css_classes([])
-        middle.set_sensitive(bool(press and press.kind != "empty") or bool(stack and not stack.wheel))
-        press_effect = "Next layer" if stack and not stack.wheel else descriptions.get("push", name)
+        rotates_layers = stack and not stack.wheel and not stack.routed
+        middle.set_sensitive(bool(press and press.kind != "empty") or bool(rotates_layers))
+        press_effect = "Next layer" if rotates_layers else descriptions.get("push", name)
         press_name = f"Press dial {index + 1} · {press_effect}"
         if result is not None:
             press_name += f" · {result.value}"
         middle.set_tooltip_text(press_name)
         middle.update_property([Gtk.AccessibleProperty.LABEL], [press_name])
+        route = self.dial_routes[index]
+        routed = bool(stack and stack.routed and len(stack.layers) > 1)
+        route.set_visible(routed)
+        if routed:
+            route.set_label(f"Layer {stack.selected + 1}/{len(stack.layers)} · Switch")
+            following = stack.layer_title((stack.selected + 1) % len(stack.layers))
+            detail = f"Switch dial {index + 1} to {following}"
+            route.set_tooltip_text(detail)
+            route.update_property([Gtk.AccessibleProperty.LABEL], [detail])
         for mode, direction in (("ccw", "left"), ("cw", "right")):
             turn = self.buttons[(mode, index)]
             turning = bindings.get(mode)

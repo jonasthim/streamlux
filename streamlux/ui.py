@@ -85,6 +85,7 @@ from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .layouts import (
     ELGATO_LAYOUTS,
+    GALLEON_100_NAME,
     PREVIEW_MODELS,
     PREVIEWS,
     fit_profile,
@@ -94,7 +95,6 @@ from .model import (
     DECK_IDLE_MINUTES,
     DIAL_MODES,
     KEY_GESTURES,
-    MAX_DIAL_LAYERS,
     PINNED_PARENT,
     Binding,
     DialStack,
@@ -184,6 +184,9 @@ def button(text, callback, css=None, icon=None):
 def clear(container):
     while child := container.get_first_child():
         container.remove(child)
+
+
+ROUTED_DIAL_HOLD_SECONDS = 3
 
 
 class Application(Gtk.Application):
@@ -703,7 +706,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if enabled != (view.mixer is not None):
             view.mixer = ApplicationMixer() if enabled else None
             view.key_gestures.cancel()
-            view.countdown_presses.clear()
+            view.clear_presses()
             self.sequences.stop(deck_only=True, device=view)
             if self.panel is not None and view is self.deck_view:
                 self.panel.cancel_inputs()
@@ -949,7 +952,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.panel.cancel_inputs()
         for view in views:
             view.key_gestures.cancel()
-            view.countdown_presses.clear()
+            view.clear_presses()
             view.folder_return.cancel()
             view.wake_release = None
             view.locked_presses.update(view.hardware.held_buttons)
@@ -1109,7 +1112,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if profile_changed and self.panel is not None and view is self.deck_view:
                 self.panel.cancel_inputs()
                 self.sequences.stop(panel=self.panel, except_key=sequence_key)
-            view.countdown_presses.clear()
+            view.clear_presses()
             self.sequences.stop(deck_only=True, device=view, except_key=sequence_key)
             if (self.text_paste.active is not None
                     and (self.paste_from_deck is view or (view is self.deck_view and profile_changed
@@ -1586,7 +1589,7 @@ class MainWindow(Gtk.ApplicationWindow):
         view = self.deck_view
         self.restore_sleeping_deck(view)
         view.key_gestures.cancel()
-        view.countdown_presses.clear()
+        view.clear_presses()
         view.wake_release = None
         view.folder_return.cancel()
         self.sequences.stop(device=view)
@@ -1781,7 +1784,7 @@ class MainWindow(Gtk.ApplicationWindow):
         view.lock_sleep_session = None
         view.locked_presses.clear()
         view.key_gestures.cancel()
-        view.countdown_presses.clear()
+        view.clear_presses()
         view.wake_release = None
         view.sdk_profiles.clear()
         view.sdk_pages.clear()
@@ -2056,7 +2059,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                    if binding.kind == "countdown")
             self.update_countdowns()
         if not preserve_inputs:
-            self.deck_view.countdown_presses.clear()
+            self.deck_view.clear_presses()
         self.update_focus_watch()
         self.refresh_deck(sequence_key=sequence_key)
         self.build_console()
@@ -2419,7 +2422,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.remember_dial_layer(index)
         self.build_editor()
 
-    def add_dial_layer(self, _, *, wheel=False):
+    def add_dial_layer(self, _, *, wheel=False, routed=False):
         page = self.editor_dial_source()
         index = str(self.dial_index)
         stack = page.dial_stacks.get(index)
@@ -2429,8 +2432,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             first = {mode: page.dials.pop(f"{index}:{mode}") for mode in DIAL_MODES
                      if f"{index}:{mode}" in page.dials}
-            stack = page.dial_stacks[index] = DialStack([first, {}] if first else [{}], wheel=wheel)
-        elif len(stack.layers) < MAX_DIAL_LAYERS:
+            stack = page.dial_stacks[index] = DialStack([first, {}] if first or routed else [{}],
+                                                        wheel=wheel, routed=routed)
+        elif len(stack.layers) < stack.layer_limit:
             stack.layers.append({})
         else:
             return
@@ -2500,6 +2504,10 @@ class MainWindow(Gtk.ApplicationWindow):
     def dial_layer_controls(self, stack):
         if stack is None:
             self.editor.append(button("Create dial stack", self.add_dial_layer, "quiet"))
+            layout = self.editor_layout
+            if (layout.model_name or layout.name) == GALLEON_100_NAME:
+                self.editor.append(button("Create dial set", lambda widget: self.add_dial_layer(widget, routed=True),
+                                          "quiet"))
             wheel = button("Create action wheel", lambda widget: self.add_dial_layer(widget, wheel=True), "quiet")
             possible = not any(f"{self.dial_index}:{mode}" in self.editor_dial_source().dials for mode in ("cw", "ccw"))
             wheel.set_sensitive(possible)
@@ -2509,7 +2517,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         selected = self.editing_layer(stack)
         item = "action" if stack.wheel else "layer"
-        self.editor.append(label("Action wheel" if stack.wheel else "Dial stack layer", "field-label"))
+        heading = "Dial set layer" if stack.routed else "Action wheel" if stack.wheel else "Dial stack layer"
+        self.editor.append(label(heading, "field-label"))
         layers = Gtk.DropDown.new_from_strings([
             f"{i + 1} · {stack.layer_title(i)}" for i in range(len(stack.layers))
         ])
@@ -2518,7 +2527,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(layers)
         controls = box(spacing=6)
         add = button(f"Add {item}", self.add_dial_layer, "quiet")
-        add.set_sensitive(len(stack.layers) < MAX_DIAL_LAYERS)
+        add.set_sensitive(len(stack.layers) < stack.layer_limit)
         controls.append(add)
         for offset, direction, icon in ((-1, "earlier", "go-up-symbolic"), (1, "later", "go-down-symbolic")):
             move = button(f"Move {item} {direction}", lambda _, offset=offset: self.move_dial_layer(offset),
@@ -4561,6 +4570,12 @@ class MainWindow(Gtk.ApplicationWindow):
         sdk_id = view.sdk_id
         if group == "dials":
             page = profile.dial_source(page, index)
+            stack = page.dial_stacks.get(str(index))
+            if mode == "layer":
+                if stack and stack.routed:
+                    view.dial_route_presses.pop(index, None)
+                    self.activate_dial_layer(stack, (stack.selected + 1) % len(stack.layers))
+                return
         if group == "keys":
             layout = view.hardware.layout if panel is None else panel.layout
             y, x = divmod(index, layout.columns)
@@ -4572,7 +4587,7 @@ class MainWindow(Gtk.ApplicationWindow):
             available = self.deck_input_guard(view) if panel is None else panel.get_visible
             if gestures.event(address, binding, bool(value), available=available):
                 return
-        elif (stack := page.dial_stacks.get(str(index))) and stack.wheel:
+        elif stack and stack.wheel:
             address = f"{index}:press"
             if mode == "turn":
                 ticks = -value if stack.inverted else value
@@ -4597,8 +4612,10 @@ class MainWindow(Gtk.ApplicationWindow):
                     binding = replace(binding, value=held_direction)
         else:
             address = f"{index}:press"
-            if stack := page.dial_stacks.get(str(index)):
-                if value:
+            if stack:
+                if stack.routed:
+                    self.routed_dial_press(view, stack, index, value, panel)
+                elif value:
                     self.activate_dial_layer(stack, (stack.selected + 1) % len(stack.layers))
                 return
             if self.plugins.event(group, address, "dialDown" if value else "dialUp", source=panel, view=sdk_id):
@@ -4619,6 +4636,25 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         if binding:
             self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True, panel=panel, device=view)
+
+    def routed_dial_press(self, view, stack, index, down, panel):
+        if panel is None:
+            now = self.countdowns.clock()
+            if down:
+                view.dial_route_presses.setdefault(index, (stack, stack.selected, now))
+                return
+            press = view.dial_route_presses.pop(index, None)
+            if press is None or press[0] is not stack or press[1] != stack.selected:
+                return
+            if now - press[2] >= ROUTED_DIAL_HOLD_SECONDS:
+                self.activate_dial_layer(stack, (stack.selected + 1) % len(stack.layers))
+                return
+        elif not down:
+            return
+        address = f"{index}:press"
+        if (not self.plugins.tap("dials", address, view=view.sdk_id, source=panel)
+                and (binding := stack.active.get("press"))):
+            self.trigger(binding, 1, ("dials", address), deck=True, panel=panel, device=view)
 
     def tap_action_wheel(self, dial, stack, position, *, hold=False, device=None):
         if len(stack.layers) > 1:
@@ -4654,7 +4690,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if view is self.deck_view:
             self.wake_button.set_visible(sleeping and not self.session_locked)
         view.key_gestures.cancel()
-        view.countdown_presses.clear()
+        view.clear_presses()
         self.update_audio_monitor()
         self.schedule_sync()
         self.flash("Deck asleep" if sleeping else "Deck awake")
@@ -4832,7 +4868,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 positions = view.sdk_pages if profile is active else view.linked_pages
                 positions[profile.id] = page.id
                 view.key_gestures.cancel()
-                view.countdown_presses.clear()
+                view.clear_presses()
                 if self.panel is not None and view is self.deck_view:
                     self.panel.cancel_inputs()
                 self.refresh_deck()
@@ -4845,7 +4881,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.workspace.deck_assignments[identity] = replace(
                     self.workspace.deck_assignments[identity], profile_id=profile.id, page_id=page.id)
                 view.key_gestures.cancel()
-                view.countdown_presses.clear()
+                view.clear_presses()
                 self.save()
                 self.sync_deck_controls()
         elif kind == "page":
@@ -5000,7 +5036,7 @@ class MainWindow(Gtk.ApplicationWindow):
         view.mixer = None
         view.suppressed_focus = self.focus_identity
         view.key_gestures.cancel()
-        view.countdown_presses.clear()
+        view.clear_presses()
         self.sequences.stop(deck_only=True, device=view, except_key=sequence_key)
         if self.panel is not None and view is self.deck_view:
             self.panel.cancel_inputs()

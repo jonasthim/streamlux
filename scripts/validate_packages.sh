@@ -107,6 +107,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$studio_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$studio_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+galleon_acceptance="$repo/tests/galleon_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$galleon_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$galleon_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 profile_switch_acceptance="$repo/tests/profile_switch_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$profile_switch_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
@@ -229,6 +234,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "operate two USB decks concurrently, target SDK profiles per deck and reconnect independently",
                                  "route three Pedal HID inputs beside a visual deck, keep Pedal input active during deck sleep, round-trip a Pedal profile and reconnect independently",
                                  "preserve the Studio profile geometry and route its last key, dials and live volume LEDs over simulated USB reports",
+                                 "preserve both Galleon dial slots and their selected route in native shares and Windows profiles, and distinguish tap from hold on X11 and Wayland",
                                  "deliver the first SDK tap after registration and cancel queued input on page change, panel hide and deck sleep",
                                  "restart an SDK plugin from Settings while both USB decks retain their sessions and saved action settings",
                                  "confirm or cancel a local SDK plugin update, retain saved bindings, and restore the prior package after failed registration",

@@ -220,10 +220,15 @@ class DialStack:
     show_indicator: bool = True
     wheel: bool = False
     inverted: bool = False
+    routed: bool = False
 
     @property
     def active(self):
         return self.layers[self.selected]
+
+    @property
+    def layer_limit(self):
+        return 2 if self.routed else MAX_DIAL_LAYERS
 
     def layer_title(self, index):
         layer = self.layers[index]
@@ -241,9 +246,11 @@ class DialStack:
         indicator = data.get("show_indicator", True)
         wheel = data.get("wheel", False)
         inverted = data.get("inverted", False)
-        if (not isinstance(layers, list) or not 1 <= len(layers) <= MAX_DIAL_LAYERS
+        routed = data.get("routed", False)
+        if (not isinstance(layers, list) or not 1 <= len(layers) <= (2 if routed else MAX_DIAL_LAYERS)
                 or type(selected) is not int or not 0 <= selected < len(layers)
-                or not all(isinstance(value, bool) for value in (indicator, wheel, inverted))):
+                or not all(isinstance(value, bool) for value in (indicator, wheel, inverted, routed))
+                or (routed and wheel)):
             raise ValueError("Invalid dial stack")
         parsed = []
         modes = {"press"} if wheel else set(DIAL_MODES)
@@ -251,7 +258,7 @@ class DialStack:
             if not isinstance(layer, dict) or set(layer) - modes:
                 raise ValueError("Invalid dial layer")
             parsed.append({mode: Binding.from_data(binding, dial=True) for mode, binding in layer.items()})
-        return cls(parsed, selected, indicator, wheel, inverted)
+        return cls(parsed, selected, indicator, wheel, inverted, routed)
 
 
 @dataclass

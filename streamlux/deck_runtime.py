@@ -58,6 +58,7 @@ class DeckRuntime:
     lock_sleep_session: object = None
     locked_presses: set = field(default_factory=set)
     countdown_presses: dict = field(default_factory=dict)
+    dial_route_presses: dict = field(default_factory=dict)
     linked_profile_id: str = ""
     suppressed_focus: object = None
     linked_pages: dict = field(default_factory=dict)
@@ -71,3 +72,7 @@ class DeckRuntime:
     @property
     def sdk_id(self):
         return self.hardware.preference.sdk_id if self.hardware.deck else "streamlux-preview"
+
+    def clear_presses(self):
+        self.countdown_presses.clear()
+        self.dial_route_presses.clear()

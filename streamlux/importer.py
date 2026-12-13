@@ -26,7 +26,7 @@ from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 from .folder_exit import STAY_IN_FOLDER, elgato_exit_delay
 from .infobar import import_infobar
-from .layouts import ELGATO_LAYOUTS
+from .layouts import ELGATO_LAYOUTS, GALLEON_100_MODEL
 from .model import (
     KEY_GESTURES,
     MAX_DIAL_LAYERS,
@@ -448,6 +448,23 @@ def _dial_stack(raw, parent, root, archive, image_dir, images, resources):
                      wheel, settings.get("InvertRotation") is True)
 
 
+def _routed_dial_stack(dial, actions, routes, parent, root, archive, image_dir, images, resources):
+    top, bottom = f"{dial},0", f"{dial},1"
+    selected = routes.get(top, top if top in actions else bottom)
+    if isinstance(selected, str) and selected in actions and selected not in (top, bottom):
+        return None
+    records = (actions.get(top), actions.get(bottom))
+    if bottom not in actions and selected != bottom:
+        return None
+    if not any(isinstance(record, dict) for record in records):
+        return None
+    if any(isinstance(record, dict) and record.get("UUID") in {DIAL_STACK, ACTION_WHEEL} for record in records):
+        return None
+    layers = [dict(_dial_bindings(record, parent, root, archive, image_dir, images, resources))
+              if isinstance(record, dict) and record.get("UUID") else {} for record in records]
+    return DialStack(layers, selected=int(selected == bottom), routed=True)
+
+
 def _resolve_page_jumps(pages, order):
     for page in pages.values():
         for binding in page.bindings():
@@ -587,7 +604,18 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
                     kind = controller.get("Type")
                     actions = controller.get("Actions") or {}
                     if kind == "Encoder":
-                        for dial, action in _encoder_slots(actions, controller.get("Routers") or {}):
+                        routes = controller.get("Routers") or {}
+                        routed_dials = set()
+                        if source_model.upper() == GALLEON_100_MODEL:
+                            for dial in range(source_layout.dials):
+                                stack = _routed_dial_stack(dial, actions, routes, member.parent, root, archive,
+                                                           image_dir, images, resources)
+                                if stack is not None:
+                                    page.dial_stacks[str(dial)] = stack
+                                    routed_dials.add(dial)
+                        for dial, action in _encoder_slots(actions, routes):
+                            if dial in routed_dials or not isinstance(action, dict):
+                                continue
                             if action.get("UUID") in {DIAL_STACK, ACTION_WHEEL}:
                                 stack = _dial_stack(action, member.parent, root, archive, image_dir, images, resources)
                                 if stack is not None:

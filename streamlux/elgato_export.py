@@ -46,7 +46,7 @@ from .importer import (
     WINDOW_MAXIMIZE,
 )
 from .infobar import INFOBAR_ADDRESS, NEO_CLOCK, NEO_PAGINATION
-from .layouts import DEVICE_MODELS, ELGATO_LAYOUTS, PREVIEWS
+from .layouts import DEVICE_MODELS, ELGATO_LAYOUTS, GALLEON_100_MODEL, PREVIEWS
 from .model import DIAL_MODES, Binding, Page, Profile, uid
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
@@ -516,7 +516,17 @@ class ActionPackage:
     def profile_dial(self, page, index):
         if self.target is not None and (not re.fullmatch(r"[0-9]{1,2}", index) or int(index) >= self.target.dials):
             raise ValueError("The target deck has no dial at this position")
-        return self.dial(page, index)
+        stack = page.dial_stacks.get(index)
+        if stack and stack.routed and self.target_model == GALLEON_100_MODEL:
+            slots = {}
+            for row, layer in enumerate(stack.layers):
+                slots[f"{index},{row}"] = (self.dial_layer(layer, page)
+                                           or self.record(ADAPTOR, Binding(), children=[None, None, None]))
+            return slots, f"{index},{stack.selected}"
+        action = self.dial(page, index)
+        if stack and stack.routed and self.target is not None:
+            self.adjustments.append(f"{page.name} · Dial {int(index) + 1} uses a regular dial stack on this target.")
+        return ({f"{index},0": action}, f"{index},0") if action is not None else None
 
     def infobar(self, binding):
         if self.target is None:
@@ -582,18 +592,24 @@ class ActionPackage:
                 back["AutoExit"] = auto_exit(page.folder_exit_ms)
             self.profile_control(page, "Folder exit", write_exit)
         indexed = {address.partition(":")[0] for address in page.dials} | page.dial_stacks.keys()
-        dials = {}
+        dials, routes = {}, {}
         for index in sorted(indexed):
             pin = ("dial", index) if self.profile.pinned.has_dial(index) else None
             action = self.profile_control(page, f"Dial {index}", self.profile_dial, page, index, pin=pin)
             if action is not None:
-                dials[f"{index},0"] = action
+                slots, active = action
+                dials.update(slots)
+                if self.target_model == GALLEON_100_MODEL:
+                    routes[f"{index},0"] = active
         neo = None
         if page.infobar is not None:
             pin = ("infobar", INFOBAR_ADDRESS) if self.profile.pinned.infobar is not None else None
             neo = self.profile_control(page, "Neo Infobar", self.infobar, page.infobar, pin=pin)
+        encoder = {"Type": "Encoder", "Actions": dials or None}
+        if routes:
+            encoder["Routers"] = routes
         self.add_json(self.page_path / "manifest.json", {"Name": page.name, "Icon": "", "Controllers": [
-            {"Type": "Keypad", "Actions": keys or None}, {"Type": "Encoder", "Actions": dials or None},
+            {"Type": "Keypad", "Actions": keys or None}, encoder,
             {"Type": "Neo", "Actions": {INFOBAR_ADDRESS: neo} if neo is not None else None},
         ]})
 
