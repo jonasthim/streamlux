@@ -145,6 +145,27 @@ class ProfileFittingTest(unittest.TestCase):
                                      "Timed · Dial 5 stays outside the selected layout.",
                                      "Timed · The Infobar stays outside the selected layout."])
 
+    def test_reuse_an_existing_folder_when_fitting_dials(self):
+        source = Profile("Setup")
+        home = source.page
+        studio = Page("Studio", parent=home.id, keys={"0,0": Binding("back")})
+        source.pages.append(studio)
+        home.keys = {address: Binding("next") for address in key_slots(PLUS)}
+        home.keys["0,0"] = Binding("page", value=studio.id)
+        home.dials = {f"{index}:press": Binding("mute") for index in range(PLUS.dials)}
+        home.dials["4:press"] = Binding("paste_text", value="Extra")
+        studio.dials["4:press"] = Binding("paste_text", value="Studio")
+        workspace = Workspace(profiles=[source])
+
+        fitted, _, remaining = prepare_fitted_profile(workspace, source, PLUS)
+
+        self.assertEqual(remaining, [])
+        root, folder = fitted.pages
+        self.assertEqual((root.keys["0,0"].value, folder.parent), (folder.id, root.id))
+        self.assertEqual(folder.keys["0,0"].kind, "back")
+        self.assertEqual([folder.dial_binding(index, "press").value for index in range(2)], ["Studio", "Extra"])
+        self.assertEqual(set(studio.dials), {"4:press"})
+
     def test_chain_keeps_pins_visible_and_allows_returning_from_each_folder(self):
         source = Profile("Live")
         source.pinned_keys["0,0"] = Binding("mute", "Pinned")

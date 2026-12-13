@@ -897,9 +897,46 @@ class ElgatoExportTests(unittest.TestCase):
             plan = prepare_elgato_profile(store, profile, "Stream Deck +", fit_dials=True)
             self.assertEqual(plan.omissions, [
                 "Cues · Dial 5. This dial needs an available position on its original page",
-                "Cues · Dial 6. There is no available position on this page or in a More folder",
+                "Cues · Dial 6. There is no available position on this page or in a reachable folder",
             ])
             self.assertFalse(any("More" in note for note in plan.adjustments))
+
+    def test_backup_fitting_reuses_a_direct_folder_and_reserves_its_dials(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home, timed, studio = Page("Home"), Page("Timed"), Page("Studio")
+            studio.parent = timed.parent = home.id
+            timed.folder_exit_ms = 3000
+            home.keys = {f"{x},{y}": Binding("next") for y in range(2) for x in range(4)}
+            home.keys["0,0"] = Binding("page", value=timed.id)
+            home.keys["1,0"] = Binding("page", value=studio.id)
+            profile = Profile("Stage", pages=[home, timed, studio])
+            home.dials = {f"{index}:press": Binding("paste_text", value=f"Dial {index}") for index in range(4)}
+            home.dials.update({
+                "4:press": Binding("paste_text", value="Extra cue"),
+                "5:press": Binding("paste_text", value="Second extra cue"),
+            })
+            studio.dials.update({
+                "0:press": Binding("paste_text", value="Studio local"),
+                "4:press": Binding("paste_text", value="Studio overflow"),
+            })
+            plan = prepare_elgato_backup(store, [(profile, "Stream Deck +")], fit_dials=True)
+            self.assertEqual(plan.omissions, [])
+            output = base / "stage.streamDeckProfilesBackup"
+            plan.save(output)
+            restored, = read_profiles(output)
+            pages = {page.name: page for page in restored.pages}
+            self.assertEqual(set(pages), {"Home", "Studio", "Timed"})
+            recovered = pages["Studio"]
+            self.assertEqual(recovered.parent, pages["Home"].id)
+            self.assertEqual(recovered.keys["0,0"].kind, "back")
+            self.assertEqual([recovered.dial_binding(index, "press").value for index in range(4)],
+                             ["Studio local", "Studio overflow", "Extra cue", "Second extra cue"])
+            self.assertEqual(pages["Timed"].dials, {})
+            self.assertEqual(pages["Timed"].folder_exit_ms, 3000)
+            self.assertEqual(set(studio.dials), {"0:press", "4:press"})
+            self.assertIn("4:press", home.dials)
 
     def test_profile_round_trips_neo_infobar_and_plugin_resources(self):
         with tempfile.TemporaryDirectory() as temporary:

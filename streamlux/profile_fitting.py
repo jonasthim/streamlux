@@ -5,6 +5,7 @@ from collections import deque
 from copy import deepcopy
 from dataclasses import replace
 
+from .folder_exit import STAY_IN_FOLDER
 from .layouts import CUSTOM_GRID_NAME
 from .model import DIAL_MODES, KEY_ADDRESS, Binding, Page, PreviewGrid, uid
 from .panel_target import PANEL_PROFILE, panel_profile, panel_target
@@ -262,7 +263,34 @@ def add_dial_folder(profile, pages, target, notes, probe_key):
     return folder
 
 
-def fit_page_dials(profile, pages, target, *, displaced, probe_dial, probe_key, folder_budget):
+def existing_folder_dial_slots(profile, source, target, slots, all_groups, probe_key):
+    children = {pages[0].id: pages[0] for pages in all_groups
+                if pages[0].parent == source.id and pages[0] is not source and pages[0].folder_exit_ms is None}
+    if not children:
+        return
+    geometry = key_slots(target)
+    doors = geometry[1:] if probe_key is not None and source.parent else geometry
+    for address in doors:
+        link = source.keys.get(address)
+        if link is None or link.kind != "page" or link.folder_exit_ms not in (None, STAY_IN_FOLDER):
+            continue
+        folder = children.get(link.value)
+        if folder is None:
+            continue
+        if probe_key is not None:
+            if not probe_key(source, link):
+                continue
+        elif not any(address in folder.keys and folder.keys[address].kind == "back" for address in geometry):
+            continue
+        del children[folder.id]
+        # Give the folder's own extra assignments first use of its free dials.
+        reserved = sum(not profile.pinned.has_dial(index) for index in extra_dials(folder, target))
+        available = [slot for slot in slots if not folder.has_dial(slot)]
+        for slot in available[reserved:]:
+            yield folder, slot
+
+
+def fit_page_dials(profile, pages, target, all_groups, *, displaced, probe_dial, probe_key, folder_budget):
     source = pages[0]
     slots = [str(index) for index in range(target.dials)
              if str(index) != displaced and not profile.pinned.has_dial(index)]
@@ -299,6 +327,7 @@ def fit_page_dials(profile, pages, target, *, displaced, probe_dial, probe_key, 
             for slot in slots:
                 if not folder.has_dial(slot):
                     yield folder, slot
+        yield from existing_folder_dial_slots(profile, source, target, slots, all_groups, probe_key)
         added = 0
         while folder_budget is None or added < folder_budget:
             folder = add_dial_folder(profile, pages, target, notes, probe_key)
@@ -328,7 +357,7 @@ def fit_page_dials(profile, pages, target, *, displaced, probe_dial, probe_key, 
 def fit_profile_dials(profile, groups, target, *, probe_dial=None, probe_key=None, max_pages=None):
     def place_dials(pages, all_groups, *, displaced=None):
         budget = None if max_pages is None else max_pages - sum(map(len, all_groups))
-        return fit_page_dials(profile, pages, target, displaced=displaced, probe_dial=probe_dial,
+        return fit_page_dials(profile, pages, target, all_groups, displaced=displaced, probe_dial=probe_dial,
                              probe_key=probe_key, folder_budget=budget)
 
     groups, notes = fit_pinned_dials(profile, groups, target, place_dials, probe_dial)

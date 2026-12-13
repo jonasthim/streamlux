@@ -693,7 +693,7 @@ class ActionPackage:
                         raise ValueError("This pin and its page overrides could not be fitted together")
                     if not portable_dial(page, index):
                         raise ValueError("This dial needs an available position on its original page")
-                    raise ValueError("There is no available position on this page or in a More folder")
+                    raise ValueError("There is no available position on this page or in a reachable folder")
                 raise ValueError("The target deck has no dial at this position")
         stack = page.dial_stacks.get(index)
         if stack and stack.routed and self.target_model == GALLEON_100_MODEL:
