@@ -146,6 +146,8 @@ class DeviceCheck:
         self.held = set()
         self.observed = {}
         self.reason = ""
+        self.reconnect_detected = False
+        self.reopen_error = ""
         self.initial_page = check_page(layout, "CHECK 1")
         self.reconnected_page = check_page(layout, "CHECK 2")
 
@@ -156,6 +158,10 @@ class DeviceCheck:
     @property
     def confirmable(self):
         return self.phase in {"verify_first_display", "verify_reconnected_display"}
+
+    @property
+    def retryable(self):
+        return self.phase == "reconnect" and self.reconnect_detected
 
     @property
     def test_pattern(self):
@@ -172,6 +178,10 @@ class DeviceCheck:
             prompt = next((prompt for event, prompt in INPUT_PROMPTS.items() if event not in observations),
                           "Waiting for the deck to show the test pattern.")
             return f"After reconnect · {prompt}" if self.phase == "reconnected_input" else prompt
+        if self.retryable:
+            if self.reopen_error:
+                return f"Streamlux will retry opening the deck. {self.reopen_error}"
+            return "The deck is detected. Waiting for the USB connection to open."
         return self.reason or PROMPTS[self.phase]
 
     @property
@@ -235,18 +245,30 @@ class DeviceCheck:
     def observe_connection(self, present, session):
         if not self.active:
             return
-        if not present:
-            if self.phase == "unplug":
+        if self.phase == "unplug":
+            if not present:
                 self.observed["device_disappeared"] = True
                 self.phase = "reconnect"
-            elif self.phase != "reconnect":
+        elif self.phase == "reconnect":
+            self.reconnect_detected = present
+            if not present:
+                self.reopen_error = ""
+            elif session is not None and session is not self.session:
+                self.session = session
+                self.observed["same_device_reopened"] = True
+                self.phase = "repaint"
+        elif not present or session is None:
+            if self.phase in RECONNECTED_PHASES or self.phase == "restore":
+                self.cancel("The deck disconnected again before the check finished.")
+            else:
                 self.cancel("The deck disconnected before the check reached the reconnect step.")
-        elif self.phase == "reconnect" and session is not None and session is not self.session:
-            self.session = session
-            self.observed["same_device_reopened"] = True
-            self.phase = "repaint"
-        elif self.phase != "unplug" and session is not None and session is not self.session:
+        elif session is not self.session:
             self.cancel("The USB connection changed. Start a new check to verify the deck.")
+
+    def reopen_failed(self, error):
+        if self.phase == "reconnect":
+            self.reconnect_detected = True
+            self.reopen_error = str(error)
 
     def finish(self, phase):
         self.phase = phase

@@ -341,6 +341,8 @@ def exercise_device_check_interruptions(win, inventory, deck, transport, wait_un
 
 
 def exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left):
+    from StreamDeck.Transport.Transport import TransportError
+
     def exercise_inputs(key, knob):
         transport.key(key)
         transport.turn(knob, -1)
@@ -372,8 +374,17 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     win.scan(now=True)
     wait_until(lambda: check.phase == "reconnect")
     inventory.append(deck)
-    win.scan(now=True)
+    with patch.object(transport, "open", side_effect=TransportError("Test USB interface is busy")) as reopen:
+        win.scan(now=True)
+        assert check.phase == "reconnect" and win.hardware.deck is None
+        assert "Test USB interface is busy" in win.check_prompt.get_text()
+        assert win.check_retry.get_visible()
+        assert "same_device_reopened" not in check.observed
+        win.scan()
+        reopen.assert_called_once()
+    win.check_retry.emit("clicked")
     wait_until(lambda: check.phase == "verify_reconnected_display")
+    assert not win.check_retry.get_visible()
     assert "CHECK 2" in win.check_prompt.get_text()
     reconnected_pattern = transport.screen
     assert reconnected_pattern != pattern and transport.keys.keys() == first_keys.keys()
@@ -433,6 +444,7 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
         print(f"Verified the simulated {report['hardware']['model']} USB report against release source {report['source']}.")
     transport.key(0)
     wait_until(lambda: win.deck_page.id != page_id)
+    print("USB check reported the failed reopen and recovered on retry.")
 
 
 def exercise(path, desktop, compact, xl):

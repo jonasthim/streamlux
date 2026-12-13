@@ -118,6 +118,30 @@ class DeviceCheckTests(unittest.TestCase):
         self.check.observe_connection(True, object())
         self.assertEqual(self.check.phase, "canceled")
 
+    def test_a_lost_connection_cancels_even_when_the_deck_is_still_listed(self):
+        self.check.observe_connection(True, None)
+        self.assertEqual(self.check.phase, "canceled")
+        self.assertIn("disconnected", self.check.reason)
+
+    def test_a_failed_reopen_can_be_retried_or_the_deck_removed_again(self):
+        self.check.frame_written(self.session, 40)
+        self.collect_inputs()
+        self.check.confirm_display()
+        self.check.observe_connection(False, None)
+        self.assertFalse(self.check.retryable)
+        self.check.observe_connection(True, None)
+        self.assertTrue(self.check.retryable)
+        self.check.reopen_failed("Test interface busy")
+        self.assertIn("Test interface busy", self.check.prompt)
+        self.assertNotIn("same_device_reopened", self.check.observed)
+        self.check.observe_connection(False, None)
+        self.assertFalse(self.check.retryable)
+        self.assertNotIn("Test interface busy", self.check.prompt)
+        self.check.observe_connection(True, object())
+        self.assertEqual(self.check.phase, "repaint")
+        self.assertTrue(self.check.observed["same_device_reopened"])
+        self.assertFalse(self.check.retryable)
+
     def completed_report(self):
         self.check.frame_written(self.session, 40)
         self.collect_inputs()

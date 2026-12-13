@@ -1910,9 +1910,10 @@ class MainWindow(Gtk.ApplicationWindow):
         controls = box(spacing=8)
         self.check_start = button("Start check", lambda _: self.start_device_check(), "quiet")
         self.check_confirm = button("Confirm display", lambda _: self.confirm_device_check(), "accent")
+        self.check_retry = button("Retry connection", lambda _: self.scan(now=True), "quiet")
         self.check_stop = button("Cancel check", lambda _: self.cancel_device_check("Device check canceled."), "quiet")
         self.check_save = button("Save test report", lambda _: self.save_device_check(), "quiet")
-        for control in (self.check_start, self.check_confirm, self.check_stop, self.check_save):
+        for control in (self.check_start, self.check_confirm, self.check_retry, self.check_stop, self.check_save):
             controls.append(control)
         check.append(controls)
         content.append(check)
@@ -1937,6 +1938,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.check_start.set_visible(not active)
         self.check_start.set_sensitive(not active and self.can_check_device())
         self.check_confirm.set_visible(active and check.confirmable)
+        self.check_retry.set_visible(active and check.retryable)
         self.check_stop.set_visible(active)
         self.check_save.set_visible(check is not None)
         if check is not None:
@@ -1973,14 +1975,16 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         hardware = self.hardware
         phase = check.phase
+        retryable = check.retryable
         present = any(identity.sdk_id == check.identity for identity in hardware.identities.values())
         session = hardware.session if hardware.owns_input(hardware.session) and self.deck_view.sdk_id == check.identity else None
         check.observe_connection(present, session)
         if not check.active:
             self.device_check_finished()
-        elif phase != check.phase:
+        elif phase != check.phase or retryable != check.retryable:
             self.update_device_check()
-            self.schedule_sync()
+            if phase != check.phase:
+                self.schedule_sync()
 
     def confirm_device_check(self):
         if self.checking_device(self.deck_view) and self.device_check.confirmable:
@@ -2275,6 +2279,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.device = device
         except (TransportError, OSError, ValueError) as error:
             self.device = IDLE
+            if self.checking_device(self.deck_view) and identity == self.device_check.identity:
+                self.device_check.reopen_failed(error)
             self.flash(f"Could not open the deck. {error}", True)
         else:
             self.flash(self.device_status())
