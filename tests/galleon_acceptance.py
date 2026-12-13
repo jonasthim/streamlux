@@ -186,7 +186,9 @@ def exercise(path, desktop, compact):
     with zipfile.ZipFile(source, "w") as archive:
         archive.writestr("galleon.sdProfile/manifest.json", json.dumps({
             "Name": "Galleon fixture", "Device": {"Model": GALLEON_100_MODEL}, "Controllers": [
+                {"Type": "Keypad", "Actions": {"0,0": {"UUID": ELGATO_BRIGHTNESS}}},
                 {"Type": "Encoder", "Routers": {"1,0": "1,1"}, "Actions": {
+                    "0,0": {"UUID": ELGATO_BRIGHTNESS},
                     "1,0": light(5, "Dim"), "1,1": light(3, "Bright"),
                 }},
             ],
@@ -197,8 +199,6 @@ def exercise(path, desktop, compact):
     home, other = profile.page, Page("Alternate")
     profile.pages.append(other)
     home.keys["2,3"] = Binding("toggle_panel", "Last key")
-    home.dials["0:cw"] = Binding("brightness", value="5")
-    home.dials["0:ccw"] = Binding("brightness", value="5")
     stack = home.dial_stacks["1"]
     assert stack.routed and stack.selected == 1 and [layer["press"].title for layer in stack.layers] == ["Dim", "Bright"]
 
@@ -227,13 +227,18 @@ def exercise(path, desktop, compact):
         encoder, = controllers
         assert encoder["Routers"] == {"0,0": "0,0", "1,0": "1,1"}
         assert set(encoder["Actions"]) == {"0,0", "1,0", "1,1"}
+        assert encoder["Actions"]["0,0"]["UUID"] == ELGATO_BRIGHTNESS
+        assert encoder["Actions"]["0,0"]["Settings"] == {"actionIdx": 0}
     imported, = read_profiles(export)
     assert imported.page.dial_stacks["1"].routed and imported.page.dial_stacks["1"].selected == 1
+    assert imported.page.keys["0,0"].value == "10"
+    assert imported.page.dials["0:cw"].settings["elgato_brightness_dial"] is True
     generic = prepare_elgato_profile(store, profile, "Stream Deck +")
     assert len(generic.omissions) == 1 and "Key 2,3" in generic.omissions[0]
     assert any("regular dial stack" in note for note in generic.adjustments)
 
     left_target, right_target = "id:org.streamlux.Left", "id:org.streamlux.Right"
+    other.dials.update(home.dials)
     home.dials["0:press"] = Binding("audio_app", settings={"audio_target": left_target})
     stack.layers[1]["cw"] = Binding("audio_app", settings={"audio_target": right_target})
     store.save(state)
@@ -418,11 +423,25 @@ def exercise(path, desktop, compact):
         now[0] += .2
         press(False, moved)
         wait_until(lambda: moved.brightness == 75)
+        key(moved, 0)
+        wait_until(lambda: moved.brightness == 85)
+        win.choose_page(win.profile.pages[1])
+        win.brightness.set_value(73)
+        for ticks, expected in ((1, 75), (-1, 70)):
+            dial(moved, left=ticks, turn=True)
+            wait_until(lambda expected=expected: moved.brightness == expected)
+        dial(moved, left=1)
+        wait_until(lambda: ("dials", 0) in win.hardware.held_buttons)
+        dial(moved, left=2, turn=True)
+        wait_until(lambda: moved.brightness == 72)
+        dial(moved)
+        wait_until(lambda: ("dials", 0) not in win.hardware.held_buttons)
         print(f"{desktop}: Galleon restored both dial slots and their route, recognized tap and hold, and exported the selection")
         print(f"{desktop}: Galleon USB discovery, keepalive recovery, key images, upper display, sleep, and reconnect passed")
         print(f"{desktop}: Galleon dial rings followed volume and mute, respected brightness, and recovered after sleep and reconnect")
         print(f"{desktop}: Galleon editor remained responsive during USB settling "
               f"(activation {activate_time:.3f}s, recovery sync {recovery_time:.3f}s, reconnect scans {reconnect_time:.3f}s)")
+        print(f"{desktop}: Windows brightness import restored a default key and normal and held dial adjustments")
     finally:
         app.close_application()
         clock.stop()

@@ -12,7 +12,7 @@ from .actions import (
     ELGATO_OPEN,
     ELGATO_PANEL_TOGGLE,
     SWITCH_FACE_KINDS,
-    elgato_brightness_preset,
+    elgato_brightness_action,
     elgato_close_settings,
     elgato_default_panel,
     elgato_open_target,
@@ -103,7 +103,7 @@ class Binding:
                 if isinstance(fields.get(key), str)} if isinstance(fields, dict) else {}
 
     @classmethod
-    def from_data(cls, data, *, child=False, sequence_face=False, dial=False):
+    def from_data(cls, data, *, child=False, sequence_face=False, dial=False, counterclockwise=False):
         if not isinstance(data, dict):
             raise TypeError("Invalid binding")
         fields = dict(data)
@@ -138,10 +138,11 @@ class Binding:
                        for key, value in binding.plugin_source.items())
                 or not valid_exit_delay(binding.folder_exit_ms, override=True)):
             raise ValueError("Invalid binding fields")
-        if binding.kind == "unavailable" and binding.value == ELGATO_BRIGHTNESS:
-            preset = elgato_brightness_preset(binding.settings)
-            if preset is not None:
-                binding.kind, binding.value = "set_brightness", preset
+        if (binding.kind == "unavailable" and binding.value == ELGATO_BRIGHTNESS
+                and (brightness := elgato_brightness_action(binding.settings))):
+            binding.kind, binding.value = brightness
+            if counterclockwise and binding.kind == "brightness":
+                binding.value = str(-int(binding.value))
         elif binding.kind == "plugin" and binding.value == ELGATO_CLOCK and (config := elgato_clock(binding.settings)):
             binding.kind = "clock"
             binding.value, binding.settings = config
@@ -257,7 +258,8 @@ class DialStack:
         for layer in layers:
             if not isinstance(layer, dict) or set(layer) - modes:
                 raise ValueError("Invalid dial layer")
-            parsed.append({mode: Binding.from_data(binding, dial=True) for mode, binding in layer.items()})
+            parsed.append({mode: Binding.from_data(binding, dial=True, counterclockwise=mode == "ccw")
+                           for mode, binding in layer.items()})
         return cls(parsed, selected, indicator, wheel, inverted, routed)
 
 
@@ -400,7 +402,7 @@ def read_page(page):
             or not all(isinstance(page.get(k), dict) for k in ("keys", "dials"))):
         raise ValueError("Invalid page")
     keys = {k: Binding.from_data(v) for k, v in page["keys"].items()}
-    dials = {k: Binding.from_data(v, dial=True) for k, v in page["dials"].items()}
+    dials = {k: Binding.from_data(v, dial=True, counterclockwise=k.endswith(":ccw")) for k, v in page["dials"].items()}
     stacks = page.get("dial_stacks", {})
     if not isinstance(stacks, dict) or any(
         not isinstance(index, str) or re.fullmatch(r"[0-9]|[1-9][0-9]", index) is None for index in stacks

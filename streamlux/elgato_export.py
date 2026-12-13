@@ -11,6 +11,7 @@ from .action_sharing import copy_control, copy_folders
 from .actions import (
     ACTIONS,
     ELGATO_BRIGHTNESS,
+    ELGATO_BRIGHTNESS_OPERATIONS,
     ELGATO_OPEN,
     ELGATO_OPEN_APP,
     ELGATO_PANEL_TOGGLE,
@@ -27,7 +28,6 @@ from .folder_exit import STAY_IN_FOLDER
 from .importer import (
     ACTION_WHEEL,
     ADAPTOR,
-    BRIGHTNESS,
     DIAL_STACK,
     KEY_LOGIC,
     MAX_IMAGE,
@@ -337,9 +337,11 @@ class ActionPackage:
         if (kind, value) in MEDIA.values():
             operation = next(index for index, pair in MEDIA.items() if pair == (kind, value))
             return self.record(SYSTEM + "multimedia", binding, {"actionIdx": operation})
-        if (kind, value) in BRIGHTNESS.values():
-            operation = next(index for index, pair in BRIGHTNESS.items() if pair == (kind, value))
+        if (kind, value) in ELGATO_BRIGHTNESS_OPERATIONS.values():
+            operation = next(index for index, pair in ELGATO_BRIGHTNESS_OPERATIONS.items() if pair == (kind, value))
             return self.record(ELGATO_BRIGHTNESS, binding, {"actionIdx": operation})
+        if kind == "brightness":
+            raise ValueError("Windows brightness keys require a step of 10 or -10")
         if kind == "url":
             if binding.settings.get("browser_id"):
                 raise ValueError("Choose System default before exporting this website to Windows")
@@ -430,6 +432,11 @@ class ActionPackage:
         press = bindings.get("press")
         if len(bindings) == 1 and press and press.kind == "plugin" and not press.dial_keypad:
             return self.action(press, current, controller="Encoder")
+        if bindings.keys() == {"cw", "ccw"}:
+            clockwise = bindings["cw"]
+            if (clockwise == bindings["ccw"] and (clockwise.kind, clockwise.value) == ("brightness", "5")
+                    and clockwise.settings.get("elgato_brightness_dial") is True):
+                return self.record(ELGATO_BRIGHTNESS, clockwise, {"actionIdx": 0})
         if bindings.keys() == ELGATO_WHEEL_TURNS.keys():
             clockwise = bindings["cw"]
             appearance = (clockwise.title, clockwise.show_title, clockwise.image, clockwise.folder_exit_ms,

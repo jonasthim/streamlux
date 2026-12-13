@@ -34,7 +34,7 @@ from streamlux.importer import (
 )
 from streamlux.infobar import NEO_CLOCK, NEO_PAGINATION
 from streamlux.layouts import PREVIEWS, fit_profile, profile_preview
-from streamlux.model import Binding, Page, Store, Workspace
+from streamlux.model import Binding, DialStack, Page, Profile, Store, Workspace
 from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP, sleep_target
@@ -269,7 +269,7 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(migrated, bindings[-1])
         self.assertEqual(sleep_target(Binding.from_data({"kind": "sleep_deck"}).settings), "")
 
-    def test_imports_fixed_brightness_presets_and_keeps_unknown_operations(self):
+    def test_imports_brightness_keys_and_dials_with_their_windows_steps(self):
         def brightness(index):
             return {"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": index}}
 
@@ -278,11 +278,16 @@ class ProfilesTest(unittest.TestCase):
             with zipfile.ZipFile(path, "w") as archive:
                 archive.writestr("profile.sdProfile/manifest.json", json.dumps({
                     "Controllers": [
-                        {"Type": "Keypad", "Actions": {f"{index},0": brightness(operation)
-                         for index, operation in enumerate((2, 3, 4, 5, 6, 8, "4", True))}},
+                        {"Type": "Keypad", "Actions": {
+                            **{f"{index},0": brightness(operation)
+                               for index, operation in enumerate((2, 3, 4, 5, 6, 8, "4", True, None, 0, 1))},
+                            "11,0": {"UUID": ELGATO_BRIGHTNESS},
+                        }},
                         {"Type": "Encoder", "Actions": {
                             "0,0": brightness(4),
                             "1,0": {"UUID": ADAPTOR, "Actions": [brightness(5), {}, brightness(2)]},
+                            "2,0": {"UUID": ELGATO_BRIGHTNESS},
+                            "3,0": {"UUID": ADAPTOR, "Actions": [{"UUID": ELGATO_BRIGHTNESS}, {}, brightness(1)]},
                         }},
                     ],
                 }))
@@ -290,22 +295,38 @@ class ProfilesTest(unittest.TestCase):
         keys = profile.page.keys
         self.assertEqual([(keys[f"{index},0"].kind, keys[f"{index},0"].value) for index in range(5)],
                          [("set_brightness", value) for value in ("100", "75", "50", "25", "0")])
-        for index, operation in enumerate((8, "4", True), 5):
+        for index, operation in enumerate((8, "4", True, None), 5):
             binding = keys[f"{index},0"]
             self.assertEqual((binding.kind, binding.value), ("unavailable", ELGATO_BRIGHTNESS))
             self.assertEqual(binding.settings, {"actionIdx": operation})
+        self.assertEqual([(keys[f"{index},0"].kind, keys[f"{index},0"].value) for index in range(9, 12)],
+                         [("brightness", "10"), ("brightness", "-10"), ("brightness", "10")])
         dials = profile.page.dials
         self.assertEqual({slot: (binding.kind, binding.value) for slot, binding in dials.items()},
                          {"0:press": ("set_brightness", "50"),
                           "1:ccw": ("set_brightness", "25"),
-                          "1:cw": ("set_brightness", "100")})
+                          "1:cw": ("set_brightness", "100"),
+                          "2:cw": ("brightness", "5"), "2:ccw": ("brightness", "5"),
+                          "3:cw": ("brightness", "-10"), "3:ccw": ("brightness", "-10")})
+        self.assertIs(dials["2:cw"].settings.get("elgato_brightness_dial"), True)
+        self.assertNotIn("elgato_brightness_dial", dials["3:ccw"].settings)
 
-    def test_saved_elgato_brightness_presets_upgrade_in_gesture_slots(self):
+    def test_saved_elgato_brightness_controls_recover_in_gesture_and_turn_slots(self):
         legacy = Binding("unavailable", "Night", ELGATO_BRIGHTNESS, settings={"actionIdx": 6})
+        increase = Binding("unavailable", "Brighter", ELGATO_BRIGHTNESS)
         unknown = Binding("unavailable", "Unknown", ELGATO_BRIGHTNESS, settings={"actionIdx": 999})
-        loaded = Binding.from_data(asdict(Binding("key_gestures", steps=[legacy, unknown, Binding()])))
+        loaded = Binding.from_data(asdict(Binding("key_gestures", steps=[legacy, unknown, increase])))
         self.assertEqual(loaded.steps[0], Binding("set_brightness", "Night", "0", settings={"actionIdx": 6}))
         self.assertEqual(loaded.steps[1], unknown)
+        self.assertEqual(loaded.steps[2], Binding("brightness", "Brighter", "10"))
+        profile = Profile("Brightness")
+        profile.page.dials["0:ccw"] = increase
+        profile.page.dials["0:cw"] = Binding("brightness", value="5", settings={"actionIdx": 0})
+        profile.page.dial_stacks["1"] = DialStack([{"ccw": increase}])
+        recovered = Workspace.from_data(Workspace(profiles=[profile]).to_data()).profile
+        self.assertEqual(recovered.page.dials["0:ccw"].value, "-10")
+        self.assertEqual(recovered.page.dials["0:cw"].value, "5")
+        self.assertEqual(recovered.page.dial_stacks["1"].active["ccw"].value, "-10")
 
     def test_imports_routed_dial_stack_layers_and_recovers_them_from_workspace(self):
         lights = {"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": 3}}

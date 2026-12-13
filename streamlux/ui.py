@@ -4615,6 +4615,17 @@ class MainWindow(Gtk.ApplicationWindow):
                 held_direction = binding.settings.get("wheel_held_direction")
                 if isinstance(held_direction, str) and held_direction:
                     binding = replace(binding, value=held_direction)
+            if binding and binding.kind == "brightness" and binding.settings.get("elgato_brightness_dial") is True:
+                brightness = self.deck_brightness(view)
+                if panel is None and index in view.hardware.held_dials:
+                    brightness += value
+                else:
+                    # Round toward the next detent in the direction of rotation.
+                    step = 5
+                    if value < 0:
+                        brightness += step - 1
+                    brightness = (brightness // step + value) * step
+                binding = replace(binding, kind="set_brightness", value=str(max(0, min(100, brightness))))
         else:
             address = f"{index}:press"
             if stack:

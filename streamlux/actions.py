@@ -74,7 +74,11 @@ COLORS = {
 }
 
 ELGATO_BRIGHTNESS = "com.elgato.streamdeck.system.keybrightness"
-ELGATO_BRIGHTNESS_PRESETS = {2: "100", 3: "75", 4: "50", 5: "25", 6: "0"}
+ELGATO_BRIGHTNESS_OPERATIONS = {
+    0: ("brightness", "10"), 1: ("brightness", "-10"),
+    2: ("set_brightness", "100"), 3: ("set_brightness", "75"), 4: ("set_brightness", "50"),
+    5: ("set_brightness", "25"), 6: ("set_brightness", "0"),
+}
 ELGATO_OPEN = "com.elgato.streamdeck.system.open"
 ELGATO_OPEN_APP = "com.elgato.streamdeck.system.openapp"
 ELGATO_CLOSE = "com.elgato.streamdeck.system.close"
@@ -170,9 +174,9 @@ def focus_existing_window(settings):
     return source is not None and source.get("bring_to_front") is True
 
 
-def elgato_brightness_preset(settings):
-    operation = settings.get("actionIdx")
-    return ELGATO_BRIGHTNESS_PRESETS.get(operation) if type(operation) is int else None
+def elgato_brightness_action(settings):
+    operation = settings.get("actionIdx", 0)
+    return ELGATO_BRIGHTNESS_OPERATIONS.get(operation) if type(operation) is int else None
 
 
 def brightness_percent(value):

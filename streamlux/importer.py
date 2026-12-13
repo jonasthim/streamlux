@@ -13,11 +13,11 @@ from PIL import Image
 
 from .actions import (
     ELGATO_BRIGHTNESS,
-    ELGATO_BRIGHTNESS_PRESETS,
     ELGATO_CLOSE,
     ELGATO_OPEN,
     ELGATO_OPEN_APP,
     ELGATO_PANEL_TOGGLE,
+    elgato_brightness_action,
     elgato_close_settings,
     elgato_default_panel,
     elgato_open_target,
@@ -94,11 +94,6 @@ MEDIA = {
     4: ("mute", ""),
     5: ("volume", "5"),
     6: ("volume", "-5"),
-}
-BRIGHTNESS = {
-    0: ("brightness", "5"),
-    1: ("brightness", "-5"),
-    **{operation: ("set_brightness", value) for operation, value in ELGATO_BRIGHTNESS_PRESETS.items()},
 }
 
 
@@ -294,10 +289,11 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.kind, binding.value = "back", ""
     elif action in (PAGE + "next", PAGE + "previous"):
         binding.kind, binding.value = action.removeprefix(PAGE), ""
-    elif action in (SYSTEM + "multimedia", ELGATO_BRIGHTNESS):
-        options = MEDIA if action == SYSTEM + "multimedia" else BRIGHTNESS
+    elif action == ELGATO_BRIGHTNESS:
+        binding.kind, binding.value = elgato_brightness_action(settings) or ("unavailable", action)
+    elif action == SYSTEM + "multimedia":
         operation = settings.get("actionIdx")
-        binding.kind, binding.value = (options.get(operation, ("unavailable", action))
+        binding.kind, binding.value = (MEDIA.get(operation, ("unavailable", action))
                                        if type(operation) is int else ("unavailable", action))
     elif action == KEY_LOGIC and keypad:
         children = (raw.get("Actions") or [])[:len(KEY_GESTURES)]
@@ -400,7 +396,8 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
         yield "press", replace(binding, kind="mute", value="")
         for mode in ("cw", "ccw"):
             yield mode, replace(binding, kind="volume", value="5")
-    elif binding.kind == "brightness" and operation == 0:
+    elif binding.kind == "brightness" and binding.value == "10":
+        binding = replace(binding, value="5", settings={**binding.settings, "elgato_brightness_dial": True})
         for mode in ("cw", "ccw"):
             yield mode, binding
     elif binding.kind == "audio_device" and binding.settings["audio_operation"] == "adjust":

@@ -602,7 +602,7 @@ class ElgatoExportTests(unittest.TestCase):
             store = Store(base / "workspace.json")
             profile = Profile("Deck")
             profile.pinned.dial_stacks["3"] = DialStack([
-                {"ccw": Binding("brightness", value="5"), "cw": Binding("brightness", value="5")},
+                {"ccw": Binding("brightness", value="10"), "cw": Binding("brightness", value="10")},
                 {"press": Binding("set_brightness", value="50")},
             ], selected=1, show_indicator=False)
             output = base / "dial.streamDeckAction"
@@ -616,10 +616,13 @@ class ElgatoExportTests(unittest.TestCase):
                 self.assertEqual(encoder["Actions"][0]["UUID"], ADAPTOR)
                 self.assertEqual(encoder["Actions"][0]["Actions"][0]["Settings"]["actionIdx"], 1)
             placement, _, _ = prepare_action(output, Page("Recipient"), "dials", "1:press")
-            self.assertEqual(placement.dial_stacks["1"].layers[0]["ccw"].value, "5")
-            self.assertEqual(placement.dial_stacks["1"].layers[0]["cw"].value, "5")
+            self.assertEqual(placement.dial_stacks["1"].layers[0]["ccw"].value, "10")
+            self.assertEqual(placement.dial_stacks["1"].layers[0]["cw"].value, "10")
             self.assertEqual(placement.dial_stacks["1"].selected, 1)
             self.assertFalse(placement.dial_stacks["1"].show_indicator)
+            profile.page.keys["0,0"] = Binding("brightness", value="5")
+            with self.assertRaisesRegex(ValueError, "Windows brightness keys require a step of 10 or -10"):
+                export_elgato_action(output, store, profile, profile.page, "keys", "0,0")
 
     def test_nonportable_commands_leave_the_destination_intact(self):
         with tempfile.TemporaryDirectory() as temporary:
