@@ -49,7 +49,7 @@ from .importer import (
 )
 from .infobar import INFOBAR_ADDRESS, NEO_CLOCK, NEO_PAGINATION
 from .layouts import DEVICE_MODELS, ELGATO_LAYOUTS, GALLEON_100_MODEL, PREVIEWS
-from .model import DIAL_MODES, Binding, Page, Profile, uid
+from .model import DIAL_MODES, IMAGE_ID, Binding, Page, Profile, uid
 from .profile_fitting import KEY_COORDINATES, fit_page_keys
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
@@ -282,17 +282,20 @@ class ActionPackage:
             raise ValueError("Action package manifest exceeds the size limit")
         self.add(path, payload)
 
+    def image(self, name):
+        if not name:
+            return ""
+        if IMAGE_ID.fullmatch(name) is None:
+            raise ValueError("Invalid shared image")
+        with (self.store.images / name).open("rb") as handle:
+            data = handle.read(MAX_IMAGE + 1)
+        check_image(name, data)
+        relative = f"Images/{name}"
+        self.add(self.page_path / relative, data)
+        return relative
+
     def state(self, face, *, include_style_defaults=True):
-        image = ""
-        if face.image:
-            if not re.fullmatch(r"[0-9a-f]{64}\.png", face.image):
-                raise ValueError("Invalid shared key image")
-            with (self.store.images / face.image).open("rb") as handle:
-                data = handle.read(MAX_IMAGE + 1)
-            check_image(face.image, data)
-            image = f"Images/{face.image}"
-            self.add(self.page_path / image, data)
-        return {"Title": face.title, "Image": image, "ShowTitle": face.show_title,
+        return {"Title": face.title, "Image": self.image(face.image), "ShowTitle": face.show_title,
                 **(face.title_style or TitleStyle()).elgato_fields(include_defaults=include_style_defaults)}
 
     def attach(self, filename, data):
@@ -700,7 +703,8 @@ class ActionPackage:
         encoder = {"Type": "Encoder", "Actions": dials or None}
         if routes:
             encoder["Routers"] = routes
-        self.add_json(self.page_path / "manifest.json", {"Name": page.name, "Icon": "", "Controllers": [
+        icon = self.profile_control(page, "Page icon", self.image, page.icon) or ""
+        self.add_json(self.page_path / "manifest.json", {"Name": page.name, "Icon": icon, "Controllers": [
             {"Type": "Keypad", "Actions": keys or None}, encoder,
             {"Type": "Neo", "Actions": {INFOBAR_ADDRESS: neo} if neo is not None else None},
         ]})

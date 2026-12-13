@@ -45,6 +45,7 @@ MAX_DIAL_LAYERS = 64
 DECK_ID = re.compile(r"streamlux-[0-9a-f]{32}\Z")
 PINNED_PARENT = "streamlux-pinned-keys"
 KEY_ADDRESS = re.compile(r"(?:[0-9]|[1-9][0-9]),(?:[0-9]|[1-9][0-9])\Z")
+IMAGE_ID = re.compile(r"[0-9a-f]{64}\.png\Z")
 
 
 def uid():
@@ -273,6 +274,7 @@ class Page:
     dial_stacks: dict[str, DialStack] = field(default_factory=dict)
     infobar: Binding | None = None
     folder_exit_ms: int | None = None
+    icon: str = ""
 
     def binding_maps(self):
         yield self.keys
@@ -417,7 +419,10 @@ def read_page(page):
     exit_delay = page.get("folder_exit_ms")
     if not valid_exit_delay(exit_delay):
         raise ValueError("Invalid folder exit delay")
-    return Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks, infobar, exit_delay)
+    icon = page.get("icon", "")
+    if not isinstance(icon, str) or (icon and IMAGE_ID.fullmatch(icon) is None):
+        raise ValueError("Invalid page icon reference")
+    return Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks, infobar, exit_delay, icon)
 
 
 @dataclass(frozen=True)

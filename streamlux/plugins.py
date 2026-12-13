@@ -26,13 +26,12 @@ import gi
 from PIL import Image, ImageOps
 
 gi.require_version("Soup", "3.0")
-gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import GdkPixbuf, Gio, GLib, Soup
+from gi.repository import Gio, GLib, Soup
 
 from .action_status import ActionStatus
 from .application_monitor import ApplicationMonitor, MonitoredApplications
 from .feedback_layout import ENCODER_PRESETS, FeedbackLayout, encoder_preset
-from .importer import MAX_IMAGE, normalize_image, store_image
+from .importer import MAX_IMAGE, normalize_image, store_image, svg_image
 from .infobar import INFOBAR_ADDRESS
 from .inspector import Inspector, inspector_entry
 from .model import DIAL_MODES
@@ -103,21 +102,7 @@ def decode_image(data, size, *, svg=False):
     if len(data) > MAX_IMAGE:
         raise ValueError("Images must be at most 8 MB")
     if svg:
-        loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
-
-        def resize(target, width, height):
-            ratio = min(size[0] / max(1, width), size[1] / max(1, height))
-            target.set_size(max(1, round(width * ratio)), max(1, round(height * ratio)))
-
-        loader.connect("size-prepared", resize)
-        try:
-            loader.write(data)
-        finally:
-            loader.close()
-        pixels = loader.get_pixbuf()
-        mode = "RGBA" if pixels.get_has_alpha() else "RGB"
-        dimensions = pixels.get_width(), pixels.get_height()
-        return Image.frombytes(mode, dimensions, pixels.get_pixels(), "raw", mode, pixels.get_rowstride()).convert("RGBA")
+        return svg_image(data, size)
     with Image.open(BytesIO(normalize_image(data))) as pixels:
         return ImageOps.contain(pixels, size, Image.Resampling.LANCZOS)
 

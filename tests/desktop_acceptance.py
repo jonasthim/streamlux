@@ -463,6 +463,63 @@ def main():
             win.save()
             win.refresh()
 
+        def check_page_icons(win):
+            original_id = win.profile.id
+            vector = ('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24">'
+                      '<circle cx="16" cy="12" r="10" fill="#40cfff"/></svg>')
+            source = directory / "page-art.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("source.sdProfile/manifest.json", json.dumps({
+                    "Name": "Page artwork", "Icon": "Images/page.svg", "Actions": {},
+                }))
+                archive.writestr("source.sdProfile/Images/page.svg", vector)
+            win.import_file(source)
+            profile_id, imported = win.profile.id, win.page.icon
+            assert imported and (win.store.images / imported).is_file()
+            assert next(descendants(win.pages, Gtk.Image)).get_paintable() is not None
+
+            def open_settings():
+                win.rename_button.emit("clicked")
+                return next(window for window in Gtk.Window.list_toplevels()
+                            if window.get_title() == "Edit profile and page")
+
+            settings = open_settings()
+            editor_button(settings, "Remove icon").emit("clicked")
+            settings.response(Gtk.ResponseType.CANCEL)
+            assert win.page.icon == imported
+            settings = open_settings()
+            editor_button(settings, "Remove icon").emit("clicked")
+            settings.response(Gtk.ResponseType.OK)
+            assert win.page.icon == "" and not list(descendants(win.pages, Gtk.Image))
+            win.change_history(True)
+            assert win.page.icon == imported and next(descendants(win.pages, Gtk.Image)).get_paintable() is not None
+
+            selected = directory / "replacement.svg"
+            selected.write_text(vector.replace("#40cfff", "#ed4080"))
+            settings = open_settings()
+
+            def choose(title, patterns, action, **kwargs):
+                assert title == "Choose a page icon" and "*.svg" in patterns and kwargs["parent"] is settings
+                action(selected)
+
+            with patch.object(win, "pick_file", side_effect=choose):
+                editor_button(settings, "Choose icon").emit("clicked")
+            settings.response(Gtk.ResponseType.OK)
+            updated = Store(path).load().profile.page.icon
+            assert updated and updated != imported
+            output = directory / "updated-page.streamDeckProfile"
+            with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
+                win.export_profile()
+                target = next(window for window in Gtk.Window.list_toplevels()
+                              if window.get_title() == "Export Elgato profile")
+                target.response(Gtk.ResponseType.OK)
+            recovered, = read_profiles(output, win.store.images)
+            assert recovered.page.icon == updated
+            win.choose_profile(next(item for item in win.workspace.profiles if item.id == original_id))
+            win.workspace.profiles[:] = [item for item in win.workspace.profiles if item.id != profile_id]
+            win.save()
+            win.refresh()
+
         def assign_application(win):
             win.pick("keys", "3,1")
             choices = next(descendants(win.editor, Gtk.DropDown))
@@ -800,6 +857,8 @@ def main():
                 complete.add("review fitted Windows export keys and trigger an action from its More folder")
                 check_native_profile_fit(win)
                 complete.add("fit profile keys in a Linux copy and route simulated deck input")
+                check_page_icons(win)
+                complete.add("import, edit, undo and export page icons")
                 check_profile_bundle(win)
                 complete.add("export, merge and undo linked Streamlux profiles")
 
@@ -1077,8 +1136,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 21:
-            raise RuntimeError(f"Expected 21 desktop workflows, completed {len(complete)}")
+        if len(complete) != 22:
+            raise RuntimeError(f"Expected 22 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

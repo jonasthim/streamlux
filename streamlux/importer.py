@@ -122,10 +122,44 @@ def normalize_image(data):
                 return output.getvalue()
 
 
-def store_image(directory, data):
+def svg_image(data, size):
+    import gi
+
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf, GLib
+
+    try:
+        loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+
+        def resize(target, width, height):
+            ratio = min(size[0] / max(1, width), size[1] / max(1, height))
+            target.set_size(max(1, round(width * ratio)), max(1, round(height * ratio)))
+
+        loader.connect("size-prepared", resize)
+        try:
+            loader.write(data)
+        finally:
+            loader.close()
+        pixels = loader.get_pixbuf()
+        if pixels is None:
+            raise ValueError("SVG has no image")
+        mode = "RGBA" if pixels.get_has_alpha() else "RGB"
+        dimensions = pixels.get_width(), pixels.get_height()
+        return Image.frombytes(mode, dimensions, pixels.get_pixels(), "raw", mode,
+                               pixels.get_rowstride()).convert("RGBA")
+    except GLib.Error as error:
+        raise ValueError("Could not read the SVG image") from error
+
+
+def store_image(directory, data, *, svg=False):
     if len(data) > MAX_IMAGE:
         raise ValueError("Images must be at most 8 MB")
-    image = normalize_image(data)
+    if svg:
+        with svg_image(data, (512, 512)) as pixels, io.BytesIO() as output:
+            pixels.save(output, format="PNG")
+            image = output.getvalue()
+    else:
+        image = normalize_image(data)
     filename = hashlib.sha256(image).hexdigest() + ".png"
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / filename
@@ -148,23 +182,28 @@ def _manifest(archive, member):
     return value
 
 
-def _state_image(state, parent, root, archive, image_dir, images):
-    image = state.get("Image")
+def _archive_image(image, parent, root, archive, image_dir, images, *, allow_svg=False):
     if not isinstance(image, str) or not image or image_dir is None:
         return ""
     relative = PurePosixPath(image.replace("\\", "/"))
     if relative.is_absolute() or ".." in relative.parts:
         return ""
+    svg = allow_svg and relative.suffix.casefold() == ".svg"
     for candidate in (parent / relative, root / relative):
-        if str(candidate) in images:
-            return images[str(candidate)]
+        key = candidate, svg
+        if key in images:
+            return images[key]
         try:
-            saved = store_image(image_dir, _read(archive, candidate, MAX_IMAGE))
-        except (KeyError, OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+            saved = store_image(image_dir, _read(archive, candidate, MAX_IMAGE), svg=svg)
+        except (ImportError, KeyError, OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
             continue
-        images[str(candidate)] = saved
+        images[key] = saved
         return saved
     return ""
+
+
+def _state_image(state, parent, root, archive, image_dir, images):
+    return _archive_image(state.get("Image"), parent, root, archive, image_dir, images)
 
 
 def _state_at(states, index):
@@ -594,6 +633,8 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
                 else:
                     continue
                 page = Page(content.get("Name") or "", id=page_id)
+                page.icon = _archive_image(content.get("Icon"), member.parent, root, archive, image_dir, images,
+                                           allow_svg=True)
                 controllers = content.get("Controllers") or [
                     {"Type": "Keypad", "Actions": content.get("Actions", {})}
                 ]

@@ -18,7 +18,8 @@ from .control_panel import (
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
@@ -563,7 +564,7 @@ class MainWindow(Gtk.ApplicationWindow):
         text.append(self.page_title)
         text.append(self.details)
         titlebar.append(text)
-        self.rename_button = button("Edit profile and page names", lambda _: self.rename(), "quiet",
+        self.rename_button = button("Edit profile and page", lambda _: self.rename(), "quiet",
                                     "document-edit-symbolic")
         self.rename_button.set_valign(Gtk.Align.CENTER)
         titlebar.append(self.rename_button)
@@ -2085,8 +2086,21 @@ class MainWindow(Gtk.ApplicationWindow):
             item = button(page.name, lambda _, item=page: self.choose_page(item),
                           "pill-active" if page is self.page else "pill")
             item.set_tooltip_text(f"Folder {page.name}" if page.parent else page.name)
-            item.get_child().set_ellipsize(3)
-            item.get_child().set_max_width_chars(17)
+            title = item.get_child()
+            title.set_ellipsize(3)
+            title.set_max_width_chars(17)
+            if page.icon:
+                try:
+                    picture = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(self.store.images / page.icon), 18, 18, True)
+                except GLib.Error:
+                    pass
+                else:
+                    contents = box(spacing=6)
+                    item.set_child(None)
+                    contents.append(Gtk.Image.new_from_pixbuf(picture))
+                    contents.append(title)
+                    item.set_child(contents)
+                    item.update_property([Gtk.AccessibleProperty.LABEL], [page.name])
             self.pages.append(item)
 
     def build_console(self):
@@ -3548,7 +3562,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh()
         return saved
 
-    def entry_dialog(self, title, values, callback):
+    def entry_dialog(self, title, values, callback, *, extra=None):
         dialog = Gtk.Dialog(title=title, transient_for=self, modal=True)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dialog.add_button("Save", Gtk.ResponseType.OK)
@@ -3561,6 +3575,8 @@ class MainWindow(Gtk.ApplicationWindow):
             entry = Gtk.Entry(text=value, activates_default=True, max_length=80)
             contents.append(entry)
             fields.append(entry)
+        if extra is not None:
+            contents.append(extra)
 
         def response(_, answer):
             if answer == Gtk.ResponseType.OK:
@@ -3693,13 +3709,28 @@ class MainWindow(Gtk.ApplicationWindow):
                             "This removes its bindings, nested folders, and links to them.", remove)
 
     def rename(self):
-        def update(profile, page):
+        profile, page = self.profile, self.page
+        image = [page.icon]
+        controls = box(True, 6)
+        controls.append(label("Page icon", "field-label"))
+        caption = label("Custom icon selected" if page.icon else "Default icon", "muted")
+        controls.append(caption)
+        row = box(spacing=8)
+        row.append(button("Choose icon", lambda _: self.choose_image(image, caption, page_icon=True), "quiet"))
+        row.append(button("Remove icon", lambda _: self.remove_image(image, caption), "quiet"))
+        controls.append(row)
+
+        def update(profile_name, page_name):
+            if not any(item is profile for item in self.workspace.profiles) or not any(
+                item is page for item in profile.pages
+            ):
+                return
             before = self.workspace.snapshot()
-            self.profile.name = profile
-            self.page.name = page
-            self.commit_edit("rename profile or page", before)
-        self.entry_dialog("Edit names", [("Profile name", self.profile.name),
-                                         ("Page name", self.page.name)], update)
+            profile.name, page.name, page.icon = profile_name, page_name, image[0]
+            self.commit_edit("edit profile and page", before)
+
+        self.entry_dialog("Edit profile and page", [("Profile name", profile.name), ("Page name", page.name)],
+                          update, extra=controls)
 
     def path_buttons(self, field):
         controls = box(spacing=8)
@@ -4431,18 +4462,23 @@ class MainWindow(Gtk.ApplicationWindow):
             if self.refresh_binding_controls is not None:
                 self.refresh_binding_controls()
 
-    def choose_image(self, image, message):
+    def choose_image(self, image, message, *, page_icon=False):
         def apply(path):
             try:
                 with path.open("rb") as handle:
-                    image[0] = store_image(self.store.images, handle.read(MAX_IMAGE + 1))
+                    svg = page_icon and path.suffix.casefold() == ".svg"
+                    image[0] = store_image(self.store.images, handle.read(MAX_IMAGE + 1), svg=svg)
             except (OSError, ValueError, Image.DecompressionBombError,
                     Image.DecompressionBombWarning) as error:
                 self.flash(f"Could not load the image. {error}", True)
                 return
             message.set_text("Custom icon selected")
         from PIL import Image
-        self.pick_file("Choose a key image", ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"], apply)
+        patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"]
+        if page_icon:
+            patterns.append("*.svg")
+        self.pick_file("Choose a page icon" if page_icon else "Choose a key image", patterns, apply,
+                       parent=message.get_root())
 
     @staticmethod
     def remove_image(image, message):

@@ -81,6 +81,9 @@ class BackupTests(unittest.TestCase):
             name = store_image(store.images, image.getvalue())
             source.profile.page.keys["0,0"] = Binding(
                 "sequence", "Sequence", image=name, steps=[Binding("delay", value="500")])
+            icon = BytesIO()
+            Image.new("RGBA", (16, 8), "cyan").save(icon, format="PNG")
+            source.profile.page.icon = store_image(store.images, icon.getvalue())
             sound = store_sound(store.sounds, b"Audio asset fixture", ".wav")
             source.profile.page.keys["0,0"].steps.append(Binding("sound", settings={"sound_asset": sound}))
             animation = BytesIO()
@@ -109,6 +112,8 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(result.profile.preview_model, "Stream Deck Mini")
             self.assertEqual(result.profile.page.keys["0,0"].steps[0].value, "500")
             self.assertEqual((target.images / name).read_bytes(), (store.images / name).read_bytes())
+            self.assertEqual(result.profile.page.icon, source.profile.page.icon)
+            self.assertEqual((target.images / result.profile.page.icon).read_bytes(), icon.getvalue())
             self.assertEqual((target.sounds / sound).read_bytes(), (store.sounds / sound).read_bytes())
             self.assertEqual((target.screensavers / artwork).read_bytes(), animation.getvalue())
             self.assertEqual(result.screensaver, source.screensaver)

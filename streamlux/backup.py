@@ -3,7 +3,6 @@
 import hashlib
 import io
 import json
-import re
 import zipfile
 from pathlib import Path
 
@@ -11,7 +10,7 @@ from PIL import Image
 
 from .actions import ACTIONS
 from .importer import MAX_IMAGE
-from .model import Workspace
+from .model import IMAGE_ID, Workspace
 from .resource_assets import (
     RESOURCE_DIRECTORY,
     RESOURCE_LIMIT,
@@ -35,7 +34,6 @@ PROFILE_FORMAT = "streamlux-profiles"
 MAX_WORKSPACE = 8 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 MAX_ASSETS = 2048
-IMAGE_ID = re.compile(r"[0-9a-f]{64}\.png\Z")
 
 
 def assets(workspace):
@@ -43,7 +41,13 @@ def assets(workspace):
     if asset := workspace.screensaver.asset:
         names[SCREENSAVER_DIRECTORY].add(asset)
     for profile in workspace.profiles:
-        infobars = {id(page.infobar) for page in (*profile.pages, profile.pinned)}
+        pages = (*profile.pages, profile.pinned)
+        for page in pages:
+            if page.icon:
+                if not IMAGE_ID.fullmatch(page.icon):
+                    raise ValueError("Workspace contains an invalid page icon reference")
+                names["images"].add(page.icon)
+        infobars = {id(page.infobar) for page in pages}
         for binding in profile.bindings():
             for item in binding.walk():
                 if (item.kind not in ACTIONS and item.kind != "delay"

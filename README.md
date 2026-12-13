@@ -77,6 +77,8 @@ Enable **Fit extra keys to the target deck** to move compatible keys that fall o
 
 To adapt a profile for Linux, choose **Fit keys to deck** under **Profiles**, select a target, and review the new positions before creating a copy. Keys use open positions first, with **More** folders when a page needs extra space. The review identifies any keys that still sit outside the selected grid. **Undo edit** removes the fitted copy and returns to the previous selection.
 
+Page icons appear beside page names in the editor. Open **Edit profile and page** above the deck to choose or remove an icon. Imported page artwork travels with Streamlux profile bundles, workspace backups, and Windows profile exports. Reimport an older Elgato archive to recover its page icons.
+
 The Windows preview includes left-half, right-half, and maximize window actions, local or named-zone clocks, and default input or output mute controls. A portable default-device volume dial uses the same step in both directions and toggles mute when pressed.
 
 The deck can follow the focused application on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland. Select a profile, open **Settings → Application profiles**, choose an installed application, and enable automatic switching. The profile selected in the editor is the fallback for unlinked apps. The editor keeps its selection and unsaved changes while the deck switches, and the bottom bar shows the deck's active profile. Switching continues when the editor is hidden if **Keep the deck active when I close the editor** is enabled. An automatic profile remembers its current deck page for that session.
