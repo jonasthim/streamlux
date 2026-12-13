@@ -6,6 +6,7 @@ import wave
 import zipfile
 from dataclasses import asdict
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -34,13 +35,80 @@ from streamlux.importer import (
 )
 from streamlux.infobar import NEO_CLOCK, NEO_PAGINATION
 from streamlux.layouts import PREVIEWS, fit_profile, profile_preview
-from streamlux.model import Binding, DialStack, Page, Profile, Store, Workspace
+from streamlux.model import Binding, DialStack, Page, Profile, Store, Workspace, uid
+from streamlux.profile_import import elgato_pack_entries, prepare_elgato_import
+from streamlux.profile_switch import ELGATO_SWITCH_PROFILE, switch_profile_target
 from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import ELGATO_HOTKEY_SWITCH
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP, sleep_target
 
 
 class ProfilesTest(unittest.TestCase):
+    def test_import_reads_selected_profiles_in_a_zip_and_resolves_links_between_them(self):
+        source_id, target_id = uid(), uid()
+
+        def pack(identity, manifest):
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w") as archive:
+                archive.writestr(f"Profiles/{identity}.sdProfile/manifest.json", json.dumps(manifest))
+            return output.getvalue()
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            path = root / "Variants.ZIP"
+            source = pack(source_id, {"Actions": {"0,0": {
+                "UUID": ELGATO_SWITCH_PROFILE, "Settings": {"ProfileUUID": target_id},
+            }}})
+            target = pack(target_id, {"Name": "Destination", "Actions": {}})
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("Windows/Source.STREAMDECKPROFILE", source)
+                archive.writestr("Windows/Destination.streamDeckProfile", target)
+                archive.writestr("Mac/Bad.streamDeckProfile", "broken profile")
+                archive.writestr("__MACOSX/Windows/._Source.STREAMDECKPROFILE", "metadata")
+                archive.writestr("../Outside.streamDeckProfile", target)
+                archive.writestr("Installer.exe", "ancillary data")
+            entries = elgato_pack_entries(path)
+            self.assertEqual([entry.filename for entry in entries],
+                             ["Mac/Bad.streamDeckProfile", "Windows/Destination.streamDeckProfile",
+                              "Windows/Source.STREAMDECKPROFILE"])
+            workspace = Workspace(profiles=[Profile("Destination", source_uuid=target_id)])
+            staging = Store(root / "staging" / "workspace.json")
+            profiles, _, notes = prepare_elgato_import(path, staging, workspace, object(), entries=entries[1:])
+            imported_target, imported_source = profiles
+            self.assertEqual([profile.name for profile in profiles], ["Destination (2)", "Source"])
+            self.assertEqual(len(workspace.profiles), 1)
+            self.assertEqual(notes, [])
+            self.assertIs(switch_profile_target(imported_source.page.keys["0,0"], [*profiles, *workspace.profiles]),
+                          imported_target)
+            with self.assertRaisesRegex(ValueError, "Mac/Bad.streamDeckProfile"):
+                prepare_elgato_import(path, staging, workspace, object(), entries=entries[:1])
+
+    def test_zip_with_native_profile_manifests_uses_the_flat_archive_layout(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            path = root / "Native.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("Profiles/flat.sdProfile/manifest.json", json.dumps({"Name": "Native profile"}))
+                archive.writestr("Documentation/sample.streamDeckProfile", b"unrelated data")
+            self.assertEqual(elgato_pack_entries(path), ())
+            profiles, _, _ = prepare_elgato_import(path, Store(root / "workspace.json"), Workspace(), object())
+            self.assertEqual([profile.name for profile in profiles], ["Native profile"])
+
+    def test_selected_profile_zip_cannot_exceed_the_uncompressed_import_budget(self):
+        compressed = io.BytesIO()
+        with zipfile.ZipFile(compressed, "w", zipfile.ZIP_DEFLATED) as inner:
+            inner.writestr("Profiles/x.sdProfile/manifest.json", json.dumps({"Name": "Too large"}))
+            inner.writestr("Profiles/x.sdProfile/Oversized.bin", b"0" * 4096)
+        self.assertLess(len(compressed.getvalue()), 1024)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            path = root / "Packed.zip"
+            with zipfile.ZipFile(path, "w") as outer:
+                outer.writestr("Selected.streamDeckProfile", compressed.getvalue())
+            with (patch("streamlux.profile_import.MAX_ARCHIVE_BYTES", 1024),
+                  self.assertRaisesRegex(ValueError, "Selected.streamDeckProfile.*uncompressed")):
+                prepare_elgato_import(path, Store(root / "workspace.json"), Workspace(), object())
+
     def test_import_keeps_the_foreground_application_name_for_local_setup(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "Linked.streamDeckProfilesBackup"

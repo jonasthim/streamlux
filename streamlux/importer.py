@@ -67,6 +67,7 @@ from .tutorials import TUTORIALS, elgato_tutorial
 from .web_links import ELGATO_WEBSITE, elgato_website
 
 MAX_MANIFEST = 4 * 1024 * 1024
+MAX_PROFILE_MANIFESTS = 512
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_IMPORTED_SOUND = 128 * 1024 * 1024
 MAX_IMPORTED_RESOURCES = 128 * 1024 * 1024
@@ -602,18 +603,28 @@ def _source_deck_id(value):
     return source_profile_uuid(value) or value
 
 
-def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
+def profile_root_manifest(path):
+    return path.name == "manifest.json" and path.parent.suffix.casefold() == ".sdprofile" and ".." not in path.parts
+
+
+def profile_manifest_paths(archive):
+    return {PurePosixPath(name) for name in archive.namelist()
+            if name.endswith("/manifest.json") and ".." not in PurePosixPath(name).parts}
+
+
+def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, source_name=None):
     """Import profile versions with Controllers or the legacy Actions map."""
+    if source_name is None:
+        source_name = Path(path).stem
     profiles = []
     steps = []
     with zipfile.ZipFile(path) as archive:
         package = _package_metadata(archive)
         required_plugins = _required_plugins(package)
-        members = {PurePosixPath(n) for n in archive.namelist()
-                   if n.endswith("/manifest.json") and ".." not in PurePosixPath(n).parts}
-        roots = sorted(m for m in members if m.parent.suffix.lower() == ".sdprofile")
-        if not roots or len(members) > 512:
-            raise ValueError("Expected a Stream Deck profile archive with up to 512 manifests")
+        members = profile_manifest_paths(archive)
+        roots = sorted(m for m in members if profile_root_manifest(m))
+        if not roots or len(members) > MAX_PROFILE_MANIFESTS:
+            raise ValueError(f"Expected a Stream Deck profile archive with up to {MAX_PROFILE_MANIFESTS} manifests")
         images = {}
         sounds = {}
         remaining_sound = MAX_IMPORTED_SOUND
@@ -718,7 +729,7 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
             all_pages = root_pages + folders
             for index, page in enumerate(all_pages, 1):
                 page.name = page.name or f"Page {index}"
-            profile = Profile(manifest.get("Name") or Path(path).stem, source_uuid=source_profile_uuid(root.stem),
+            profile = Profile(manifest.get("Name") or source_name, source_uuid=source_profile_uuid(root.stem),
                               source_model=source_model,
                               source_application=source_application_name(manifest.get("AppIdentifier")),
                               windows_application=windows_profile_application(manifest.get("AppIdentifier")))

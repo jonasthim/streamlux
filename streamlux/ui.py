@@ -118,7 +118,7 @@ from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_fitting import prepare_fitted_profile
-from .profile_import import prepare_elgato_import
+from .profile_import import elgato_pack_entries, prepare_elgato_import
 from .profile_setup import application_setup, setup_editor_page, setup_issues
 from .profile_sharing import (
     PROFILE_EXTENSION,
@@ -4171,7 +4171,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def import_profiles(self):
         self.pick_file("Import profile", [f"*{PROFILE_EXTENSION}", "*.streamDeckProfile", "*.streamDeckProfilesBackup",
-                                         "*.streamdeckprofile", "*.zip"], self.import_file)
+                                         "*.streamdeckprofile", "*.zip", "*.ZIP"], self.import_file)
 
     def review_profile_setup(self):
         profile = self.profile
@@ -4252,11 +4252,61 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.app.load_error:
             self.flash(self.app.load_error, True, timeout=0)
             return
+        try:
+            entries = elgato_pack_entries(path)
+        except (OSError, ValueError, zipfile.BadZipFile) as error:
+            self.flash(f"Profile import failed. {error}", True)
+            return
+        if len(entries) > 1:
+            self.choose_elgato_pack_profiles(path, entries)
+        else:
+            self.review_elgato_file(path, entries)
+
+    def choose_elgato_pack_profiles(self, path, entries):
+        dialog = Gtk.Dialog(title="Choose profiles from ZIP", transient_for=self, modal=True,
+                            default_width=520, default_height=320)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(Gtk.Label(label=path.name, wrap=True, xalign=0, css_classes=["section-title"]))
+        scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        choices = box(True, 6)
+        scroll.set_child(choices)
+        content.append(scroll)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        review_button = dialog.add_button("Review import", Gtk.ResponseType.OK)
+        review_button.add_css_class("accent")
+        review_button.set_sensitive(False)
+        checks = []
+
+        def update_review(_check):
+            review_button.set_sensitive(any(check.get_active() for check in checks))
+
+        for item in entries:
+            name = item.filename.replace("\\", "/")
+            check = Gtk.CheckButton(label=name)
+            if isinstance(caption := check.get_last_child(), Gtk.Label):
+                caption.set_wrap(True)
+                caption.set_max_width_chars(64)
+            check.connect("toggled", update_review)
+            choices.append(check)
+            checks.append(check)
+
+        def review(_, response):
+            selected = [item for item, check in zip(entries, checks) if check.get_active()]
+            dialog.destroy()
+            if response == Gtk.ResponseType.OK and selected:
+                self.review_elgato_file(path, selected)
+
+        dialog.connect("response", review)
+        dialog.present()
+
+    def review_elgato_file(self, path, entries):
         temporary = None
         try:
             temporary = TemporaryDirectory(prefix="streamlux-profile-")
             staging = Store(Path(temporary.name) / "workspace.json")
-            profiles, contents, notes = prepare_elgato_import(path, staging, self.workspace, self.plugins)
+            profiles, contents, notes = prepare_elgato_import(path, staging, self.workspace, self.plugins, entries=entries)
         except (OSError, TypeError, KeyError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
             if temporary is not None:
                 temporary.cleanup()
