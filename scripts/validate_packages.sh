@@ -249,8 +249,9 @@ dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desk
     "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 dbus-run-session -- env XDG_CURRENT_DESKTOP=GNOME bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
-xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
-    "$python_for_desktop" -I "$repo/tests/paste_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+xvfb-run -a -s '-screen 0 1360x880x24 -noreset' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    bash -c 'set -e; setxkbmap -layout se; exec "$@"' bash \
+    "$python_for_desktop" -I "$repo/tests/paste_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11 --x11-altgr
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/scroll_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
@@ -465,6 +466,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                               "upgrade the installed RC 12 streamlux-bin package and preserve its launcher, file association, and workspace",
                               "restore the installed menu entry on the first native launch after an RC 12 upgrade",
                               "repair an enabled login entry after moving a portable launcher and start the same hidden editor",
+                              "deliver AltGr symbols and standard keyboard shortcuts on a Swedish X11 layout",
                               "register portable and AppImage launchers alongside the native desktop entry",
                               "verify both Windows dial check profiles for Plus and Plus XL through the packaged CLI",
                               "verify saved Plus and Plus XL USB check reports against the exact release source"],

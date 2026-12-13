@@ -105,11 +105,14 @@ def send_x11(display, symbols, repeat):
         pointer = ctypes.c_void_p
         x11.XQueryKeymap.argtypes = [pointer, ctypes.POINTER(ctypes.c_char)]
         x11.XkbGetState.argtypes = [pointer, ctypes.c_uint, ctypes.POINTER(XkbState)]
+        x11.XkbKeysymToModifiers.argtypes = [pointer, ctypes.c_ulong]
+        x11.XkbKeysymToModifiers.restype = ctypes.c_uint
         xtest.XTestFakeKeyEvent.argtypes = [pointer, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
         state = XkbState()
         if x11.XkbGetState(connection, 0x0100, ctypes.byref(state)):
             raise ValueError("Could not read the active X11 keyboard layout")
-        codes = x11_keycodes(display, symbols, state.group, state.locked_modifiers)
+        level_three = x11.XkbKeysymToModifiers(connection, Gdk.KEY_ISO_Level3_Shift)
+        codes = x11_keycodes(display, symbols, state.group, state.locked_modifiers, level_three)
         held = ctypes.create_string_buffer(32)
         x11.XQueryKeymap(connection, held)
         if held.raw[codes[-1] // 8] & (1 << (codes[-1] % 8)):
@@ -137,23 +140,32 @@ def scroll_x11(display, axis, steps):
                 raise ValueError("X11 could not send the mouse wheel event")
 
 
-def x11_keycodes(display, symbols, group, locked):
-    def resolve(symbol):
+def x11_keycodes(display, symbols, group, locked, level_three):
+    shift = int(Gdk.ModifierType.SHIFT_MASK)
+    ordinary = [(0, ()), (shift, (Gdk.KEY_Shift_L,))]
+    levels = ordinary
+    if level_three:
+        altgr = Gdk.KEY_ISO_Level3_Shift
+        levels = ordinary + [(level_three, (altgr,)), (shift | level_three, (Gdk.KEY_Shift_L, altgr))]
+    # Keep Num Lock in layout lookups without changing the shortcut's physical key under Caps Lock.
+    locked &= ~int(Gdk.ModifierType.LOCK_MASK)
+
+    def resolve(symbol, options):
         found, keys = display.map_keyval(symbol)
-        # GTK translates the effective layout, including Num Lock. Caps Lock does not change physical key positions.
-        modifiers = Gdk.ModifierType(locked & ~int(Gdk.ModifierType.LOCK_MASK))
-        for shift in (False, True):
-            state = modifiers | Gdk.ModifierType.SHIFT_MASK if shift else modifiers
+        for mask, implicit in options:
+            state = Gdk.ModifierType(locked | mask)
             for key in keys if found else ():
                 success, translated, *_ = display.translate_key(key.keycode, state, group)
                 if success and translated == symbol:
-                    return key.keycode, shift
+                    return key.keycode, implicit
         raise ValueError(f"{Gdk.keyval_name(symbol)} is unavailable in the active X11 keyboard layout")
 
-    codes = [resolve(symbol)[0] for symbol in symbols[:-1]]
-    main, needs_shift = resolve(symbols[-1])
-    if needs_shift and not {Gdk.KEY_Shift_L, Gdk.KEY_Shift_R}.intersection(symbols[:-1]):
-        codes.append(resolve(Gdk.KEY_Shift_L)[0])
+    modifiers = symbols[:-1]
+    codes = [resolve(symbol, ordinary)[0] for symbol in modifiers]
+    main, implicit = resolve(symbols[-1], levels)
+    for symbol in implicit:
+        if symbol != Gdk.KEY_Shift_L or not {Gdk.KEY_Shift_L, Gdk.KEY_Shift_R}.intersection(modifiers):
+            codes.append(resolve(symbol, ordinary)[0])
     return [*dict.fromkeys(codes), main]
 
 

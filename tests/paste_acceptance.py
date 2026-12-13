@@ -50,6 +50,7 @@ def main():
     parser.add_argument("--payload", type=Path, required=True)
     parser.add_argument("--desktop", choices=["x11", "wayland"], required=True)
     parser.add_argument("--clipboard-owner", type=Path)
+    parser.add_argument("--x11-altgr", action="store_true", help="Exercise shortcuts on the fixture's Swedish X11 layout")
     args = parser.parse_args()
     sys.path.insert(0, str(args.payload.resolve()))
 
@@ -133,12 +134,19 @@ def main():
                 if args.desktop == "x11":
                     x11_focus(target)
                 wait_until(target.is_active)
+                buffer = view.get_buffer()
+                if args.x11_altgr:
+                    for symbol in ("@", "{", "permille", "?", "x"):
+                        win.trigger(Binding("hotkey", value=symbol), 1)
+                    wait_until(lambda: buffer.get_char_count() == 5)
+                    assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == "@{‰?x"
+                    buffer.set_text("")
+                    print("X11 delivered plain keys, Shift, AltGr, and Shift+AltGr using the active Swedish layout")
                 sequence = Binding("sequence", "Paste acceptance", steps=[win.page.keys["0,0"],
                                                                           Binding("brightness", value="-5")])
                 win.trigger(sequence, 1)
                 wait_until(lambda: not win.sequences.active)
                 assert ("Paste acceptance completed", False) in win.activity, win.activity
-                buffer = view.get_buffer()
                 assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == CONTENT + "\n"
                 assert win.workspace.brightness == 65
 
