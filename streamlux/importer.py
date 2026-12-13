@@ -469,15 +469,26 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
         yield "press", binding
 
 
+def _encoder_route(dial, actions, routes):
+    address = routes.get(f"{dial},0")
+    return address if isinstance(address, str) and address in actions else None
+
+
 def _encoder_slots(actions, routes):
     rows_by_dial = {}
-    for coordinate in actions:
-        if re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
+    for coordinate, action in actions.items():
+        if action is not None and re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
             column, row = map(int, coordinate.split(","))
             rows_by_dial.setdefault(column, {})[row] = coordinate
+    for coordinate in routes:
+        if re.fullmatch(r"[0-9]{1,2},0", coordinate):
+            column = int(coordinate.partition(",")[0])
+            rows_by_dial.setdefault(column, {})
     for dial, rows in rows_by_dial.items():
-        address = routes.get(f"{dial},0", rows[min(rows)])
-        if isinstance(address, str) and address in actions:
+        address = _encoder_route(dial, actions, routes)
+        if address is None and rows:
+            address = rows[min(rows)]
+        if address is not None:
             yield dial, actions[address]
 
 
@@ -508,8 +519,8 @@ def _dial_stack(raw, parent, root, archive, image_dir, images, resources):
 
 def _routed_dial_stack(dial, actions, routes, parent, root, archive, image_dir, images, resources):
     top, bottom = f"{dial},0", f"{dial},1"
-    selected = routes.get(top, top if top in actions else bottom)
-    if isinstance(selected, str) and selected in actions and selected not in (top, bottom):
+    selected = _encoder_route(dial, actions, routes) or (top if actions.get(top) is not None else bottom)
+    if selected not in (top, bottom):
         return None
     records = (actions.get(top), actions.get(bottom))
     if bottom not in actions and selected != bottom:

@@ -187,7 +187,7 @@ def exercise(path, desktop, compact):
         archive.writestr("galleon.sdProfile/manifest.json", json.dumps({
             "Name": "Galleon fixture", "Device": {"Model": GALLEON_100_MODEL}, "Controllers": [
                 {"Type": "Keypad", "Actions": {"0,0": {"UUID": ELGATO_BRIGHTNESS}}},
-                {"Type": "Encoder", "Routers": {"1,0": "1,1"}, "Actions": {
+                {"Type": "Encoder", "Routers": {"0,0": "0,7", "1,0": "1,1"}, "Actions": {
                     "0,0": {"UUID": ELGATO_BRIGHTNESS},
                     "1,0": light(5, "Dim"), "1,1": light(3, "Bright"),
                 }},
@@ -233,6 +233,7 @@ def exercise(path, desktop, compact):
     assert imported.page.dial_stacks["1"].routed and imported.page.dial_stacks["1"].selected == 1
     assert imported.page.keys["0,0"].value == "10"
     assert imported.page.dials["0:cw"].settings["elgato_brightness_dial"] is True
+    print(f"{desktop}: recovered the Galleon dial with a missing route and re-exported its normal address")
     generic = prepare_elgato_profile(store, profile, "Stream Deck +")
     assert len(generic.omissions) == 1 and "Key 2,3" in generic.omissions[0]
     assert any("regular dial stack" in note for note in generic.adjustments)
