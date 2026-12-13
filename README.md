@@ -109,6 +109,8 @@ Open **Display options** in the on-screen controls to hide unassigned keys and c
 
 Enable **Hide after running an action** in the same menu to dismiss the controls after use. Sequences finish and held keys release before the panel hides. Page navigation and dial layer selection keep the controls available for your next action. An action failure stays visible in the panel.
 
+Enable **Hide when the pointer leaves** to dismiss the controls when you move off the panel. This starts after the pointer has entered the panel. Returning within a quarter second keeps it open, and the panel stays visible while you adjust Display options or finish a running sequence.
+
 On X11 and Wayland desktops with GTK4 Layer Shell, use **Panel position** to dock the window near the top or bottom of a display. Pick a corner or the center, then choose a **Display** or leave it on **Automatic**. Streamlux saves the display connector in the workspace so it can return to that output when it is available. Standard Wayland windows use the compositor's placement. [GTK4 Layer Shell](https://github.com/wmww/gtk4-layer-shell#supported-wayland-compositors)
 
 Choose **Near pointer** in **Panel position** to summon the controls next to the cursor whenever they open. It works on X11 and KDE Plasma Wayland with GTK4 Layer Shell. The controls follow the pointer to its display and stay inside the work area. The shortcut and launcher can both open it in this mode. [KWin scripting API](https://develop.kde.org/docs/plasma/kwin/api/)

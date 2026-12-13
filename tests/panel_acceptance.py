@@ -198,6 +198,7 @@ def main():
             wait_until(panel.get_mapped)
             assert editor.workspace.brightness == before
             check_auto_hide(editor, panel, path, GLib, wait_until)
+            check_pointer_leave(editor, panel, path, GLib, wait_until)
             if panel.dock is not None:
                 check_docking(panel, path, wait_until, args.virtual_output_change)
                 if panel.dock.pointer_supported:
@@ -280,6 +281,81 @@ def check_auto_hide(editor, panel, path, glib, wait_until):
 
     print("Auto-hide waited for the sequence, hold release and desktop delivery, preserved folder return, "
           "and left the panel open after failure or manual reopening")
+
+
+def warp_x11(session, point):
+    warp = session.xcb.xcb_warp_pointer
+    warp.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int16, ctypes.c_int16,
+                     ctypes.c_uint16, ctypes.c_uint16, ctypes.c_int16, ctypes.c_int16]
+    warp(session.connection, 0, session.root, 0, 0, 0, 0, *point)
+    session.flush()
+
+
+def check_pointer_leave(editor, panel, path, glib, wait_until):
+    from streamlux.model import Store
+
+    motion = panel.pointer_motion
+    pointer_inside = False
+
+    def wait_ms(duration):
+        elapsed = []
+        glib.timeout_add(duration, lambda: elapsed.append(True) or glib.SOURCE_REMOVE)
+        wait_until(lambda: elapsed)
+
+    def move(inside):
+        nonlocal pointer_inside
+        if panel.x11 is not None:
+            cx, cy = panel.x11.window_center(panel.xid)
+            point = (cx, cy) if inside else (1350 if cx < 680 else 10, 870 if cy < 440 else 10)
+            warp_x11(panel.x11, point)
+            wait_until(lambda: motion.contains_pointer() == inside)
+        else:
+            pointer_inside = inside
+            motion.notify("contains-pointer")
+
+    panel.hide_after_action.set_active(False)
+    panel.hide_on_leave.set_active(True)
+    assert Store(path).load().panel_hide_on_leave
+    simulated = panel.x11 is None
+    if simulated:
+        patcher = patch.object(motion, "contains_pointer", side_effect=lambda: pointer_inside)
+        patcher.start()
+    try:
+        move(True)
+        move(False)
+        assert panel.pointer_leave_source is not None
+        move(True)
+        wait_ms(290)
+        assert panel.get_visible() and panel.pointer_leave_source is None
+
+        panel.options_button.set_active(True)
+        move(False)
+        wait_ms(290)
+        assert panel.get_visible() and panel.pointer_leave_source is None
+        move(True)
+        panel.options_button.set_active(False)
+
+        panel.buttons[("keys", 3)].emit("clicked")
+        move(False)
+        wait_ms(300)
+        assert editor.sequences.active and panel.get_visible()
+        wait_until(lambda: not panel.get_visible())
+        assert panel.automatically_hidden and not editor.sequences.active
+
+        editor.open_control_panel()
+        wait_until(panel.get_mapped)
+        wait_ms(290)
+        assert panel.get_visible()
+        move(True)
+        move(False)
+        wait_until(lambda: not panel.get_visible())
+        editor.open_control_panel()
+        wait_until(panel.get_mapped)
+        panel.hide_on_leave.set_active(False)
+    finally:
+        if simulated:
+            patcher.stop()
+    print("Pointer departure respected the return grace period, open settings and a running sequence")
 
 
 def check_docking(panel, path, wait_until, output_change):
@@ -393,12 +469,8 @@ def check_pointer(panel, path, wait_until):
         assert shell.get_keyboard_mode(panel) == shell.KeyboardMode.NONE
     else:
         x11 = panel.x11
-        warp = x11.xcb.xcb_warp_pointer
-        warp.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int16, ctypes.c_int16,
-                         ctypes.c_uint16, ctypes.c_uint16, ctypes.c_int16, ctypes.c_int16]
         for point, after in (((70, 65), True), ((1320, 860), False)):
-            warp(x11.connection, 0, x11.root, 0, 0, 0, 0, *point)
-            x11.flush()
+            warp_x11(x11, point)
             editor.open_control_panel()
             wait_until(lambda point=point: panel.get_mapped() and dock.pointer == point)
 

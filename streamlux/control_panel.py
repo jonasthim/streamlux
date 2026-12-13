@@ -41,6 +41,8 @@ from .panel_dock import PanelDock
 from .plugins import format_trigger_descriptions
 from .x11 import X11Session
 
+POINTER_LEAVE_MS = 250
+
 
 class InfobarPicture(Gtk.Picture):
     def __init__(self):
@@ -144,6 +146,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.update_source = None
         self.artwork_source = None
         self.dismiss_source = None
+        self.pointer_leave_source = None
+        self.pointer_visited = False
         self.presentation = object()
         self.automatically_hidden = False
         self.x11 = None
@@ -162,6 +166,10 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.gestures = KeyGestures(lambda *args: owner.trigger(*args, deck=True, panel=self),
                                     plugin_event=lambda *args, **kwargs: owner.gesture_plugin(*args, panel=self, **kwargs))
         self.connect("close-request", self.close_panel)
+        self.pointer_motion = Gtk.EventControllerMotion()
+        self.pointer_motion.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self.pointer_motion.connect("notify::contains-pointer", self.pointer_crossed)
+        self.add_controller(self.pointer_motion)
 
         header = Gtk.HeaderBar()
         header.add_css_class("topbar")
@@ -221,6 +229,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.hide_after_action = Gtk.CheckButton(label="Hide after running an action")
         self.hide_after_action.connect("toggled", self.change_hide_after_action)
         options.append(self.hide_after_action)
+        self.hide_on_leave = Gtk.CheckButton(label="Hide when the pointer leaves")
+        self.hide_on_leave.connect("toggled", self.change_hide_on_leave)
+        options.append(self.hide_on_leave)
         sizes = Gtk.Box(spacing=8)
         sizes.append(Gtk.Label(label="Key size"))
         self.key_sizes = {}
@@ -241,8 +252,16 @@ class ControlPanel(Gtk.ApplicationWindow):
     def change_hide_after_action(self, control):
         enabled = control.get_active()
         if not enabled:
-            self.cancel_dismissal()
+            self.cancel_action_dismissal()
         self.change_display("panel_hide_after_action", enabled)
+
+    def change_hide_on_leave(self, control):
+        enabled = control.get_active()
+        if not enabled:
+            self.cancel_pointer_leave()
+        elif self.get_mapped() and self.pointer_motion.contains_pointer():
+            self.pointer_visited = True
+        self.change_display("panel_hide_on_leave", enabled)
 
     def change_display(self, setting, value):
         workspace = self.owner.workspace
@@ -345,23 +364,46 @@ class ControlPanel(Gtk.ApplicationWindow):
 
         return dismiss
 
-    def dismiss_when_ready(self):
+    def pointer_crossed(self, motion, _property):
+        if not self.get_mapped():
+            return
+        if motion.contains_pointer():
+            self.pointer_visited = True
+            self.cancel_pointer_leave()
+        elif (self.pointer_visited and self.pointer_leave_source is None
+                and self.owner.workspace.panel_hide_on_leave and not self.options_button.get_active()):
+            self.pointer_leave_source = GLib.timeout_add(POINTER_LEAVE_MS, self.dismiss_when_ready, True)
+
+    def dismiss_when_ready(self, pointer_left=False):
         owner = self.owner
-        if (owner.panel is not self or not self.get_visible() or owner.input_paused or owner.app.exiting
-                or not owner.workspace.panel_hide_after_action):
-            self.dismiss_source = None
-            return GLib.SOURCE_REMOVE
-        if self.held or self.feedback_presses or self.gestures.pending or owner.panel_input_pending(self):
+        enabled = (owner.workspace.panel_hide_on_leave and not self.pointer_motion.contains_pointer()
+                   and not self.options_button.get_active()) if pointer_left else owner.workspace.panel_hide_after_action
+        allowed = enabled and owner.panel is self and self.get_visible() and not (owner.input_paused or owner.app.exiting)
+        if allowed and (self.held or self.feedback_presses or self.gestures.pending or owner.panel_input_pending(self)):
             return GLib.SOURCE_CONTINUE
-        self.dismiss_source = None
-        owner.hide_control_panel(automatic=True)
+        if pointer_left:
+            self.pointer_leave_source = None
+        else:
+            self.dismiss_source = None
+        if allowed:
+            owner.hide_control_panel(automatic=True)
         return GLib.SOURCE_REMOVE
 
-    def cancel_dismissal(self):
+    def cancel_action_dismissal(self):
         self.presentation = object()
         if self.dismiss_source is not None:
             GLib.source_remove(self.dismiss_source)
             self.dismiss_source = None
+
+    def cancel_pointer_leave(self):
+        if self.pointer_leave_source is not None:
+            GLib.source_remove(self.pointer_leave_source)
+            self.pointer_leave_source = None
+
+    def cancel_dismissal(self):
+        self.cancel_action_dismissal()
+        self.cancel_pointer_leave()
+        self.pointer_visited = False
 
     def target_focused(self):
         if not self.get_visible() or any(window.is_active() for window in Gtk.Window.list_toplevels()):
@@ -533,6 +575,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.build_controls(layout)
         self.hide_empty.set_active(owner.workspace.panel_hide_empty_keys)
         self.hide_after_action.set_active(owner.workspace.panel_hide_after_action)
+        self.hide_on_leave.set_active(owner.workspace.panel_hide_on_leave)
         self.key_sizes[owner.workspace.panel_key_size].set_active(True)
         if self.dock is not None:
             self.dock.sync()

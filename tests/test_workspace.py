@@ -73,7 +73,7 @@ class BackupTests(unittest.TestCase):
             base = Path(tmp)
             store = Store(base / "original" / "workspace.json")
             workspace = Workspace(panel_key_size="large", panel_hide_empty_keys=True, panel_hide_after_action=True,
-                                  panel_dock="top-right", panel_display="HDMI-A-1")
+                                  panel_dock="top-right", panel_display="HDMI-A-1", panel_hide_on_leave=True)
             image = BytesIO()
             Image.new("RGB", (4, 4), "red").save(image, format="PNG")
             picture = store_image(store.images, image.getvalue())

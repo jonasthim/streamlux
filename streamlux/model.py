@@ -596,6 +596,7 @@ class Workspace:
     panel_hide_after_action: bool = False
     panel_dock: str = ""
     panel_display: str = ""
+    panel_hide_on_leave: bool = False
 
     @property
     def profile(self):
@@ -668,7 +669,8 @@ class Workspace:
                 "multi_deck": self.multi_deck, "screensaver": asdict(self.screensaver),
                 "panel_key_size": self.panel_key_size, "panel_hide_empty_keys": self.panel_hide_empty_keys,
                 "panel_hide_after_action": self.panel_hide_after_action,
-                "panel_dock": self.panel_dock, "panel_display": self.panel_display}
+                "panel_dock": self.panel_dock, "panel_display": self.panel_display,
+                "panel_hide_on_leave": self.panel_hide_on_leave}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -705,7 +707,7 @@ class Workspace:
                    data.get("panel_hide_empty_keys") is True, data.get("panel_hide_after_action") is True,
                    panel_dock if panel_dock in PANEL_DOCKS else "",
                    panel_display if isinstance(panel_display, str) and len(panel_display) <= 128 and "\0" not in panel_display
-                   else "")
+                   else "", data.get("panel_hide_on_leave") is True)
 
 
 class Store:
