@@ -140,9 +140,10 @@ from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .panel_target_editor import PanelTargetField
 from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
+from .profile_controls import control_editor_page
 from .profile_fitting import keys_outside, prepare_fitted_profile
 from .profile_import import elgato_pack_entries, prepare_elgato_import
-from .profile_setup import application_setup, setup_editor_page, setup_issues
+from .profile_setup import application_setup, setup_issues
 from .profile_sharing import (
     PROFILE_EXTENSION,
     add_profile_bundle,
@@ -187,6 +188,7 @@ from .tutorial_editor import TutorialField
 from .tutorials import ELGATO_GUIDES, TUTORIALS
 from .web_links import browser_target, website_url
 from .window_layout import WindowActions
+from .workspace_search import WorkspaceSearch, workspace_results
 
 
 def box(vertical=False, spacing=0, css=None):
@@ -2110,21 +2112,15 @@ class MainWindow(Gtk.ApplicationWindow):
             self.activity_rows.append(row)
 
     def quick_search(self):
-        dialog = Gtk.Dialog(title="Find a profile or page", transient_for=self, modal=True,
-                            default_width=460, default_height=360)
-        search = Gtk.SearchEntry(placeholder_text="Search profiles and pages")
-        content = box(True, 10, "dialog-body")
-        dialog.get_content_area().append(content)
-        content.append(search)
-        rows = box(True, 6)
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        scroll.set_vexpand(True)
-        scroll.set_child(rows)
-        content.append(scroll)
-        matches = []
-
-        def jump(profile, page):
-            dialog.destroy()
+        def jump(result):
+            profile, page = result.profile, result.page
+            if not any(item is profile for item in self.workspace.profiles):
+                return
+            if result.control is not None:
+                self.open_profile_control(profile, result.control)
+                return
+            if not any(item is page for item in profile.pages):
+                return
             self.deck_view.sdk_profiles.clear()
             self.workspace.profile_id = profile.id
             profile.page_id = page.id
@@ -2132,25 +2128,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.save()
             self.refresh()
 
-        def filter_rows(*_):
-            clear(rows)
-            matches.clear()
-            query = search.get_text().casefold().split()
-            for profile in self.workspace.profiles:
-                for page in profile.pages:
-                    text = f"{profile.name} / {page.name}"
-                    if all(part in text.casefold() for part in query):
-                        matches.append((profile, page))
-                        rows.append(button(text, lambda _, p=profile, s=page: jump(p, s), "quiet"))
-            if not matches:
-                rows.append(label("No matching profiles or pages", "subtle"))
-
-        search.connect("search-changed", filter_rows)
-        search.connect("activate", lambda _: jump(*matches[0]) if matches else None)
-        dialog.connect("response", lambda *_: dialog.destroy())
-        filter_rows()
-        dialog.present()
-        search.grab_focus()
+        WorkspaceSearch(self, workspace_results(self.workspace.profiles, self.plugins), jump).present()
 
     def scan(self, *, now=False):
         if self.system_sleeping:
@@ -5002,10 +4980,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
             def open_issue(issue):
                 dialog.destroy()
-                self.open_setup_issue(profile, issue)
+                self.open_profile_control(profile, issue)
 
             for issue in issues:
-                page = setup_editor_page(profile, issue)
+                page = control_editor_page(profile, issue)
                 entry = button("", lambda _, issue=issue: open_issue(issue), "quiet")
                 row = box(True, 3)
                 head = Gtk.Label(label=issue.location, wrap=True, max_width_chars=60, xalign=0)
@@ -5024,25 +5002,27 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.connect("response", lambda *_: dialog.destroy())
         dialog.present()
 
-    def open_setup_issue(self, profile, issue):
-        if profile.readonly or not any(item is profile for item in self.workspace.profiles):
+    def open_profile_control(self, profile, control):
+        if not any(item is profile for item in self.workspace.profiles):
             return
-        page = setup_editor_page(profile, issue)
+        page = control_editor_page(profile, control)
         if page is None:
+            if control.page is profile.pinned:
+                self.flash("This pinned assignment is overridden on every page", True)
             return
         self.show_view("deck")
         if self.profile is not profile:
             self.choose_profile(profile)
         if self.page is not page:
             self.choose_page(page)
-        if issue.group == "infobar":
+        if control.group == "infobar":
             self.edit_infobar()
             return
-        if issue.group == "dials":
-            index = int(issue.address.partition(":")[0])
-            self.dial_layer_selection = ((profile.id, page.id, index, issue.layer)
-                                         if issue.layer is not None else None)
-        self.pick(issue.group, issue.address, setup_steps=issue.steps)
+        if control.group == "dials":
+            index = int(control.address.partition(":")[0])
+            self.dial_layer_selection = ((profile.id, page.id, index, control.layer)
+                                         if control.layer is not None else None)
+        self.pick(control.group, control.address, setup_steps=() if profile.readonly else control.steps)
 
     def import_file(self, path):
         if path.suffix.casefold() == PROFILE_EXTENSION:

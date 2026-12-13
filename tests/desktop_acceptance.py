@@ -722,7 +722,7 @@ def main():
             original = win.profile
             home, settings = Page("Home"), Page("Settings")
             profile = Profile("Setup checklist fixture", pages=[home, settings])
-            profile.pinned_keys.update({"0,0": Binding("app"), "1,0": Binding("file")})
+            profile.pinned_keys.update({"0,0": Binding("app", "Pinned Launch Cue"), "1,0": Binding("file")})
             home.keys.update({"0,0": Binding("mute"), "1,0": Binding("mute")})
             settings.keys["1,0"] = Binding("back")
             settings.infobar = Binding("plugin", "Missing Infobar", "test.streamlux.missing-infobar")
@@ -730,7 +730,7 @@ def main():
                 {"press": Binding("mute")},
                 {"press": Binding("sequence_switch", steps=[
                     Binding("sequence", steps=[Binding("mute")]),
-                    Binding("sequence", steps=[Binding("delay", value="10"), Binding("file")]),
+                    Binding("sequence", steps=[Binding("delay", value="10"), Binding("file", "Archive Playback Cue")]),
                 ])},
             ])
             win.workspace.profiles.append(profile)
@@ -758,6 +758,47 @@ def main():
             entries["Settings · Infobar"].emit("clicked")
             editor = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Neo Infobar")
             editor.response(Gtk.ResponseType.CANCEL)
+            win.choose_profile(original)
+
+            def search(query):
+                assert win.activate_action("win.search", None)
+                finder = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Search workspace")
+                finder.search.set_text(query)
+                return finder
+
+            finder = search("setup checklist home")
+            assert finder.matches[0].page is home and finder.matches[0].control is None
+            assert finder.selection.get_selected() == 0 and len(finder.matches) > 1
+            assert finder.navigate_results(None, Gdk.KEY_Down, 0, 0)
+            assert finder.selection.get_selected() == 1
+            assert finder.navigate_results(None, Gdk.KEY_Up, 0, 0)
+            finder.search.emit("activate")
+            assert win.profile is profile and win.page is home
+            finder = search("pinned launch cue")
+            assert [result.title for result in finder.matches] == ["Pinned Launch Cue"]
+            finder.search.emit("activate")
+            assert win.page is settings and win.binding_target()[0] is profile.pinned_keys
+
+            finder = search("archive playback cue")
+            assert len(finder.matches) == 1 and "Layer 2 · Press · State 2 · Step 2" in finder.matches[0].description
+            finder.results.emit("activate", 0)
+            editor = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Edit second sequence")
+            assert win.selection == ("dials", "1:press") and win.editing_layer(settings.dial_stacks["1"]) == 1
+            assert settings.dial_stacks["1"].selected == 0
+            target = editor.fields[1][2]
+            focus = editor.get_focus()
+            assert focus is target or focus.get_ancestor(Gtk.DropDown) is target
+            editor.response(Gtk.ResponseType.CANCEL)
+
+            finder = search("missing infobar")
+            assert len(finder.matches) == 1 and finder.matches[0].control.group == "infobar"
+            finder.search.emit("activate")
+            editor = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Neo Infobar")
+            editor.response(Gtk.ResponseType.CANCEL)
+            finder = search("no matching fixture assignment")
+            assert not finder.matches and finder.empty.get_visible()
+            assert finder.navigate_results(None, Gdk.KEY_Escape, 0, 0)
             win.choose_profile(original)
             win.workspace.profiles.remove(profile)
             win.save()
@@ -1091,6 +1132,7 @@ def main():
                 complete.add("cancel an Elgato import before adding profiles or staged media")
                 check_profile_setup(win)
                 complete.add("jump from profile setup to a pin, an inactive dial layer and an Infobar action")
+                complete.add("find and open a page, pinned key, nested dial step and Infobar through workspace search")
                 check_profile_bundle(win)
                 complete.add("export, merge and undo linked Streamlux profiles")
 
@@ -1369,8 +1411,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 28:
-            raise RuntimeError(f"Expected 28 desktop workflows, completed {len(complete)}")
+        if len(complete) != 29:
+            raise RuntimeError(f"Expected 29 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

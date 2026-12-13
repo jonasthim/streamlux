@@ -65,7 +65,7 @@ Select a key or dial, assign an action, and choose **Save binding**. Select an e
 
 Open **Title appearance** in the key editor to set its font family, style, underline, outline, position, size, and color. Shortcut switches, sequence switches, and two-state SDK keys can style each face independently. Streamlux keeps the requested font name in action shares, backups, and Windows exports, and uses an installed substitute if the family is missing on Linux. Reimport the Elgato profile to recover appearance settings from earlier imports.
 
-Drag keys to rearrange them, or copy a binding and paste it onto another control. Use **Ctrl Z** and **Ctrl Shift Z** to undo and redo profile edits, including after restarting the app. **Ctrl K** searches profiles and pages. On **Activity**, enable **Monitor deck input** to see key, dial and touch events. The monitor lasts for the current session.
+Drag keys to rearrange them, or copy a binding and paste it onto another control. Use **Ctrl Z** and **Ctrl Shift Z** to undo and redo profile edits, including after restarting the app. Use **Ctrl K** to find pages and named actions across the workspace, including pinned controls, dial layers, Infobar assignments, and steps inside sequences. Choosing an action opens its editor. On **Activity**, enable **Monitor deck input** to see key, dial and touch events. The monitor lasts for the current session.
 
 Use **Toggle on-screen controls** on a key, dial, gesture, or sequence step to show or hide the floating panel. In the editor, **Ctrl Shift K** does the same. The panel follows the active deck. Hiding it stops pending sequences launched from that panel and keeps the USB deck running.
 

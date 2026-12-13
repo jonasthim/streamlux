@@ -3,24 +3,15 @@
 from dataclasses import dataclass
 
 from .actions import ACTIONS, APPLICATION_ACTIONS
-from .infobar import INFOBAR_ADDRESS
-from .model import KEY_GESTURES, Page
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
+from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 from .sleep_target import sleep_target
 from .web_links import browser_target, website_url
 
-DIAL_INPUT = {"press": "Press", "cw": "Clockwise", "ccw": "Counterclockwise"}
-
 
 @dataclass(frozen=True)
-class SetupIssue:
-    page: Page
-    group: str
-    address: str
-    layer: int | None
-    steps: tuple[int, ...]
-    location: str
+class SetupIssue(ControlLocation):
     title: str
     message: str
 
@@ -29,22 +20,6 @@ def application_setup(profile):
     if profile.source_application and not profile.application_id:
         return f"Originally linked to {profile.source_application}. Choose the corresponding Linux application."
     return ""
-
-
-def setup_controls(page):
-    for address, binding in page.keys.items():
-        yield "keys", address, None, "keys", f"Key {address}", binding
-    for address, binding in page.dials.items():
-        index, _, mode = address.partition(":")
-        yield "dials", address, None, "dials", f"Dial {int(index) + 1} · {DIAL_INPUT[mode]}", binding
-    for index, stack in page.dial_stacks.items():
-        plugin_group = "keys" if stack.wheel else "dials"
-        for layer, bindings in enumerate(stack.layers):
-            for mode, binding in bindings.items():
-                control = f"Dial {int(index) + 1} · Layer {layer + 1} · {DIAL_INPUT[mode]}"
-                yield "dials", f"{index}:{mode}", layer, plugin_group, control, binding
-    if page.infobar is not None:
-        yield "infobar", INFOBAR_ADDRESS, None, "infobar", "Infobar", page.infobar
 
 
 def binding_setup(binding, group, profile, available, plugins, panels):
@@ -101,43 +76,13 @@ def binding_setup(binding, group, profile, available, plugins, panels):
     return ""
 
 
-def setup_steps(binding, group, label, profile, available, plugins, panels, steps=()):
-    if issue := binding_setup(binding, group, profile, available, plugins, panels):
-        name = binding.title
-        if not name and binding.kind in APPLICATION_ACTIONS:
-            name = binding.settings.get("app_name")
-        name = name or ACTIONS.get(binding.kind, (binding.value,))[0]
-        yield steps, label, name, issue
-    for index, step in enumerate(binding.steps):
-        if binding.kind == "key_gestures":
-            child, slot = "gestures", KEY_GESTURES[index]
-        elif binding.kind in {"sequence_switch", "hotkey_switch"}:
-            child, slot = group, f"State {index + 1}"
-        else:
-            child, slot = "multi", f"Step {index + 1}"
-        yield from setup_steps(step, child, f"{label} · {slot}", profile, available, plugins, panels, (*steps, index))
-
-
 def setup_issues(profile, available, plugins, *, panels=None):
     panels = panels or {}
-    for page in (*profile.pages, profile.pinned):
-        for group, address, layer, plugin_group, control, binding in setup_controls(page):
-            for steps, location, title, message in setup_steps(
-                binding, plugin_group, f"{page.name} · {control}", profile, available, plugins, panels
-            ):
-                yield SetupIssue(page, group, address, layer, steps, location, title, message)
-
-
-def setup_editor_page(profile, issue):
-    """Find a page that exposes this assignment through the regular editor."""
-    if issue.page is not profile.pinned:
-        return next((page for page in profile.pages if page is issue.page), None)
-    if issue.group == "keys":
-        return next((page for page in (profile.page, *profile.pages)
-                     if issue.address not in page.keys and profile.inherited_key(page, issue.address)), None)
-    if issue.group == "dials":
-        index = int(issue.address.partition(":")[0])
-        return next((page for page in (profile.page, *profile.pages)
-                     if profile.dial_source(page, index) is profile.pinned), None)
-    return next((page for page in (profile.page, *profile.pages)
-                 if profile.infobar_source(page) is profile.pinned), None)
+    for control, group, binding in profile_controls(profile):
+        if message := binding_setup(binding, group, profile, available, plugins, panels):
+            title = binding.title
+            if not title and binding.kind in APPLICATION_ACTIONS:
+                title = binding.settings.get("app_name")
+            title = title or ACTIONS.get(binding.kind, (binding.value,))[0]
+            yield SetupIssue(control.page, control.group, control.address, control.layer, control.steps,
+                             control.location, title, message)
