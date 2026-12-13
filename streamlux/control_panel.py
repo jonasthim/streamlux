@@ -39,6 +39,7 @@ from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES, PANEL_KEY_SIZES
 from .panel_appearance import PanelAppearance
 from .panel_dock import MARGIN, PanelDock
+from .panel_finder import PanelFinder, assigned_controls
 from .plugins import format_trigger_descriptions
 from .x11 import X11Session
 
@@ -153,6 +154,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.dismiss_source = None
         self.pointer_leave_source = None
         self.pointer_visited = False
+        self.finder = None
+        self.highlighted_control = None
+        self.reveal_tick = None
         self.presentation = object()
         self.automatically_hidden = False
         self.x11 = None
@@ -187,6 +191,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.title_text = Gtk.Label(ellipsize=3, max_width_chars=32)
         header.set_title_widget(self.title_text)
         header.pack_start(self.button("Open editor", lambda: owner.edit_panel_profile(self), "document-edit-symbolic"))
+        self.find_button = self.button("Find a key or dial", self.find_control, "system-search-symbolic")
+        header.pack_start(self.find_button)
         self.options_button = Gtk.ToggleButton(icon_name="preferences-system-symbolic", tooltip_text="Display options")
         self.options_button.add_css_class("quiet")
         self.options_button.update_property([Gtk.AccessibleProperty.LABEL], ["Display options"])
@@ -462,6 +468,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.owner.sync_deck_controls()
 
     def hide_controls(self, *, automatic=False):
+        self.close_finder()
+        self.clear_control_highlight()
         self.cancel_dismissal()
         if self.dock is not None:
             self.dock.reset_pointer()
@@ -494,13 +502,14 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.pointer_visited = True
             self.cancel_pointer_leave()
         elif (self.pointer_visited and self.pointer_leave_source is None
-                and self.settings.panel_hide_on_leave and not self.options_button.get_active()):
+                and self.finder is None and self.settings.panel_hide_on_leave and not self.options_button.get_active()):
             self.pointer_leave_source = GLib.timeout_add(POINTER_LEAVE_MS, self.dismiss_when_ready, True)
 
     def dismiss_when_ready(self, pointer_left=False):
         owner = self.owner
         enabled = (self.settings.panel_hide_on_leave and not self.pointer_motion.contains_pointer()
-                   and not self.options_button.get_active()) if pointer_left else self.settings.panel_hide_after_action
+                   and self.finder is None and not self.options_button.get_active()
+                   if pointer_left else self.settings.panel_hide_after_action)
         allowed = (enabled and owner.has_control_panel(self) and self.get_visible()
                    and not (owner.input_paused or owner.app.exiting))
         if allowed and (self.held or self.feedback_presses or self.gestures.pending or owner.panel_input_pending(self)):
@@ -551,12 +560,95 @@ class ControlPanel(Gtk.ApplicationWindow):
         else:
             self.status.remove_css_class("error")
 
+    def find_control(self):
+        if self.finder is not None:
+            self.finder.present()
+            return
+        profile, page = self.owner.deck_position(self.view)
+        controls = assigned_controls(profile, page, self.current_context[2], self.owner.plugins, self.view.sdk_id)
+        dialog = self.finder = PanelFinder(self, controls)
+        self.reset_pointer_leave()
+
+        def choose(index):
+            if self.finder is dialog and index < len(dialog.matches):
+                result = dialog.matches[index]
+                self.close_finder()
+                self.reveal_found_control(profile, result)
+
+        dialog.results.connect("activate", lambda _, index: choose(index))
+        dialog.search.connect("activate", lambda _: choose(dialog.selection.get_selected()))
+        dialog.connect("close-request", lambda *_: self.close_finder())
+        dialog.present()
+        dialog.search.grab_focus()
+
+    def close_finder(self):
+        if self.finder is not None:
+            dialog, self.finder = self.finder, None
+            dialog.destroy()
+        return True
+
+    def reveal_found_control(self, profile, location):
+        current, page = self.owner.deck_position(self.view)
+        if current is not profile or all(candidate.id != location.page_id for candidate in profile.pages):
+            self.report("The profile changed. Open the finder again.", True)
+            return
+        if location.page_id != page.id:
+            self.owner.navigate("page", location.page_id, deck=True, device=self.view)
+        self.options_button.set_active(False)
+        if self.update_source is not None:
+            GLib.source_remove(self.update_source)
+        self.sync()
+        control = self.buttons.get(location.button)
+        if control is None or not control.get_visible():
+            self.report("This control is unavailable on the panel.", True)
+            return
+        self.find_button.grab_focus()
+        self.clear_control_highlight()
+        self.highlighted_control = control
+        control.add_css_class("located-control")
+        after_layout = False
+
+        def reveal_after_layout(*_):
+            nonlocal after_layout
+            if not after_layout:
+                # GTK runs tick callbacks before the frame's layout.
+                after_layout = True
+                return GLib.SOURCE_CONTINUE
+            return self.scroll_to_control()
+
+        self.reveal_tick = self.add_tick_callback(reveal_after_layout)
+
+    def scroll_to_control(self):
+        control = self.highlighted_control
+        valid, bounds = control.compute_bounds(self.panel_content)
+        if not valid or not control.get_mapped() or control.get_width() <= 0 or control.get_height() <= 0:
+            return GLib.SOURCE_CONTINUE
+        for adjustment, start, span in (
+                (self.scroller.get_hadjustment(), bounds.get_x(), bounds.get_width()),
+                (self.scroller.get_vadjustment(), bounds.get_y(), bounds.get_height())):
+            current, viewport = adjustment.get_value(), adjustment.get_page_size()
+            if viewport <= 0:
+                return GLib.SOURCE_CONTINUE
+            if start < current or start + span > current + viewport:
+                adjustment.set_value(start + (span - viewport) / 2)
+        self.reveal_tick = None
+        return GLib.SOURCE_REMOVE
+
+    def clear_control_highlight(self):
+        if self.reveal_tick is not None:
+            self.remove_tick_callback(self.reveal_tick)
+            self.reveal_tick = None
+        if self.highlighted_control is not None:
+            self.highlighted_control.remove_css_class("located-control")
+            self.highlighted_control = None
+
     def tap(self, group, index, mode="press", value=1):
         self.owner.on_panel_input(self, group, index, mode, value)
         if mode == "press":
             self.owner.on_panel_input(self, group, index, mode, False)
 
     def build_controls(self, layout):
+        self.clear_control_highlight()
         while child := self.controls.get_first_child():
             self.controls.remove(child)
         self.buttons.clear()
@@ -696,6 +788,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         context = self.current_context
         layout = context[2]
         if context != self.context:
+            self.clear_control_highlight()
             self.cancel_inputs()
             self.context = context
         if layout != self.layout:
@@ -936,6 +1029,8 @@ class ControlPanel(Gtk.ApplicationWindow):
             turn.update_property([Gtk.AccessibleProperty.LABEL], [detail])
 
     def dispose_controls(self, *, save_appearance=True):
+        self.close_finder()
+        self.clear_control_highlight()
         self.appearance.flush(save=save_appearance)
         self.cancel_dismissal()
         self.cancel_inputs()

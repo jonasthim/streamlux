@@ -165,6 +165,8 @@ button.panel-key {
   padding: 3px;
 }
 button.panel-key:hover { border-color: #9db83f; }
+.control-panel button.located-control { box-shadow: inset 0 0 0 2px #d2f65a; }
+.finder-row { padding: 6px 8px; }
 .panel-dials button.quiet { padding: 4px 5px; }
 .control-panel checkbutton radio:checked { background-color: #d2f65a; color: #11140a; border-color: #9db83f; }
 .icon-library-preview { background: #8994a6; border-radius: 6px; }

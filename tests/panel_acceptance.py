@@ -236,11 +236,11 @@ def check_saved_panels(editor, path, wait_until, remote_option, output_change=Fa
     folder = Page("Cameras", parent=studio.page.id)
     studio.pages.append(folder)
     studio.page.keys["0,0"] = Binding("page", value=folder.id)
-    folder.keys["0,0"] = Binding("sequence", steps=[Binding("delay", value="100"),
-                                                   Binding("set_brightness", value="47")])
+    folder.keys["0,0"] = Binding("sequence", "Camera prep", steps=[Binding("delay", value="100"),
+                                                                  Binding("set_brightness", value="47")])
     live = Profile("Live fixture", preview_model="Stream Deck +", preview_grid=PreviewGrid(3, 5))
     live.page.keys["0,0"] = Binding("switch_profile", value=studio.id)
-    live.page.dials["3:press"] = Binding("set_brightness", value="26")
+    live.page.dials["3:press"] = Binding("set_brightness", "Studio dimmer", "26")
     editor.workspace.profiles.extend((studio, live))
     editor.refresh()
 
@@ -273,6 +273,36 @@ def check_saved_panels(editor, path, wait_until, remote_option, output_change=Fa
     assert first.settings.panel_dock == "top-left" and second.settings.panel_dock == "top-right"
     assert {first_id, second_id} <= set(editor.plugins.devices)
     assert (editor.plugins.devices[first_id].name, editor.plugins.devices[second_id].name) == ("Cameras", "Live")
+    first.find_button.emit("clicked")
+    finder = first.finder
+    wait_until(finder.get_mapped)
+    finder.search.set_text("unassigned fixture search")
+    assert not finder.matches
+    finder.search.emit("activate")
+    assert first.finder is finder
+    first_brightness = editor.deck_brightness(first.view)
+    finder.search.set_text("camera prep cameras")
+    assert [match.title for match in finder.matches] == ["Camera prep"]
+    finder.search.emit("activate")
+    wait_until(lambda: first.title_text.get_label() == "Cameras · Cameras" and first.reveal_tick is None)
+    assert first.finder is None and first.highlighted_control is first.buttons[("keys", 0)]
+    assert first.highlighted_control.has_css_class("located-control")
+    assert editor.deck_brightness(first.view) == first_brightness
+    assert editor.deck_position(second.view) == (live, live.page) and editor.profile is original
+    editor.navigate("back", deck=True, device=first.view)
+    wait_until(lambda: first.highlighted_control is None)
+
+    second_brightness = editor.deck_brightness(second.view)
+    second.find_button.emit("clicked")
+    finder = second.finder
+    wait_until(finder.get_mapped)
+    finder.search.set_text("studio dimmer dial 4")
+    assert [match.title for match in finder.matches] == ["Studio dimmer"]
+    finder.results.emit("activate", 0)
+    wait_until(lambda: second.finder is None and second.reveal_tick is None)
+    assert second.highlighted_control is second.buttons[("dials", 3)]
+    assert editor.deck_brightness(second.view) == second_brightness
+    print("Found a folder key and dial on separate panels and verified that each action needs its own press")
     if output_change:
         check_saved_panel_displays(first, second, path, wait_until)
     copied = []
@@ -733,15 +763,19 @@ def check_compact_display(panel, wait_until, connector, environment):
         wait_until(lambda: horizontal.get_upper() > horizontal.get_page_size()
                    and vertical.get_upper() > vertical.get_page_size())
         wait_until(lambda: horizontal.get_value() == 0 and vertical.get_value() == 0)
+        panel.find_button.emit("clicked")
+        finder = panel.finder
+        wait_until(finder.get_mapped)
+        finder.search.set_text("pinned key 27")
+        assert [match.title for match in finder.matches] == ["Pinned"]
+        finder.search.emit("activate")
+        wait_until(lambda: panel.finder is None and panel.reveal_tick is None)
+        assert panel.highlighted_control is control and not panel.options_button.get_active()
         valid, bounds = control.compute_bounds(panel.panel_content)
         assert valid
         center = (bounds.get_x() + bounds.get_width() / 2, bounds.get_y() + bounds.get_height() / 2)
-        adjustments = horizontal, vertical
-        for adjustment, coordinate in zip(adjustments, center, strict=True):
-            adjustment.set_value(coordinate - adjustment.get_page_size() / 2)
-
         assert all(adjustment.get_value() <= coordinate < adjustment.get_value() + adjustment.get_page_size()
-                   for adjustment, coordinate in zip(adjustments, center, strict=True))
+                   for adjustment, coordinate in zip((horizontal, vertical), center, strict=True))
         assert fits() and panel.pages["next"].get_mapped()
         control.emit("clicked")
         assert panel.owner.deck_brightness(panel.view) == 42
