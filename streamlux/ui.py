@@ -4664,7 +4664,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             message.set_text("Custom icon selected")
         from PIL import Image
-        patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"]
+        patterns = ["*.png", "*.apng", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"]
         if page_icon:
             self.pick_file("Choose a page icon", [*patterns, "*.svg"], apply, parent=message.get_root())
         else:

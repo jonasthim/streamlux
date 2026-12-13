@@ -13,7 +13,7 @@ from .importer import MAX_IMAGE, MAX_MANIFEST
 from .storage import atomic_file
 
 PACK_SUFFIX = ".streamDeckIconPack"
-ICON_SUFFIXES = {".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
+ICON_SUFFIXES = {".svg", ".png", ".apng", ".jpg", ".jpeg", ".gif", ".webp"}
 
 
 @dataclass(frozen=True)

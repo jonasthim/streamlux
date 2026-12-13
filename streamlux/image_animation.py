@@ -90,6 +90,9 @@ _cache_pixels = 0
 def stored_animation(path):
     """Cache decoded frames for content-addressed PNGs and remember static files."""
     global _cache_pixels
+    # Feedback images own their temporary files through a string subclass.
+    # Keeping a Path built from one can prevent the plugin host from releasing it.
+    path = str(path)
     if path in _cache:
         _cache.move_to_end(path)
         return _cache[path][0]
