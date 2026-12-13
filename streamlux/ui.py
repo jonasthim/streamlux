@@ -4537,7 +4537,7 @@ class MainWindow(Gtk.ApplicationWindow):
             binding = page.dial_binding(index, turn)
             if binding is None and (press := page.dial_binding(index, "press")) and press.kind == "clock":
                 binding, address = press, f"{index}:press"
-            if binding and binding.kind == "scroll" and panel is None and ("dials", index) in view.hardware.held_buttons:
+            if binding and binding.kind == "scroll" and panel is None and index in view.hardware.held_dials:
                 held_direction = binding.settings.get("wheel_held_direction")
                 if isinstance(held_direction, str) and held_direction:
                     binding = replace(binding, value=held_direction)

@@ -411,6 +411,10 @@ class Hardware:
     def owns_input(self, session):
         return session is not None and session is self.session and self.deck is not None and self.deck.is_open()
 
+    @property
+    def held_dials(self):
+        return {index for group, index in self.held_buttons if group == "dials"}
+
     def set_input_locked(self, locked):
         if self.input_locked != locked:
             self.input_locked = locked
