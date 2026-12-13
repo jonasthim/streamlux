@@ -677,15 +677,25 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
                 if current and (selected := pages.get(profile_folder(current))) is not None and selected is not pinned:
                     profile.page_id = selected.id
             profiles.append(profile)
-    for profile in profiles:
-        for binding in profile.bindings():
-            for step in binding.walk():
-                if step.kind == "switch_profile" and (target := switch_profile_target(step, profiles)):
-                    step.value = target.id
-                if required_plugins and step.kind == "plugin" and not step.plugin_source.get("UUID"):
-                    owner = step.value
-                    while owner and owner not in required_plugins:
-                        owner = owner.rpartition(".")[0]
-                    if owner:
-                        step.plugin_source["UUID"] = owner
+    steps = [step for profile in profiles for binding in profile.bindings() for step in binding.walk()]
+    owners = {}
+    for step in steps:
+        if step.kind == "plugin" and step.plugin_source.get("UUID"):
+            metadata = set(step.plugin_source.items())
+            owners.setdefault(step.value, metadata).intersection_update(metadata)
+    for step in steps:
+        if step.kind == "switch_profile" and (target := switch_profile_target(step, profiles)):
+            step.value = target.id
+        if step.kind != "plugin" or step.plugin_source.get("UUID"):
+            continue
+        if step.value in owners:
+            metadata = dict(owners[step.value])
+            if metadata.get("UUID"):
+                step.plugin_source = {**metadata, **step.plugin_source, "UUID": metadata["UUID"]}
+        elif required_plugins:
+            owner = step.value
+            while owner and owner not in required_plugins:
+                owner = owner.rpartition(".")[0]
+            if owner:
+                step.plugin_source["UUID"] = owner
     return profiles

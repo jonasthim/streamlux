@@ -121,10 +121,11 @@ def main():
         local_file.write_text("A file chosen for an imported Stream Deck binding.")
         from gi.repository import GLib
 
-        from streamlux.actions import switch_next
+        from streamlux.actions import ELGATO_OPEN, switch_next
         from streamlux.applications import ApplicationChooser, ApplicationField
         from streamlux.backup import export_backup
         from streamlux.gestures import HOLD_MS
+        from streamlux.importer import read_profiles
         from streamlux.model import Binding, Page, Profile, Store
         from streamlux.ui import Application, Gdk, Gtk
 
@@ -147,8 +148,19 @@ def main():
             profile = Profile("Profile export fixture", pages=[home, mixing, folder])
             home.keys["0,0"] = Binding("page", value=mixing.id)
             home.keys["1,0"] = Binding("command", value="notify-send x")
+            home.keys["0,1"] = Binding("unavailable", "Choose a file", ELGATO_OPEN, settings={"path": ""})
             mixing.keys["0,0"] = Binding("page", value=home.id)
             mixing.keys["1,0"] = Binding("page", value=folder.id)
+            source = directory / "plugin-peers.streamDeckProfile"
+            action = {"UUID": "test.streamlux.soundboard.play"}
+            owner = {"UUID": "test.streamlux.soundboard", "Name": "Soundboard", "Version": "1.2"}
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("source.sdProfile/manifest.json", json.dumps({"Actions": {
+                    "0,1": {**action, "Settings": {"sound": "tap"}},
+                    "1,1": {**action, "Plugin": owner, "Settings": {"sound": "click"}},
+                }}))
+            peer, = read_profiles(source)
+            mixing.keys.update(peer.page.keys)
             folder.keys["0,0"] = Binding("paste_text", value="Keep this folder action")
             folder.keys["1,0"] = Binding("back")
             profile.pinned.keys["2,0"] = Binding("mute")
@@ -175,6 +187,7 @@ def main():
             buffer = next(descendants(review, Gtk.TextView)).get_buffer()
             details = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
             assert "Key 1,0" in details and "The action at key 0,0 moves to key 1,0." in details
+            assert "Choose a file" not in details and "Install the plugin" not in details
             review.response(Gtk.ResponseType.CANCEL)
             assert not output.exists()
             review = open_review()
@@ -185,6 +198,11 @@ def main():
             assert exported is not profile and exported.name == profile.name
             assert [page.name for page in exported.pages] == ["Export home", "Export mixing", "Export folder"]
             assert exported.page.keys["0,0"].value == exported.pages[1].id
+            assert exported.page.keys["0,1"].kind == "unavailable"
+            assert exported.page.keys["0,1"].value == ELGATO_OPEN
+            assert exported.page.keys["0,1"].settings == {"path": ""}
+            assert exported.pages[1].keys["0,1"].plugin_source == owner
+            assert exported.pages[1].keys["0,1"].settings == {"sound": "tap"}
             assert exported.pages[1].keys["1,0"].value == exported.pages[2].id
             assert exported.pages[2].parent == exported.pages[1].id
             assert exported.pages[2].keys["0,0"].kind == "back"
@@ -602,6 +620,7 @@ def main():
                 complete.add("export, import and drop shared actions with undo")
                 check_profile_export(win)
                 complete.add("review, export and reimport a complete Elgato profile")
+                complete.add("preserve an unassigned Windows key and recover a missing plugin owner")
                 complete.add("match imported device previews and save profile-specific overrides")
                 check_profile_bundle(win)
                 complete.add("export, merge and undo linked Streamlux profiles")
@@ -880,8 +899,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 17:
-            raise RuntimeError(f"Expected 17 desktop workflows, completed {len(complete)}")
+        if len(complete) != 18:
+            raise RuntimeError(f"Expected 18 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

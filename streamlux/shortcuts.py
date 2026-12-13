@@ -2,6 +2,10 @@
 
 ELGATO_HOTKEY = "com.elgato.streamdeck.system.hotkey"
 ELGATO_HOTKEY_SWITCH = "com.elgato.streamdeck.system.hotkeyswitch"
+ELGATO_UNASSIGNED_HOTKEY = {
+    "KeyCmd": False, "KeyCtrl": False, "KeyModifiers": 0, "KeyOption": False,
+    "KeyShift": False, "NativeCode": 146, "QTKeyCode": 0x1FFFFFF, "VKeyCode": -1,
+}
 MODIFIERS = {
     "Ctrl": "Control_L", "Shift": "Shift_L", "Alt": "Alt_L", "Super": "Super_L",
     "LeftCtrl": "Control_L", "LeftShift": "Shift_L", "LeftAlt": "Alt_L", "LeftSuper": "Super_L",
@@ -48,6 +52,13 @@ ELGATO_MODIFIERS |= {
     for prefix, side in (("L", "Left"), ("R", "Right"))
     for source, target in ELGATO_MODIFIERS.items()
 }
+
+
+def elgato_unassigned_hotkey(slot):
+    return (isinstance(slot, dict)
+            and {"QTKeyCode", "VKeyCode"} <= slot.keys() <= ELGATO_UNASSIGNED_HOTKEY.keys()
+            and all(type(value) is type(ELGATO_UNASSIGNED_HOTKEY[key]) and value == ELGATO_UNASSIGNED_HOTKEY[key]
+                    for key, value in slot.items()))
 
 
 def elgato_shortcut(settings, mode, *, dial=False):

@@ -24,6 +24,7 @@ from streamlux.elgato_export import (
 from streamlux.importer import (
     ADAPTOR,
     DIAL_STACK,
+    SYSTEM,
     VOLUME_CONTROLLER,
     WINDOW_LAYOUT,
     read_profiles,
@@ -40,7 +41,7 @@ from streamlux.model import (
 )
 from streamlux.resource_assets import store_resource
 from streamlux.scroll import ELGATO_WHEEL
-from streamlux.shortcuts import elgato_shortcut
+from streamlux.shortcuts import ELGATO_HOTKEY, elgato_shortcut
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP
 from streamlux.title_style import TitleStyle
 from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
@@ -400,6 +401,46 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(copy.pinned.keys, {})
             self.assertEqual(entry.keys["0,1"].steps[1].value, str(sound))
 
+    def test_windows_profile_round_trips_unassigned_controls_and_their_appearance(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            profile = Profile("Setup")
+            with BytesIO() as pixels:
+                Image.new("RGB", (72, 72), "green").save(pixels, format="PNG")
+                image = store_image(store.images, pixels.getvalue())
+            text = {"pastedText": "", "isTypingMode": False, "isSendingEnter": False, "Hotkey": {
+                "QTKeyCode": 0x1FFFFFF, "VKeyCode": -1, "KeyModifiers": 0,
+            }}
+            default_style = TitleStyle("middle", 12, "#ffffff")
+            profile.page.keys.update({
+                "0,0": Binding("unavailable", "Choose shortcut", ELGATO_HOTKEY, image,
+                               {"Coalesce": True, "Hotkeys": [windows_hotkey("") for _ in range(4)]}, False,
+                               title_style=TitleStyle("bottom", 13, "#abcdef")),
+                "1,0": Binding("unavailable", "Choose text", SYSTEM + "text",
+                               settings=text, title_style=default_style),
+                "2,0": Binding("unavailable", "Choose file", ELGATO_OPEN,
+                               settings={"path": ""}, title_style=default_style),
+                "0,1": Binding("unavailable", "Unknown shortcut", ELGATO_HOTKEY,
+                               settings={"Hotkeys": [{**windows_hotkey(""), "VKeyCode": 14}]}),
+                "1,1": Binding("unavailable", "Enter", SYSTEM + "text", settings={**text, "isSendingEnter": True}),
+                "2,1": Binding("unavailable", "Unknown path", ELGATO_OPEN, settings={"path": "app.unknown"}),
+            })
+            target = base / "setup.streamDeckProfile"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini")
+            self.assertEqual(len(plan.omissions), 3)
+            self.assertTrue(all(any(f"Key {index},1" in item for item in plan.omissions) for index in range(3)))
+            plan.save(target, compatible_only=True)
+            recovered, = read_profiles(target, store.images)
+            self.assertEqual(set(recovered.page.keys), {"0,0", "1,0", "2,0"})
+            for address in recovered.page.keys:
+                self.assertEqual(recovered.page.keys[address], profile.page.keys[address])
+            action = base / "shortcut.streamDeckAction"
+            export_elgato_action(action, store, profile, profile.page, "keys", "0,0")
+            placement, _, _ = prepare_action(action, Page("Recipient"), "keys", "0,0")
+            self.assertEqual((placement.keys["0,0"].kind, placement.keys["0,0"].settings),
+                             ("unavailable", profile.page.keys["0,0"].settings))
+
     def test_profile_export_reserves_the_windows_folder_back_key(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
@@ -542,6 +583,42 @@ class ElgatoExportTests(unittest.TestCase):
             export_elgato_action(output, store, profile, placement, "keys", "0,0")
             with zipfile.ZipFile(output) as package:
                 self.assertEqual(json.loads(package.read("package.json"))["RequiredPlugins"], ["com.fixture.plugin"])
+
+    def test_profile_recovers_plugin_ownership_from_matching_actions_in_the_archive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "owners.streamDeckProfile"
+            root = "Profiles/example.sdProfile"
+            owner = {"UUID": "com.fixture.plugin", "Name": "Example", "Version": "2.2"}
+            peer = {"UUID": "com.fixture.plugin.sound", "Settings": {"level": 12}}
+            variant = {"UUID": "com.fixture.plugin.other"}
+            conflict = {"UUID": "com.fixture.ambiguous.action"}
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("package.json", json.dumps({"RequiredPlugins": ["com.fixture.ambiguous"]}))
+                archive.writestr(f"{root}/manifest.json", json.dumps({"Pages": {"Pages": ["HOME", "PEERS"]}}))
+                archive.writestr(f"{root}/Profiles/HOME/manifest.json", json.dumps({"Actions": {
+                    "0,0": peer, "1,0": variant, "2,0": conflict, "3,0": {"UUID": "com.fixture.plugin.unknown"},
+                }}))
+                archive.writestr(f"{root}/Profiles/PEERS/manifest.json", json.dumps({"Actions": {
+                    "0,0": {**peer, "Plugin": owner},
+                    "1,0": {**variant, "Plugin": owner}, "2,0": {**variant, "Plugin": {**owner, "Version": "3.0"}},
+                    "3,0": {**conflict, "Plugin": owner},
+                    "4,0": {**conflict, "Plugin": {"UUID": "com.fixture.ambiguous"}},
+                }}))
+            profile, = read_profiles(source)
+            bound = profile.page.keys
+            self.assertEqual(bound["0,0"].plugin_source, owner)
+            self.assertEqual(bound["1,0"].plugin_source, {"UUID": owner["UUID"], "Name": owner["Name"]})
+            self.assertEqual(bound["2,0"].plugin_source, {})
+            self.assertEqual(bound["3,0"].plugin_source, {})
+            self.assertEqual(profile.pages[1].keys["2,0"].plugin_source["Version"], "3.0")
+            output = base / "export.streamDeckProfile"
+            plan = prepare_elgato_profile(Store(base / "workspace.json"), profile, "Stream Deck MK.2")
+            self.assertEqual(len(plan.omissions), 2)
+            plan.save(output, compatible_only=True)
+            reimported, = read_profiles(output)
+            self.assertEqual(reimported.page.keys["0,0"].settings, peer["Settings"])
+            self.assertEqual(reimported.page.keys["0,0"].plugin_source, owner)
 
     def test_windows_package_keeps_nested_folders_and_embeds_resources(self):
         with tempfile.TemporaryDirectory() as temporary:

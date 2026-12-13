@@ -56,7 +56,14 @@ from .profile_switch import (
 )
 from .resource_assets import read_resource, resource_path, verify_resource
 from .scroll import ELGATO_WHEEL, ELGATO_WHEEL_TURNS, wheel_steps
-from .shortcuts import ELGATO_HOTKEY, ELGATO_HOTKEY_SWITCH, KEY_NAMES, QT_NAMES
+from .shortcuts import (
+    ELGATO_HOTKEY,
+    ELGATO_HOTKEY_SWITCH,
+    ELGATO_UNASSIGNED_HOTKEY,
+    KEY_NAMES,
+    QT_NAMES,
+    elgato_unassigned_hotkey,
+)
 from .sleep_target import ELGATO_SLEEP, windows_sleep_target
 from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
@@ -117,8 +124,7 @@ CONTAINER_NAMES = {ADAPTOR: "Action Trigger", DIAL_STACK: "Dial Stack", ACTION_W
 
 def windows_hotkey(shortcut):
     if not shortcut:
-        return {"KeyCmd": False, "KeyCtrl": False, "KeyModifiers": 0, "KeyOption": False,
-                "KeyShift": False, "NativeCode": 146, "QTKeyCode": 0x1FFFFFF, "VKeyCode": -1}
+        return ELGATO_UNASSIGNED_HOTKEY.copy()
     *modifiers, key = [part.strip() for part in shortcut.split("+")]
     if (len(set(map(str.casefold, modifiers))) != len(modifiers)
             or any(mod.casefold() not in WINDOWS_MODIFIERS for mod in modifiers)):
@@ -151,6 +157,26 @@ def windows_hotkey(shortcut):
     return {"KeyCmd": bool(flags & 8), "KeyCtrl": bool(flags & 2), "KeyModifiers": flags,
             "KeyOption": bool(flags & 4), "KeyShift": bool(flags & 1), "NativeCode": vk, "QTKeyCode": qt_key,
             "VKeyCode": -1 if flags & 0x4000 else vk}
+
+
+def windows_draft_name(action, settings):
+    if action == ELGATO_HOTKEY:
+        slots = settings.get("Hotkeys")
+        if (settings.keys() <= {"Coalesce", "Hotkeys"} and isinstance(settings.get("Coalesce", True), bool)
+                and isinstance(slots, list) and 1 <= len(slots) <= 4 and all(map(elgato_unassigned_hotkey, slots))):
+            return "Hotkey"
+    if action == SYSTEM + "text":
+        empty_text = {"text": "", "pastedText": "", "isTypingMode": False, "typing_mode": False,
+                      "isSendingEnter": False, "send_enter": False}
+        fields = settings.keys() - {"Hotkey"}
+        if (fields & {"text", "pastedText"} and fields <= empty_text.keys()
+                and all(type(settings[key]) is type(empty_text[key]) and settings[key] == empty_text[key]
+                        for key in fields)
+                and ("Hotkey" not in settings or elgato_unassigned_hotkey(settings["Hotkey"]))):
+            return "Text"
+    if action == ELGATO_OPEN and settings == {"path": ""}:
+        return "Open"
+    return None
 
 
 def auto_exit(delay):
@@ -236,12 +262,13 @@ class ActionPackage:
         self.add(f"Resources/{relative}", data)
         return reference
 
-    def record(self, action, binding, settings=None, *, plugin=None, children=None, states=None, resources=None):
-        title = CONTAINER_NAMES.get(action, ACTIONS.get(binding.kind, ("Delay",))[0])
+    def record(self, action, binding, settings=None, *, name=None, plugin=None, children=None, states=None,
+               resources=None):
+        title = name or CONTAINER_NAMES.get(action, ACTIONS.get(binding.kind, ("Delay",))[0])
         if plugin is None:
             owner = ACTION_OWNERS.get(action, action)
-            name, version = PLUGIN_METADATA.get(owner, (title, "1.0"))
-            plugin = {"UUID": owner, "Name": name, "Version": version}
+            plugin_name, version = PLUGIN_METADATA.get(owner, (title, "1.0"))
+            plugin = {"UUID": owner, "Name": plugin_name, "Version": version}
         self.required_plugins.add(plugin["UUID"])
         record = {"ActionID": uid(), "UUID": action, "Name": title, "Plugin": plugin,
                   "Settings": settings or {}, "States": states if states is not None else [self.state(binding)],
@@ -307,6 +334,8 @@ class ActionPackage:
             return None
         if kind == "plugin":
             return self.plugin_record(binding, controller, multi=multi)
+        if kind == "unavailable" and (name := windows_draft_name(value, binding.settings)):
+            return self.record(value, binding, binding.settings, name=name)
         if kind == "tutorial":
             if controller != "Keypad" or value not in TUTORIALS:
                 raise ValueError("Choose a supported help topic on a key or keypad dial layer")
