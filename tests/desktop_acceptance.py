@@ -471,6 +471,20 @@ def main():
             assert "Dial 4 moves to Utilities · Dial 1." in details, details
             assert "Dial 5 moves to dial 4." in details and "More" not in details, details
             review.response(Gtk.ResponseType.CANCEL)
+
+            del profile.page.dials["4:press"]
+            del profile.page.dials["5:press"]
+            del profile.page.keys["4,1"]
+            dial_folder.parent = folder.id
+            folder.keys = {f"{x},{y}": Binding("set_brightness", value="50")
+                           for y in range(2) for x in range(4) if (x, y) != (3, 1)}
+            folder.keys["0,0"] = Binding("page", "Dial cues", dial_folder.id)
+            profile.pinned.keys["3,1"] = Binding("set_brightness", value="25")
+            review, details = open_fitted_review()
+            assert "Utilities · Key 0,0 moves to key 1,1." in details, details
+            assert "Utilities · Key 2,1 opens Utilities · More 1." in details, details
+            assert "Save profile" in [button.get_label() for button in descendants(review, Gtk.Button)]
+            review.response(Gtk.ResponseType.CANCEL)
             win.choose_profile(original)
             win.workspace.profiles.remove(profile)
             win.workspace.profiles.remove(restored)
@@ -1063,6 +1077,7 @@ def main():
                 check_windows_profile_fit(win)
                 complete.add("review fitted Windows export keys and dials and open the preserved folders")
                 complete.add("review fitted keys and dials moving into an existing folder")
+                complete.add("preserve a nested folder when Windows Back replaces its opener")
                 check_native_profile_fit(win)
                 complete.add("fit profile keys and dials in a Linux copy and route simulated deck input")
                 check_custom_key_grid(win)
@@ -1350,8 +1365,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 27:
-            raise RuntimeError(f"Expected 27 desktop workflows, completed {len(complete)}")
+        if len(complete) != 28:
+            raise RuntimeError(f"Expected 28 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

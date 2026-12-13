@@ -978,6 +978,42 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(home.keys["4,0"].value, cues.id)
             self.assertEqual(set(studio.keys), {"0,0", "1,0", "4,0"})
 
+    def test_windows_key_fitting_preserves_an_opener_displaced_by_back(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home = Page("Home")
+            utilities = Page("Utilities", parent=home.id)
+            cues = Page("Cue bank", parent=utilities.id, keys={"1,0": Binding("paste_text", value="Run cue")})
+            home.keys["0,0"] = Binding("page", value=utilities.id)
+            utilities.keys["0,0"] = Binding("page", value=cues.id)
+            ordinary = ("1,0", "2,0", "0,1", "1,1")
+            utilities.keys.update({key: Binding("paste_text", value=f"Utility {key}") for key in ordinary})
+            profile = Profile("Stage", pages=[home, utilities, cues])
+            profile.pinned.keys["2,1"] = Binding("paste_text", value="Pinned cue")
+
+            plan = prepare_elgato_backup(store, [(profile, "Stream Deck Mini")], fit_keys=True)
+            self.assertEqual(plan.omissions, [])
+            output = base / "stage.streamDeckProfilesBackup"
+            plan.save(output)
+            restored, = read_profiles(output)
+            pages = {page.name: page for page in restored.pages}
+            restored_home, folder, nested, more = (pages[name] for name in (
+                "Home", "Utilities", "Cue bank", "Utilities · More 1",
+            ))
+            self.assertEqual(restored_home.keys["0,0"].value, folder.id)
+            self.assertEqual(folder.keys["0,1"].value, nested.id)
+            self.assertEqual(folder.keys["1,1"].value, more.id)
+            self.assertEqual((nested.parent, more.parent), (folder.id, folder.id))
+            self.assertEqual(nested.keys["1,0"].value, "Run cue")
+            for page in (folder, nested, more):
+                self.assertEqual(page.keys["0,0"].kind, "back")
+                self.assertEqual(restored.key_binding(page, "2,1").value, "Pinned cue")
+            values = [binding.value for page in (folder, more) for binding in page.keys.values()
+                      if binding.kind == "paste_text"]
+            self.assertCountEqual(values, [f"Utility {key}" for key in ordinary])
+            self.assertEqual(utilities.keys["0,0"].value, cues.id)
+
     def test_profile_round_trips_neo_infobar_and_plugin_resources(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

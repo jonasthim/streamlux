@@ -94,12 +94,6 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
                   if address not in profile.pinned_keys]
     free = [address for address in open_slots if address not in occupied]
 
-    if windows and needs_windows_back_slot(page, geometry):
-        # Windows needs the first slot for Back. Leave room for the original first action.
-        if not free:
-            return [page], []
-        free.pop(0)
-
     def movable(address):
         binding = page.keys[address]
         return (address not in profile.pinned_keys and binding.kind != "empty"
@@ -108,6 +102,13 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
 
     stay_on_page = []
     overflow = []
+    if windows and needs_windows_back_slot(page, geometry):
+        # Fit the action displaced by the mandatory Windows Back key first.
+        top = page.keys[first]
+        if probe(page, top):
+            (stay_on_page if free or not can_change_page(top) else overflow).append(first)
+        elif free:
+            free.pop(0)
     for address in extra_key_addresses(profile, page, target, coordinates):
         binding = page.keys[address]
         if probe is not None and not probe(page, binding):
