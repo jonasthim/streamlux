@@ -60,6 +60,23 @@ def archive_launcher(path, local_share):
     return backup
 
 
+def refresh_desktop_entries(directory):
+    if updater := shutil.which("update-desktop-database"):
+        subprocess.run([updater, str(directory)], check=False)
+
+
+def repair_native_launcher():
+    packaged = os.environ.get("STREAMLUX_LAUNCHER")
+    if not packaged or os.environ.get("APPIMAGE") or Path(packaged).resolve() != NATIVE_LAUNCHER:
+        return None
+    local_share = Path(GLib.get_user_data_dir())
+    previous = local_share / "applications" / f"{DESKTOP_NAME}.desktop"
+    if not owned_launcher(previous, local_share):
+        return None
+    _, backup = install_desktop()
+    return backup
+
+
 def install_desktop():
     packaged_launcher = os.environ.get("STREAMLUX_LAUNCHER")
     if not packaged_launcher:
@@ -78,10 +95,13 @@ def install_desktop():
     if not os.environ.get("APPIMAGE") and executable == NATIVE_LAUNCHER:
         if (previous.exists() or previous.is_symlink()) and not recognized:
             raise ValueError(f"{previous} is a custom launcher. Move it before restoring the installed entry.")
-        system_entry = share / native_entry
+        system_entry = NATIVE_LAUNCHER.parent.parent / "share" / native_entry
         if not system_entry.is_file():
             raise ValueError("The installed Streamlux desktop entry is missing.")
-        return system_entry, archive_launcher(previous, local_share) if recognized else None
+        backup = archive_launcher(previous, local_share) if recognized else None
+        if backup is not None:
+            refresh_desktop_entries(previous.parent)
+        return system_entry, backup
 
     target = local_share / applications / f"{PORTABLE_NAME}.desktop"
     if (target.exists() or target.is_symlink()) and not owned_launcher(target):
@@ -112,6 +132,5 @@ def install_desktop():
     with atomic_file(target, "w") as launcher:
         launcher.write(entry.to_data()[0])
     backup = archive_launcher(previous, local_share) if recognized else None
-    if updater := shutil.which("update-desktop-database"):
-        subprocess.run([updater, str(target.parent)], check=False)
+    refresh_desktop_entries(target.parent)
     return target, backup

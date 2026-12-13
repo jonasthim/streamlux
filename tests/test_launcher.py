@@ -63,3 +63,22 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "custom launcher"):
                 launcher.install_desktop()
             self.assertEqual(self.legacy.read_bytes(), custom)
+
+    def test_native_startup_repairs_a_recognized_entry_and_leaves_other_launchers_alone(self):
+        contents = self.system_entry.read_text()
+        self.legacy.write_text(contents)
+        with patch.object(launcher, "NATIVE_LAUNCHER", self.binary):
+            self.assertIsNone(launcher.repair_native_launcher())
+            self.assertEqual(self.legacy.read_text(), contents)
+
+            old = contents.replace("Type=Application\n", "Type=Application\nX-Streamlux-Managed=true\n")
+            self.legacy.write_text(old)
+            with patch.dict(os.environ, {"APPIMAGE": str(self.binary)}):
+                self.assertIsNone(launcher.repair_native_launcher())
+            self.assertEqual(self.legacy.read_text(), old)
+
+            backup = launcher.repair_native_launcher()
+            self.assertEqual(backup.read_text(), old)
+            self.assertFalse(self.legacy.exists())
+            self.assertIsNone(launcher.repair_native_launcher())
+            self.assertEqual(list(backup.parent.parent.glob(f"previous-*/{self.legacy.name}")), [backup])

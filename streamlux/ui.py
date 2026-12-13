@@ -98,6 +98,7 @@ from .importer import MAX_IMAGE, elgato_archive_profiles, read_profiles, store_i
 from .infobar import INFOBAR_ADDRESS, read_infobar, sibling_pages
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
+from .launcher import repair_native_launcher
 from .layout_editor import WindowLayoutPicker
 from .layouts import (
     ELGATO_LAYOUTS,
@@ -367,7 +368,16 @@ class Application(Gtk.Application):
             workspace = Workspace()
             self.load_error = f"Workspace could not be opened. {error}"
         self.window = MainWindow(self, workspace)
-        if not (self.args.config or self.args.preview) and (bus := self.get_dbus_connection()) is not None:
+        if self.args.config or self.args.preview:
+            return
+        try:
+            backup = repair_native_launcher()
+        except (OSError, RuntimeError, ValueError) as error:
+            self.window.flash(f"Could not restore the installed menu entry. {error}", True)
+        else:
+            if backup is not None:
+                self.window.flash("Restored the installed Streamlux menu entry and backed up the previous entry.")
+        if (bus := self.get_dbus_connection()) is not None:
             self.tray = Tray(bus, self.show_editor_from_tray, self.show_controls_from_tray,
                              lambda _token: self.close_application(), self.window.toggle_panel_from_desktop)
             self.window.refresh_tray_panels()

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import wave
 from io import BytesIO
@@ -13,6 +14,44 @@ from pathlib import Path
 def snapshot(directory):
     return {str(path.relative_to(directory)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in directory.rglob("*") if path.is_file()}
+
+
+def check_native_startup(data_home):
+    from gi.repository import Gio
+
+    name = "dev.streamlux.Streamlux.desktop"
+    previous = data_home / "applications" / name
+    if not previous.is_file():
+        return
+    contents = previous.read_bytes()
+    backups = data_home / "streamlux/launcher-backups"
+    before = set(backups.glob(f"previous-*/{name}"))
+    command = r"""
+set -eu
+/usr/bin/streamlux --background &
+application=$!
+trap 'kill "$application" 2>/dev/null || true; wait "$application" 2>/dev/null || true' EXIT
+for attempt in {1..120}; do
+    if [[ ! -e "$1" ]]; then
+        exit 0
+    fi
+    kill -0 "$application" 2>/dev/null || break
+    sleep .1
+done
+exit 1
+"""
+    environment = dict(os.environ, GDK_BACKEND="x11", GTK_A11Y="none", GSK_RENDERER="cairo", GSETTINGS_BACKEND="memory")
+    subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1360x880x24 -extension GLX",
+                    "dbus-run-session", "--", "bash", "-c", command, "bash", previous],
+                   env=environment, timeout=30, check=True)
+    backup, = set(backups.glob(f"previous-*/{name}")) - before
+    assert backup.read_bytes() == contents
+    entry = Gio.DesktopAppInfo.new(name)
+    assert entry is not None and entry.should_show()
+    assert entry.get_filename() == f"/usr/share/applications/{name}"
+    assert {"Controls", "Mixer"} <= set(entry.list_actions())
+    assert "application/x-elgato-streamdeck-profile" in entry.get_supported_types()
+    print("Native startup backed up the previous menu entry and exposed the installed desktop actions.")
 
 
 def main():
@@ -77,6 +116,8 @@ def main():
         store.save(workspace)
         assert store.load().profile.page.keys["1,0"].title == "Ready cue"
         print("Installed upgrade preserved the workspace, images, sound, settings, and undo/redo")
+        if args.payload.resolve() == Path("/usr/lib/streamlux") and (data_home := os.environ.get("XDG_DATA_HOME")):
+            check_native_startup(Path(data_home))
 
 
 if __name__ == "__main__":

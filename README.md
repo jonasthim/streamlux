@@ -18,7 +18,7 @@ For the Arch `makepkg -si` workflow, download the **`streamlux-bin-…-aur.tar.g
 
 For the AppImage, make the file executable and run it with `--install-desktop`. For the `-linux.tar.gz` portable build, unpack it into its own directory and run `./usr/bin/streamlux --install-desktop` there. Both add **Streamlux (Portable)** and use the host's Python and desktop libraries. Keep the registered executable at that location. If you pinned a previous portable entry, pin **Streamlux (Portable)** after registering it.
 
-If **Streamlux** still opens an older portable build after you install a native package, run `/usr/bin/streamlux --install-desktop` as your desktop user. It restores the installed menu entry and archives a recognized old entry under `$XDG_DATA_HOME/streamlux/launcher-backups`. Quit the running app with **Ctrl Q** before opening another installed or portable copy. [Release verification](docs/releases.md)
+When the installed app starts, it restores the native menu entry if an older Streamlux launcher overrides it. The recognized old entry is kept under `$XDG_DATA_HOME/streamlux/launcher-backups`. Quit any running copy with **Ctrl Q** before opening a newly installed version. If the menu still opens the old copy, start `/usr/bin/streamlux` from your terminal. [Release verification](docs/releases.md)
 
 ## Run from source
 

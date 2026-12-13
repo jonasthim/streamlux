@@ -25,7 +25,7 @@ The verifier checks the release version and source commit, the USB model, both s
 
 Local development can use `scripts/fetch_release_tools.py`, `scripts/package_release.py`, and `scripts/validate_packages.sh`. The AppImage uses the exact verified Razinux runtime and its accompanying source and relink materials. No vendor application or private analysis artifacts are included. The portable builds depend on the host's Python and GTK libraries.
 
-Hosted CI checks installed upgrades from RC 12 on Debian and Arch. The Arch check builds the old and candidate `streamlux-bin` recipes from their checksummed downloads and installs them into a temporary package root. Both checks create a workspace with a folder, a cue with media, settings, and edit history. After upgrading, they compare the saved files byte for byte and open and edit the workspace with the new app. The Arch check also verifies the installed launcher and profile file association.
+Hosted CI checks installed upgrades from RC 12 on Debian and Arch. The Arch check builds the old and candidate `streamlux-bin` recipes from their checksummed downloads and installs them into a temporary package root. Both checks create a workspace with a folder, a cue with media, settings, and edit history. After upgrading, they compare the saved files byte for byte and open and edit the workspace with the new app. The Arch check verifies the installed launcher and profile file association. The Debian check starts the upgraded app and verifies that it backs up the old per-user menu entry on launch.
 
 ## Publication
 
