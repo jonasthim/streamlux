@@ -19,6 +19,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
 
 from . import clocks
+from .action_status import paint_status, status_badge
 from .actions import ACTIONS, SWITCH_FACE_KINDS, switch_face_title, switch_next
 from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_reading, audio_title
@@ -74,6 +75,29 @@ class DialFeedbackPicture(Gtk.Picture):
         return (int(x), int(y)) if 0 <= x < width and 0 <= y < height else None
 
 
+class StatusOverlay(Gtk.Overlay):
+    def __init__(self, content, *, size=20):
+        super().__init__(child=content)
+        self.size = size
+        self.status = None
+        self.badge = Gtk.Picture(halign=Gtk.Align.END, valign=Gtk.Align.START,
+                                 margin_end=2, margin_top=2, can_target=False, visible=False)
+        self.add_overlay(self.badge)
+
+    def sync(self, status):
+        if self.status is status:
+            return
+        self.status = status
+        texture = None
+        if status is not None:
+            size = self.size
+            image = status_badge(status, size)
+            texture = Gdk.MemoryTexture.new(size, size, Gdk.MemoryFormat.R8G8B8A8,
+                                            GLib.Bytes.new(image.tobytes()), size * 4)
+        self.badge.set_paintable(texture)
+        self.badge.set_visible(texture is not None)
+
+
 class ControlPanel(Gtk.ApplicationWindow):
     def __init__(self, owner):
         super().__init__(application=owner.app, title="Streamlux Controls")
@@ -88,6 +112,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.buttons = {}
         self.infobar = None
         self.dial_feedback = {}
+        self.dial_status = {}
         self.feedback_presses = {}
         self.rendered = {}
         self.held = set()
@@ -227,6 +252,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.rendered.clear()
         self.infobar = None
         self.dial_feedback.clear()
+        self.dial_status.clear()
         grid = Gtk.Grid(row_spacing=6, column_spacing=6, row_homogeneous=True, column_homogeneous=True)
         self.controls.append(grid)
         for row in range(layout.rows):
@@ -258,7 +284,10 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.controls.append(strip)
             for i in range(layout.dials):
                 column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.END)
-                strip.append(column)
+                overlay = StatusOverlay(column)
+                overlay.set_valign(Gtk.Align.END)
+                strip.append(overlay)
+                self.dial_status[i] = overlay
                 picture = DialFeedbackPicture()
                 feedback = self.button(f"Tap touch strip above dial {i + 1}",
                                        lambda i=i: self.dial_touch(i, (100, 50)))
@@ -383,24 +412,28 @@ class ControlPanel(Gtk.ApplicationWindow):
                 index = row * layout.columns + col
                 binding = controls.keys.get(address)
                 display = owner.plugins.display("keys", address, binding) if binding else None
-                self.paint_button(index, display, now)
+                self.paint_button(index, display, now, owner.plugins.key_status(address, binding))
         for index in range(layout.dials):
             address = f"{index}:press"
             descriptions = owner.plugins.dial_trigger_descriptions(address, controls.dial_binding(index, "press"))
-            self.update_dial(index, controls, descriptions)
+            status = owner.plugins.dial_status(controls, index)
+            self.dial_status[index].sync(status)
+            self.update_dial(index, controls, descriptions, status)
             feedback, picture = self.dial_feedback[index]
             frame = owner.dial_feedback(controls, index)
             picture.sync(frame)
             touch = format_trigger_descriptions(descriptions, ("touch", "longTouch"))
             name = f"Touch strip above dial {index + 1}"
             description = f"{name}\n{touch}" if touch else f"Tap {name.lower()}"
+            if status is not None:
+                description += f"\n{status.value}"
             if feedback.get_tooltip_text() != description:
                 feedback.set_tooltip_text(description)
                 feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
             feedback.set_visible(frame is not None)
         return GLib.SOURCE_REMOVE
 
-    def paint_button(self, index, binding, now):
+    def paint_button(self, index, binding, now, status=None):
         control = self.buttons[("keys", index)]
         timer = self.owner.countdown_frames.get(id(binding))
         audio = audio_reading(binding, self.owner.audio_monitor.readings)
@@ -413,6 +446,9 @@ class ControlPanel(Gtk.ApplicationWindow):
             title = f"{operation}{audio_title(binding)} · {audio.summary}"
         enabled = binding is not None and binding.kind != "empty"
         image = paint_key((96, 96), binding, self.owner.store.images, now, timer=timer, audio=audio)
+        if status is not None:
+            paint_status(image, status)
+            title = f"{title} · {status.value}"
         signature = (title, enabled, image.tobytes())
         if self.rendered.get(index) == signature:
             return
@@ -425,7 +461,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         image.save(buffer, format="PNG")
         control.get_child().set_from_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(buffer.getvalue())))
 
-    def update_dial(self, index, page, descriptions):
+    def update_dial(self, index, page, descriptions, result=None):
         stack = page.dial_stacks.get(str(index))
         bindings = {mode: self.owner.plugins.display("dials", f"{index}:{mode}", binding)
                     for mode in DIAL_MODES if (binding := page.dial_binding(index, mode)) is not None}
@@ -454,6 +490,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         middle.set_sensitive(bool(press and press.kind != "empty") or bool(stack and not stack.wheel))
         press_effect = "Next layer" if stack and not stack.wheel else descriptions.get("push", name)
         press_name = f"Press dial {index + 1} · {press_effect}"
+        if result is not None:
+            press_name += f" · {result.value}"
         middle.set_tooltip_text(press_name)
         middle.update_property([Gtk.AccessibleProperty.LABEL], [press_name])
         for mode, direction in (("ccw", "left"), ("cw", "right")):

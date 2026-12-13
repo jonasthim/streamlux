@@ -59,6 +59,7 @@ def install_fixture(store):
                         inSequence: payload.isInMultiAction, desiredState: payload.userDesiredState });
                     send('setGlobalSettings', context, {keyEvents});
                     if (event === 'willAppear') send('setTitle', context, {title: 'SDK ' + payload.settings.trigger});
+                    if (payload.settings.trigger === 'status' && event === 'keyDown') send('showOk', context);
                     if (payload.isInMultiAction && event === 'keyUp')
                         send('setSettings', context, { ...payload.settings, delivered: true });
                     return;
@@ -73,6 +74,7 @@ def install_fixture(store):
                     states.delete(context);
                     send('setFeedback', context, {pattern: 'meter.svg', title: 'Retired'});
                     send('setTriggerDescription', context, {rotate: 'Retired dial'});
+                    send('showAlert', context);
                     send('setGlobalSettings', context, {retired: context});
                     return;
                 }
@@ -87,6 +89,10 @@ def install_fixture(store):
                                                             touch: 'Show meter details'});
                 }
                 if (event === 'touchTap') {
+                    if (payload.tapPos[0] === 18) {
+                        send('showAlert', context);
+                        return;
+                    }
                     state.tap = payload.tapPos;
                     state.hold = payload.hold;
                     state.taps = (state.taps ?? 0) + 1;
@@ -342,6 +348,7 @@ def exercise(path, desktop, compact, xl):
     from usb_fixture import ReportTransport
 
     from streamlux.action_sharing import prepare_action
+    from streamlux.action_status import ActionStatus
     from streamlux.elgato_export import export_elgato_action
     from streamlux.hardware import DIAL_LAYOUT_SIZE, DeviceIdentity, Hardware
     from streamlux.model import DIAL_MODES, Binding, Page, Store, Workspace
@@ -408,6 +415,7 @@ def exercise(path, desktop, compact, xl):
     dial_address = f"{dial}:press"
     home.dials[dial_address] = Binding("plugin", "Meter", "fixture.dial.meter")
     home.keys["0,0"] = Binding("next")
+    home.keys["1,0"] = Binding("plugin", "Confirm", "fixture.dial.standalone", settings={"trigger": "status"})
     other.keys["0,0"] = Binding("previous")
     workspace.profile.pages.append(other)
     store = Store(path)
@@ -473,6 +481,38 @@ def exercise(path, desktop, compact, xl):
         assert win.editor_dial_feedback[dial][1].frame == before
         assert not panel.dial_feedback[(dial + 1) % model.DIAL_COUNT][0].get_visible()
 
+        def result_key():
+            return panel.rendered[1]
+
+        def key_drawn():
+            return panel.buttons["keys", 1].get_tooltip_text().endswith("SDK status")
+
+        wait_until(key_drawn)
+        key_base = result_key()
+        usb_key_base = win.hardware.last[1]
+        raw_strip = transport.screen
+        store_base = path.read_bytes()
+        editor_key, key_badge = win.editor_key_status["1,0"]
+        _, dial_badge = win.editor_dial_status[dial]
+        transport.key(1)
+        transport.touch(left + 18, 30)
+        wait_until(lambda: key_badge.status is ActionStatus.OK and dial_badge.status is ActionStatus.ALERT
+                   and panel.dial_status[dial].status is ActionStatus.ALERT
+                   and result_key()[2] != key_base[2] and win.hardware.last[1] != usb_key_base
+                   and transport.screen != raw_strip)
+        assert key_badge.badge.get_visible() and dial_badge.badge.get_visible()
+        assert strip.get_tooltip_text().endswith("Action failed")
+        assert panel.buttons["keys", 1].get_tooltip_text().endswith("Completed")
+        assert image().getpixel((left + 5, 6)) == initial.getpixel((left + 5, 6))
+        assert image().getpixel((left + 181, 7)) != initial.getpixel((left + 181, 7))
+        assert panel.dial_feedback[dial][1].frame == before
+        wait_until(lambda: key_drawn() and result_key() == key_base and win.hardware.last[1] == usb_key_base
+                   and transport.screen == raw_strip and not dial_badge.badge.get_visible()
+                   and panel.dial_status[dial].status is None)
+        assert win.editor_key_status["1,0"][0] is editor_key and not key_badge.badge.get_visible()
+        assert json.loads(path.read_bytes())["profiles"] == json.loads(store_base)["profiles"]
+        print(f"{desktop}: showed temporary SDK results on USB and desktop keys and dial strips, then restored their artwork")
+
         transport.press(dial, True)
         transport.turn(dial, 25)
         wait_until(lambda: binding().settings["level"] == 60 and panel.dial_feedback[dial][1].frame != before)
@@ -507,6 +547,8 @@ def exercise(path, desktop, compact, xl):
         assert binding().settings["taps"] == 3
 
         previous = win.plugins.slots[address].context
+        transport.touch(left + 18, 30)
+        wait_until(lambda: panel.dial_status[dial].status is ActionStatus.ALERT)
         transport.key(0)
         wait_until(lambda: win.deck_page.id == other.id and not panel.dial_feedback[dial][0].get_visible()
                    and win.workspace.plugin_settings.get("fixture.dial", {}).get("retired") == previous)
@@ -516,6 +558,7 @@ def exercise(path, desktop, compact, xl):
         wait_until(lambda: win.deck_page.id == home.id and panel.dial_feedback[dial][0].get_visible())
         assert win.plugins.slots[address].context != previous
         assert panel.dial_feedback[dial][1].frame is not None
+        assert panel.dial_status[dial].status is None and win.editor_dial_status[dial][1].status is None
         assert panel.buttons["cw", dial].get_tooltip_text().endswith("Adjust meter")
 
         share = path.parent / "triggers.streamDeckAction"

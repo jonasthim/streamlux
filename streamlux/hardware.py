@@ -10,6 +10,7 @@ from StreamDeck.ImageHelpers import PILHelper
 from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
+from .action_status import paint_status
 from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, switch_next
 from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_reading, audio_title
@@ -447,7 +448,7 @@ class Hardware:
         self.last_idle = None
 
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
-             infobar=None, dial_frames=None):
+             infobar=None, dial_frames=None, key_statuses=None, dial_statuses=None):
         deck = self.deck
         if not deck:
             return
@@ -460,17 +461,21 @@ class Hardware:
         now = clocks.clock_now()
         timer_frames = timer_frames or {}
         audio_frames = audio_frames or {}
+        key_statuses = key_statuses or {}
         for index in range(deck.key_count()):
             y, x = divmod(index, self.layout.columns)
-            binding = page.keys.get(f"{x},{y}")
+            address = f"{x},{y}"
+            binding = page.keys.get(address)
             image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
                               audio=audio_reading(binding, audio_frames))
+            paint_status(image, key_statuses.get(address))
             self.sync_key(deck, index, PILHelper.to_native_key_format(deck, image))
 
         if deck.is_touch() and self.layout.dials:
             width, height = deck.touchscreen_image_format()["size"]
             strip = paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now,
-                                timer_frames=timer_frames, audio_frames=audio_frames, dial_frames=dial_frames)
+                                timer_frames=timer_frames, audio_frames=audio_frames, dial_frames=dial_frames,
+                                dial_statuses=dial_statuses)
             self.sync_strip(deck, strip)
         if self.layout.infobar:
             self.sync_infobar(deck, brightness, infobar)
@@ -545,7 +550,7 @@ class Hardware:
 
 
 def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None, *, timer_frames=None,
-                audio_frames=None, dial_frames=None):
+                audio_frames=None, dial_frames=None, dial_statuses=None):
     strip = Image.new("RGB", (width, height), "#111113")
     draw = ImageDraw.Draw(strip)
     section = width / dials
@@ -632,4 +637,6 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
                   fill=foreground, font=title_font, anchor="mm")
         draw.text((center, subtitle_y), fit(draw, subtitle, max(title_width, 1), name_font), fill="#a1a1aa",
                   font=name_font, anchor="mm")
+    for index, status in (dial_statuses or {}).items():
+        paint_status(strip, status, left=round(index * section), right=round((index + 1) * section))
     return strip

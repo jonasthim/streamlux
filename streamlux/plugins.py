@@ -28,11 +28,13 @@ gi.require_version("Soup", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, Gio, GLib, Soup
 
+from .action_status import ActionStatus
 from .application_monitor import ApplicationMonitor, MonitoredApplications
 from .feedback_layout import ENCODER_PRESETS, FeedbackLayout, encoder_preset
 from .importer import MAX_IMAGE, normalize_image, store_image
 from .infobar import INFOBAR_ADDRESS
 from .inspector import Inspector, inspector_entry
+from .model import DIAL_MODES
 from .plugin_logs import PluginLog, ProcessOutput
 from .resource_assets import (
     ACTION_RESOURCE_LIMIT,
@@ -57,6 +59,7 @@ STARTUP_INPUT_LIMIT = 32
 PLUGIN_UPDATE_TIMEOUT_MS = 8000
 DIAL_TRIGGER_LABELS = {"rotate": "Turn", "push": "Press", "touch": "Tap strip", "longTouch": "Hold strip"}
 MAX_TRIGGER_DESCRIPTION = 256
+ACTION_STATUS_MS = 1800
 
 
 def trigger_descriptions(data, *, manifest=False):
@@ -368,6 +371,9 @@ class Slot:
     frame: bytes | None = None
     hardware_frame: bytes | None = None
     dial_descriptions: dict[str, str] | None = None
+    status: ActionStatus | None = None
+    status_time: int = 0
+    status_source: int | None = None
     title_change_pending: set[int | None] = field(default_factory=set)
     user_title_enabled: bool = True
 
@@ -934,6 +940,8 @@ class PluginHost:
                 for slot in self._slots.values():
                     if slot.plugin is plugin:
                         slot.pressed_by.clear()
+                        if self._clear_action_status(slot):
+                            redraw = True
                         if slot.dial_descriptions is not None:
                             slot.dial_descriptions = None
                             redraw = True
@@ -1041,12 +1049,51 @@ class PluginHost:
             elif slot.controller in {"Encoder", "Neo"} and event in {"setFeedbackLayout", "setFeedback"}:
                 self._feedback(slot, event, payload)
             elif event in {"showAlert", "showOk"}:
-                self.report(f"{slot.binding.title or slot.binding.value} "
-                            f"{'reported an error' if event == 'showAlert' else 'completed'}",
-                            event == "showAlert")
+                self._show_action_status(slot, ActionStatus.ALERT if event == "showAlert" else ActionStatus.OK)
         except (GLib.Error, KeyError, OSError, TypeError, ValueError, binascii.Error,
                 Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
             self.report(f"Plugin message could not be applied. {error}", True)
+
+    def _show_action_status(self, slot, status):
+        if slot.address[0] in {"keys", "dials"}:
+            previous = slot.status
+            self._clear_action_status(slot)
+            slot.status = status
+            slot.status_time = GLib.get_monotonic_time()
+            slot.status_source = GLib.timeout_add(ACTION_STATUS_MS, self._expire_action_status, slot)
+            if previous != status or slot.address[0] == "dials":
+                self.redraw_feedback()
+        alert = status is ActionStatus.ALERT
+        self.report(f"{slot.binding.title or slot.binding.value} "
+                    f"{'reported an error' if alert else 'completed'}", alert)
+
+    def _expire_action_status(self, slot):
+        slot.status_source = None
+        slot.status = None
+        self.redraw_feedback()
+        return GLib.SOURCE_REMOVE
+
+    @staticmethod
+    def _clear_action_status(slot):
+        if slot.status_source is None:
+            return False
+        GLib.source_remove(slot.status_source)
+        slot.status_source = None
+        slot.status = None
+        return True
+
+    def key_status(self, address, binding, *, view=None):
+        slot = self._slot("keys", address, view)
+        return slot.status if slot and slot.binding is binding else None
+
+    def dial_status(self, page, index, *, view=None):
+        active = []
+        for mode in DIAL_MODES:
+            slot = self._slot("dials", f"{index}:{mode}", view)
+            if slot and slot.status and slot.binding is page.dial_binding(index, mode):
+                active.append(slot)
+        latest = max(active, key=lambda slot: slot.status_time, default=None)
+        return latest.status if latest else None
 
     def encoder_options(self, slot):
         options = slot.plugin.actions[slot.binding.value].get("Encoder")
@@ -1295,6 +1342,7 @@ class PluginHost:
         self._emit(slot, "willDisappear")
         slot.faces.clear()
         slot.dial_descriptions = None
+        self._clear_action_status(slot)
 
     def _remember_images(self, slot):
         if slot.address[0] == "multi" or not slot.cache_images:

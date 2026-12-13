@@ -9,7 +9,12 @@ from tempfile import TemporaryDirectory
 
 import gi
 
-from .control_panel import ControlPanel, DialFeedbackPicture, InfobarPicture
+from .control_panel import (
+    ControlPanel,
+    DialFeedbackPicture,
+    InfobarPicture,
+    StatusOverlay,
+)
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
@@ -285,6 +290,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.clock_widgets = []
         self.editor_infobar = None
         self.editor_dial_feedback = {}
+        self.editor_key_status = {}
+        self.editor_dial_status = {}
         self.refresh_dial_hint = None
         self.deck_has_clock = False
         self.clock_source = None
@@ -2014,6 +2021,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.clock_widgets.clear()
         self.editor_infobar = None
         self.editor_dial_feedback.clear()
+        self.editor_key_status.clear()
+        self.editor_dial_status.clear()
         self.countdown_widgets.clear()
         self.audio_widgets.clear()
         clear(self.console)
@@ -2029,6 +2038,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 binding = self.plugins.display("keys", coordinate, keys.get(coordinate, Binding()))
                 item = self.make_key(binding, "keys", coordinate, row * layout.columns + col + 1,
                                      compact=layout.columns > 5, pinned=inherited)
+                if binding.kind == "plugin":
+                    content = item.get_child()
+                    item.set_child(None)
+                    overlay = StatusOverlay(content)
+                    item.set_child(overlay)
+                    self.editor_key_status[coordinate] = (item, overlay)
                 grid.attach(item, col, row, 1, 1)
         if layout.infobar:
             self.editor_infobar = InfobarPicture()
@@ -2095,9 +2110,11 @@ class MainWindow(Gtk.ApplicationWindow):
                     face.add_named(dial_text, "caption")
                     face.add_named(picture, "feedback")
                     self.editor_dial_feedback[i] = (face, picture)
-                    dial.set_child(face)
                 else:
-                    dial.set_child(dial_text)
+                    face = dial_text
+                overlay = StatusOverlay(face)
+                dial.set_child(overlay)
+                self.editor_dial_status[i] = (dial, overlay)
                 details = f"Dial {i + 1}"
                 if self.profile.dial_source(self.page, i) is self.profile.pinned:
                     details += " · Pinned"
@@ -2113,6 +2130,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.clock_widgets or self.editor_infobar is not None:
             self.refresh_clock_widgets()
         self.refresh_dial_feedback()
+        self.refresh_action_status(visible_page)
         if self.countdown_widgets:
             self.refresh_countdown_widgets()
         self.refresh_audio_widgets()
@@ -5236,10 +5254,24 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.refresh_dial_hint is not None:
             self.refresh_dial_hint()
 
+    def refresh_action_status(self, page):
+        displays = [(widget, overlay, self.plugins.key_status(address, page.keys.get(address)))
+                    for address, (widget, overlay) in self.editor_key_status.items()]
+        displays += [(widget, overlay, self.plugins.dial_status(page, index))
+                     for index, (widget, overlay) in self.editor_dial_status.items()]
+        for widget, overlay, status in displays:
+            if status is not overlay.status:
+                overlay.sync(status)
+                if status is None:
+                    widget.reset_property(Gtk.AccessibleProperty.DESCRIPTION)
+                else:
+                    widget.update_property([Gtk.AccessibleProperty.DESCRIPTION], [status.value])
+
     def redraw_feedback(self):
         if self.editor_infobar is not None:
             self.editor_infobar.sync(self.page_infobar(self.profile, self.page))
         self.refresh_dial_feedback()
+        self.refresh_action_status(self.profile.visible_page(self.page))
         self.schedule_sync()
 
     def flush_plugin_redraw(self):
@@ -5288,7 +5320,11 @@ class MainWindow(Gtk.ApplicationWindow):
                            timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
                            infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,
                            dial_frames={index: self.dial_feedback(page, index, device=view, hardware=True)
-                                        for index in range(transport.layout.dials)})
+                                        for index in range(transport.layout.dials)},
+                           key_statuses={address: self.plugins.key_status(address, binding, view=sdk_id)
+                                         for address, binding in page.keys.items()},
+                           dial_statuses={index: self.plugins.dial_status(page, index, view=sdk_id)
+                                          for index in range(transport.layout.dials)})
             if check is not None:
                 self.observe_device_frame(transport, brightness)
         except TransportError as error:

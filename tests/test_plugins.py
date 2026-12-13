@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
+from streamlux.action_status import ActionStatus
 from streamlux.feedback_layout import FeedbackLayout, encoder_preset
 from streamlux.hardware import PREVIEWS, fit_profile
 from streamlux.model import Binding, DialStack, KeyAppearance, Page, Workspace
@@ -32,6 +33,59 @@ from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_action_status_replaces_its_timer_and_is_scoped_to_the_live_device_context(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            directory = root / "fixture.status.sdPlugin"
+            directory.mkdir()
+            action = "fixture.status.action"
+            (directory / "plugin.mjs").touch()
+            (directory / "manifest.json").write_text(json.dumps({
+                "CodePath": "plugin.mjs", "Actions": [{"UUID": action, "Controllers": ["Keypad", "Encoder"]}],
+            }))
+            redraw, report = Mock(), Mock()
+            host = PluginHost(root, Workspace(), Mock(), redraw, report)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            socket = plugin.socket = Mock()
+            socket.get_state.return_value = Soup.WebsocketState.OPEN
+            layout = next(layout for layout in PREVIEWS if layout.dials)
+            binding = Binding("plugin", "Confirm", action)
+            page = Page("Studio", keys={"0,0": binding}, dials={"0:press": binding})
+            additional = (("second", page, layout),)
+            host.sync(page, "first", layout, additional=additional)
+            key = host._slot("keys", "0,0", "first")
+            dial = host._slot("dials", "0:press", "second")
+
+            def receive(slot, event):
+                message = json.dumps({"event": event, "context": slot.context}).encode()
+                host._message(socket, Soup.WebsocketDataType.TEXT, GLib.Bytes.new(message))
+
+            with patch.object(GLib, "timeout_add", side_effect=[11, 12, 13]) as timer, patch.object(
+                    GLib, "source_remove") as remove:
+                receive(key, "showOk")
+                self.assertEqual(host.key_status("0,0", binding), ActionStatus.OK)
+                self.assertIsNone(host.key_status("0,0", binding, view="second"))
+                receive(key, "showAlert")
+                remove.assert_called_once_with(11)
+                self.assertEqual(host.key_status("0,0", binding), ActionStatus.ALERT)
+                self.assertIsNone(host.key_status("0,0", Binding("plugin", value=action)))
+                report.assert_called_with("Confirm reported an error", True)
+
+                receive(dial, "showAlert")
+                self.assertEqual(host.dial_status(page, 0, view="second"), ActionStatus.ALERT)
+                self.assertIsNone(host.dial_status(page, 0))
+                host.sync(Page("Other"), "first", layout, additional=additional)
+                remove.assert_called_with(12)
+                receive(key, "showOk")
+                host.sync(page, "first", layout, additional=additional)
+                self.assertIsNone(host.key_status("0,0", binding))
+                self.assertEqual(timer.call_count, 3)
+                host._closed(socket)
+                remove.assert_called_with(13)
+                self.assertIsNone(host.dial_status(page, 0, view="second"))
+
     def test_dial_trigger_descriptions_follow_each_encoder_context_and_reset_to_manifest(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

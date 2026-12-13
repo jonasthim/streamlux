@@ -1,0 +1,36 @@
+"""Temporary SDK action results and the badges used to show them."""
+
+from enum import Enum
+from functools import lru_cache
+
+from PIL import Image, ImageDraw
+
+
+class ActionStatus(Enum):
+    OK = "Completed"
+    ALERT = "Action failed"
+
+
+@lru_cache(maxsize=32)
+def status_badge(status, size):
+    image = Image.new("RGBA", (64, 64))
+    draw = ImageDraw.Draw(image)
+    color = "#82e1be" if status is ActionStatus.OK else "#ffc465"
+    draw.rounded_rectangle((1, 1, 62, 62), radius=16, fill="#131619", outline=color, width=4)
+    if status is ActionStatus.OK:
+        draw.line(((17, 33), (27, 43), (46, 22)), fill=color, width=7, joint="curve")
+    else:
+        draw.rounded_rectangle((28, 14, 35, 36), radius=3, fill=color)
+        draw.ellipse((28, 42, 35, 49), fill=color)
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def paint_status(image, status, *, left=0, right=None):
+    if status is None:
+        return
+    right = image.width if right is None else right
+    edge = min(right - left, image.height)
+    size = max(1, round(edge * .32))
+    margin = max(0, round(edge * .06))
+    badge = status_badge(status, size)
+    image.paste(badge, (right - margin - size, margin), badge)
