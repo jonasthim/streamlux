@@ -12,11 +12,54 @@ from PIL import Image
 from streamlux.feedback_layout import FeedbackLayout, encoder_preset
 from streamlux.hardware import PREVIEWS, fit_profile
 from streamlux.model import Binding, DialStack, KeyAppearance, Page, Workspace
-from streamlux.plugins import STARTUP_INPUT_LIMIT, GLib, PluginHost, Soup, install
+from streamlux.plugins import (
+    STARTUP_INPUT_LIMIT,
+    GLib,
+    PluginHost,
+    PluginPackage,
+    Soup,
+    install,
+)
 from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_plugin_update_stages_a_valid_archive_before_replacing_its_existing_directory(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            destination = root / "plugins"
+
+            def archive(name, manifest, marker):
+                path = root / (name + ".streamDeckPlugin")
+                with zipfile.ZipFile(path, "w") as package:
+                    package.writestr(f"{name}.sdPlugin/manifest.json", json.dumps(manifest))
+                    package.writestr(f"{name}.sdPlugin/plugin.mjs", f"// {marker}\n")
+                return path
+
+            manifest = {"UUID": "sample.update", "Version": "1.0.0", "CodePath": "plugin.mjs",
+                        "Actions": [{"UUID": "sample.update.key"}]}
+            previous = install(archive("sample.update", manifest, "previous"), destination)
+            invalid = archive("invalid", ["not a manifest"], "invalid")
+            with self.assertRaisesRegex(TypeError, "manifest must be an object"):
+                PluginPackage(invalid, destination)
+            unrelated = archive("unrelated", dict(manifest, UUID="sample.unrelated"), "unrelated")
+            with (PluginPackage(unrelated, destination) as package,
+                  self.assertRaisesRegex(ValueError, "installed plugin changed")):
+                package.install(previous=previous)
+            valid = archive("alternative-folder", dict(manifest, Version="2.0.0"), "replacement")
+            with PluginPackage(valid, destination) as package:
+                self.assertEqual(previous.script.read_text(), "// previous\n")
+                with (patch("streamlux.plugins.exchange_plugin_directories", side_effect=OSError("exchange failed")),
+                      self.assertRaisesRegex(OSError, "exchange failed")):
+                    package.install(previous=previous)
+                self.assertEqual(previous.script.read_text(), "// previous\n")
+                current = package.install(previous=previous)
+                self.assertEqual(package.plugin.script.read_text(), "// previous\n")
+                self.assertEqual(current.script.read_text(), "// replacement\n")
+                self.assertEqual((current.identity, current.version, current.root),
+                                 (previous.identity, "2.0.0", previous.root))
+            self.assertEqual(list(destination.iterdir()), [previous.root])
+
     def test_restart_replaces_only_the_requested_plugin_and_preserves_input_for_its_new_context(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

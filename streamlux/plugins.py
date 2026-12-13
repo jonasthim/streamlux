@@ -2,9 +2,13 @@
 
 import base64
 import binascii
+import ctypes
+import errno
 import json
+import os
 import platform
 import re
+import shutil
 import stat
 import tempfile
 import zipfile
@@ -49,6 +53,7 @@ MAX_LAYOUT_SIZE = 128 * 1024
 INACTIVE_IMAGE_CACHE_BYTES = 64 * 1024 * 1024
 STARTUP_INPUT_TIMEOUT_MS = 2000
 STARTUP_INPUT_LIMIT = 32
+PLUGIN_UPDATE_TIMEOUT_MS = 8000
 
 
 def plugin_path(root, filename):
@@ -167,6 +172,7 @@ class Plugin:
     input_deadline: int = 0
     name: str = ""
     restarting: bool = False
+    update: "PluginUpdate | None" = None
 
     @property
     def connected(self):
@@ -174,6 +180,8 @@ class Plugin:
 
     @property
     def runtime_status(self):
+        if self.update is not None:
+            return "Updating"
         if self.restarting:
             return "Restarting"
         if self.connected:
@@ -183,23 +191,30 @@ class Plugin:
     @classmethod
     def load(cls, root):
         manifest = json.loads((root / "manifest.json").read_text())
+        if not isinstance(manifest, dict):
+            raise TypeError("Plugin manifest must be an object")
+        identity = manifest.get("UUID") or root.stem
+        version = manifest.get("Version") or "1.0.0"
+        if not isinstance(identity, str) or not isinstance(version, str):
+            raise TypeError("Plugin UUID and version must be text")
         script = plugin_path(root, manifest.get("CodePath") or "")
         if script.suffix not in {".js", ".cjs", ".mjs"} or not script.is_file():
             raise ValueError("This host can run JavaScript plugins with a bundled CodePath")
-        actions = {a["UUID"]: a for a in manifest["Actions"] if a.get("UUID")}
+        definitions = manifest.get("Actions")
+        if not isinstance(definitions, list) or any(not isinstance(action, dict) for action in definitions):
+            raise ValueError("Plugin actions must be a list of objects")
+        actions = {action["UUID"]: action for action in definitions if action.get("UUID")}
         if not actions:
             raise ValueError("Plugin has no actions")
         name = manifest.get("Name")
-        return cls(root, script, actions, manifest.get("UUID") or root.stem,
-                   manifest.get("Version") or "1.0.0", manifest.get("PropertyInspectorPath"),
+        return cls(root, script, actions, identity, version, manifest.get("PropertyInspectorPath"),
                    profiles=BundledProfile.read(root, manifest.get("Profiles") or []),
                    monitored_applications=MonitoredApplications.read(manifest.get("ApplicationsToMonitor")),
                    name=name.strip() if isinstance(name, str) and name.strip() else root.stem)
 
 
-def install(archive_path, destination, *, registered=()):
-    destination.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive_path) as archive, tempfile.TemporaryDirectory(dir=destination) as tmp:
+def unpack_plugin(archive_path, staging):
+    with zipfile.ZipFile(archive_path) as archive:
         entries = archive.infolist()
         if len(entries) > 4000 or sum(e.file_size for e in entries) > 128 * 1024 * 1024:
             raise ValueError("Plugin archive exceeds the install limit")
@@ -215,16 +230,84 @@ def install(archive_path, destination, *, registered=()):
         name, = roots
         if not re.fullmatch(r"[a-zA-Z0-9._-]+\.sdPlugin", name):
             raise ValueError("Expected one .sdPlugin folder")
-        final = destination / name
-        if final.exists():
-            raise ValueError(f"{name} is already installed")
-        archive.extractall(tmp)
-        validated = Path(tmp) / name
-        candidate = Plugin.load(validated)
-        if candidate.identity in registered:
-            raise ValueError(f"{candidate.identity} is already installed")
-        validated.rename(final)
-    return Plugin.load(final)
+        archive.extractall(staging)
+    return Plugin.load(staging / name)
+
+
+def exchange_plugin_directories(staged, installed):
+    # Linux renameat2 exchanges nonempty directories in one operation.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, "Atomic plugin replacement is unavailable")
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    at_fdcwd, rename_exchange = -100, 2
+    if rename(at_fdcwd, os.fsencode(staged), at_fdcwd, os.fsencode(installed), rename_exchange) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(installed))
+
+
+class PluginPackage:
+    def __init__(self, path, destination):
+        self.destination = destination.resolve()
+        self.destination.mkdir(parents=True, exist_ok=True)
+        self.staging = Path(tempfile.mkdtemp(prefix=".streamlux-plugin-", dir=self.destination))
+        self._cleanup = finalize(self, shutil.rmtree, self.staging, ignore_errors=True)
+        try:
+            self.plugin = unpack_plugin(path, self.staging)
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        self._cleanup()
+
+    def preserve(self):
+        self._cleanup.detach()
+
+    def install(self, previous=None):
+        candidate = self.plugin
+        final = self.destination / (previous.root.name if previous is not None else candidate.root.name)
+        relative_script = candidate.script.relative_to(candidate.root)
+        profiles = {key: replace(profile, path=final / profile.path.relative_to(candidate.root))
+                    for key, profile in candidate.profiles.items()}
+        installed = replace(candidate, root=final, script=final / relative_script, profiles=profiles)
+        if previous is None:
+            if final.exists() or final.is_symlink():
+                raise ValueError(f"{final.name} is already installed")
+            candidate.root.rename(final)
+        else:
+            current = json.loads((final / "manifest.json").read_text())
+            if (not isinstance(current, dict) or previous.root.parent.resolve() != self.destination
+                    or candidate.identity != previous.identity
+                    or (current.get("UUID") or final.stem) != previous.identity
+                    or (current.get("Version") or "1.0.0") != previous.version):
+                raise ValueError("The installed plugin changed before the update")
+            exchange_plugin_directories(candidate.root, final)
+        return installed
+
+
+def install(archive_path, destination, *, registered=()):
+    with PluginPackage(archive_path, destination) as package:
+        if package.plugin.identity in registered:
+            raise ValueError(f"{package.plugin.identity} is already installed")
+        return package.install()
+
+
+@dataclass
+class PluginUpdate:
+    package: PluginPackage
+    complete: Callable[[Exception | None], None]
+    resume: bool
+    previous: Plugin | None = None
+    timeout: int | None = None
+    failure: Exception | None = None
 
 
 class FeedbackImage(str):
@@ -328,6 +411,8 @@ class PluginHost:
         self.installed = {}
         self._slots = {}
         self._visible = {}
+        self._views = ()
+        self._controls = None
         self._running = ()
         self._default_faces = {}
         self._action_states = {}
@@ -429,7 +514,7 @@ class PluginHost:
         self.server = server
 
     def _start(self, plugin):
-        if plugin.process:
+        if plugin.process or plugin.restarting:
             return
         try:
             self._listen()
@@ -450,8 +535,10 @@ class PluginHost:
         self.plugin_changed(plugin)
 
     def restart(self, plugin):
-        if plugin.restarting:
-            return
+        if plugin.update is None and not plugin.restarting:
+            self._begin_restart(plugin)
+
+    def _begin_restart(self, plugin):
         plugin.restarting = True
         plugin.token = ""
         self._clear_pending_input(plugin)
@@ -470,8 +557,103 @@ class PluginHost:
             self.plugin_changed(plugin)
             plugin.process.force_exit()
         else:
-            plugin.restarting = False
+            self._finish_restart(plugin)
+
+    def update_plugin(self, plugin, package, complete):
+        if self.installed.get(plugin.identity) is not plugin or plugin.identity != package.plugin.identity:
+            raise ValueError("The package does not match the installed plugin")
+        if plugin.restarting or plugin.update is not None:
+            raise ValueError("Wait for the plugin to restart before updating it")
+        plugin.update = PluginUpdate(package, complete, plugin.process is not None)
+        self._begin_restart(plugin)
+
+    def _use_plugin_package(self, plugin, replacement):
+        self._clear_pending_input(plugin)
+        for address, slot in tuple(self._slots.items()):
+            if slot.plugin is plugin:
+                del self._slots[address]
+        for action in plugin.actions:
+            if self.actions.get(action) is plugin:
+                del self.actions[action]
+                self._default_faces.pop(action, None)
+        cached_file_pixmap.cache_clear()
+        plugin.root, plugin.script = replacement.root, replacement.script
+        plugin.actions, plugin.profiles = replacement.actions, replacement.profiles
+        plugin.name, plugin.version, plugin.inspector = replacement.name, replacement.version, replacement.inspector
+        plugin.monitored_applications = replacement.monitored_applications
+        for action in plugin.actions:
+            self.actions.setdefault(action, plugin)
+
+    def _finish_restart(self, plugin):
+        plugin.restarting = False
+        update = plugin.update
+        if update is None:
             self._start(plugin)
+        elif update.failure is not None:
+            self._restore_plugin_update(plugin, update)
+        else:
+            try:
+                replacement = update.package.install(previous=plugin)
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                if update.resume:
+                    self._start(plugin)
+                self._complete_plugin_update(plugin, error)
+                return
+            update.previous = replace(plugin, update=None)
+            self._use_plugin_package(plugin, replacement)
+            self._sync_views()
+            if update.resume:
+                self._start(plugin)
+            if plugin.process is None:
+                if update.resume or any(slot.plugin is plugin for slot in self._slots.values()):
+                    self._rollback_plugin_update(plugin, RuntimeError("The selected version could not start."))
+                else:
+                    self._complete_plugin_update(plugin)
+            else:
+                update.timeout = GLib.timeout_add(PLUGIN_UPDATE_TIMEOUT_MS, self._plugin_update_timed_out, plugin)
+
+    def _plugin_update_timed_out(self, plugin):
+        plugin.update.timeout = None
+        self._rollback_plugin_update(plugin, RuntimeError("The selected version did not connect in time."))
+        return GLib.SOURCE_REMOVE
+
+    @staticmethod
+    def _stop_update_timeout(update):
+        if update.timeout is not None:
+            GLib.source_remove(update.timeout)
+            update.timeout = None
+
+    def _rollback_plugin_update(self, plugin, failure):
+        update = plugin.update
+        self._stop_update_timeout(update)
+        update.failure = failure
+        self._begin_restart(plugin)
+
+    def _restore_plugin_update(self, plugin, update):
+        try:
+            exchange_plugin_directories(update.package.plugin.root, plugin.root)
+        except OSError as error:
+            # Keep the previous package available for recovery if the directory becomes inaccessible.
+            self._complete_plugin_update(plugin, RuntimeError(
+                f"{update.failure} Could not restore the previous package at {update.package.plugin.root}. {error}"),
+                keep_package=True)
+            return
+        previous = update.previous
+        self._use_plugin_package(plugin, previous)
+        self._sync_views()
+        if update.resume:
+            self._start(plugin)
+        self._complete_plugin_update(plugin, RuntimeError(f"{update.failure} Restored version {previous.version}."))
+
+    def _complete_plugin_update(self, plugin, error=None, *, keep_package=False):
+        update, plugin.update = plugin.update, None
+        self._stop_update_timeout(update)
+        if keep_package:
+            update.package.preserve()
+        else:
+            update.package.close()
+        self.plugin_changed(plugin)
+        update.complete(error)
 
     def registration_info(self, plugin):
         return {
@@ -495,6 +677,8 @@ class PluginHost:
         path = inspector_entry(slot.plugin, slot.binding.value) if slot else None
         if path is None:
             raise ValueError("This plugin action has no bundled settings page")
+        if slot.plugin.update is not None:
+            raise ValueError("Wait for the plugin update to finish")
         self.close_inspector()
         if not slot.plugin.process:
             self._start(slot.plugin)
@@ -679,8 +863,10 @@ class PluginHost:
             plugin.process = None
             plugin.token = ""
             if plugin.restarting:
-                plugin.restarting = False
-                self._start(plugin)
+                self._finish_restart(plugin)
+                return
+            if plugin.update is not None:
+                self._rollback_plugin_update(plugin, RuntimeError("The selected version exited before connecting."))
                 return
             self._clear_pending_input(plugin)
             if not self._disconnect(plugin):
@@ -746,6 +932,8 @@ class PluginHost:
                                                        lambda packet: self._send(plugin, packet))
                     self.plugin_changed(plugin)
                     self._deliver_pending_input(plugin)
+                    if plugin.update is not None:
+                        self._complete_plugin_update(plugin)
                 else:
                     connection.close(Soup.WebsocketCloseCode.POLICY_VIOLATION, "Unknown plugin")
                 return
@@ -1122,12 +1310,17 @@ class PluginHost:
 
     def sync(self, page, device, layout, *, controls=None, additional=()):
         self.selected_device = device
+        self._views = ((device, page, layout), *additional)
+        self._controls = controls
+        self._sync_views()
+
+    def _sync_views(self):
         devices = {}
         visible = {}
-        for view, active_page, grid in ((device, page, layout), *additional):
+        for view, active_page, grid in self._views:
             surfaces = {view: grid}
-            if controls is not None and view == device:
-                surfaces["streamlux-controls"] = controls
+            if self._controls is not None and view == self.selected_device:
+                surfaces["streamlux-controls"] = self._controls
             devices.update(surfaces)
             visible.update({(view, address): assignment
                             for address, assignment in self.visible_actions(active_page, surfaces).items()})
@@ -1356,6 +1549,17 @@ class PluginHost:
             if plugin.process:
                 process, plugin.process = plugin.process, None
                 process.force_exit()
+            update, plugin.update = plugin.update, None
+            if update is not None:
+                self._stop_update_timeout(update)
+                if update.previous is not None:
+                    try:
+                        exchange_plugin_directories(update.package.plugin.root, plugin.root)
+                    except OSError as error:
+                        update.package.preserve()
+                        self.report(f"Previous plugin package kept at {update.package.plugin.root}. {error}", True)
+                        continue
+                update.package.close()
         if self.server:
             self.server.disconnect()
         self._inactive_images.clear()

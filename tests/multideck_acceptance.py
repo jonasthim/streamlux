@@ -18,19 +18,18 @@ FACE = PLUGIN + ".face"
 TOGGLE = PLUGIN + ".toggle"
 CACHE = PLUGIN + ".cache"
 NO_CACHE = PLUGIN + ".direct"
+UPGRADED = PLUGIN + ".upgraded"
 
 
-def install_fixture(store, target):
+def plugin_fixture(store, target, version="1.0.0", *, broken=False):
     from bundled_profiles_acceptance import bundled_profile
     from PIL import Image
 
-    from streamlux.plugins import install
-
-    package = store.path.parent / "multi.streamDeckPlugin"
+    package = store.path.parent / f"multi-{version}.streamDeckPlugin"
     with zipfile.ZipFile(package, "w") as archive:
-        root = PLUGIN + ".sdPlugin/"
+        root = (PLUGIN if version == "1.0.0" else PLUGIN + "-candidate") + ".sdPlugin/"
         archive.writestr(root + "manifest.json", json.dumps({
-            "Name": "Simultaneous Decks", "UUID": PLUGIN, "CodePath": "plugin.mjs",
+            "Name": "Simultaneous Decks", "UUID": PLUGIN, "CodePath": "plugin.mjs", "Version": version,
             "Actions": [{"Name": "Deck counter", "UUID": ACTION}, {"Name": "Return", "UUID": RETURN},
                         {"Name": "Face", "UUID": FACE, "DisableAutomaticStates": True, "States": [
                             {"Title": "Idle", "Image": "inactive"}, {"Title": "Ready", "Image": "fallback"},
@@ -38,8 +37,9 @@ def install_fixture(store, target):
                             {"Name": "Off", "Title": "Off", "Image": "inactive"},
                             {"Name": "On", "Title": "On", "Image": "fallback"},
                         ]}, {"Name": "Animated feedback", "UUID": CACHE, "States": [{"Image": "inactive"}]},
-                        {"Name": "Uncached feedback", "UUID": NO_CACHE, "DisableCaching": True,
-                         "States": [{"Image": "inactive"}]}],
+                        ({"Name": "Uncached feedback", "UUID": NO_CACHE, "DisableCaching": True,
+                          "States": [{"Image": "inactive"}]} if version == "1.0.0"
+                         else {"Name": "New action", "UUID": UPGRADED})],
             "Profiles": [{"Name": "Extra", "DeviceType": 7, "AutoInstall": False}],
         }))
         for name, color in (("inactive", "#dd3222"), ("fallback", "#1322ef"), ("hardware", "#22cc55")):
@@ -49,7 +49,9 @@ def install_fixture(store, target):
         archive.writestr(root + "Extra.streamDeckProfile", bundled_profile("Extra controls", [
             ("Temporary", {"0,0": {"UUID": RETURN, "States": [{"Title": "Return"}]}}),
         ]))
-        archive.writestr(root + "plugin.mjs", """
+        if version != "1.0.0":
+            archive.writestr(root + "startup.ready", "")
+        archive.writestr(root + "plugin.mjs", "process.exit(1);" if broken else """
             import { existsSync } from 'node:fs';
             import { setTimeout } from 'node:timers/promises';
             const args = process.argv.slice(2);
@@ -118,7 +120,7 @@ def install_fixture(store, target):
                 }
             };
         """)
-    install(package, store.plugins)
+    return package
 
 
 def exercise(folder, desktop, compact):
@@ -130,6 +132,7 @@ def exercise(folder, desktop, compact):
     from streamlux.hardware import IDLE, Hardware
     from streamlux.importer import read_profiles
     from streamlux.model import Binding, Layout, Page, Profile, Store, Workspace
+    from streamlux.plugins import install
     from streamlux.sequence_editor import SequenceEditor
     from streamlux.sleep_target import ALL_DECKS
     from streamlux.sleep_target_editor import SleepTargetField
@@ -171,6 +174,7 @@ def exercise(folder, desktop, compact):
     page_b.keys["2,1"] = Binding("plugin", value=CACHE, settings={"hardware": "#c018b3", "software": "#19c4f2"})
     page_b.keys["0,1"] = Binding("sequence", steps=[Binding("sleep_deck")])
     page_b.keys["1,1"] = Binding("plugin", value=ACTION, settings={"title": "Startup"})
+    page_b.keys["3,1"] = Binding("plugin", value=UPGRADED, settings={"title": "New action"})
     page_b.dials["0:cw"] = Binding("brightness", value="2")
     store = Store(folder / "workspace.json")
     imported = folder / "Two faces.streamDeckProfile"
@@ -194,7 +198,7 @@ def exercise(folder, desktop, compact):
         state.preferred_deck, state.profile_id, state.brightness = identity, profile.id, brightness
         state.remember_deck(layout)
     store.save(state)
-    install_fixture(store, first_id)
+    install(plugin_fixture(store, first_id), store.plugins)
 
     app = Application(SimpleNamespace(config=store.path, preview=False, background=False))
     with patch("streamlux.ui.Hardware", side_effect=hardware):
@@ -612,6 +616,44 @@ def exercise(folder, desktop, compact):
         wait_until(lambda: slot_title(first_id, saved["title"] + "!") and any(
             p.get("context") == studio_slot.context and p["event"] == "keyUp" for p in packet_history()))
         print(f"{desktop}: restarted the SDK plugin from Settings while both USB decks kept their sessions")
+
+        def update_plugin(package, response):
+            with patch.object(win, "pick_file", side_effect=lambda _label, _patterns, callback, **_: callback(package)):
+                win.install_plugin()
+            dialog = next(item for item in Gtk.Window.list_toplevels() if isinstance(item, Gtk.MessageDialog))
+            assert dialog.get_property("text") == "Replace Simultaneous Decks?"
+            dialog.response(response)
+
+        replacement = plugin_fixture(store, first_id, "2.0.0")
+        root = plugin.root
+        process = plugin.process
+        saved_page = win.deck_page
+        profiles = tuple(win.workspace.profiles)
+        update_plugin(replacement, Gtk.ResponseType.CANCEL)
+        assert plugin.process is process and plugin.version == "1.0.0" and plugin.connected
+        assert not list(store.plugins.glob(".streamlux-plugin-*"))
+
+        update_plugin(replacement, Gtk.ResponseType.OK)
+        wait_until(lambda: plugin.connected and plugin.version == "2.0.0" and plugin.update is None)
+        assert plugin.root == root and plugin.process is not process and win.deck_page is saved_page
+        assert tuple(win.workspace.profiles) == profiles
+        assert win.plugins._slot("keys", "0,0", first_id).binding.settings == saved
+        assert NO_CACHE not in win.plugins.actions and UPGRADED in win.plugins.actions
+        assert win.plugins._slot("keys", "3,0", first_id) is None
+        assert win.deck_position(win.usb_views[first_id])[1].keys["3,0"].value == NO_CACHE
+        wait_until(lambda: win.plugins._slot("keys", "3,1", second_id).title == "New action")
+        assert win.sdk_plugin_rows[PLUGIN][0].get_text() == "2.0.0 · Connected"
+        assert not list(store.plugins.glob(".streamlux-plugin-*"))
+
+        process = plugin.process
+        broken = plugin_fixture(store, first_id, "3.0.0", broken=True)
+        update_plugin(broken, Gtk.ResponseType.OK)
+        wait_until(lambda: plugin.connected and plugin.update is None and plugin.process is not process)
+        assert plugin.version == json.loads((root / "manifest.json").read_text())["Version"] == "2.0.0"
+        assert any("Restored version 2.0.0" in message and error for message, error in win.activity)
+        assert {view.sdk_id: view.hardware.session for view in win.active_deck_views()} == sessions
+        assert not list(store.plugins.glob(".streamlux-plugin-*"))
+        print(f"{desktop}: updated an SDK plugin from a local package and restored the prior version after failed startup")
 
         win.device_picker.set_selected(win.picker_ids.index(IDLE))
         wait_until(lambda: not win.hardware.deck and win.device == IDLE)

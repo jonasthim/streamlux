@@ -102,7 +102,7 @@ from .model import (
     uid,
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
-from .plugins import PluginHost, install
+from .plugins import PluginHost, PluginPackage
 from .profile_sharing import (
     PROFILE_EXTENSION,
     add_profile_bundle,
@@ -747,6 +747,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sdk_plugin_rows = {}
         plugin_card.append(self.sdk_plugins)
         install_button = button("Install SDK plugin", lambda _: self.install_plugin(), "quiet")
+        install_button.set_tooltip_text("Install or update an SDK plugin from a local package")
         install_button.set_halign(Gtk.Align.START)
         plugin_card.append(install_button)
         content.append(self.obs_settings_card())
@@ -4010,31 +4011,57 @@ class MainWindow(Gtk.ApplicationWindow):
             description = f"{action} {plugin.name}"
             control.set_tooltip_text(description)
             control.update_property([Gtk.AccessibleProperty.LABEL], [description])
-            control.set_sensitive(not plugin.restarting)
+            control.set_sensitive(not plugin.restarting and plugin.update is None)
 
     def install_plugin(self):
         def confirm(path):
-            dialog = Gtk.MessageDialog(transient_for=self, modal=True,
-                                       text=f"Install {path.name}?",
-                                       secondary_text="Plugin code runs with your Linux user permissions.")
+            try:
+                package = PluginPackage(path, self.store.plugins)
+            except (OSError, KeyError, TypeError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+                self.flash(f"Could not open plugin package. {error}", True)
+                return
+            candidate = package.plugin
+            previous = self.plugins.installed.get(candidate.identity)
+            if previous is None:
+                title = f"Install {candidate.name}?"
+                details = "Plugin code runs with your Linux user permissions."
+                action = "Install plugin"
+            else:
+                title = f"Replace {previous.name}?"
+                details = (f"Installed version {previous.version}. Selected version {candidate.version}.\n"
+                           "Your saved action and plugin settings will be kept.")
+                action = "Replace plugin"
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True, text=title, secondary_text=details)
             dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-            dialog.add_button("Install plugin", Gtk.ResponseType.OK)
+            dialog.add_button(action, Gtk.ResponseType.OK)
+
+            def finish(plugin, error=None):
+                if error is not None:
+                    self.flash(f"Plugin update failed. {error}", True)
+                    return
+                imported = self.install_bundled_profiles(plugin, auto_switch=previous is None)
+                self.list_sdk_plugins()
+                self.refresh()
+                suffix = f" with {imported} bundled profile{'s' if imported != 1 else ''}" if imported else ""
+                result = "Installed" if previous is None else "Updated"
+                self.flash(f"{result} {plugin.name} {plugin.version}{suffix}")
 
             def response(_, answer):
                 dialog.destroy()
                 if answer != Gtk.ResponseType.OK:
+                    package.close()
                     return
                 try:
-                    plugin = install(path, self.store.plugins, registered=self.plugins.installed)
-                    self.plugins.add(plugin)
+                    if previous is not None:
+                        self.plugins.update_plugin(previous, package, lambda error: finish(previous, error))
+                    else:
+                        with package:
+                            plugin = package.install()
+                        self.plugins.add(plugin)
+                        finish(plugin)
                 except (OSError, KeyError, TypeError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+                    package.close()
                     self.flash(f"Plugin install failed. {error}", True)
-                    return
-                imported = self.install_bundled_profiles(plugin)
-                self.list_sdk_plugins()
-                self.refresh()
-                suffix = f" with {imported} bundled profile{'s' if imported != 1 else ''}" if imported else ""
-                self.flash(f"Installed {path.stem}{suffix}")
 
             dialog.connect("response", response)
             dialog.present()
@@ -4057,7 +4084,7 @@ class MainWindow(Gtk.ApplicationWindow):
         profile.plugin_source = source
         return profile
 
-    def install_bundled_profiles(self, plugin):
+    def install_bundled_profiles(self, plugin, *, auto_switch=True):
         before = self.workspace.snapshot()
         imported = 0
         switch = None
@@ -4073,7 +4100,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if profile not in self.workspace.profiles:
                 self.workspace.profiles.append(profile)
                 imported += 1
-                if switch is None and declaration.auto_switch and declaration.device_type == device_type:
+                if auto_switch and switch is None and declaration.auto_switch and declaration.device_type == device_type:
                     switch = profile
         if imported:
             self.commit_edit("install bundled profiles", before)

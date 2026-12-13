@@ -155,6 +155,8 @@ Choose **Open Streamlux help** and a topic to put a short guide on a key or dial
 
 Open **Settings → SDK plugins** to see installed plugin versions and connection status. Use **Start** for a stopped plugin or **Restart** to reload a running one. Its active controls reconnect with their saved settings. If its browser inspector was open, reopen **Open plugin settings** from the action.
 
+To update an installed plugin, choose its replacement package through **Install SDK plugin**. Streamlux matches the plugin ID and shows both versions before replacing it. Existing bindings, settings, and attached files stay saved. If the replacement process exits or fails to connect within eight seconds during activation, Streamlux restores the previous package.
+
 Streamlux holds input for up to two seconds while a plugin connects, then delivers it in order to the active controls. Leaving the page, closing the on-screen controls, sleeping the deck, or locking the session cancels the affected input. **Activity** reports when a plugin takes too long to connect.
 
 Saving a title or appearance edit for an active SDK binding sends the plugin a `titleParametersDidChange` event. Title-only edits keep the existing plugin context and finish any held input on that context.
