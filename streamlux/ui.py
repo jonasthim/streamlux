@@ -4476,9 +4476,9 @@ class MainWindow(Gtk.ApplicationWindow):
         from PIL import Image
         patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"]
         if page_icon:
-            patterns.append("*.svg")
-        self.pick_file("Choose a page icon" if page_icon else "Choose a key image", patterns, apply,
-                       parent=message.get_root())
+            self.pick_file("Choose a page icon", [*patterns, "*.svg"], apply, parent=message.get_root())
+        else:
+            self.pick_file("Choose a key image", patterns, apply)
 
     @staticmethod
     def remove_image(image, message):
