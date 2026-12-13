@@ -37,6 +37,7 @@ from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
 from .image_animation import AnimationSample, elapsed_ms
 from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES, PANEL_KEY_SIZES
+from .panel_dock import PanelDock
 from .plugins import format_trigger_descriptions
 from .x11 import X11Session
 
@@ -147,6 +148,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.automatically_hidden = False
         self.x11 = None
         self.layered = False
+        self.dock = None
         self.buttons = {}
         self.infobar = None
         self.dial_feedback = {}
@@ -174,7 +176,8 @@ class ControlPanel(Gtk.ApplicationWindow):
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["panel-body"])
         self.set_child(body)
-        body.append(self.build_options())
+        options = self.build_options()
+        body.append(options)
         self.controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         scroll = Gtk.ScrolledWindow(propagate_natural_width=True, propagate_natural_height=True,
                                     max_content_width=920, max_content_height=430, vexpand=True)
@@ -193,6 +196,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         footer.append(self.status)
         # A layer surface is not a normal decorated window.
         self.configure_focus()
+        if self.x11 is not None or self.layered:
+            self.dock = PanelDock(self, LayerShell if self.layered else None)
+            options.append(self.dock.options)
         if self.layered:
             header.set_show_title_buttons(False)
             header.pack_end(self.button("Close controls", self.close, "window-close-symbolic"))
@@ -273,8 +279,6 @@ class ControlPanel(Gtk.ApplicationWindow):
             LayerShell.init_for_window(self)
             LayerShell.set_layer(self, LayerShell.Layer.TOP)
             LayerShell.set_keyboard_mode(self, LayerShell.KeyboardMode.NONE)
-            LayerShell.set_anchor(self, LayerShell.Edge.BOTTOM, True)
-            LayerShell.set_margin(self, LayerShell.Edge.BOTTOM, 24)
             self.layered = True
 
     def apply_focus_hints(self, _window):
@@ -514,6 +518,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.hide_empty.set_active(owner.workspace.panel_hide_empty_keys)
         self.hide_after_action.set_active(owner.workspace.panel_hide_after_action)
         self.key_sizes[owner.workspace.panel_key_size].set_active(True)
+        if self.dock is not None:
+            self.dock.sync()
         self.title_text.set_text(f"{owner.deck_profile.name} · {page.name}")
         siblings = sibling_pages(owner.deck_profile, page)
         position = siblings.index(page)
@@ -737,6 +743,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.cancel_dismissal()
         self.cancel_inputs()
         self.pause_artwork()
+        if self.dock is not None:
+            self.dock.close()
+            self.dock = None
         if self.update_source is not None:
             GLib.source_remove(self.update_source)
             self.update_source = None

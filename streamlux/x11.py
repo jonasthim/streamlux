@@ -66,6 +66,7 @@ class X11Session:
             ("get_geometry_reply", ctypes.POINTER(XcbGeometryReply), (pointer, XcbCookie, pointer)),
             ("translate_coordinates", XcbCookie, (pointer, integer, integer, ctypes.c_int16, ctypes.c_int16)),
             ("translate_coordinates_reply", ctypes.POINTER(XcbTranslateReply), (pointer, XcbCookie, pointer)),
+            ("configure_window", XcbCookie, (pointer, integer, ctypes.c_uint16, pointer)),
             ("send_event", XcbCookie, (pointer, ctypes.c_uint8, integer, integer, pointer)),
             ("change_property", XcbCookie, (pointer, ctypes.c_uint8, integer, integer, integer,
                                             ctypes.c_uint8, integer, pointer)),
@@ -175,6 +176,15 @@ class X11Session:
         event = XcbClientMessage(33, 32, 0, window, atom, (ctypes.c_uint32 * 5)(*data))
         # EWMH requests go to the root window's redirect and notification listeners.
         self.xcb.xcb_send_event(self.connection, False, self.root, (1 << 19) | (1 << 20), ctypes.byref(event))
+
+    def move_window(self, window, x, y):
+        if self.atom("_NET_MOVERESIZE_WINDOW") in self.values(self.root, "_NET_SUPPORTED"):
+            # Move the northwest frame corner and leave the size to the client.
+            self.send(window, "_NET_MOVERESIZE_WINDOW", 0x1301, x, y, 0, 0)
+        else:
+            coords = (ctypes.c_int32 * 2)(x, y)
+            self.xcb.xcb_configure_window(self.connection, window, 3, coords)
+        self.flush()
 
     def flush(self):
         # A reply ensures the server consumed queued messages before the short-lived connection closes.

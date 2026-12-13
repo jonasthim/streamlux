@@ -2,6 +2,7 @@
 
 import argparse
 import ctypes
+import os
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,7 @@ def main():
     parser.add_argument("--desktop", choices=["x11", "wayland"], required=True)
     parser.add_argument("--compact", action="store_true")
     parser.add_argument("--layer", action="store_true")
+    parser.add_argument("--virtual-output-change", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(args.payload.resolve()))
 
@@ -196,6 +198,10 @@ def main():
             wait_until(panel.get_mapped)
             assert editor.workspace.brightness == before
             check_auto_hide(editor, panel, path, GLib, wait_until)
+            if panel.dock is not None:
+                check_docking(panel, path, wait_until, args.virtual_output_change)
+            else:
+                assert args.desktop == "wayland" and not args.layer
             panel.close()
             assert editor.panel is None and not editor.sequences.active and editor.get_visible()
             print(f"{args.desktop}: fitted all pages to the Plus XL layout without USB, ran keys and dials, "
@@ -272,6 +278,92 @@ def check_auto_hide(editor, panel, path, glib, wait_until):
 
     print("Auto-hide waited for the sequence, hold release and desktop delivery, preserved folder return, "
           "and left the panel open after failure or manual reopening")
+
+
+def check_docking(panel, path, wait_until, output_change):
+    from streamlux.model import PANEL_DOCKS, Store
+
+    dock = panel.dock
+    editor = panel.owner
+    if output_change:
+        assert dock.layer is not None and len(dock.monitors) == 2
+    assert not dock.monitor_picker.get_sensitive()
+    dock.position_picker.set_selected(PANEL_DOCKS.index("top-left"))
+    wait_until(dock.monitor_picker.get_sensitive)
+    if dock.layer is not None:
+        shell = dock.layer
+        wait_until(lambda: shell.get_anchor(panel, shell.Edge.TOP) and shell.get_anchor(panel, shell.Edge.LEFT))
+        assert not shell.get_anchor(panel, shell.Edge.BOTTOM)
+        assert shell.get_keyboard_mode(panel) == shell.KeyboardMode.NONE
+        assert shell.get_exclusive_zone(panel) == 0
+    else:
+        wait_until(lambda: x11_at_dock(panel, "top-left"))
+
+    if len(dock.choices) > 1:
+        active = dock.display.get_monitor_at_surface(panel.get_surface())
+        selected = next((index for index, (_, _, monitor) in enumerate(dock.choices)
+                         if monitor is not None and monitor != active), 1)
+        connector, _, monitor = dock.choices[selected]
+        dock.monitor_picker.set_selected(selected)
+        wait_until(lambda: dock.target == monitor)
+        wait_until(lambda: dock.display.get_monitor_at_surface(panel.get_surface()) == monitor)
+        assert Store(path).load().panel_display == connector
+        if output_change:
+            assert connector.startswith("Virtual-")
+            environment = dict(os.environ, QT_QPA_PLATFORM="wayland")
+            subprocess.run(["kscreen-doctor", f"output.{connector}.disable"], env=environment, check=True)
+            wait_until(lambda: panel.get_mapped() and dock.target is None and len(dock.monitors) == 1)
+            assert Store(path).load().panel_display == connector
+            subprocess.run(["kscreen-doctor", f"output.{connector}.enable"], env=environment, check=True)
+            wait_until(lambda: dock.target is not None and dock.target.get_connector() == connector)
+            wait_until(lambda: panel.get_mapped() and dock.display.get_monitor_at_surface(panel.get_surface()) == dock.target)
+            print("Returned to the selected display after a virtual disconnect and reconnect")
+        editor.workspace.panel_display = "disconnected-display-fixture"
+        dock.sync()
+        assert "(disconnected)" in dock.monitor_picker.get_selected_item().get_string()
+        assert dock.target is None
+        if dock.layer is not None:
+            assert dock.layer.get_monitor(panel) is None
+        dock.monitor_picker.set_selected(selected)
+
+    dock.position_picker.set_selected(PANEL_DOCKS.index("bottom-right"))
+    if dock.layer is not None:
+        wait_until(lambda: shell.get_anchor(panel, shell.Edge.BOTTOM) and shell.get_anchor(panel, shell.Edge.RIGHT))
+        assert not shell.get_anchor(panel, shell.Edge.LEFT)
+    else:
+        wait_until(lambda: x11_at_dock(panel, "bottom-right"))
+        surface = panel.get_surface()
+        width, height = surface.get_width(), surface.get_height()
+        panel.set_default_size(width + 40, height + 20)
+        wait_until(lambda: surface.get_width() > width and x11_at_dock(panel, "bottom-right"))
+    assert Store(path).load().panel_dock == "bottom-right"
+    editor.toggle_control_panel()
+    editor.open_control_panel()
+    wait_until(panel.get_mapped)
+    if dock.layer is not None:
+        assert shell.get_anchor(panel, shell.Edge.BOTTOM) and shell.get_anchor(panel, shell.Edge.RIGHT)
+        assert shell.get_monitor(panel) == dock.target
+    else:
+        wait_until(lambda: x11_at_dock(panel, "bottom-right"))
+    print(f"Docked at both corners, retained placement on reopening, and checked {len(dock.choices) - 1} selectable displays")
+
+
+def x11_at_dock(panel, position):
+    surface = panel.get_surface()
+    monitor = panel.get_display().get_monitor_at_surface(surface)
+    if monitor is None:
+        return False
+    area = monitor.get_workarea()
+    scale = monitor.get_scale_factor()
+    extents = panel.x11.values(panel.xid, "_NET_FRAME_EXTENTS")
+    left, right, top, bottom = extents if len(extents) == 4 else (0, 0, 0, 0)
+    cx, cy = panel.x11.window_center(panel.xid)
+    width, height = (value * surface.get_scale_factor() for value in (surface.get_width(), surface.get_height()))
+    if position == "top-left":
+        return (abs(cx - width // 2 - left - (area.x + 24) * scale) <= 3
+                and abs(cy - height // 2 - top - (area.y + 24) * scale) <= 3)
+    return (abs(cx + (width + 1) // 2 + right - (area.x + area.width - 24) * scale) <= 3
+            and abs(cy + (height + 1) // 2 + bottom - (area.y + area.height - 24) * scale) <= 3)
 
 
 def check_x11_focus(panel, work, wait_until):

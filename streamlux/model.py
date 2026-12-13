@@ -42,6 +42,7 @@ MAX_STEPS = 32
 KEY_GESTURES = ("Press", "Double press", "Hold")
 DECK_IDLE_MINUTES = (0, 1, 5, 15, 30, 60)
 PANEL_KEY_SIZES = ("small", "standard", "large")
+PANEL_DOCKS = ("", "top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right")
 DIAL_MODES = ("press", "cw", "ccw")
 MAX_DIAL_LAYERS = 64
 DECK_ID = re.compile(r"streamlux-[0-9a-f]{32}\Z")
@@ -593,6 +594,8 @@ class Workspace:
     panel_key_size: str = "standard"
     panel_hide_empty_keys: bool = False
     panel_hide_after_action: bool = False
+    panel_dock: str = ""
+    panel_display: str = ""
 
     @property
     def profile(self):
@@ -664,7 +667,8 @@ class Workspace:
                 "deck_assignments": {identity: asdict(value) for identity, value in self.deck_assignments.items()},
                 "multi_deck": self.multi_deck, "screensaver": asdict(self.screensaver),
                 "panel_key_size": self.panel_key_size, "panel_hide_empty_keys": self.panel_hide_empty_keys,
-                "panel_hide_after_action": self.panel_hide_after_action}
+                "panel_hide_after_action": self.panel_hide_after_action,
+                "panel_dock": self.panel_dock, "panel_display": self.panel_display}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -681,6 +685,8 @@ class Workspace:
         preferred_deck = data.get("preferred_deck")
         assignments = data.get("deck_assignments", {})
         panel_key_size = data.get("panel_key_size")
+        panel_dock = data.get("panel_dock")
+        panel_display = data.get("panel_display")
         if (type(brightness) is not int or not 0 <= brightness <= 100
                 or not isinstance(profile_id, str) or not isinstance(global_settings, dict)
                 or type(idle) is not int or idle not in DECK_IDLE_MINUTES
@@ -696,7 +702,10 @@ class Workspace:
                    {identity: DeckAssignment.from_data(value) for identity, value in assignments.items()},
                    data.get("multi_deck") is True, Screensaver.from_data(data.get("screensaver", {})),
                    panel_key_size if panel_key_size in PANEL_KEY_SIZES else "standard",
-                   data.get("panel_hide_empty_keys") is True, data.get("panel_hide_after_action") is True)
+                   data.get("panel_hide_empty_keys") is True, data.get("panel_hide_after_action") is True,
+                   panel_dock if panel_dock in PANEL_DOCKS else "",
+                   panel_display if isinstance(panel_display, str) and len(panel_display) <= 128 and "\0" not in panel_display
+                   else "")
 
 
 class Store:

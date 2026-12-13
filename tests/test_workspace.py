@@ -72,7 +72,8 @@ class BackupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             store = Store(base / "original" / "workspace.json")
-            workspace = Workspace(panel_key_size="large", panel_hide_empty_keys=True, panel_hide_after_action=True)
+            workspace = Workspace(panel_key_size="large", panel_hide_empty_keys=True, panel_hide_after_action=True,
+                                  panel_dock="top-right", panel_display="HDMI-A-1")
             image = BytesIO()
             Image.new("RGB", (4, 4), "red").save(image, format="PNG")
             picture = store_image(store.images, image.getvalue())

@@ -109,6 +109,8 @@ Open **Display options** in the on-screen controls to hide unassigned keys and c
 
 Enable **Hide after running an action** in the same menu to dismiss the controls after use. Sequences finish and held keys release before the panel hides. Page navigation and dial layer selection keep the controls available for your next action. An action failure stays visible in the panel.
 
+On X11 and Wayland desktops with GTK4 Layer Shell, use **Panel position** to dock the window near the top or bottom of a display. Pick a corner or the center, then choose a **Display** or leave it on **Automatic**. Streamlux saves the display connector in the workspace so it can return to that output when it is available. Standard Wayland windows use the compositor's placement. [GTK4 Layer Shell](https://github.com/wmww/gtk4-layer-shell#supported-wayland-compositors)
+
 The editor and on-screen controls expand to fit assignments across every page of the profile, including Neo Infobar controls. In **Virtual preview**, imported profiles use their recorded device model when available. Choose **Settings → Device preview** to save a different model for this profile, or return to **Use profile layout**. Virtual controls beyond the physical deck remain available in the editor and on-screen controls.
 
 On **Stream Deck Neo**, the two Touch Points change pages. The left Touch Point returns to the parent from the first page in a folder and exits the application mixer from its first page. Select the Infobar below the editor grid to choose a profile and page readout, a larger page number, a world clock, or an installed Neo plugin action. The deck, editor, and on-screen controls share the active Infobar. Reimport a Neo profile to recover its page indicator or plugin assignment.
