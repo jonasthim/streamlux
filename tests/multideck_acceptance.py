@@ -51,18 +51,26 @@ def plugin_fixture(store, target, version="1.0.0", *, broken=False):
         ]))
         if version != "1.0.0":
             archive.writestr(root + "startup.ready", "")
-        archive.writestr(root + "plugin.mjs", "process.exit(1);" if broken else """
-            import { existsSync } from 'node:fs';
+        archive.writestr(root + "plugin.mjs", "console.error('Replacement startup failed'); process.exitCode = 1;"
+                         if broken else """
+            import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
             import { setTimeout } from 'node:timers/promises';
             const args = process.argv.slice(2);
             const options = Object.fromEntries(args.filter((_, n) => n % 2 === 0)
                 .map((key, n) => [key, args[n * 2 + 1]]));
             const target = """ + json.dumps(target) + """;
             while (!existsSync(new URL('startup.ready', import.meta.url))) await setTimeout(15);
+            mkdirSync('logs', {recursive: true});
+            appendFileSync('logs/fixture.1.log', 'SDK file previous entry\\n');
+            appendFileSync('logs/fixture.0.log', 'SDK file startup entry\\n');
+            console.log('Plugin startup output');
             const socket = new WebSocket('ws://127.0.0.1:' + options['-port']);
             const send = body => socket.send(JSON.stringify(body));
             const history = [];
-            socket.onopen = () => send({event: options['-registerEvent'], uuid: options['-pluginUUID']});
+            socket.onopen = () => {
+                send({event: options['-registerEvent'], uuid: options['-pluginUUID']});
+                send({event: 'logMessage', payload: {message: 'Startup SDK message'}});
+            };
             socket.onmessage = ({ data }) => {
                 const { event, action, context, payload, device } = JSON.parse(data);
                 if (action?.endsWith('.face')) {
@@ -654,6 +662,28 @@ def exercise(folder, desktop, compact):
         assert {view.sdk_id: view.hardware.session for view in win.active_deck_views()} == sessions
         assert not list(store.plugins.glob(".streamlux-plugin-*"))
         print(f"{desktop}: updated an SDK plugin from a local package and restored the prior version after failed startup")
+
+        wait_until(lambda: "Replacement startup failed" in plugin.log.text())
+        click(settings, "View logs for Simultaneous Decks")
+        logs = next(item for item in Gtk.Window.list_toplevels() if item.get_title() == "Simultaneous Decks logs")
+        session, files = list(descendants(logs, Gtk.TextView))
+
+        def contents(view):
+            buffer = view.get_buffer()
+            return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+
+        text = contents(session)
+        assert "stdout  [2.0.0] Plugin startup output" in text
+        assert "stderr  [3.0.0] Replacement startup failed" in text
+        assert "SDK  [2.0.0] Startup SDK message" in text and "Process exited with status 1" in text
+        assert "SDK file startup entry" in contents(files) and "SDK file previous entry" in contents(files)
+        with (plugin.root / "logs" / "fixture.0.log").open("a") as handle:
+            handle.write("SDK file refresh entry\n")
+        assert "SDK file refresh entry" not in contents(files)
+        logs.response(Gtk.ResponseType.APPLY)
+        assert "SDK file refresh entry" in contents(files)
+        logs.response(Gtk.ResponseType.CLOSE)
+        print(f"{desktop}: read SDK messages, startup output and rotated files through the plugin settings log view")
 
         win.device_picker.set_selected(win.picker_ids.index(IDLE))
         wait_until(lambda: not win.hardware.deck and win.device == IDLE)

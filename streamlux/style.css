@@ -230,6 +230,34 @@ button.rail-current { background: #1b1b1e; color: #d2f65a; }
   border-radius: 12px;
   padding: 16px;
 }
+.plugin-log-dialog notebook {
+  border: 1px solid #26262a;
+  border-radius: 8px;
+  background: #111113;
+}
+.plugin-log-dialog notebook > header {
+  background: #19191d;
+  border-bottom: 1px solid #26262a;
+}
+.plugin-log-dialog notebook > header tab {
+  padding: 8px 14px;
+  color: #a1a1aa;
+  box-shadow: none;
+}
+.plugin-log-dialog notebook > header tab:checked {
+  color: #d2f65a;
+  background: #222226;
+  box-shadow: inset 0 -2px #d2f65a;
+}
+.plugin-log-dialog textview,
+.plugin-log-dialog textview text {
+  background: #111113;
+  color: #e4e4e7;
+}
+.plugin-log-dialog textview text selection {
+  background: #d2f65a;
+  color: #111113;
+}
 .event-row, .event-error {
   background: #111113;
   border: 1px solid #26262a;

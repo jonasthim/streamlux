@@ -102,6 +102,7 @@ from .model import (
     uid,
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
+from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage
 from .profile_sharing import (
     PROFILE_EXTENSION,
@@ -3995,6 +3996,12 @@ class MainWindow(Gtk.ApplicationWindow):
             status.set_ellipsize(3)
             info.append(status)
             row.append(info)
+            logs = button("Logs", lambda _, plugin=plugin: self.show_sdk_plugin_logs(plugin), "quiet")
+            description = f"View logs for {plugin.name}"
+            logs.set_tooltip_text(description)
+            logs.update_property([Gtk.AccessibleProperty.LABEL], [description])
+            logs.set_valign(Gtk.Align.CENTER)
+            row.append(logs)
             restart = button("", lambda _, plugin=plugin: self.plugins.restart(plugin), "quiet")
             restart.set_valign(Gtk.Align.CENTER)
             row.append(restart)
@@ -4012,6 +4019,50 @@ class MainWindow(Gtk.ApplicationWindow):
             control.set_tooltip_text(description)
             control.update_property([Gtk.AccessibleProperty.LABEL], [description])
             control.set_sensitive(not plugin.restarting and plugin.update is None)
+
+    def show_sdk_plugin_logs(self, plugin):
+        dialog = Gtk.Dialog(title=f"{plugin.name} logs", transient_for=self, modal=True,
+                            default_width=720, default_height=460)
+        dialog.add_css_class("streamlux")
+        dialog.add_css_class("plugin-log-dialog")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        tabs = Gtk.Notebook(vexpand=True)
+        content.append(tabs)
+        views = []
+        for heading in ("Session", "SDK log files"):
+            view = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                                top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_child(view)
+            tabs.append_page(scroll, label(heading))
+            views.append(view)
+
+        def refresh_logs():
+            messages = (plugin.log.text() or "No session messages yet.",
+                        sdk_log_text(plugin.root) or "No SDK log files found.")
+            for view, message in zip(views, messages, strict=True):
+                buffer = view.get_buffer()
+                buffer.set_text(message)
+                buffer.place_cursor(buffer.get_end_iter())
+                view.scroll_to_mark(buffer.get_insert(), 0, False, 0, 0)
+
+        def respond(_, answer):
+            if answer == Gtk.ResponseType.APPLY:
+                refresh_logs()
+            else:
+                dialog.destroy()
+
+        refresh = dialog.add_button("Refresh", Gtk.ResponseType.APPLY)
+        close = dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+        for control in (refresh, close):
+            control.add_css_class("quiet")
+            control.set_margin_bottom(12)
+        refresh.set_margin_end(6)
+        close.set_margin_end(12)
+        dialog.connect("response", respond)
+        refresh_logs()
+        dialog.present()
 
     def install_plugin(self):
         def confirm(path):

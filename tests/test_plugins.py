@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import tempfile
 import time
@@ -12,6 +13,13 @@ from PIL import Image
 from streamlux.feedback_layout import FeedbackLayout, encoder_preset
 from streamlux.hardware import PREVIEWS, fit_profile
 from streamlux.model import Binding, DialStack, KeyAppearance, Page, Workspace
+from streamlux.plugin_logs import (
+    MAX_ENTRIES,
+    MAX_LINE,
+    MAX_LOG_TAIL,
+    PluginLog,
+    sdk_log_text,
+)
 from streamlux.plugins import (
     STARTUP_INPUT_LIMIT,
     GLib,
@@ -24,6 +32,74 @@ from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_plugin_logs_limit_session_entries_and_read_only_bounded_sdk_file_tails(self):
+        log = PluginLog()
+        for index in range(MAX_ENTRIES + 1):
+            log.add("SDK", f"message {index:03d}")
+        self.assertNotIn("message 000", log.text())
+        self.assertEqual(len(log.entries), MAX_ENTRIES)
+        log.add("stderr", "\x1b[31m" + "x" * (MAX_LINE + 80) + "\x00ignored")
+        self.assertNotIn("\x1b", log.text())
+        self.assertNotIn("ignored", log.text())
+        self.assertTrue(log.entries[-1].endswith("…"))
+        log.add("SDK", "Invalid Unicode \ud800")
+        self.assertIn("Invalid Unicode ?", log.text())
+
+        with tempfile.TemporaryDirectory() as work:
+            plugin = Path(work) / "fixture.sdPlugin"
+            directory = plugin / "logs"
+            directory.mkdir(parents=True)
+            for index in range(6):
+                path = directory / f"fixture.{index}.log"
+                path.write_text(f"old line in file {index}\n" + "x\n" * MAX_LOG_TAIL + f"last line in file {index}\n")
+                os.utime(path, (1, index + 1))
+            outside = Path(work) / "outside.log"
+            outside.write_text("unrelated content")
+            (directory / "link.log").symlink_to(outside)
+            os.mkfifo(directory / "pipe.log")
+            logs = sdk_log_text(plugin)
+            self.assertNotIn("old line", logs)
+            self.assertNotIn("last line in file 1", logs)
+            self.assertNotIn("unrelated content", logs)
+            for index in range(2, 6):
+                self.assertIn(f"last line in file {index}", logs)
+            directory.rename(plugin / "rotated")
+            directory.symlink_to(plugin / "rotated", target_is_directory=True)
+            self.assertEqual(sdk_log_text(plugin), "")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_log_captures_output_before_a_plugin_registers_or_after_it_exits(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            path = root / "fixture.output.sdPlugin"
+            path.mkdir()
+            action = "fixture.output.key"
+            name = "fixture.output"
+            (path / "manifest.json").write_text(json.dumps({
+                "UUID": name, "CodePath": "plugin.mjs", "Actions": [{"UUID": action}],
+            }))
+            (path / "plugin.mjs").write_text(r"""
+                process.stdout.write('a'.repeat(16000) + '\n');
+                process.stdout.write(Buffer.from([0xe2]));
+                await new Promise(resolve => setTimeout(resolve, 25));
+                process.stdout.write(Buffer.from([0x82, 0xac, 0x0a]));
+                process.stderr.write('\x1b[31mStartup problem\x1b[0m');
+                process.exitCode = 7;
+            """)
+            reports = []
+            host = PluginHost(root, Workspace(), lambda: None, lambda: None, lambda *args: reports.append(args))
+            self.addCleanup(host.close)
+            page = Page("Studio", keys={"0,0": Binding("plugin", value=action)})
+            host.sync(page, "preview", PREVIEWS[0])
+            self.wait_for(lambda: not host._process_outputs and host.installed[name].process is None)
+            log = host.installed[name].log.text()
+            self.assertIn("stdout  [1.0.0] a", log)
+            self.assertNotIn("a" * (MAX_LINE + 1), log)
+            self.assertIn("stdout  [1.0.0] €", log)
+            self.assertIn("stderr  [1.0.0] Startup problem", log)
+            self.assertIn("Process exited with status 7", log)
+            self.assertEqual(reports, [(f"{name} stopped", True)])
+
     def test_plugin_update_stages_a_valid_archive_before_replacing_its_existing_directory(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -711,6 +787,9 @@ class PluginTest(unittest.TestCase):
                     }));
                     ws.onmessage = ({ data }) => {
                         const { context, event, payload } = JSON.parse(data);
+                        if (event === 'willAppear') {
+                            ws.send(JSON.stringify({event: 'logMessage', payload: {message: 'Fixture connected'}}));
+                        }
                         if (event === 'willAppear' || event === 'keyUp') {
                             ws.send(JSON.stringify({context, event: 'setTitle',
                                 payload: {title: event === 'willAppear' ? 'Connected' : 'Released'}}));
@@ -733,6 +812,7 @@ class PluginTest(unittest.TestCase):
             self.assertTrue(host.event("keys", "0,0", "keyUp"))
             self.wait_for(lambda: host.display("keys", "0,0", binding).title == "Released")
             self.assertEqual(binding.settings, {"column": 0})
+            self.assertIn("SDK  [1.0.0] Fixture connected", host.actions[binding.value].log.text())
             self.assertEqual(messages, [])
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required")

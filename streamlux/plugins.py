@@ -33,6 +33,7 @@ from .feedback_layout import ENCODER_PRESETS, FeedbackLayout, encoder_preset
 from .importer import MAX_IMAGE, normalize_image, store_image
 from .infobar import INFOBAR_ADDRESS
 from .inspector import Inspector, inspector_entry
+from .plugin_logs import PluginLog, ProcessOutput
 from .resource_assets import (
     ACTION_RESOURCE_LIMIT,
     RESOURCE_DIRECTORY,
@@ -173,6 +174,7 @@ class Plugin:
     name: str = ""
     restarting: bool = False
     update: "PluginUpdate | None" = None
+    log: PluginLog = field(default_factory=PluginLog)
 
     @property
     def connected(self):
@@ -420,6 +422,7 @@ class PluginHost:
         self._image_files = WeakValueDictionary()
         self.selected_device = ""
         self.connections = set()
+        self._process_outputs = {}
         self.server = None
         self.port = None
         self.inspector = None
@@ -516,21 +519,25 @@ class PluginHost:
     def _start(self, plugin):
         if plugin.process or plugin.restarting:
             return
+        plugin.log.add("Streamlux", f"Starting version {plugin.version}")
         try:
             self._listen()
             plugin.token = uuid4().hex
             info = self.registration_info(plugin)
             plugin.devices = self.devices
-            launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
+            launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
             launcher.set_cwd(str(plugin.root))
-            plugin.process = launcher.spawnv([
+            process = plugin.process = launcher.spawnv([
                 "node", str(plugin.script), "-port", str(self.port),
                 "-pluginUUID", plugin.token, "-registerEvent", "registerPlugin",
                 "-info", json.dumps(info)])
-            plugin.process.wait_async(None, self._exited, plugin)
+            self._process_outputs[process] = ProcessOutput(process, plugin.log, plugin.version,
+                                                         partial(self._process_outputs.pop, process, None))
+            process.wait_async(None, self._exited, plugin)
         except (GLib.Error, OSError) as error:
             plugin.token = ""
             self._clear_pending_input(plugin)
+            plugin.log.add("Streamlux", f"Could not start. {error}")
             self.report(f"Could not start {plugin.root.stem}. {error}", True)
         self.plugin_changed(plugin)
 
@@ -648,6 +655,8 @@ class PluginHost:
     def _complete_plugin_update(self, plugin, error=None, *, keep_package=False):
         update, plugin.update = plugin.update, None
         self._stop_update_timeout(update)
+        if error is not None:
+            plugin.log.add("Streamlux", str(error))
         if keep_package:
             update.package.preserve()
         else:
@@ -859,6 +868,12 @@ class PluginHost:
 
     def _exited(self, process, result, plugin):
         process.wait_finish(result)
+        if output := self._process_outputs.get(process):
+            output.process_exited()
+        if process.get_if_exited():
+            plugin.log.add("Streamlux", f"Process exited with status {process.get_exit_status()}")
+        elif process.get_if_signaled():
+            plugin.log.add("Streamlux", f"Process ended on signal {process.get_term_sig()}")
         if plugin.process is process:
             plugin.process = None
             plugin.token = ""
@@ -919,6 +934,7 @@ class PluginHost:
                 plugin = next((p for p in self.installed.values() if p.token and p.token == token), None)
                 if event == "registerPlugin" and plugin and not plugin.socket:
                     plugin.socket = connection
+                    plugin.log.add("Streamlux", "Plugin connected")
                     self._sync_devices(plugin)
                     for slot in self._slots.values():
                         if slot.plugin is plugin:
@@ -961,6 +977,7 @@ class PluginHost:
                     inspector.send(self.global_message(plugin))
                 return
             if event == "logMessage":
+                plugin.log.add("SDK", payload.get("message"), version=plugin.version)
                 return
             if event == "switchToProfile" and self.switch_profile is not None:
                 device = body.get("device")
@@ -1540,6 +1557,8 @@ class PluginHost:
     def close(self):
         self.application_monitor.close()
         self.close_inspector()
+        for output in tuple(self._process_outputs.values()):
+            output.close()
         for slot in self._slots.values():
             self._retire(slot)
         for connection in tuple(self.connections):
