@@ -2634,8 +2634,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.editor.append(button("Pin to profile", lambda _: self.set_key_pinned(True), "quiet"))
         if group == "dials" and not wheel:
             self.editor.append(label("Trigger", "field-label"))
-            mode_picker = Gtk.DropDown.new_from_strings(["Tap strip" if stack else "Press or tap", "Turn clockwise",
-                                                          "Turn counterclockwise"])
+            layout = self.editor_layout
+            model = layout.model_name or layout.name
+            press = "Tap strip" if stack else "Press or tap"
+            if (stack and stack.routed) or model in {GALLEON_100_NAME, "Stream Deck Studio"}:
+                press = "Press dial"
+            mode_picker = Gtk.DropDown.new_from_strings([press, "Turn clockwise", "Turn counterclockwise"])
             mode_picker.set_selected(DIAL_MODES.index(self.dial_mode))
             mode_picker.connect("notify::selected", lambda picker, _: self.pick(
                 "dials", f"{self.dial_index}:{DIAL_MODES[picker.get_selected()]}"))
