@@ -26,6 +26,7 @@ from .gestures import HOLD_MS, KeyGestures
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
 from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES
+from .plugins import format_trigger_descriptions
 from .x11 import X11Session
 
 
@@ -384,10 +385,18 @@ class ControlPanel(Gtk.ApplicationWindow):
                 display = owner.plugins.display("keys", address, binding) if binding else None
                 self.paint_button(index, display, now)
         for index in range(layout.dials):
-            self.update_dial(index, controls)
+            address = f"{index}:press"
+            descriptions = owner.plugins.dial_trigger_descriptions(address, controls.dial_binding(index, "press"))
+            self.update_dial(index, controls, descriptions)
             feedback, picture = self.dial_feedback[index]
             frame = owner.dial_feedback(controls, index)
             picture.sync(frame)
+            touch = format_trigger_descriptions(descriptions, ("touch", "longTouch"))
+            name = f"Touch strip above dial {index + 1}"
+            description = f"{name}\n{touch}" if touch else f"Tap {name.lower()}"
+            if feedback.get_tooltip_text() != description:
+                feedback.set_tooltip_text(description)
+                feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
             feedback.set_visible(frame is not None)
         return GLib.SOURCE_REMOVE
 
@@ -416,7 +425,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         image.save(buffer, format="PNG")
         control.get_child().set_from_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(buffer.getvalue())))
 
-    def update_dial(self, index, page):
+    def update_dial(self, index, page, descriptions):
         stack = page.dial_stacks.get(str(index))
         bindings = {mode: self.owner.plugins.display("dials", f"{index}:{mode}", binding)
                     for mode in DIAL_MODES if (binding := page.dial_binding(index, mode)) is not None}
@@ -443,7 +452,8 @@ class ControlPanel(Gtk.ApplicationWindow):
             dial_label.set_label(name)
             dial_label.set_css_classes([])
         middle.set_sensitive(bool(press and press.kind != "empty") or bool(stack and not stack.wheel))
-        press_name = f"Press dial {index + 1} · {name}"
+        press_effect = "Next layer" if stack and not stack.wheel else descriptions.get("push", name)
+        press_name = f"Press dial {index + 1} · {press_effect}"
         middle.set_tooltip_text(press_name)
         middle.update_property([Gtk.AccessibleProperty.LABEL], [press_name])
         for mode, direction in (("ccw", "left"), ("cw", "right")):
@@ -453,7 +463,11 @@ class ControlPanel(Gtk.ApplicationWindow):
                 bool(turning and turning.kind != "empty") or bool(stack and stack.wheel)
                 or bool(press and (press.kind == "clock" or press.kind == "plugin" and not press.dial_keypad)))
             detail = f"Turn dial {index + 1} {direction}"
-            if status := audio_reading(turning, readings):
+            if turning and turning.dial_keypad and self.owner.plugins.supports("keys", turning.value):
+                detail += f" · {turning.title or ACTIONS[turning.kind][0]}"
+            elif rotate := descriptions.get("rotate"):
+                detail += f" · {rotate}"
+            elif status := audio_reading(turning, readings):
                 detail += f" · {audio_title(turning)} · {status.summary}"
             elif turning and turning.dial_keypad:
                 detail += f" · {turning.title or ACTIONS[turning.kind][0]}"

@@ -32,6 +32,64 @@ from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_dial_trigger_descriptions_follow_each_encoder_context_and_reset_to_manifest(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            directory = root / "fixture.triggers.sdPlugin"
+            directory.mkdir()
+            action = "fixture.triggers.action"
+            (directory / "plugin.mjs").touch()
+            (directory / "manifest.json").write_text(json.dumps({
+                "CodePath": "plugin.mjs", "Actions": [{"UUID": action, "Controllers": ["Encoder", "Keypad"],
+                    "Encoder": {"TriggerDescription": {"Rotate": "Adjust volume", "Push": "Mute",
+                                                       "LongTouch": "Reset volume"}}}],
+            }))
+            redraw = Mock()
+            host = PluginHost(root, Workspace(), lambda: None, redraw, lambda *_: None)
+            self.addCleanup(host.close)
+            plugin = host.actions[action]
+            plugin.process = Mock()
+            plugin.socket = Mock()
+            plugin.socket.get_state.return_value = Soup.WebsocketState.OPEN
+            socket = plugin.socket
+            layout = next(layout for layout in PREVIEWS if layout.dials)
+            binding = Binding("plugin", value=action)
+            keypad = Binding("plugin", value=action, dial_keypad=True)
+            page = Page("Studio", dials={"0:press": binding, "1:press": keypad})
+            other = (("second", page, layout),)
+            host.sync(page, "first", layout, additional=other)
+            first = host._slot("dials", "0:press", "first")
+            second = host._slot("dials", "0:press", "second")
+            defaults = {"rotate": "Adjust volume", "push": "Mute", "longTouch": "Reset volume"}
+
+            def receive(slot, payload):
+                message = {"event": "setTriggerDescription", "context": slot.context, "payload": payload}
+                host._message(socket, Soup.WebsocketDataType.TEXT, GLib.Bytes.new(json.dumps(message).encode()))
+
+            def shown(view):
+                return host.dial_trigger_descriptions("0:press", binding, view=view)
+
+            self.assertEqual(shown("first"), defaults)
+            receive(first, {"rotate": " Fine  adjustment ", "longTouch": None})
+            receive(second, {"push": "Toggle scene"})
+            self.assertEqual(shown("first"), {"rotate": "Fine adjustment"})
+            self.assertEqual(shown("second"), {"push": "Toggle scene"})
+            calls = redraw.call_count
+            receive(second, {"push": "Toggle scene"})
+            self.assertEqual(redraw.call_count, calls)
+            receive(host.slots["dials", "1:press"], {"push": "Invalid keypad description"})
+            self.assertEqual(host.dial_trigger_descriptions("1:press", keypad), {})
+            receive(first, {})
+            self.assertEqual(shown("first"), defaults)
+            receive(first, {"touch": "Show stats"})
+            host.sync(Page("Other"), "first", layout, additional=other)
+            receive(first, {"touch": "Retired action"})
+            host.sync(page, "first", layout, additional=other)
+            self.assertEqual(shown("first"), defaults)
+            self.assertEqual(shown("second"), {"push": "Toggle scene"})
+            host._closed(socket)
+            self.assertEqual(shown("second"), defaults)
+
     def test_plugin_logs_limit_session_entries_and_read_only_bounded_sdk_file_tails(self):
         log = PluginLog()
         for index in range(MAX_ENTRIES + 1):

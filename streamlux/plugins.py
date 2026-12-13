@@ -55,6 +55,24 @@ INACTIVE_IMAGE_CACHE_BYTES = 64 * 1024 * 1024
 STARTUP_INPUT_TIMEOUT_MS = 2000
 STARTUP_INPUT_LIMIT = 32
 PLUGIN_UPDATE_TIMEOUT_MS = 8000
+DIAL_TRIGGER_LABELS = {"rotate": "Turn", "push": "Press", "touch": "Tap strip", "longTouch": "Hold strip"}
+MAX_TRIGGER_DESCRIPTION = 256
+
+
+def trigger_descriptions(data, *, manifest=False):
+    descriptions = {}
+    if isinstance(data, dict):
+        for key in DIAL_TRIGGER_LABELS:
+            value = data.get(key[0].upper() + key[1:] if manifest else key)
+            if isinstance(value, str):
+                text = value[:MAX_TRIGGER_DESCRIPTION].replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+                if text := " ".join(text.split()):
+                    descriptions[key] = text
+    return descriptions
+
+
+def format_trigger_descriptions(descriptions, keys=DIAL_TRIGGER_LABELS):
+    return "\n".join(f"{DIAL_TRIGGER_LABELS[key]} · {descriptions[key]}" for key in keys if key in descriptions)
 
 
 def plugin_path(root, filename):
@@ -349,6 +367,7 @@ class Slot:
     layout: FeedbackLayout | None = None
     frame: bytes | None = None
     hardware_frame: bytes | None = None
+    dial_descriptions: dict[str, str] | None = None
     title_change_pending: set[int | None] = field(default_factory=set)
     user_title_enabled: bool = True
 
@@ -911,12 +930,18 @@ class PluginHost:
             if plugin.socket is connection:
                 plugin.socket = None
                 self.application_monitor.unsubscribe(plugin.identity)
+                redraw = False
                 for slot in self._slots.values():
                     if slot.plugin is plugin:
                         slot.pressed_by.clear()
+                        if slot.dial_descriptions is not None:
+                            slot.dial_descriptions = None
+                            redraw = True
                         if slot.layout is not None:
                             slot.layout = slot.frame = slot.hardware_frame = None
-                            self.redraw_feedback()
+                            redraw = True
+                if redraw:
+                    self.redraw_feedback()
                 self.plugin_changed(plugin)
                 break
 
@@ -1008,6 +1033,11 @@ class PluginHost:
                 self._set_face(slot, "title" if event == "setTitle" else "image", payload)
             elif event == "setState":
                 self._set_state(slot, payload.get("state"))
+            elif slot.controller == "Encoder" and event == "setTriggerDescription":
+                descriptions = trigger_descriptions(payload) if payload else None
+                if slot.dial_descriptions != descriptions:
+                    slot.dial_descriptions = descriptions
+                    self.redraw_feedback()
             elif slot.controller in {"Encoder", "Neo"} and event in {"setFeedbackLayout", "setFeedback"}:
                 self._feedback(slot, event, payload)
             elif event in {"showAlert", "showOk"}:
@@ -1021,6 +1051,19 @@ class PluginHost:
     def encoder_options(self, slot):
         options = slot.plugin.actions[slot.binding.value].get("Encoder")
         return options if slot.controller == "Encoder" and isinstance(options, dict) else {}
+
+    def dial_trigger_descriptions(self, address, binding, *, view=None):
+        if (binding is None or binding.kind != "plugin" or binding.dial_keypad
+                or not self.supports("dials", binding.value)):
+            return {}
+        slot = self._slot("dials", address, view)
+        if slot and slot.binding is binding:
+            if slot.controller != "Encoder":
+                return {}
+            if slot.dial_descriptions is not None:
+                return slot.dial_descriptions
+        options = self.actions[binding.value].actions[binding.value].get("Encoder")
+        return trigger_descriptions(options.get("TriggerDescription"), manifest=True) if isinstance(options, dict) else {}
 
     def _set_state(self, slot, state):
         if type(state) is not int or not 0 <= state < len(slot.defaults) or state == slot.state:
@@ -1251,6 +1294,7 @@ class PluginHost:
         self._release(slot)
         self._emit(slot, "willDisappear")
         slot.faces.clear()
+        slot.dial_descriptions = None
 
     def _remember_images(self, slot):
         if slot.address[0] == "multi" or not slot.cache_images:

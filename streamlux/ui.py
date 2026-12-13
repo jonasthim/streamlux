@@ -103,7 +103,7 @@ from .model import (
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .plugin_logs import sdk_log_text
-from .plugins import PluginHost, PluginPackage
+from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_sharing import (
     PROFILE_EXTENSION,
     add_profile_bundle,
@@ -285,6 +285,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.clock_widgets = []
         self.editor_infobar = None
         self.editor_dial_feedback = {}
+        self.refresh_dial_hint = None
         self.deck_has_clock = False
         self.clock_source = None
         self.clock_minute = None
@@ -2503,6 +2504,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def build_editor(self):
         clear(self.editor)
+        self.refresh_dial_hint = None
         group, address = self.selection
         dial_source = self.editor_dial_source() if group == "dials" else None
         stack = dial_source.dial_stacks.get(str(self.dial_index)) if dial_source is not None else None
@@ -2576,6 +2578,25 @@ class MainWindow(Gtk.ApplicationWindow):
         kind_picker = Gtk.DropDown.new_from_strings([item[3] for item in actions])
         kind_picker.set_selected([item[:3] for item in actions].index(current))
         self.editor.append(kind_picker)
+        if group == "dials" and self.dial_mode == "press" and not wheel and binding.kind == "plugin" and not binding.dial_keypad:
+            hint = label("", "subtle")
+            hint.set_wrap(True)
+            self.editor.append(hint)
+            selected = kind_picker.get_selected()
+
+            def describe_dial(*_):
+                descriptions = self.plugins.dial_trigger_descriptions(address, binding)
+                if stack:
+                    text = format_trigger_descriptions(descriptions, ("rotate", "touch", "longTouch"))
+                else:
+                    text = format_trigger_descriptions(descriptions)
+                if hint.get_text() != text:
+                    hint.set_text(text)
+                hint.set_visible(bool(text) and kind_picker.get_selected() == selected)
+
+            self.refresh_dial_hint = describe_dial
+            kind_picker.connect("notify::selected", describe_dial)
+            describe_dial()
         first_face, second_face = binding.steps if binding.kind in SWITCH_FACE_KINDS else (binding, Binding())
         title_caption = label("Key title" if group == "keys" else "Action title", "field-label")
         self.editor.append(title_caption)
@@ -5212,6 +5233,8 @@ class MainWindow(Gtk.ApplicationWindow):
             frame = self.dial_feedback(self.profile.dial_source(self.page, index), index)
             picture.sync(frame)
             face.set_visible_child_name("feedback" if frame is not None else "caption")
+        if self.refresh_dial_hint is not None:
+            self.refresh_dial_hint()
 
     def redraw_feedback(self):
         if self.editor_infobar is not None:

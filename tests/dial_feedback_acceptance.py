@@ -26,7 +26,9 @@ def install_fixture(store):
             "Name": "Streamlux dial fixture", "UUID": "fixture.dial", "SDKVersion": 3,
             "CodePath": "plugin.mjs", "Software": {"MinimumVersion": "7.6"},
             "Actions": [{"Name": "Meter", "UUID": "fixture.dial.meter", "Controllers": ["Encoder"],
-                         "Encoder": {"layout": "$B1", "Icon": "meter", "background": "backdrop"}},
+                         "Encoder": {"layout": "$B1", "Icon": "meter", "background": "backdrop",
+                                     "TriggerDescription": {"Rotate": "Adjust meter", "Push": "Switch display",
+                                                            "Touch": "Read value", "LongTouch": "Reset meter"}}},
                         {"Name": "Automation", "UUID": "fixture.dial.automation", "Controllers": ["Keypad"],
                          "States": [{"Name": "Off"}, {"Name": "On"}]},
                         {"Name": "Standalone", "UUID": "fixture.dial.standalone", "Controllers": ["Keypad"],
@@ -70,6 +72,7 @@ def install_fixture(store):
                 if (event === 'willDisappear') {
                     states.delete(context);
                     send('setFeedback', context, {pattern: 'meter.svg', title: 'Retired'});
+                    send('setTriggerDescription', context, {rotate: 'Retired dial'});
                     send('setGlobalSettings', context, {retired: context});
                     return;
                 }
@@ -80,11 +83,14 @@ def install_fixture(store):
                 if (event === 'dialUp') {
                     state.mode = 'wide';
                     send('setFeedbackLayout', context, {layout: 'alternate.json'});
+                    send('setTriggerDescription', context, {rotate: 'Fine adjustment', push: 'Toggle view',
+                                                            touch: 'Show meter details'});
                 }
                 if (event === 'touchTap') {
                     state.tap = payload.tapPos;
                     state.hold = payload.hold;
                     state.taps = (state.taps ?? 0) + 1;
+                    if (payload.hold) send('setTriggerDescription', context, {});
                 }
                 if (state.mode === 'wide') {
                     send('setFeedback', context, {pattern: 'alternate.svg', title: 'Alternate view'});
@@ -439,9 +445,20 @@ def exercise(path, desktop, compact, xl):
     address = ("dials", dial_address)
     try:
         wait_until(lambda: win.hardware.deck is deck and transport.screen and binding().settings.get("level") == 35)
+        win.pick(*address)
         win.open_control_panel()
         panel = win.panel
         wait_until(lambda: panel.dial_feedback[dial][1].frame)
+        turn = panel.buttons["cw", dial]
+        press = panel.buttons["dials", dial]
+        strip = panel.dial_feedback[dial][0]
+        hint = next(child for child in controls(win.editor) if isinstance(child, Gtk.Label)
+                    and child.get_text().startswith("Turn · Adjust meter"))
+        assert hint.get_visible() and "Hold strip · Reset meter" in hint.get_text()
+        assert turn.get_tooltip_text() == f"Turn dial {dial + 1} right · Adjust meter"
+        assert press.get_tooltip_text() == f"Press dial {dial + 1} · Switch display"
+        assert "Tap strip · Read value" in strip.get_tooltip_text()
+        assert "Hold strip · Reset meter" in strip.get_tooltip_text()
         initial = image()
         before = panel.dial_feedback[dial][1].frame
         picture = Image.frombytes("RGB", DIAL_LAYOUT_SIZE, before)
@@ -464,12 +481,21 @@ def exercise(path, desktop, compact, xl):
         assert image().crop((400, 0, 600, 100)).tobytes() == initial.crop((400, 0, 600, 100)).tobytes()
         transport.press(dial, False)
         wait_until(lambda: binding().settings["mode"] == "wide" and image().getpixel((left + 3, 3))[2] > 120)
+        wait_until(lambda: hint.get_text().startswith("Turn · Fine adjustment")
+                   and turn.get_tooltip_text().endswith("Fine adjustment"))
+        assert hint.get_parent() is win.editor and "Hold strip" not in hint.get_text()
+        assert press.get_tooltip_text().endswith("Toggle view")
+        assert strip.get_tooltip_text().endswith("Tap strip · Show meter details")
 
         transport.touch(left + 123, 43)
         wait_until(lambda: binding().settings.get("tap") == [123, 43])
         assert binding().settings["hold"] is False
         transport.touch(left + 47, 21, hold=True)
         wait_until(lambda: binding().settings.get("tap") == [47, 21] and binding().settings["hold"])
+        wait_until(lambda: hint.get_text().startswith("Turn · Adjust meter")
+                   and turn.get_tooltip_text().endswith("Adjust meter"))
+        assert "Hold strip · Reset meter" in strip.get_tooltip_text()
+        print(f"{desktop}: showed manifest and live SDK dial descriptions in the editor and controls, then restored defaults")
         panel.dial_feedback[dial][0].emit("clicked")
         wait_until(lambda: binding().settings.get("tap") == [100, 50] and not binding().settings["hold"])
         assert store.load().profile.page.dials[dial_address].settings["taps"] == 3
@@ -490,6 +516,7 @@ def exercise(path, desktop, compact, xl):
         wait_until(lambda: win.deck_page.id == home.id and panel.dial_feedback[dial][0].get_visible())
         assert win.plugins.slots[address].context != previous
         assert panel.dial_feedback[dial][1].frame is not None
+        assert panel.buttons["cw", dial].get_tooltip_text().endswith("Adjust meter")
 
         share = path.parent / "triggers.streamDeckAction"
         action_share(share, "Encoder", {"UUID": "com.elgato.streamdeck.keys.adaptor",
