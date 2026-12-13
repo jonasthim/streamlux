@@ -14,6 +14,7 @@ INPUT_PROMPTS = {
     "dial_press": "Press and release a dial.",
     "touch_tap": "Tap the touch strip once.",
 }
+INPUT_PHASES = {"input", "reconnected_input"}
 PROMPTS = {
     "verify_first_display": "Look for CHECK on the deck keys and touch strip.",
     "unplug": "Unplug the deck and wait for Streamlux to detect it.",
@@ -27,12 +28,13 @@ PROMPTS = {
 
 
 class DeviceCheck:
-    def __init__(self, layout, identity, session):
+    def __init__(self, layout, identity, session, starting_brightness):
         self.started = datetime.now(UTC).isoformat()
         self.finished = None
         self.session = session
         self.identity = identity.sdk_id
         self.hardware = {"model": layout.name, "vendor": f"{identity.vendor:04x}", "product": f"{identity.product:04x}"}
+        self.starting_brightness = starting_brightness
         self.phase = "input"
         self.held = set()
         self.observed = {}
@@ -55,14 +57,21 @@ class DeviceCheck:
 
     @property
     def prompt(self):
-        if self.phase == "input":
-            return next((prompt for event, prompt in INPUT_PROMPTS.items() if event not in self.observed),
-                        "Waiting for the deck to show the test pattern.")
+        if self.phase in INPUT_PHASES:
+            observations = self.input_observations
+            prompt = next((prompt for event, prompt in INPUT_PROMPTS.items() if event not in observations),
+                          "Waiting for the deck to show the test pattern.")
+            return f"After reconnect · {prompt}" if self.phase == "reconnected_input" else prompt
         return self.reason or PROMPTS[self.phase]
 
+    @property
+    def input_observations(self):
+        return self.observed["reconnected_input"] if self.phase == "reconnected_input" else self.observed
+
     def capture(self, session, group, index, mode, value):
-        if self.phase != "input" or session is not self.session:
+        if self.phase not in INPUT_PHASES or session is not self.session:
             return
+        observations = self.input_observations
         if mode == "press" and group in {"keys", "dials"}:
             item = (group, index)
             if value:
@@ -70,25 +79,29 @@ class DeviceCheck:
             elif item in self.held:
                 self.held.remove(item)
                 event = "key_press" if group == "keys" else "dial_press"
-                self.observed.setdefault(event, {"control": index + 1})
+                observations.setdefault(event, {"control": index + 1})
         elif group == "dials" and mode == "turn" and value:
             event = "clockwise" if value > 0 else "counterclockwise"
-            self.observed.setdefault(event, {"dial": index + 1, "ticks": value})
+            observations.setdefault(event, {"dial": index + 1, "ticks": value})
         elif group == "touch" and index == "SHORT":
-            self.observed["touch_tap"] = True
-        self.check_initial_display()
+            observations["touch_tap"] = True
+        self.advance_input()
 
-    def check_initial_display(self):
-        if self.observed.get("initial_frame_written") and all(event in self.observed for event in INPUT_PROMPTS):
+    def advance_input(self):
+        if not all(event in self.input_observations for event in INPUT_PROMPTS):
+            return
+        if self.phase == "reconnected_input":
+            self.phase = "restore"
+        elif self.observed.get("initial_frame_written"):
             self.phase = "verify_first_display"
 
     def frame_written(self, session, brightness):
         if session is not self.session:
             return
-        if self.phase == "input":
+        if self.phase == "input" and brightness == TEST_BRIGHTNESS:
             self.observed["initial_frame_written"] = True
-            self.check_initial_display()
-        elif self.phase == "repaint":
+            self.advance_input()
+        elif self.phase == "repaint" and brightness == TEST_BRIGHTNESS:
             self.observed["reconnected_frame_written"] = True
             self.phase = "verify_reconnected_display"
         elif self.phase == "restore":
@@ -101,7 +114,9 @@ class DeviceCheck:
             self.phase = "unplug"
         elif self.phase == "verify_reconnected_display":
             self.observed["reconnected_display_confirmed"] = True
-            self.phase = "restore"
+            self.observed["reconnected_input"] = {}
+            self.held.clear()
+            self.phase = "reconnected_input"
 
     def observe_connection(self, present, session):
         if not self.active:
@@ -130,8 +145,9 @@ class DeviceCheck:
             self.finish("canceled")
 
     def report(self, desktop):
-        return {"format": "streamlux-device-check", "version": 1, "streamlux_version": __version__,
+        return {"format": "streamlux-device-check", "version": 2, "streamlux_version": __version__,
                 "desktop": desktop, "hardware": dict(self.hardware), "started": self.started,
                 "finished": self.finished, "status": "in_progress" if self.active else self.phase,
-                "step": self.phase, "test_brightness": TEST_BRIGHTNESS, "observed": dict(self.observed),
+                "step": self.phase, "starting_brightness": self.starting_brightness,
+                "test_brightness": TEST_BRIGHTNESS, "observed": dict(self.observed),
                 "reason": self.reason or None}

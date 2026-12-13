@@ -1611,7 +1611,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.panel.cancel_inputs()
         hardware = view.hardware
         self.checked_view = view
-        self.device_check = DeviceCheck(hardware.layout, hardware.preference, hardware.session)
+        self.device_check = DeviceCheck(hardware.layout, hardware.preference, hardware.session,
+                                        self.deck_brightness(view))
         hardware.invalidate_outputs()
         self.arm_deck_idle(view)
         self.sync_deck_controls()
@@ -1635,9 +1636,6 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.checking_device(self.deck_view) and self.device_check.confirmable:
             self.device_check.confirm_display()
             self.update_device_check()
-            if not self.device_check.test_pattern:
-                self.hardware.invalidate_outputs()
-                self.schedule_sync()
 
     def cancel_device_check(self, reason):
         if self.checking_device(self.deck_view):
@@ -1645,7 +1643,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.device_check_finished()
 
     def device_check_finished(self):
-        self.arm_deck_idle(self.checked_view)
+        view = self.checked_view
+        view.locked_presses.update(view.hardware.held_buttons)
+        self.arm_deck_idle(view)
         self.sync_deck_controls()
 
     def save_device_check(self):
@@ -4641,7 +4641,12 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.device_selection_source is not None and not self.workspace.multi_deck:
             return
         if self.checking_device(view):
-            self.device_check.capture(hardware.session, group, index, mode, value)
+            check = self.device_check
+            phase = check.phase
+            check.capture(hardware.session, group, index, mode, value)
+            if phase != check.phase and check.phase == "restore":
+                hardware.invalidate_outputs()
+                self.schedule_sync()
             self.update_device_check()
             return
         held = view.countdown_presses.pop(physical_address, None) if mode == "press" and not value else None

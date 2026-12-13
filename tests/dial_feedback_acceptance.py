@@ -295,6 +295,13 @@ def exercise_panel_toggle(win, transport, wait_until):
 
 
 def exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left):
+    def exercise_inputs(key, knob):
+        transport.key(key)
+        transport.turn(knob, -1)
+        transport.turn(knob, 1)
+        transport.press(knob, True)
+        transport.press(knob, False)
+
     win.show_view("activity")
     assert win.check_start.get_sensitive()
     win.brightness.set_value(63)
@@ -305,11 +312,7 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     assert win.hardware.last_brightness == 40
     pattern = transport.screen
 
-    transport.key(0)
-    transport.turn(dial, -1)
-    transport.turn(dial, 1)
-    transport.press(dial, True)
-    transport.press(dial, False)
+    exercise_inputs(0, dial)
     transport.touch(left + 30, 30)
     wait_until(lambda: win.check_confirm.get_visible())
     assert win.deck_page.id == page_id
@@ -323,19 +326,40 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     wait_until(lambda: check.phase == "verify_reconnected_display")
     assert transport.screen == pattern
     win.check_confirm.emit("clicked")
+    assert check.phase == "reconnected_input" and check.observed["reconnected_input"] == {}
+    assert win.check_prompt.get_text().startswith("After reconnect")
+    assert win.hardware.last_brightness == 40
+    reopened_dial = (dial + 1) % deck.dial_count()
+    exercise_inputs(1, reopened_dial)
+    wait_until(lambda: len(check.observed["reconnected_input"]) == 4)
+    assert check.phase == "reconnected_input" and transport.screen == pattern
+    assert win.deck_page.id == page_id and win.workspace.brightness == 63
+    transport.press(dial, True)
+    wait_until(lambda: dial in win.hardware.held_dials)
+    transport.touch(left + 30, 30)
     wait_until(lambda: check.phase == "complete")
     assert win.hardware.last_brightness == 63 and win.workspace.brightness == 63
     assert transport.screen != pattern
+    assert ("dials", dial) in win.deck_view.locked_presses
+    transport.press(dial, False)
+    wait_until(lambda: ("dials", dial) not in win.deck_view.locked_presses)
 
     output = store.path.parent / "device-check.json"
     with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
         win.check_save.emit("clicked")
     report = json.loads(output.read_text())
-    assert report["status"] == "complete"
+    assert report["version"] == 2 and report["status"] == "complete"
+    assert report["starting_brightness"] == report["observed"]["restored_brightness"] == 63
     assert set(report["observed"]) == {"key_press", "counterclockwise", "clockwise", "dial_press", "touch_tap",
                                       "initial_frame_written", "initial_display_confirmed", "device_disappeared",
                                       "same_device_reopened", "reconnected_frame_written",
-                                      "reconnected_display_confirmed", "restored_brightness"}
+                                      "reconnected_display_confirmed", "reconnected_input", "restored_brightness"}
+    assert report["observed"]["key_press"] == {"control": 1}
+    assert report["observed"]["reconnected_input"] == {
+        "key_press": {"control": 2}, "counterclockwise": {"dial": reopened_dial + 1, "ticks": -1},
+        "clockwise": {"dial": reopened_dial + 1, "ticks": 1}, "dial_press": {"control": reopened_dial + 1},
+        "touch_tap": True,
+    }
     assert "fixture-plus" not in output.read_text()
     transport.key(0)
     wait_until(lambda: win.deck_page.id != page_id)
@@ -343,6 +367,7 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
 
 def exercise(path, desktop, compact, xl):
     from PIL import Image
+    from StreamDeck.DeviceManager import USBProductIDs, USBVendorIDs
     from StreamDeck.Devices.StreamDeckPlus import StreamDeckPlus
     from StreamDeck.Devices.StreamDeckPlusXL import StreamDeckPlusXL
     from usb_fixture import ReportTransport
@@ -355,6 +380,7 @@ def exercise(path, desktop, compact, xl):
     from streamlux.ui import Application, GLib, Gtk
 
     model = StreamDeckPlusXL if xl else StreamDeckPlus
+    product = USBProductIDs.USB_PID_STREAMDECK_PLUS_XL if xl else USBProductIDs.USB_PID_STREAMDECK_PLUS
     report_size = 64 if xl else 14
     dial = model.DIAL_COUNT - 1 if xl else 0
     left = dial * DIAL_LAYOUT_SIZE[0]
@@ -406,7 +432,8 @@ def exercise(path, desktop, compact, xl):
     inventory = [deck]
 
     def hardware(dispatch, on_event):
-        manager = Hardware(dispatch, on_event, identity=lambda _: DeviceIdentity(deck.id(), 0x0FD9, 0x0084, "plus"))
+        manager = Hardware(dispatch, on_event,
+                           identity=lambda _: DeviceIdentity(deck.id(), USBVendorIDs.USB_VID_ELGATO, product, "plus"))
         manager.manager = SimpleNamespace(enumerate=lambda: inventory)
         return manager
 
@@ -633,7 +660,7 @@ def exercise(path, desktop, compact, xl):
         print(f"{desktop}: toggled on-screen controls from USB without changing the active page or connection")
         exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left)
         print(f"{desktop}: {deck.deck_type()} routed dial triggers, keypad gestures and Multi Action plugin steps")
-        print(f"{desktop}: guided check captured USB input, reconnect, display confirmation and brightness restoration")
+        print(f"{desktop}: guided check captured USB input before and after reconnect and restored brightness")
     finally:
         app.close_application()
 
