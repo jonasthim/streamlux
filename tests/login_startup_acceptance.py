@@ -42,7 +42,13 @@ def exercise(work, payload, desktop, compact, appimage):
     os.environ["XDG_DATA_HOME"] = str(work / "share")
     executable, manual = launcher_fixture(work, payload, appimage)
 
-    from streamlux.login_startup import entry_path, set_login_enabled
+    from streamlux.login_startup import (
+        GROUP,
+        entry_path,
+        login_command,
+        read_entry,
+        set_login_enabled,
+    )
     from streamlux.ui import Application, Gio, GLib
 
     requests = []
@@ -74,10 +80,21 @@ def exercise(work, payload, desktop, compact, appimage):
             set_login_enabled(True)
             if shutil.which("desktop-file-validate"):
                 subprocess.run(["desktop-file-validate", path], check=True)
+            previous = work / "Removed launch path" / executable.name
+            entry = read_entry(path)
+            entry.set_string(GROUP, "TryExec", str(previous))
+            entry.set_string(GROUP, "Exec", login_command(previous, bool(appimage)))
+            path.write_text(entry.to_data()[0])
+            with subprocess.Popen([*manual, "--background"]) as process:
+                try:
+                    wait_until(lambda: process.poll() is not None and app.window is not None)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+            assert process.returncode == 0
             info = Gio.DesktopAppInfo.new_from_filename(str(path))
             assert info.get_string("TryExec") == str(executable)
-            assert info.launch([], None)
-            wait_until(lambda: app.window is not None)
+            print(f"{desktop}: opening Streamlux repaired the missing login launcher")
             win = app.window
             if compact:
                 win.set_default_size(960, 660)

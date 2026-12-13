@@ -109,7 +109,12 @@ from .layouts import (
     fit_profile,
     profile_preview,
 )
-from .login_startup import login_enabled, running_launcher, set_login_enabled
+from .login_startup import (
+    login_enabled,
+    repair_login_launcher,
+    running_launcher,
+    set_login_enabled,
+)
 from .model import (
     DECK_IDLE_MINUTES,
     DIAL_MODES,
@@ -377,6 +382,13 @@ class Application(Gtk.Application):
         else:
             if backup is not None:
                 self.window.flash("Restored the installed Streamlux menu entry and backed up the previous entry.")
+        try:
+            login_repaired = repair_login_launcher()
+        except OSError as error:
+            self.window.flash(f"Could not restore Streamlux login startup. {error}", True)
+        else:
+            if login_repaired:
+                self.window.refresh_login_startup()
         if (bus := self.get_dbus_connection()) is not None:
             self.tray = Tray(bus, self.show_editor_from_tray, self.show_controls_from_tray,
                              lambda _token: self.close_application(), self.window.toggle_panel_from_desktop)

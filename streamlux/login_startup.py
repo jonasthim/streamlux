@@ -52,7 +52,7 @@ def read_entry(path):
 
     entry = GLib.KeyFile.new()
     try:
-        entry.load_from_file(str(path), GLib.KeyFileFlags.NONE)
+        entry.load_from_file(str(path), GLib.KeyFileFlags.KEEP_COMMENTS | GLib.KeyFileFlags.KEEP_TRANSLATIONS)
         command = Path(entry.get_string(GROUP, "TryExec"))
         declared = entry.get_string(GROUP, "Exec")
         # Refuse to replace an externally modified command even when our marker is still present.
@@ -64,16 +64,40 @@ def read_entry(path):
     raise ValueError(MANAGED_ELSEWHERE)
 
 
-def login_enabled():
-    entry = read_entry(entry_path())
-    if entry is None:
-        return False
+def allows_login(entry):
     keys, _ = entry.get_keys(GROUP)
     if "Hidden" in keys and entry.get_boolean(GROUP, "Hidden"):
         return False
-    if "X-GNOME-Autostart-enabled" in keys and not entry.get_boolean(GROUP, "X-GNOME-Autostart-enabled"):
+    return "X-GNOME-Autostart-enabled" not in keys or entry.get_boolean(GROUP, "X-GNOME-Autostart-enabled")
+
+
+def login_enabled():
+    entry = read_entry(entry_path())
+    return (entry is not None and allows_login(entry)
+            and executable_file(Path(entry.get_string(GROUP, "TryExec"))))
+
+
+def save_login_entry(path, entry, command, appimage):
+    entry.set_string(GROUP, "TryExec", str(command))
+    entry.set_string(GROUP, "Exec", login_command(command, appimage))
+    with atomic_file(path, "w") as launcher:
+        launcher.write(entry.to_data()[0])
+
+
+def repair_login_launcher():
+    path = entry_path()
+    try:
+        entry = read_entry(path)
+        if entry is None or not allows_login(entry):
+            return False
+        previous = Path(entry.get_string(GROUP, "TryExec"))
+        if not previous.is_absolute() or previous.exists():
+            return False
+        command, appimage = running_launcher()
+    except (GLib.Error, ValueError):
         return False
-    return executable_file(Path(entry.get_string(GROUP, "TryExec")))
+    save_login_entry(path, entry, command, appimage)
+    return True
 
 
 def set_login_enabled(enabled):
@@ -87,9 +111,6 @@ def set_login_enabled(enabled):
     entry = GLib.KeyFile.new()
     entry.set_string(GROUP, "Type", "Application")
     entry.set_string(GROUP, "Name", "Streamlux")
-    entry.set_string(GROUP, "TryExec", str(command))
-    entry.set_string(GROUP, "Exec", login_command(command, appimage))
     entry.set_boolean(GROUP, "Terminal", False)
     entry.set_boolean(GROUP, MARKER, True)
-    with atomic_file(path, "w") as launcher:
-        launcher.write(entry.to_data()[0])
+    save_login_entry(path, entry, command, appimage)

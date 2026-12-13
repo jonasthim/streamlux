@@ -83,3 +83,45 @@ class LoginStartupTests(unittest.TestCase):
         self.assertFalse(login_startup.login_enabled())
         login_startup.set_login_enabled(True)
         self.assertTrue(login_startup.login_enabled())
+
+    def test_repairs_a_missing_launcher_and_preserves_desktop_fields(self):
+        login_startup.set_login_enabled(True)
+        with self.entry.open("a") as entry:
+            entry.write("# Keep the desktop's startup preferences.\nOnlyShowIn=KDE;\n")
+        previous = self.entry.read_bytes()
+        moved = self.launcher.parent.with_name("Moved App")
+        self.launcher.parent.rename(moved)
+        executable = moved / self.launcher.name
+
+        with patch.dict(os.environ, {"STREAMLUX_LAUNCHER": str(executable)}):
+            self.assertTrue(login_startup.repair_login_launcher())
+            self.assertTrue(login_startup.login_enabled())
+            entry = login_startup.read_entry(self.entry)
+            self.assertEqual(entry.get_string(login_startup.GROUP, "TryExec"), str(executable))
+            self.assertEqual(entry.get_string(login_startup.GROUP, "Exec"),
+                             login_startup.login_command(executable, False))
+            self.assertEqual(entry.get_string(login_startup.GROUP, "OnlyShowIn"), "KDE;")
+            self.assertIn(b"# Keep the desktop's startup preferences.", self.entry.read_bytes())
+            self.assertNotEqual(self.entry.read_bytes(), previous)
+            self.assertFalse(login_startup.repair_login_launcher())
+
+    def test_keeps_available_disabled_and_custom_login_entries(self):
+        login_startup.set_login_enabled(True)
+        original = self.entry.read_text()
+        alternative = self.launcher.with_name("Other") / "streamlux"
+        alternative.parent.mkdir()
+        alternative.write_text("#!/bin/sh\nexit 0\n")
+        alternative.chmod(0o755)
+        with patch.dict(os.environ, {"STREAMLUX_LAUNCHER": str(alternative)}):
+            self.assertFalse(login_startup.repair_login_launcher())
+            self.assertEqual(self.entry.read_text(), original)
+            self.launcher.unlink()
+            for contents in (original + "Hidden=true\n",
+                             original + "X-GNOME-Autostart-enabled=false\n",
+                             original.replace("--background", "--preview")):
+                self.entry.write_text(contents)
+                self.assertFalse(login_startup.repair_login_launcher())
+                self.assertEqual(self.entry.read_text(), contents)
+            self.entry.unlink()
+            self.assertFalse(login_startup.repair_login_launcher())
+            self.assertFalse(self.entry.exists())
