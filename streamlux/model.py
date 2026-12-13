@@ -493,6 +493,17 @@ class Layout:
     dials: int = 0
     infobar: bool = False
     model_name: str = ""
+    key_row_offset: int = 0
+
+    def key_address(self, column, row):
+        return f"{column},{self.key_row_offset + row}"
+
+    def key_address_at(self, index):
+        row, column = divmod(index, self.columns)
+        return self.key_address(column, row)
+
+    def contains_key(self, column, row):
+        return 0 <= column < self.columns and self.key_row_offset <= row < self.rows + self.key_row_offset
 
     @property
     def is_pedal(self):
@@ -519,15 +530,18 @@ class DeckAssignment:
         rows, columns, dials = layout.get("rows"), layout.get("columns"), layout.get("dials", 0)
         name, infobar = layout.get("name"), layout.get("infobar", False)
         model = layout.get("model_name", "")
+        offset = layout.get("key_row_offset", 0)
         brightness = data.get("brightness")
         if (not isinstance(name, str) or not name or type(rows) is not int or not 1 <= rows <= 8
+                or type(offset) is not int or not 0 <= offset <= 8 - rows
                 or type(columns) is not int or not 1 <= columns <= 16
                 or type(dials) is not int or not 0 <= dials <= 6 or type(infobar) is not bool
                 or not isinstance(model, str)
                 or type(brightness) is not int or not 0 <= brightness <= 100
                 or not all(isinstance(data.get(key), str) for key in ("profile_id", "page_id"))):
             raise ValueError("Invalid USB deck assignment")
-        return cls(Layout(name, rows, columns, dials, infobar, model), data["profile_id"], data["page_id"], brightness)
+        return cls(Layout(name, rows, columns, dials, infobar, model, offset),
+                   data["profile_id"], data["page_id"], brightness)
 
 
 @dataclass

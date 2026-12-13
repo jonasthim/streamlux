@@ -349,9 +349,8 @@ class ControlPanel(Gtk.ApplicationWindow):
     def key_pressed(self, gesture, _count, _x, _y, index):
         if self.context != self.owner.panel_context:
             return
-        row, col = divmod(index, self.layout.columns)
         profile, page = self.owner.deck_position(self.owner.deck_view)
-        binding = profile.key_binding(page, f"{col},{row}")
+        binding = profile.key_binding(page, self.layout.key_address_at(index))
         if binding and binding.kind in {"key_gestures", "countdown"}:
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self.held.add(index)
@@ -415,7 +414,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                 touch.set_sensitive(bool(action))
         for row in range(layout.rows):
             for col in range(layout.columns):
-                address = f"{col},{row}"
+                address = layout.key_address(col, row)
                 index = row * layout.columns + col
                 binding = controls.keys.get(address)
                 display = owner.plugins.display("keys", address, binding) if binding else None

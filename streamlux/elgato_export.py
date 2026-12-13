@@ -542,7 +542,7 @@ class ActionPackage:
             if not re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", address):
                 raise ValueError("Invalid key position")
             x, y = map(int, address.split(","))
-            if x >= self.target.columns or y >= self.target.rows:
+            if not self.target.contains_key(x, y):
                 raise ValueError("The target deck has no key at this position")
             if (binding.kind == "empty" and page is not self.default
                     and self.profile.inherited_key(page, address) is not None):
@@ -580,14 +580,16 @@ class ActionPackage:
         return self.plugin_record(binding, "Neo")
 
     def folder_keys(self, page):
-        first = "0,0"
+        if self.target is None or not page.parent:
+            return page.keys
+        first = self.target.key_address(0, 0)
         top = page.keys.get(first)
-        if self.target is None or not page.parent or (top and top.kind == "back"):
+        if top and top.kind == "back":
             return page.keys
 
         # Elgato replaces the top-left folder key with Back during profile installation.
         keys = page.keys.copy()
-        slots = [f"{x},{y}" for y in range(self.target.rows) for x in range(self.target.columns)
+        slots = [self.target.key_address(x, y) for y in range(self.target.rows) for x in range(self.target.columns)
                  if x or y]
         original_back = next((slot for slot in slots if slot in keys and keys[slot].kind == "back"), None)
         if original_back:

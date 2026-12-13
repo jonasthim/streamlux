@@ -110,5 +110,4 @@ class ApplicationMixer:
         return pages
 
     def set_key(self, page, index, binding):
-        row, column = divmod(index, self.layout.columns)
-        page.keys[f"{column},{row}"] = binding
+        page.keys[self.layout.key_address_at(index)] = binding

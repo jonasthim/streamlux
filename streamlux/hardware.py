@@ -494,8 +494,7 @@ class Hardware:
         audio_frames = audio_frames or {}
         key_statuses = key_statuses or {}
         for index in range(deck.key_count()):
-            y, x = divmod(index, self.layout.columns)
-            address = f"{x},{y}"
+            address = self.layout.key_address_at(index)
             binding = page.keys.get(address)
             image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
                               audio=audio_reading(binding, audio_frames))

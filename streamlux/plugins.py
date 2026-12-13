@@ -954,7 +954,7 @@ class PluginHost:
     @classmethod
     def _device_info(cls, device, layout):
         return {"id": device, "name": layout.name, "type": cls.device_type(layout),
-                "size": {"columns": layout.columns, "rows": layout.rows}}
+                "size": {"columns": layout.columns, "rows": layout.rows + layout.key_row_offset}}
 
     def _exited(self, process, result, plugin):
         process.wait_finish(result)

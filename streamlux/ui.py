@@ -1202,7 +1202,7 @@ class MainWindow(Gtk.ApplicationWindow):
     @staticmethod
     def displayed_audio_targets(profile, page, layout):
         page = profile.visible_page(page)
-        keys = (page.keys.get(f"{col},{row}") for row in range(layout.rows) for col in range(layout.columns))
+        keys = (page.keys.get(layout.key_address_at(index)) for index in range(layout.rows * layout.columns))
         dials = (page.dial_binding(i, mode) for i in range(layout.dials) for mode in DIAL_MODES)
         return {target for binding in (*keys, *dials) if (target := audio_target(binding))}
 
@@ -1971,7 +1971,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.usb_layout is None and self.layout != previous:
             self.deck_view.sdk_profiles.clear()
             self.deck_view.sdk_pages.clear()
-            self.selection = ("keys", "0,0")
+            self.selection = ("keys", self.editor_layout.key_address(0, 0))
         self.commit_edit("change device preview", before)
 
     def show_preview(self):
@@ -2049,11 +2049,11 @@ class MainWindow(Gtk.ApplicationWindow):
             group, slot = self.selection
             if group == "keys":
                 x, y = map(int, slot.split(","))
-                valid = x < cols and y < rows
+                valid = layout.contains_key(x, y)
             else:
                 valid = self.dial_index < dials
             if not valid:
-                self.selection = ("keys", "0,0")
+                self.selection = ("keys", layout.key_address(0, 0))
         if self.countdown_frames:
             self.countdowns.retain(binding for profile in self.workspace.profiles
                                    for parent in profile.bindings() for binding in parent.walk()
@@ -2102,7 +2102,7 @@ class MainWindow(Gtk.ApplicationWindow):
         keys = visible_page.keys
         for row in range(layout.rows):
             for col in range(layout.columns):
-                coordinate = f"{col},{row}"
+                coordinate = layout.key_address(col, row)
                 inherited = coordinate in keys and coordinate not in self.page.keys
                 binding = self.plugins.display("keys", coordinate, keys.get(coordinate, Binding()))
                 name = layout.pedal_label(col, row) or f"Key {row * layout.columns + col + 1}"
@@ -2615,7 +2615,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if group == "keys":
             x, y = map(int, address.split(","))
             layout = self.editor_layout
-            name = layout.pedal_label(x, y) or f"Key {y * layout.columns + x + 1:02}"
+            row = y - layout.key_row_offset
+            name = layout.pedal_label(x, row) or f"Key {row * layout.columns + x + 1:02}"
         else:
             name = f"Dial {self.dial_index + 1}"
         self.editor.append(label("Binding", "field-label"))
@@ -3593,7 +3594,7 @@ class MainWindow(Gtk.ApplicationWindow):
             before = self.workspace.snapshot()
             parent = self.page
             folder = Page(name, parent=parent.id)
-            folder.keys["0,0"] = Binding("back", "Back")
+            folder.keys[self.editor_layout.key_address(0, 0)] = Binding("back", "Back")
             self.profile.pages.append(folder)
             parent.keys[address] = Binding("page", name, folder.id)
             self.profile.page_id = folder.id
@@ -4583,8 +4584,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
         if group == "keys":
             layout = view.hardware.layout if panel is None else panel.layout
-            y, x = divmod(index, layout.columns)
-            address = f"{x},{y}"
+            address = layout.key_address_at(index)
             if self.plugins.event(group, address, "keyDown" if value else "keyUp", source=panel, view=sdk_id):
                 return
             binding = profile.key_binding(page, address)

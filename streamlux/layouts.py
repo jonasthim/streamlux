@@ -19,6 +19,12 @@ PREVIEWS = [
     Layout(PEDAL_MODEL, 1, 3),
     Layout(GALLEON_100_NAME, 4, 3, 2),
     Layout("Galleon PRO 80 SD", 3, 2),
+    Layout("Vanguard 96", 6, 1, model_name="Corsair GKeys"),
+    Layout("Vanguard 96 Wireless", 6, 1, model_name="Corsair GKeys"),
+    Layout("Vanguard Pro 96", 6, 1, model_name="Corsair GKeys"),
+    Layout("Vanguard Pro 96 Gumayusi", 6, 1, model_name="Corsair GKeys"),
+    Layout("Vanguard Air 99", 7, 1, model_name="Corsair GKeys"),
+    Layout("Nightsword v2 Wireless SD", 1, 1, model_name="Virtual Stream Deck", key_row_offset=7),
 ]
 PREVIEW_MODELS = {layout.name: layout for layout in PREVIEWS}
 DEVICE_MODELS = {
@@ -32,6 +38,12 @@ DEVICE_MODELS = {
     PEDAL_MODEL: "20GBF9901",
     GALLEON_100_NAME: GALLEON_100_MODEL,
     "Galleon PRO 80 SD": "MARSHALL",
+    "Vanguard 96": "CORSAIR_NORD_KBD",
+    "Vanguard 96 Wireless": "CORSAIR_NUMARK_KBD",
+    "Vanguard Pro 96": "CORSAIR_NOVATION_KBD",
+    "Vanguard Pro 96 Gumayusi": "CORSAIR_NOVATION_GUMA_KBD",
+    "Vanguard Air 99": "CORSAIR_ROLAND_KBD",
+    "Nightsword v2 Wireless SD": "CORSAIR_ANCIENT_MICE",
 }
 ELGATO_LAYOUTS = {model: PREVIEW_MODELS[name] for name, model in DEVICE_MODELS.items()}
 ELGATO_LAYOUTS.update({
@@ -49,23 +61,27 @@ def has_infobar(profile):
 
 def fit_profile(base, profile):
     """Keep the editor and virtual deck grids stable across pages."""
-    rows, columns, dials = base.rows, base.columns, base.dials
+    columns, dials = base.columns, base.dials
+    first_row = base.key_row_offset
+    last_row = first_row + base.rows - 1
     infobar = base.infobar or has_infobar(profile)
-    max_rows, max_columns, max_dials = max(rows, 8), max(columns, 16), max(dials, 6)
+    max_rows, max_columns, max_dials = max(last_row + 1, 8), max(columns, 16), max(dials, 6)
     for page in (*profile.pages, profile.pinned):
         for address in page.keys:
             x, _, y = address.partition(",")
             if x.isdecimal() and y.isdecimal() and len(x) <= 2 and len(y) <= 2:
                 col, row = int(x), int(y)
                 if col < max_columns and row < max_rows:
-                    columns, rows = max(columns, col + 1), max(rows, row + 1)
+                    columns = max(columns, col + 1)
+                    first_row, last_row = min(first_row, row), max(last_row, row)
         for address in (*page.dials, *page.dial_stacks):
             index = address.partition(":")[0]
             if index.isdecimal() and len(index) <= 2 and int(index) < max_dials:
                 dials = max(dials, int(index) + 1)
-    if (rows, columns, dials, infobar) == (base.rows, base.columns, base.dials, base.infobar):
+    rows = last_row - first_row + 1
+    if (rows, columns, dials, infobar, first_row) == (base.rows, base.columns, base.dials, base.infobar, base.key_row_offset):
         return base
-    return Layout("Expanded profile", rows, columns, dials, infobar, base.model_name or base.name)
+    return Layout("Expanded profile", rows, columns, dials, infobar, base.model_name or base.name, first_row)
 
 
 def profile_preview(profile, fallback):

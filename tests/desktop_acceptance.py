@@ -121,7 +121,7 @@ def main():
         local_file.write_text("A file chosen for an imported Stream Deck binding.")
         from gi.repository import GLib
 
-        from streamlux.actions import ELGATO_OPEN, switch_next
+        from streamlux.actions import ELGATO_BRIGHTNESS, ELGATO_OPEN, switch_next
         from streamlux.applications import ApplicationChooser, ApplicationField
         from streamlux.backup import export_backup
         from streamlux.gestures import HOLD_MS
@@ -288,6 +288,47 @@ def main():
             win.change_history(True)
             assert all(profile.id not in {copy.id for copy in copies} for profile in win.workspace.profiles)
             win.workspace.profiles[:] = [profile for profile in win.workspace.profiles if profile.id not in {studio.id, live.id}]
+            win.save()
+            win.refresh()
+
+        def check_corsair_preview(win):
+            original = win.profile
+            brightness = win.workspace.brightness
+            source = directory / "nightsword.streamDeckProfile"
+            model = "CORSAIR_ANCIENT_MICE"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("source.sdProfile/manifest.json", json.dumps({
+                    "Name": "Mouse buttons", "Device": {"Model": model}, "Actions": {
+                        "0,7": {"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": 5}},
+                    },
+                }))
+            win.import_file(source)
+            imported = win.profile
+            layout = win.editor_layout
+            assert layout.name == "Nightsword v2 Wireless SD" and (layout.columns, layout.rows) == (1, 1)
+            assert win.selection == ("keys", "0,7")
+            win.open_control_panel()
+            panel = win.panel
+            panel.sync()
+            assert set(panel.buttons) == {("keys", 0)}
+            panel.buttons["keys", 0].emit("clicked")
+            assert win.workspace.brightness == 25
+            panel.close()
+            win.brightness.set_value(brightness)
+
+            output = directory / "mouse-export.streamDeckProfile"
+            win.export_profile()
+            dialog = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Export Elgato profile")
+            picker = next(descendants(dialog, Gtk.DropDown))
+            assert picker.get_selected_item().get_string() == layout.name
+            with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
+                dialog.response(Gtk.ResponseType.OK)
+            recovered, = read_profiles(output)
+            assert recovered.source_model == model and set(recovered.page.keys) == {"0,7"}
+            assert recovered.page.keys["0,7"].value == "25"
+            win.choose_profile(original)
+            win.workspace.profiles.remove(imported)
             win.save()
             win.refresh()
 
@@ -622,6 +663,8 @@ def main():
                 complete.add("review, export and reimport a complete Elgato profile")
                 complete.add("preserve an unassigned Windows key and recover a missing plugin owner")
                 complete.add("match imported device previews and save profile-specific overrides")
+                check_corsair_preview(win)
+                complete.add("preview, run and export the single Nightsword action at its source address")
                 check_profile_bundle(win)
                 complete.add("export, merge and undo linked Streamlux profiles")
 
@@ -899,8 +942,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 18:
-            raise RuntimeError(f"Expected 18 desktop workflows, completed {len(complete)}")
+        if len(complete) != 19:
+            raise RuntimeError(f"Expected 19 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

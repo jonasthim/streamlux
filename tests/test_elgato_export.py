@@ -30,6 +30,7 @@ from streamlux.importer import (
     read_profiles,
     store_image,
 )
+from streamlux.layouts import PREVIEWS, fit_profile, profile_preview
 from streamlux.model import (
     PINNED_PARENT,
     Binding,
@@ -48,6 +49,46 @@ from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_corsair_export_targets_preserve_the_device_addresses_and_model(self):
+        cases = (
+            ("Vanguard 96", "CORSAIR_NORD_KBD", 0, 6),
+            ("Vanguard 96 Wireless", "CORSAIR_NUMARK_KBD", 0, 6),
+            ("Vanguard Pro 96", "CORSAIR_NOVATION_KBD", 0, 6),
+            ("Vanguard Pro 96 Gumayusi", "CORSAIR_NOVATION_GUMA_KBD", 0, 6),
+            ("Vanguard Air 99", "CORSAIR_ROLAND_KBD", 0, 7),
+            ("Nightsword v2 Wireless SD", "CORSAIR_ANCIENT_MICE", 7, 1),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            for name, model, first_row, rows in cases:
+                with self.subTest(model=model):
+                    profile = Profile(name, source_model="UI Stream Deck" if first_row == 0 else model)
+                    for row in range(first_row, first_row + rows):
+                        profile.page.keys[f"0,{row}"] = Binding("url", value=f"https://example.org/{row}")
+                    output = base / "corsair.streamDeckProfile"
+                    plan = prepare_elgato_profile(store, profile, name)
+                    self.assertFalse(plan.omissions)
+                    plan.save(output)
+                    with zipfile.ZipFile(output) as archive:
+                        self.assertEqual(json.loads(archive.read("package.json"))["DeviceModel"], model)
+                    restored, = read_profiles(output)
+                    self.assertEqual(restored.source_model, model)
+                    self.assertEqual({key: binding.value for key, binding in restored.page.keys.items()},
+                                     {key: binding.value for key, binding in profile.page.keys.items()})
+                    layout = profile_preview(restored, PREVIEWS[0])
+                    self.assertEqual((layout.name, layout.rows, layout.columns), (name, rows, 1))
+                    self.assertEqual(fit_profile(layout, restored), layout)
+                    self.assertEqual(layout.key_address_at(0), f"0,{first_row}")
+                    self.assertEqual(layout.key_address_at(rows - 1), f"0,{first_row + rows - 1}")
+                    if first_row:
+                        restored.page.keys["0,0"] = Binding("url", value="https://example.org/older")
+                        expanded = fit_profile(layout, restored)
+                        self.assertEqual((expanded.key_address_at(0), expanded.key_address_at(7)), ("0,0", "0,7"))
+                        review = prepare_elgato_profile(store, restored, name)
+                        self.assertEqual(len(review.omissions), 1)
+                        self.assertIn("Key 0,0", review.omissions[0])
+
     def test_two_state_plugin_faces_round_trip_through_backup_and_windows_shares(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
