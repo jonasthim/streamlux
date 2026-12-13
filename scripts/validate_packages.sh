@@ -23,6 +23,8 @@ for name in portable deb arch rpm; do
     desktop-file-validate "$verify_root/usr/share/applications/dev.streamlux.Streamlux.desktop"
     grep -Eq 'ATTR\{idVendor\}=="0fd9".*\|0086\|.*TAG\+="uaccess"' \
         "$verify_root/usr/lib/udev/rules.d/70-streamlux.rules"
+    grep -Eq 'ATTR\{idVendor\}=="1b1c".*ATTR\{idProduct\}=="2b18".*TAG\+="uaccess"' \
+        "$verify_root/usr/lib/udev/rules.d/70-streamlux.rules"
     diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux" "$verify_root/usr/lib/streamlux"
 done
 recipe="$scratch/aur-recipe"
@@ -235,6 +237,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "route three Pedal HID inputs beside a visual deck, keep Pedal input active during deck sleep, round-trip a Pedal profile and reconnect independently",
                                  "preserve the Studio profile geometry and route its last key, dials and live volume LEDs over simulated USB reports",
                                  "preserve both Galleon dial slots and their selected route in native shares and Windows profiles, and distinguish tap from hold on X11 and Wayland",
+                                 "discover only the Galleon Stream Deck interface, send its USB keepalive, render keys and the upper screen, route signed dial reports, and recover after reconnect",
                                  "deliver the first SDK tap after registration and cancel queued input on page change, panel hide and deck sleep",
                                  "restart an SDK plugin from Settings while both USB decks retain their sessions and saved action settings",
                                  "confirm or cancel a local SDK plugin update, retain saved bindings, and restore the prior package after failed registration",
@@ -281,7 +284,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "control an application's playback streams together and resolve them after restart",
                                  "show external volume and mute changes in the editor, controls, USB key faces and touch strip",
                                  "discover and page through app mixer controls and return to the saved deck profile"],
-           "package_checks": ["extract", "compare payload", "verify installed CLI version", "include the Pedal USB access rule",
+           "package_checks": ["extract", "compare payload", "verify installed CLI version", "include the Pedal and Galleon USB access rules",
                               "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers alongside the native desktop entry"],
            "physical_events": "outside of hosted desktop tests"}

@@ -5,7 +5,6 @@ from pathlib import Path
 from time import monotonic
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from StreamDeck.DeviceManager import DeviceManager
 from StreamDeck.Devices.StreamDeckStudio import StreamDeckStudio
 from StreamDeck.ImageHelpers import PILHelper
 from StreamDeck.Transport.Transport import TransportError
@@ -23,6 +22,7 @@ from .layouts import (
 from .model import DIAL_MODES, Layout
 from .screensaver import compose_artwork
 from .title_font import match_title_font
+from .usb import Galleon100SD, USBDeviceManager
 
 WHEEL_SIDE_FRACTION = .22
 DIAL_LAYOUT_SIZE = (200, 100)
@@ -331,7 +331,7 @@ class Hardware:
 
     def scan(self):
         if self.manager is None:
-            self.manager = DeviceManager()
+            self.manager = USBDeviceManager()
         self.options = {deck.id(): deck for deck in self.manager.enumerate() if deck.key_count()}
         self.identities = {path: self.identify(deck) for path, deck in self.options.items()}
         self.check_connection()
@@ -489,6 +489,12 @@ class Hardware:
                                 timer_frames=timer_frames, audio_frames=audio_frames, dial_frames=dial_frames,
                                 dial_statuses=dial_statuses)
             self.sync_strip(deck, strip)
+        if isinstance(deck, Galleon100SD):
+            dials = page.visible_dials() if display_dials is None else display_dials
+            screen = paint_galleon_display(deck.screen_image_format()["size"], page, dials, image_dir, now,
+                                           timer_frames=timer_frames, audio_frames=audio_frames,
+                                           dial_frames=dial_frames or {}, dial_statuses=dial_statuses or {})
+            self.sync_screen(deck, screen)
         if self.layout.infobar:
             self.sync_infobar(deck, brightness, infobar)
         if isinstance(deck, StreamDeckStudio):
@@ -531,25 +537,29 @@ class Hardware:
         key_size = deck.key_image_format()["size"]
         key_width, key_height = key_size
         strip = deck.is_touch() and self.layout.dials
+        screen_above = isinstance(deck, Galleon100SD)
         accessory = (deck.touchscreen_image_format()["size"] if strip
-                     else deck.screen_image_format()["size"] if self.layout.infobar else None)
+                     else deck.screen_image_format()["size"] if self.layout.infobar or screen_above else None)
         canvas, keys_height = compose_artwork(frame, self.layout, key_size, fit, accessory)
+        key_top = canvas.height - keys_height if screen_above else 0
         black_key = PILHelper.to_native_key_format(deck, Image.new("RGB", key_size)) if frame is None else None
         for index in range(deck.key_count()):
             row, column = divmod(index, self.layout.columns)
             payload = black_key
             if payload is None:
-                key = canvas.crop((column * key_width, row * key_height, (column + 1) * key_width, (row + 1) * key_height))
+                left, top = column * key_width, key_top + row * key_height
+                key = canvas.crop((left, top, left + key_width, top + key_height))
                 payload = PILHelper.to_native_key_format(deck, key)
             self.sync_key(deck, index, payload)
         if accessory:
-            image = canvas.crop((0, keys_height, canvas.width, canvas.height)).resize(
-                accessory, Image.Resampling.LANCZOS)
+            top, bottom = (0, key_top) if screen_above else (keys_height, canvas.height)
+            image = canvas.crop((0, top, canvas.width, bottom)).resize(accessory, Image.Resampling.LANCZOS)
             if strip:
                 self.sync_strip(deck, image)
             else:
                 self.sync_screen(deck, image)
-                self.sync_touch_colors(deck, 0, None)
+                if self.layout.infobar:
+                    self.sync_touch_colors(deck, 0, None)
         self.last_idle = frame, fit
 
     def sync_studio_dial_lights(self, deck, brightness, dials, readings):
@@ -581,6 +591,41 @@ class Hardware:
             if self.last_touch_colors.get(index) != color:
                 deck.set_key_color(index, *color)
                 self.last_touch_colors[index] = color
+
+
+def paint_galleon_display(size, page, display_dials, image_dir, now, *, timer_frames, audio_frames,
+                          dial_frames, dial_statuses):
+    screen = Image.new("RGB", size, "#111113")
+    draw = ImageDraw.Draw(screen)
+    width, height = (dimension // 2 for dimension in size)
+    margin = 8
+    card_size = width - 2 * margin, height - 2 * margin
+    for dial in range(2):
+        stack = page.dial_stacks.get(str(dial))
+        dial_set = stack if stack and stack.routed else None
+        active_layer = dial_set.selected if dial_set else 0
+        for layer in range(2):
+            active = layer == active_layer
+            if active:
+                bindings = [display_dials.get(f"{dial}:{mode}") for mode in DIAL_MODES]
+            elif dial_set and layer < len(dial_set.layers):
+                bindings = [dial_set.layers[layer].get(mode) for mode in DIAL_MODES]
+            else:
+                continue
+            binding = next((item for item in bindings if item and item.kind != "empty"), None)
+            if active and (frame := dial_frames.get(dial)):
+                tile = Image.frombytes("RGB", DIAL_LAYOUT_SIZE, frame).resize(card_size, Image.Resampling.LANCZOS)
+            else:
+                audio = audio_reading(binding, audio_frames) if active else None
+                tile = paint_key(card_size, binding, image_dir, now, timer=timer_frames.get(id(binding)), audio=audio)
+            if active:
+                paint_status(tile, dial_statuses.get(dial))
+            left, top = dial * width + margin, layer * height + margin
+            screen.paste(tile, (left, top))
+            if active:
+                draw.rectangle((left - 2, top - 2, left + tile.width + 1, top + tile.height + 1),
+                               outline="#d2f65a", width=2)
+    return screen
 
 
 def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None, *, timer_frames=None,

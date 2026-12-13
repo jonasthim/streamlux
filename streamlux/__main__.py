@@ -29,8 +29,8 @@ def main():
             print(f"Previous menu entry saved to {backup}")
         return 0
     if args.list_devices:
-        from StreamDeck.DeviceManager import DeviceManager
-        for deck in DeviceManager().enumerate():
+        from .usb import USBDeviceManager
+        for deck in USBDeviceManager().enumerate():
             print(f"{deck.deck_type()}  {deck.vendor_id():04x}:{deck.product_id():04x}")
         return 0
     from .ui import Application
