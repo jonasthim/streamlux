@@ -1,4 +1,4 @@
-"""Observe the desktop session's reported lock state through logind."""
+"""Observe session lock and system sleep through logind."""
 
 import os
 from collections import deque
@@ -11,6 +11,51 @@ MANAGER = f"{LOGIN}.Manager"
 SESSION = f"{LOGIN}.Session"
 PROPERTIES = "org.freedesktop.DBus.Properties"
 TIMEOUT_MS = 1500
+
+
+class SystemSleep:
+    def __init__(self, changed, *, connection=None):
+        self.changed = changed
+        self.connection = None
+        self.subscription = None
+        self.sleeping = False
+        flags = Gio.BusNameWatcherFlags.NONE
+        if connection is None:
+            self.watch = Gio.bus_watch_name(Gio.BusType.SYSTEM, LOGIN, flags, self._appeared, self._vanished)
+        else:
+            self.watch = Gio.bus_watch_name_on_connection(connection, LOGIN, flags, self._appeared, self._vanished)
+
+    def _appeared(self, connection, _name, owner):
+        if self.watch is not None:
+            self._unsubscribe()
+            self.connection = connection
+            self.subscription = connection.signal_subscribe(
+                owner, MANAGER, "PrepareForSleep", LOGIN_PATH, None, Gio.DBusSignalFlags.NONE, self._prepare_sleep)
+
+    def _prepare_sleep(self, connection, _sender, _path, _interface, _signal, parameters, *_):
+        if self.connection is not connection or parameters.get_type_string() != "(b)":
+            return
+        sleeping, = parameters.unpack()
+        if sleeping != self.sleeping:
+            self.sleeping = sleeping
+            self.changed(sleeping)
+
+    def _vanished(self, *_):
+        self._unsubscribe()
+        if self.watch is not None and self.sleeping:
+            self.sleeping = False
+            self.changed(None)
+
+    def _unsubscribe(self):
+        if self.connection is not None:
+            self.connection.signal_unsubscribe(self.subscription)
+            self.connection = self.subscription = None
+
+    def close(self):
+        if self.watch is not None:
+            Gio.bus_unwatch_name(self.watch)
+            self.watch = None
+        self._unsubscribe()
 
 
 class SessionLock:

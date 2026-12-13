@@ -138,7 +138,7 @@ from .scroll import wheel_event
 from .scroll_editor import ScrollField
 from .sequence import Sequences, random_action_index
 from .sequence_editor import SequenceEditor
-from .session_lock import SessionLock
+from .session_lock import SessionLock, SystemSleep
 from .sleep_target import ALL_DECKS, sleep_target
 from .sleep_target_editor import SleepTargetField
 from .sound_assets import EXTENSIONS
@@ -280,6 +280,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.load_screensaver()
         self.session_locked = False
         self.session_lock_watch = None
+        self.system_sleeping = False
+        self.decks_asleep_before_suspend = set()
         self.panel = None
         self.tutorial_window = None
         self.deck_view = self.create_deck_view()
@@ -359,6 +361,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.connect("notify::visible", self.update_audio_monitor)
         self.views.connect("notify::visible-child-name", self.update_audio_monitor)
         self.configure_session_lock()
+        self.system_sleep_watch = SystemSleep(self.system_sleep_changed)
         self.scan()
         self.refresh()
         self.tick_source = GLib.timeout_add_seconds(2, self.scan) if not app.args.preview else None
@@ -369,7 +372,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def create_deck_view(self):
         hardware = Hardware(GLib.idle_add, lambda *args: self.on_hardware(*args, device=view))
         hardware.locked_input = lambda *args: self.track_locked_input(view, *args)
-        hardware.set_input_locked(self.session_locked)
+        hardware.set_input_locked(self.input_paused)
         gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True, device=view),
                                plugin_event=lambda *args, **kwargs: self.gesture_plugin(*args, device=view, **kwargs))
         view = DeckRuntime(hardware, gestures)
@@ -386,6 +389,10 @@ class MainWindow(Gtk.ApplicationWindow):
     def active_deck_views(self):
         return (self.deck_view, *(view for view in self.usb_views.values()
                                  if view is not self.deck_view and view.hardware.deck))
+
+    @property
+    def input_paused(self):
+        return self.session_locked or self.system_sleeping
 
     @property
     def usb_layout(self):
@@ -923,24 +930,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.session_locked = locked
         views = self.active_deck_views()
         for view in views:
-            view.hardware.set_input_locked(locked)
+            view.hardware.set_input_locked(self.input_paused)
         if locked:
-            self.cancel_device_check("Device check canceled when the session locked.")
-            if self.panel is not None:
-                self.panel.cancel_inputs()
-            for view in views:
-                view.key_gestures.cancel()
-                view.countdown_presses.clear()
-                view.folder_return.cancel()
-                view.wake_release = None
-                view.locked_presses.update(("dials", dial) for dial in view.hardware.held_dials)
-            self.sequences.stop()
-            if self.text_paste.active is not None:
-                self.text_paste.active.cancel()
-            self.keyboard.release_keys()
-            self.pending_switches.clear()
-            self.window_actions.close()
-            self.plugins.release_buttons()
+            self.pause_deck_input(views, "Device check canceled when the session locked.")
             for view in views:
                 self.sleep_for_session_lock(view)
         else:
@@ -950,6 +942,46 @@ class MainWindow(Gtk.ApplicationWindow):
                 view.lock_sleep_session = None
                 self.arm_deck_idle(view)
         self.refresh_deck()
+
+    def pause_deck_input(self, views, reason):
+        self.cancel_device_check(reason)
+        if self.panel is not None:
+            self.panel.cancel_inputs()
+        for view in views:
+            view.key_gestures.cancel()
+            view.countdown_presses.clear()
+            view.folder_return.cancel()
+            view.wake_release = None
+            view.locked_presses.update(view.hardware.held_buttons)
+            self.arm_deck_idle(view)
+        self.sequences.stop()
+        if self.text_paste.active is not None:
+            self.text_paste.active.cancel()
+        self.keyboard.release_keys()
+        self.pending_switches.clear()
+        self.window_actions.close()
+        self.plugins.release_buttons()
+
+    def system_sleep_changed(self, sleeping):
+        self.system_sleeping = sleeping is True
+        views = self.active_deck_views()
+        for view in views:
+            view.hardware.set_input_locked(self.input_paused)
+        if sleeping:
+            self.decks_asleep_before_suspend.update(
+                view.sdk_id for view in views if view.hardware.sleeping and view.lock_sleep_session is None)
+            self.pause_deck_input(views, "Device check canceled when the computer suspended.")
+            self.wake_button.set_visible(False)
+            return
+        previous_contexts = self.plugins.visible_contexts()
+        for view in views:
+            view.hardware.invalidate_outputs()
+        self.scan(now=True)
+        self.refresh_deck()
+        for view in self.active_deck_views():
+            self.arm_deck_idle(view)
+        if sleeping is False:
+            self.plugins.system_did_wake(previous_contexts)
 
     def sleep_for_session_lock(self, view):
         if view.hardware.deck and not view.hardware.sleeping:
@@ -1060,6 +1092,9 @@ class MainWindow(Gtk.ApplicationWindow):
         active = self.plugin_profile(view)
         context = (active.id, True) if active else (profile.id, linked is not None)
         profile_changed = (application_changed and active is None) or context != view.deck_context
+        if view.hardware.deck and not self.system_sleeping and view.sdk_id in self.decks_asleep_before_suspend:
+            self.decks_asleep_before_suspend.remove(view.sdk_id)
+            self.set_deck_sleep(True, device=view)
         if device_changed:
             view.wake_release = None
             view.locked_presses.clear()
@@ -1112,7 +1147,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.link_button.set_tooltip_text(application_id or "Link an installed application to the selected profile")
         self.unlink_button.set_sensitive(bool(application_id) and not self.profile.readonly)
         self.link_button.set_sensitive(not self.profile.readonly)
-        self.wake_button.set_visible(self.hardware.sleeping and not self.session_locked)
+        self.wake_button.set_visible(self.hardware.sleeping and not self.input_paused)
         self.saver_test.set_sensitive(self.saver_artwork is not None and self.hardware.deck is not None
                                       and not self.session_locked)
         self.sync_deck_controls()
@@ -1524,7 +1559,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def can_check_device(self):
         hardware = self.hardware
-        return (not self.session_locked and hardware.owns_input(hardware.session)
+        return (not self.input_paused and hardware.owns_input(hardware.session)
                 and hardware.layout.name in CHECK_MODELS and hardware.deck.is_touch())
 
     def update_device_check(self):
@@ -1668,6 +1703,8 @@ class MainWindow(Gtk.ApplicationWindow):
         search.grab_focus()
 
     def scan(self, *, now=False):
+        if self.system_sleeping:
+            return True
         if self.app.args.preview:
             self.fill_devices({})
             return False
@@ -4329,7 +4366,7 @@ class MainWindow(Gtk.ApplicationWindow):
         view = device or self.deck_view
         hardware = view.hardware
         physical_address = group, index
-        if self.session_locked:
+        if self.input_paused:
             self.track_locked_input(view, group, index, mode, value)
             return
         if physical_address in view.locked_presses:
@@ -4420,7 +4457,7 @@ class MainWindow(Gtk.ApplicationWindow):
         return self.page_infobar(*self.deck_position(view), now, device=view)
 
     def activate_touch_point(self, index, *, device=None):
-        if self.session_locked or self.checking_device(device or self.deck_view):
+        if self.input_paused or self.checking_device(device or self.deck_view):
             return
         layout = device.hardware.layout if device else self.layout
         if not layout.infobar or index not in (0, 1):
@@ -4430,7 +4467,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.navigate(direction, deck=True, device=device)
 
     def on_panel_input(self, panel, group, index, mode, value):
-        if (self.session_locked or self.panel is not panel or not panel.get_visible() or panel.context != self.panel_context
+        if (self.input_paused or self.panel is not panel or not panel.get_visible() or panel.context != self.panel_context
                 or self.checking_device(self.deck_view)):
             return
         layout = panel.layout
@@ -4449,7 +4486,7 @@ class MainWindow(Gtk.ApplicationWindow):
         return profile.dial_source(page, index).dial_binding(index, mode)
 
     def panel_dial_touch(self, panel, index, position, *, hold):
-        if self.session_locked or self.checking_device(self.deck_view):
+        if self.input_paused or self.checking_device(self.deck_view):
             return
         profile, page = self.deck_position(self.deck_view)
         if (self.panel is panel and panel.get_visible() and panel.context == self.panel_context
@@ -4500,7 +4537,7 @@ class MainWindow(Gtk.ApplicationWindow):
             binding = page.dial_binding(index, turn)
             if binding is None and (press := page.dial_binding(index, "press")) and press.kind == "clock":
                 binding, address = press, f"{index}:press"
-            if binding and binding.kind == "scroll" and panel is None and index in view.hardware.held_dials:
+            if binding and binding.kind == "scroll" and panel is None and ("dials", index) in view.hardware.held_buttons:
                 held_direction = binding.settings.get("wheel_held_direction")
                 if isinstance(held_direction, str) and held_direction:
                     binding = replace(binding, value=held_direction)
@@ -4584,7 +4621,7 @@ class MainWindow(Gtk.ApplicationWindow):
             view.deck_idle_source = None
         session = view.hardware.session
         minutes = self.workspace.deck_idle_minutes
-        if (minutes and not self.session_locked and not self.checking_device(view) and not view.hardware.sleeping
+        if (minutes and not self.input_paused and not self.checking_device(view) and not view.hardware.sleeping
                 and view.hardware.owns_input(session)):
             view.deck_idle_source = GLib.timeout_add_seconds(minutes * 60, self.sleep_idle_deck, view, session)
 
@@ -4760,7 +4797,7 @@ class MainWindow(Gtk.ApplicationWindow):
             raise ValueError("The destination page is unavailable. Edit the action to choose a page.")
 
     def trigger(self, binding, direction, location=None, *, deck=False, panel=None, device=None):
-        if self.session_locked:
+        if self.input_paused:
             return
         view = (device or self.deck_view) if deck else None
         profile, page = self.deck_position(view) if view else (self.profile, self.page)
@@ -4834,7 +4871,7 @@ class MainWindow(Gtk.ApplicationWindow):
         transport = (device or self.deck_view).hardware
         session = transport.session
         if session is not None:
-            return lambda: (not self.session_locked and (self.device_selection_source is None or self.workspace.multi_deck)
+            return lambda: (not self.input_paused and (self.device_selection_source is None or self.workspace.multi_deck)
                             and transport.owns_input(session))
         return None
 
@@ -5313,6 +5350,8 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def sync_usb_view(self, view):
+        if self.system_sleeping:
+            return
         transport = view.hardware
         check = self.device_check if self.checking_device(view) else None
         if check is not None and not transport.owns_input(check.session):
@@ -5397,6 +5436,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.dial_selection_save is not None:
             self.save()
         self.sequences.stop()
+        self.system_sleep_watch.close()
         if self.session_lock_watch is not None:
             self.session_lock_watch.close()
             self.session_lock_watch = None

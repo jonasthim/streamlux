@@ -318,7 +318,7 @@ class Hardware:
         self.preferred_name = ""
         self.retry_after = 0.0
         self.sleeping = False
-        self.held_dials = set()
+        self.held_buttons = set()
         self.last = {}
         self.last_strip = None
         self.last_screen = None
@@ -418,11 +418,12 @@ class Hardware:
 
     def deliver(self, session, group, index, mode, value, epoch=None):
         if self.owns_input(session):
-            if group == "dials" and mode == "press":
+            if mode == "press":
+                address = group, index
                 if value:
-                    self.held_dials.add(index)
+                    self.held_buttons.add(address)
                 else:
-                    self.held_dials.discard(index)
+                    self.held_buttons.discard(address)
             if self.input_locked or epoch is not None and epoch is not self.input_epoch:
                 if self.locked_input is not None:
                     self.locked_input(group, index, mode, value)
@@ -434,7 +435,7 @@ class Hardware:
         deck, self.deck = self.deck, None
         self.session = None
         self.sleeping = False
-        self.held_dials.clear()
+        self.held_buttons.clear()
         self.invalidate_outputs()
         if deck and deck.is_open():
             deck.close()

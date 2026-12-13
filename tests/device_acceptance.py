@@ -21,6 +21,7 @@ def exercise_session_lock(win, deck, wait_until, sequence):
         PROPERTIES,
         SESSION,
         SessionLock,
+        SystemSleep,
     )
     from streamlux.ui import Gio, GLib
 
@@ -73,6 +74,8 @@ def exercise_session_lock(win, deck, wait_until, sequence):
     service.register_object(session, interfaces.interfaces[1], None, property_value)
     service.register_object(other_session, interfaces.interfaces[1], None, property_value)
     view = win.deck_view
+    win.system_sleep_watch.close()
+    win.system_sleep_watch = SystemSleep(win.system_sleep_changed, connection=client)
     try:
         with patch("streamlux.ui.SessionLock", side_effect=lambda callback: SessionLock(callback, connection=client)):
             win.saver_on_lock.set_active(True)
@@ -129,6 +132,17 @@ def exercise_session_lock(win, deck, wait_until, sequence):
         win.scan(now=True)
         wait_until(lambda: win.hardware.deck is deck and win.hardware.session is not old_connection
                    and win.hardware.sleeping and win.hardware.last_brightness == 26)
+        set_locked(False)
+        wait_until(lambda: not win.session_locked and not win.hardware.sleeping and win.hardware.last_brightness == 74)
+
+        set_locked(True)
+        wait_until(lambda: win.session_locked and win.hardware.sleeping and win.hardware.last_brightness == 26)
+        service.emit_signal(None, LOGIN_PATH, MANAGER, "PrepareForSleep", GLib.Variant("(b)", (True,)))
+        wait_until(lambda: win.system_sleeping)
+        service.emit_signal(None, LOGIN_PATH, MANAGER, "PrepareForSleep", GLib.Variant("(b)", (False,)))
+        wait_until(lambda: not win.system_sleeping and win.hardware.last_brightness == 26)
+        assert win.session_locked and win.hardware.sleeping
+        assert win.hardware.input_locked and view.lock_sleep_session is win.hardware.session
         set_locked(False)
         wait_until(lambda: not win.session_locked and not win.hardware.sleeping and win.hardware.last_brightness == 74)
     finally:

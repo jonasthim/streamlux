@@ -198,4 +198,4 @@ class HardwareTest(unittest.TestCase):
             ("keys", 0, "press", True), ("keys", 0, "press", False), ("dials", 2, "press", True),
         ])
         self.assertEqual(self.received, [("dials", 2, "press", False), ("keys", 1, "press", True)])
-        self.assertEqual(self.hardware.held_dials, set())
+        self.assertEqual(self.hardware.held_buttons, {("keys", 1)})

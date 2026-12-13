@@ -1410,6 +1410,16 @@ class PluginHost:
         for slot in self._slots.values():
             self._release(slot)
 
+    def visible_contexts(self):
+        return {slot.context for address, slot in self._slots.items() if address in self._visible and slot.plugin.connected}
+
+    def system_did_wake(self, previous_contexts):
+        for address, slot in self._slots.items():
+            if address in self._visible and slot.context in previous_contexts:
+                self._emit(slot, "willAppear")
+        for plugin in self.installed.values():
+            self._send(plugin, {"event": "systemDidWakeUp"})
+
     def _retire(self, slot):
         self._filter_pending_input(slot.plugin, lambda pending: pending.slot is slot)
         self._release(slot)

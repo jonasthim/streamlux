@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -89,7 +90,7 @@ def plugin_fixture(store, target, version="1.0.0", *, broken=False):
                 }
                 if (event === 'willAppear' || event === 'willDisappear' || event === 'keyDown' || event === 'keyUp'
                     || event === 'titleParametersDidChange'
-                    || event === 'deviceDidDisconnect' || event === 'deviceDidConnect') {
+                    || event === 'deviceDidDisconnect' || event === 'deviceDidConnect' || event === 'systemDidWakeUp') {
                     history.push({event, action, context, device, payload});
                     send({event: 'setGlobalSettings', payload: {history}});
                 }
@@ -131,6 +132,107 @@ def plugin_fixture(store, target, version="1.0.0", *, broken=False):
     return package
 
 
+def exercise_suspend(win, first, second, inventory, wait_until, packet_history, sequence):
+    from streamlux.session_lock import LOGIN, LOGIN_PATH, MANAGER
+    from streamlux.ui import Gio, GLib
+
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    service = Gio.DBusConnection.new_for_address_sync(os.environ["DBUS_SESSION_BUS_ADDRESS"], flags)
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    request = service.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+                                GLib.Variant("(su)", (LOGIN, 4)), GLib.VariantType.new("(u)"),
+                                Gio.DBusCallFlags.NONE, 1500, None)
+    assert request.unpack() == (1,)
+
+    def signal(sleeping, sender=service):
+        sender.emit_signal(None, LOGIN_PATH, MANAGER, "PrepareForSleep", GLib.Variant("(b)", (sleeping,)))
+
+    def wakes():
+        return [p for p in packet_history() if p["event"] == "systemDidWakeUp"]
+
+    first_id, second_id = first.identity.sdk_id, second.identity.sdk_id
+    studio = win.usb_views[first_id]
+    studio_slot = win.plugins._slot("keys", "0,0", first_id)
+    office_slot = win.plugins._slot("keys", "0,0", second_id)
+    office_session = win.hardware.session
+    assert win.hardware.deck is second
+    try:
+        wait_until(lambda: win.system_sleep_watch.subscription is not None)
+        win.set_deck_sleep(True, device=studio)
+        wait_until(lambda: studio.hardware.last_brightness == 0)
+        press_start = len(packet_history())
+        second.key_callback(second, 0, True)
+        wait_until(lambda: office_slot.pressed_by and any(
+            p["event"] == "keyDown" and p["context"] == office_slot.context for p in packet_history()[press_start:]))
+        win.trigger(sequence("Queued before suspend", 12), 1, deck=True)
+        assert win.sequences.active
+        start = len(packet_history())
+        signal(True)
+        wait_until(lambda: win.system_sleeping and any(
+            p["event"] == "keyUp" and p["context"] == office_slot.context for p in packet_history()[start:]))
+        assert not win.sequences.active and not office_slot.pressed_by
+        assert ("keys", 0) in win.deck_view.locked_presses
+        second.writes.clear()
+        win.hardware.invalidate_outputs()
+        win.sync_deck()
+        assert not second.writes
+        received = []
+        echo = bus.signal_subscribe(bus.get_unique_name(), MANAGER, "PrepareForSleep", LOGIN_PATH, None,
+                                    Gio.DBusSignalFlags.NONE, lambda *_: received.append(True))
+        try:
+            signal(False, sender=bus)
+            wait_until(lambda: received)
+        finally:
+            bus.signal_unsubscribe(echo)
+        win.scan(now=True)
+        assert win.system_sleeping and not wakes()
+
+        inventory[:] = [second]
+        signal(False)
+        signal(False)
+        wait_until(lambda: len(wakes()) == 1 and not first.opened and
+                   all(write in second.writes for write in (("brightness", 65), ("key", 0), ("strip", 800, 100))))
+        assert win.hardware.session is office_session
+        assert win.plugins._slot("keys", "0,0", second_id) is office_slot
+        assert win.plugins._slot("keys", "0,0", first_id) is None
+        resumed = packet_history()[start:]
+        office_events = [p["event"] for p in resumed if p.get("context") == office_slot.context]
+        assert office_events == ["keyUp", "willAppear"], office_events
+        assert not any(p["event"] == "willAppear" and p.get("context") == studio_slot.context for p in resumed)
+
+        second.key_callback(second, 0, False)
+        wait_until(lambda: not win.deck_view.locked_presses)
+        assert [p["event"] for p in packet_history()[start:] if p.get("context") == office_slot.context] == [
+            "keyUp", "willAppear"]
+        inventory.append(first)
+        win.scan(now=True)
+        wait_until(lambda: first.opened and studio.hardware.sleeping and studio.hardware.last_brightness == 0
+                   and win.plugins._slot("keys", "0,0", first_id) is not None)
+        assert win.plugins._slot("keys", "0,0", first_id) is not studio_slot
+        win.set_deck_sleep(False, device=studio)
+        wait_until(lambda: studio.hardware.last_brightness == 47)
+        assert wakes() == [{"event": "systemDidWakeUp"}]
+
+        contexts = {win.plugins._slot("keys", "0,0", first_id).context, office_slot.context}
+        start = len(packet_history())
+        signal(True)
+        wait_until(lambda: win.system_sleeping)
+        signal(False)
+        wait_until(lambda: len(wakes()) == 2)
+        appearances = [p["context"] for p in packet_history()[start:]
+                       if p["event"] == "willAppear" and p["context"] in contexts]
+        assert sorted(appearances) == sorted(contexts)
+
+        signal(True)
+        wait_until(lambda: win.system_sleeping)
+        service.close_sync()
+        wait_until(lambda: not win.system_sleeping and not win.hardware.input_locked)
+        assert len(wakes()) == 2
+    finally:
+        if not service.is_closed():
+            service.close_sync()
+
+
 def exercise(folder, desktop, compact):
     from PIL import Image
     from test_hardware import Deck
@@ -142,10 +244,11 @@ def exercise(folder, desktop, compact):
     from streamlux.model import Binding, Layout, Page, Profile, Store, Workspace
     from streamlux.plugins import install
     from streamlux.sequence_editor import SequenceEditor
+    from streamlux.session_lock import SystemSleep
     from streamlux.sleep_target import ALL_DECKS
     from streamlux.sleep_target_editor import SleepTargetField
     from streamlux.title_style_editor import TitleStyleField
-    from streamlux.ui import Application, GLib, Gtk
+    from streamlux.ui import Application, Gio, GLib, Gtk
 
     first = Deck("usb-1", "fixture-first")
     second = Deck("usb-3", "fixture-second")
@@ -209,7 +312,9 @@ def exercise(folder, desktop, compact):
     install(plugin_fixture(store, first_id), store.plugins)
 
     app = Application(SimpleNamespace(config=store.path, preview=False, background=False))
-    with patch("streamlux.ui.Hardware", side_effect=hardware):
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    with patch("streamlux.ui.Hardware", side_effect=hardware), patch(
+            "streamlux.ui.SystemSleep", side_effect=lambda callback: SystemSleep(callback, connection=bus)):
         app.register(None)
         app.activate()
     win = app.window
@@ -684,6 +789,9 @@ def exercise(folder, desktop, compact):
         assert "SDK file refresh entry" in contents(files)
         logs.response(Gtk.ResponseType.CLOSE)
         print(f"{desktop}: read SDK messages, startup output and rotated files through the plugin settings log view")
+
+        exercise_suspend(win, first, relocated, inventory, wait_until, packet_history, sequence)
+        print(f"{desktop}: refreshed SDK actions once on resume, restored deck displays and preserved deck sleep")
 
         win.device_picker.set_selected(win.picker_ids.index(IDLE))
         wait_until(lambda: not win.hardware.deck and win.device == IDLE)
