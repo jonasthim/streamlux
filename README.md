@@ -75,6 +75,8 @@ Use **Export profiles → Export Elgato profile** for a complete `.streamDeckPro
 
 Use **Export profiles → Export Elgato backup** to save selected profiles in a `.streamDeckProfilesBackup` file. Choose each profile's target deck. Include both ends of a same-deck profile switch to keep its destination. Review the profiles and any controls that need reassignment before saving. Restoring the backup in Elgato Stream Deck replaces its existing profiles. [Elgato backup and restore](https://help.elgato.com/hc/en-us/articles/360048424432-Elgato-Stream-Deck-How-to-Back-Up-and-Restore-Profiles)
 
+When importing an Elgato backup into Streamlux, choose which profiles to add. Enable **Include profiles linked by Switch profile** to collect their destinations from the same backup. The review shows unresolved destinations before the profiles are added. One undo removes the imported group from the workspace.
+
 Enable **Keep original Windows application** to return an imported Smart Profile to a Windows installation that uses the same executable path. The export review shows the path being included. Workspace backups preserve the original path. Streamlux profile bundles carry the application name for setup on another machine.
 
 Enable **Fit extra keys to the target deck** to move compatible keys that fall outside the selected grid. Streamlux fills unused positions and can add **More** folders when the page is full. The review lists each new position and any keys that still need reassignment. The moves apply to the exported copy.

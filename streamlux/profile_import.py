@@ -75,13 +75,15 @@ def _read_pack(path, entries, staging):
     return profiles
 
 
-def prepare_elgato_import(path, staging, workspace, plugins, *, entries=None):
+def prepare_elgato_import(path, staging, workspace, plugins, *, entries=None, selected_roots=None,
+                          include_linked=False):
     if entries is None:
         entries = elgato_pack_entries(path)
     if entries:
         profiles = _read_pack(path, entries, staging)
     else:
-        profiles = read_profiles(path, staging.images, sound_dir=staging.sounds, resource_dir=staging.resources)
+        profiles = read_profiles(path, staging.images, sound_dir=staging.sounds, resource_dir=staging.resources,
+                                 selected_roots=selected_roots, include_linked=include_linked)
     available = [*profiles, *workspace.profiles]
     names = {profile.name for profile in workspace.profiles}
     contents, notes = [], []

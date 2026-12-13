@@ -5,7 +5,8 @@ import json
 import re
 import warnings
 import zipfile
-from dataclasses import replace
+from collections import defaultdict, deque
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from uuid import UUID
 
@@ -613,7 +614,45 @@ def profile_manifest_paths(archive):
             if name.endswith("/manifest.json") and ".." not in PurePosixPath(name).parts}
 
 
-def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, source_name=None):
+def _profile_roots(members):
+    roots = sorted(member for member in members if profile_root_manifest(member))
+    if not roots or len(members) > MAX_PROFILE_MANIFESTS:
+        raise ValueError(f"Expected a Stream Deck profile archive with up to {MAX_PROFILE_MANIFESTS} manifests")
+    return roots
+
+
+def _profile_device(manifest, fallback=None):
+    device = manifest.get("Device")
+    device = device if isinstance(device, dict) else {}
+    model = source_device_model(device.get("Model")) or source_device_model(fallback)
+    return model, _source_deck_id(device.get("UUID"))
+
+
+@dataclass(frozen=True)
+class ArchiveProfileEntry:
+    manifest: PurePosixPath
+    name: str
+    model: str
+
+
+def elgato_archive_profiles(path):
+    """List the profiles from root manifests before unpacking their actions or assets."""
+    with zipfile.ZipFile(path) as archive:
+        roots = _profile_roots(profile_manifest_paths(archive))
+        fallback = _package_metadata(archive).get("DeviceModel") if len(roots) == 1 else None
+        entries = []
+        for root in roots:
+            manifest = _manifest(archive, root)
+            name = manifest.get("Name")
+            model, _ = _profile_device(manifest, fallback)
+            layout = ELGATO_LAYOUTS.get(model.upper())
+            entries.append(ArchiveProfileEntry(root, name if isinstance(name, str) and name else Path(path).stem,
+                                               layout.name if layout is not None else model))
+        return entries
+
+
+def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, source_name=None,
+                  selected_roots=None, include_linked=False):
     """Import profile versions with Controllers or the legacy Actions map."""
     if source_name is None:
         source_name = Path(path).stem
@@ -623,9 +662,17 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
         package = _package_metadata(archive)
         required_plugins = _required_plugins(package)
         members = profile_manifest_paths(archive)
-        roots = sorted(m for m in members if profile_root_manifest(m))
-        if not roots or len(members) > MAX_PROFILE_MANIFESTS:
-            raise ValueError(f"Expected a Stream Deck profile archive with up to {MAX_PROFILE_MANIFESTS} manifests")
+        roots = _profile_roots(members)
+        queued_roots = set(roots if selected_roots is None else selected_roots)
+        if not queued_roots or not queued_roots <= set(roots):
+            raise ValueError("Select profiles from the current archive before importing")
+        pending = deque(root for root in roots if root in queued_roots)
+        linked_roots = defaultdict(list)
+        if include_linked:
+            for root in roots:
+                if identity := source_profile_uuid(root.parent.stem):
+                    linked_roots[identity].append(root)
+        fallback = package.get("DeviceModel") if len(roots) == 1 else None
         images = {}
         sounds = {}
         remaining_sound = MAX_IMPORTED_SOUND
@@ -635,16 +682,12 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
             data = _manifest(archive, resource_manifest).get("resources")
             catalog = data if isinstance(data, dict) else {}
         resources = ProfileResources(archive, resource_dir, catalog) if resource_dir is not None else None
-        for root_member in roots:
+        while pending:
+            root_member = pending.popleft()
             root = root_member.parent
             manifest = _manifest(archive, root_member)
             metadata = manifest.get("Pages") or {}
-            device = manifest.get("Device")
-            device = device if isinstance(device, dict) else {}
-            source_model = source_device_model(device.get("Model"))
-            source_deck = _source_deck_id(device.get("UUID"))
-            if not source_model and len(roots) == 1:
-                source_model = source_device_model(package.get("DeviceModel"))
+            source_model, source_deck = _profile_device(manifest, fallback)
             source_layout = ELGATO_LAYOUTS.get(source_model.upper())
             neo = source_layout is not None and source_layout.infobar
             pages = {}
@@ -745,10 +788,15 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
             profiles.append(profile)
             for binding in profile.bindings():
                 for step in binding.walk():
-                    # A Windows deck ID matching the containing profile refers to its own deck.
-                    if (source_deck and step.kind == "switch_profile" and "target_deck" not in step.settings
-                            and _source_deck_id(step.settings.get("DeviceUUID")) == source_deck):
-                        step.settings["target_deck"] = ""
+                    if step.kind == "switch_profile":
+                        # A matching Windows deck ID refers to the source deck.
+                        if (source_deck and "target_deck" not in step.settings
+                                and _source_deck_id(step.settings.get("DeviceUUID")) == source_deck):
+                            step.settings["target_deck"] = ""
+                        targets = linked_roots.get(source_profile_uuid(step.settings.get("ProfileUUID")), ())
+                        if len(targets) == 1 and targets[0] not in queued_roots:
+                            queued_roots.add(targets[0])
+                            pending.append(targets[0])
                     steps.append(step)
     owners = {}
     for step in steps:

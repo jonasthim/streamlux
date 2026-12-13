@@ -51,6 +51,9 @@ def exercise(config, output, desktop, compact):
     with io.BytesIO() as raw:
         Image.new("RGB", (72, 72), "green").save(raw, "PNG")
         static = store_image(store.images, raw.getvalue())
+    with io.BytesIO() as raw:
+        Image.new("RGB", (72, 72), "purple").save(raw, "PNG")
+        mini.page.icon = store_image(store.images, raw.getvalue())
     mixer.page.dial_stacks["0"] = DialStack([
         {"press": Binding("paste_text", "Still", "Still content", image=static)},
         {"press": Binding("paste_text", "Animated", "Animated content", image=artwork)},
@@ -127,6 +130,64 @@ def exercise(config, output, desktop, compact):
         assert stored_animation(recipient.images / wheel.active["press"].image).ends == (50, 140)
         print(f"{desktop}: reviewed and saved a native Elgato backup, then recovered three profiles, "
               "both device models, the profile switch, the pinned key, a bundled sound, and the animated wheel")
+    finally:
+        app.close_application()
+
+    check_selective_import(config.with_name("selective") / "workspace.json", output, desktop, compact, mini.page.icon)
+
+
+def check_selective_import(config, archive, desktop, compact, excluded_icon):
+    from streamlux.model import Profile, Store, Workspace
+    from streamlux.profile_switch import switch_page_id
+    from streamlux.ui import Application, Gtk
+
+    store = Store(config)
+    original = Profile("Mixer")
+    store.save(Workspace(profiles=[original]))
+    before = config.read_bytes()
+    app = Application(SimpleNamespace(config=config, preview=True, background=False))
+    app.set_application_id("dev.streamlux.SelectiveImportTest")
+    app.register(None)
+    app.activate()
+    window = app.window
+
+    def titled(title):
+        return next(item for item in Gtk.Window.list_toplevels() if item.get_title() == title)
+
+    def open_review(*, include_linked):
+        window.import_file(archive)
+        chooser = titled("Choose profiles from Elgato backup")
+        checks = {item.get_label(): item for item in descendants(chooser, Gtk.CheckButton)}
+        for choice in ("Mixer · Stream Deck +", "Stage · Stream Deck +", "Travel · Stream Deck Mini"):
+            assert checks[choice].get_active()
+        clear = next(item for item in descendants(chooser, Gtk.Button) if item.get_label() == "Clear selection")
+        clear.emit("clicked")
+        assert not chooser.get_widget_for_response(Gtk.ResponseType.OK).get_sensitive()
+        checks["Mixer · Stream Deck +"].set_active(True)
+        checks["Include profiles linked by Switch profile"].set_active(include_linked)
+        chooser.response(Gtk.ResponseType.OK)
+        review = titled("Review Elgato import")
+        buffer = next(descendants(review, Gtk.TextView)).get_buffer()
+        details = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        assert "Mixer (2)" in details and "Travel" not in details
+        assert ("Stage · 2 pages · Stream Deck +" in details) == include_linked
+        assert ("Choose an available destination profile" in details) != include_linked
+        return review
+
+    try:
+        if compact:
+            window.set_default_size(960, 660)
+        open_review(include_linked=False).response(Gtk.ResponseType.CANCEL)
+        assert config.read_bytes() == before and not list(store.images.glob("*.png"))
+        open_review(include_linked=True).response(Gtk.ResponseType.OK)
+        imported = {profile.name: profile for profile in store.load().profiles}
+        assert set(imported) == {"Mixer", "Mixer (2)", "Stage"} and imported["Mixer"].id == original.id
+        switch = imported["Mixer (2)"].page.keys["0,0"]
+        assert switch.value == imported["Stage"].id and switch_page_id(switch, imported["Stage"]) == imported["Stage"].page.id
+        assert not (store.images / excluded_icon).exists()
+        window.change_history(True)
+        assert [profile.id for profile in store.load().profiles] == [original.id]
+        print(f"{desktop}: imported selected Elgato backup profiles with linked destinations and undid the import")
     finally:
         app.close_application()
 

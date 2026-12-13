@@ -91,7 +91,7 @@ from .hardware import (
 )
 from .icon_library import IconLibrary
 from .image_animation import USB_ARTWORK_TICK_MS
-from .importer import MAX_IMAGE, read_profiles, store_image
+from .importer import MAX_IMAGE, elgato_archive_profiles, read_profiles, store_image
 from .infobar import INFOBAR_ADDRESS, read_infobar, sibling_pages
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
@@ -4335,59 +4335,83 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         try:
             entries = elgato_pack_entries(path)
-        except (OSError, ValueError, zipfile.BadZipFile) as error:
+            profiles = [] if entries else elgato_archive_profiles(path)
+        except (OSError, TypeError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
             self.flash(f"Profile import failed. {error}", True)
             return
         if len(entries) > 1:
-            self.choose_elgato_pack_profiles(path, entries)
+            choices = [(item, item.filename.replace("\\", "/")) for item in entries]
+            self.choose_elgato_profiles(path, "Choose profiles from ZIP", choices,
+                                        lambda selected, _: self.review_elgato_file(path, selected))
+        elif len(profiles) > 1:
+            choices = [(item.manifest, f"{item.name} · {item.model}" if item.model else item.name) for item in profiles]
+            title = ("Choose profiles from Elgato backup"
+                     if path.suffix.casefold() == ELGATO_BACKUP_EXTENSION.casefold() else "Choose Elgato profiles")
+            self.choose_elgato_profiles(path, title, choices,
+                                        lambda selected, linked: self.review_elgato_file(
+                                            path, selected_roots=selected, include_linked=linked),
+                                        all_selected=True, offer_linked=True)
         else:
             self.review_elgato_file(path, entries)
 
-    def choose_elgato_pack_profiles(self, path, entries):
-        dialog = Gtk.Dialog(title="Choose profiles from ZIP", transient_for=self, modal=True,
+    def choose_elgato_profiles(self, path, title, choices, finish, *, all_selected=False, offer_linked=False):
+        dialog = Gtk.Dialog(title=title, transient_for=self, modal=True,
                             default_width=520, default_height=320)
         dialog.add_css_class("streamlux")
         content = dialog.get_content_area()
         content.add_css_class("dialog-body")
         content.append(Gtk.Label(label=path.name, wrap=True, xalign=0, css_classes=["section-title"]))
+        selectors = box(spacing=6)
+        content.append(selectors)
         scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        choices = box(True, 6)
-        scroll.set_child(choices)
+        rows = box(True, 6)
+        scroll.set_child(rows)
         content.append(scroll)
+        linked = Gtk.CheckButton(label="Include profiles linked by Switch profile") if offer_linked else None
+        if linked is not None:
+            content.append(linked)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
         review_button = dialog.add_button("Review import", Gtk.ResponseType.OK)
         review_button.add_css_class("accent")
-        review_button.set_sensitive(False)
+        review_button.set_sensitive(all_selected)
         checks = []
 
         def update_review(_check):
             review_button.set_sensitive(any(check.get_active() for check in checks))
 
-        for item in entries:
-            name = item.filename.replace("\\", "/")
-            check = Gtk.CheckButton(label=name)
+        for _, name in choices:
+            check = Gtk.CheckButton(label=name, active=all_selected)
             if isinstance(caption := check.get_last_child(), Gtk.Label):
                 caption.set_wrap(True)
                 caption.set_max_width_chars(64)
             check.connect("toggled", update_review)
-            choices.append(check)
+            rows.append(check)
             checks.append(check)
 
+        def select_all(active):
+            for check in checks:
+                check.set_active(active)
+
+        selectors.append(button("Select all", lambda _: select_all(True), "quiet"))
+        selectors.append(button("Clear selection", lambda _: select_all(False), "quiet"))
+
         def review(_, response):
-            selected = [item for item, check in zip(entries, checks) if check.get_active()]
+            selected = [item for (item, _), check in zip(choices, checks, strict=True) if check.get_active()]
+            include_linked = linked is not None and linked.get_active()
             dialog.destroy()
             if response == Gtk.ResponseType.OK and selected:
-                self.review_elgato_file(path, selected)
+                finish(selected, include_linked)
 
         dialog.connect("response", review)
         dialog.present()
 
-    def review_elgato_file(self, path, entries):
+    def review_elgato_file(self, path, entries=None, *, selected_roots=None, include_linked=False):
         temporary = None
         try:
             temporary = TemporaryDirectory(prefix="streamlux-profile-")
             staging = Store(Path(temporary.name) / "workspace.json")
-            profiles, contents, notes = prepare_elgato_import(path, staging, self.workspace, self.plugins, entries=entries)
+            profiles, contents, notes = prepare_elgato_import(path, staging, self.workspace, self.plugins, entries=entries,
+                                                             selected_roots=selected_roots, include_linked=include_linked)
         except (OSError, TypeError, KeyError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
             if temporary is not None:
                 temporary.cleanup()
