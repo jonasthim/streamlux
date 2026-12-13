@@ -14,6 +14,7 @@ from .action_status import paint_status
 from .actions import ACTIONS, COLORS, SWITCH_FACE_KINDS, switch_face_title, switch_next
 from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_reading, audio_target, audio_title
+from .image_animation import AnimationSample
 from .infobar import INFOBAR_LAYOUT_SIZE
 from .layouts import (
     PREVIEWS,
@@ -166,7 +167,7 @@ def paint_countdown(size, binding, reading):
     return image
 
 
-def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None):
+def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, animation=None):
     if not binding:
         return Image.new("RGB", size, "#0d0d0f")
     if binding.kind == "clock":
@@ -194,9 +195,13 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None):
     image = Image.new("RGB", size, background)
     if binding.image:
         try:
-            with Image.open(image_dir / binding.image) as icon:
-                icon = ImageOps.contain(icon.convert("RGBA"), size, Image.Resampling.LANCZOS)
-                image.paste(icon, ((width - icon.width) // 2, (height - icon.height) // 2), icon)
+            path = image_dir / binding.image
+            frame = animation.frame(path) if animation else None
+            if frame is None:
+                with Image.open(path) as source:
+                    frame = source.convert("RGBA")
+            icon = ImageOps.contain(frame, size, Image.Resampling.LANCZOS)
+            image.paste(icon, ((width - icon.width) // 2, (height - icon.height) // 2), icon)
         except OSError:
             pass
     draw = ImageDraw.Draw(image)
@@ -329,6 +334,13 @@ class Hardware:
         self.last_dial_lights = {}
         self.last_brightness = None
         self.last_idle = None
+        self.animated_keys = set()
+        self.animated_strip = False
+        self.animated_screen = False
+
+    @property
+    def animated_artwork(self):
+        return bool(self.animated_keys or self.animated_strip or self.animated_screen)
 
     def scan(self):
         if self.manager is None:
@@ -461,6 +473,9 @@ class Hardware:
         self.last_dial_lights.clear()
         self.last_brightness = None
         self.last_idle = None
+        self.animated_keys.clear()
+        self.animated_strip = False
+        self.animated_screen = False
 
     def redraw_after_settling(self, session):
         if self.owns_input(session) and self.output_ready is not None:
@@ -479,7 +494,7 @@ class Hardware:
         return True
 
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
-             infobar=None, dial_frames=None, key_statuses=None, dial_statuses=None):
+             infobar=None, dial_frames=None, key_statuses=None, dial_statuses=None, animated_only=False):
         if self.sleeping:
             self.sync_idle()
             return
@@ -487,35 +502,50 @@ class Hardware:
             return
         deck = self.deck
         self.last_idle = None
+        animated_only = animated_only and self.last_brightness is not None
         self.sync_brightness(deck, brightness)
         key_size = deck.key_image_format()["size"]
         now = clocks.clock_now()
         timer_frames = timer_frames or {}
         audio_frames = audio_frames or {}
         key_statuses = key_statuses or {}
+        animation = AnimationSample()
+        animated_keys = set()
         for index in range(deck.key_count()):
+            if animated_only and index not in self.animated_keys:
+                continue
             address = self.layout.key_address_at(index)
             binding = page.keys.get(address)
+            before = animation.count
             image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
-                              audio=audio_reading(binding, audio_frames))
+                              audio=audio_reading(binding, audio_frames), animation=animation)
+            if animation.count != before:
+                animated_keys.add(index)
             paint_status(image, key_statuses.get(address))
             self.sync_key(deck, index, PILHelper.to_native_key_format(deck, image))
+        self.animated_keys = animated_keys
 
-        if deck.is_touch() and self.layout.dials:
+        if deck.is_touch() and self.layout.dials and (not animated_only or self.animated_strip):
             width, height = deck.touchscreen_image_format()["size"]
+            before = animation.count
             strip = paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now,
                                 timer_frames=timer_frames, audio_frames=audio_frames, dial_frames=dial_frames,
-                                dial_statuses=dial_statuses)
+                                dial_statuses=dial_statuses, animation=animation)
+            self.animated_strip = animation.count != before
             self.sync_strip(deck, strip)
         if isinstance(deck, (StreamDeckStudio, Galleon100SD)):
             dials = page.visible_dials() if display_dials is None else display_dials
-            if isinstance(deck, Galleon100SD):
+            if isinstance(deck, Galleon100SD) and (not animated_only or self.animated_screen):
+                before = animation.count
                 screen = paint_galleon_display(deck.screen_image_format()["size"], page, dials, image_dir, now,
                                                timer_frames=timer_frames, audio_frames=audio_frames,
-                                               dial_frames=dial_frames or {}, dial_statuses=dial_statuses or {})
+                                               dial_frames=dial_frames or {}, dial_statuses=dial_statuses or {},
+                                               animation=animation)
+                self.animated_screen = animation.count != before
                 self.sync_screen(deck, screen)
-            self.sync_dial_lights(deck, brightness, dials, audio_frames)
-        if self.layout.infobar:
+            if not animated_only:
+                self.sync_dial_lights(deck, brightness, dials, audio_frames)
+        if self.layout.infobar and not animated_only:
             self.sync_infobar(deck, brightness, infobar)
 
     def sync_brightness(self, deck, brightness):
@@ -620,7 +650,7 @@ class Hardware:
 
 
 def paint_galleon_display(size, page, display_dials, image_dir, now, *, timer_frames, audio_frames,
-                          dial_frames, dial_statuses):
+                          dial_frames, dial_statuses, animation=None):
     screen = Image.new("RGB", size, "#111113")
     draw = ImageDraw.Draw(screen)
     width, height = (dimension // 2 for dimension in size)
@@ -643,7 +673,8 @@ def paint_galleon_display(size, page, display_dials, image_dir, now, *, timer_fr
                 tile = Image.frombytes("RGB", DIAL_LAYOUT_SIZE, frame).resize(card_size, Image.Resampling.LANCZOS)
             else:
                 audio = audio_reading(binding, audio_frames) if active else None
-                tile = paint_key(card_size, binding, image_dir, now, timer=timer_frames.get(id(binding)), audio=audio)
+                tile = paint_key(card_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
+                                 audio=audio, animation=animation)
             if active:
                 paint_status(tile, dial_statuses.get(dial))
             left, top = dial * width + margin, layer * height + margin
@@ -655,7 +686,7 @@ def paint_galleon_display(size, page, display_dials, image_dir, now, *, timer_fr
 
 
 def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, now=None, *, timer_frames=None,
-                audio_frames=None, dial_frames=None, dial_statuses=None):
+                audio_frames=None, dial_frames=None, dial_statuses=None, animation=None):
     strip = Image.new("RGB", (width, height), "#111113")
     draw = ImageDraw.Draw(strip)
     section = width / dials
@@ -735,7 +766,7 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
             size = max(1, int(min(title_width, height * .38)))
             icon_binding = replace(binding, show_title=False)
             image = (paint_clock((size, size), icon_binding, reading) if reading
-                     else paint_key((size, size), icon_binding, image_dir, now))
+                     else paint_key((size, size), icon_binding, image_dir, now, animation=animation))
             strip.paste(image, (int(center - size / 2), int(height * .07)))
             title_y, subtitle_y = height * .57, height * .82
         draw.text((center, title_y), fit(draw, label, max(title_width, 1), title_font),

@@ -25,6 +25,7 @@ from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_reading, audio_title
 from .gestures import HOLD_MS, KeyGestures
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
+from .image_animation import AnimationSample
 from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES
 from .plugins import format_trigger_descriptions
@@ -116,6 +117,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.dial_routes = {}
         self.feedback_presses = {}
         self.rendered = {}
+        self.animated_keys = set()
         self.held = set()
         self.countdown_presses = {}
         self.gestures = KeyGestures(lambda *args: owner.trigger(*args, deck=True, panel=self),
@@ -214,6 +216,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.set_visible(True)
         else:
             self.present()
+        self.owner.update_artwork_timer()
 
     def hide_controls(self):
         self.cancel_inputs()
@@ -412,13 +415,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                 touch.set_tooltip_text(label_text)
                 touch.update_property([Gtk.AccessibleProperty.LABEL], [label_text])
                 touch.set_sensitive(bool(action))
-        for row in range(layout.rows):
-            for col in range(layout.columns):
-                address = layout.key_address(col, row)
-                index = row * layout.columns + col
-                binding = controls.keys.get(address)
-                display = owner.plugins.display("keys", address, binding) if binding else None
-                self.paint_button(index, display, now, owner.plugins.key_status(address, binding))
+        self.paint_keys(controls, now)
         for index in range(layout.dials):
             address = f"{index}:press"
             descriptions = owner.plugins.dial_trigger_descriptions(address, controls.dial_binding(index, "press"))
@@ -437,9 +434,31 @@ class ControlPanel(Gtk.ApplicationWindow):
                 feedback.set_tooltip_text(description)
                 feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
             feedback.set_visible(frame is not None)
+        owner.update_artwork_timer()
         return GLib.SOURCE_REMOVE
 
-    def paint_button(self, index, binding, now, status=None):
+    def paint_keys(self, controls, now, *, animated_only=False):
+        animation = AnimationSample()
+        keys = set()
+        indices = sorted(self.animated_keys) if animated_only else range(self.layout.rows * self.layout.columns)
+        for index in indices:
+            address = self.layout.key_address_at(index)
+            binding = controls.keys.get(address)
+            display = self.owner.plugins.display("keys", address, binding) if binding else None
+            before = animation.count
+            self.paint_button(index, display, now, self.owner.plugins.key_status(address, binding), animation)
+            if animation.count != before:
+                keys.add(index)
+        self.animated_keys = keys
+
+    def refresh_artwork(self):
+        if self.context != self.owner.panel_context:
+            self.queue_sync()
+            return
+        profile, page = self.owner.deck_position(self.owner.deck_view)
+        self.paint_keys(profile.visible_page(page), clocks.clock_now(), animated_only=True)
+
+    def paint_button(self, index, binding, now, status=None, animation=None):
         control = self.buttons[("keys", index)]
         timer = self.owner.countdown_frames.get(id(binding))
         audio = audio_reading(binding, self.owner.audio_monitor.readings)
@@ -451,7 +470,8 @@ class ControlPanel(Gtk.ApplicationWindow):
             operation = {"−": "Lower ", "+": "Raise "}.get(step, "")
             title = f"{operation}{audio_title(binding)} · {audio.summary}"
         enabled = binding is not None and binding.kind != "empty"
-        image = paint_key((96, 96), binding, self.owner.store.images, now, timer=timer, audio=audio)
+        image = paint_key((96, 96), binding, self.owner.store.images, now, timer=timer, audio=audio,
+                          animation=animation)
         if status is not None:
             paint_status(image, status)
             title = f"{title} · {status.value}"

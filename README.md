@@ -81,7 +81,7 @@ To adapt a profile for Linux, choose **Fit profile to deck** under **Profiles**,
 
 Page icons appear beside page names in the editor. Open **Edit profile and page** above the deck to choose or remove an icon. Imported page artwork travels with Streamlux profile bundles, workspace backups, and Windows profile exports. Reimport an older Elgato archive to recover its page icons.
 
-Open **Icon library** from a binding's image controls or **Edit profile and page**. Use **Add icon pack** to install an Elgato `.streamDeckIconPack`, then search by name or tag and select an icon. Save the binding or page to apply the selected artwork. Streamlux keeps installed packs locally and includes the assigned artwork in profile bundles and workspace backups. Animated artwork uses its first frame.
+Open **Icon library** from a binding's image controls or **Edit profile and page**. Use **Add icon pack** to install an Elgato `.streamDeckIconPack`, then search by name or tag and select an icon. Save the binding or page to apply the selected artwork. Streamlux keeps installed packs locally and includes the assigned artwork in profile bundles and workspace backups. GIF, animated WebP, and animated PNG loop when assigned. Reselect any artwork saved in earlier versions to recover its original animation.
 
 The Windows preview includes left-half, right-half, and maximize window actions, local or named-zone clocks, and default input or output mute controls. A portable default-device volume dial uses the same step in both directions and toggles mute when pressed.
 

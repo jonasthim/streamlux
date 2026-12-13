@@ -1,12 +1,16 @@
+import io
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from PIL import ImageChops
+from PIL import Image, ImageChops
 from StreamDeck.Transport.Transport import TransportError
 
 from streamlux.hardware import IDLE, DeviceIdentity, Hardware, paint_key
+from streamlux.importer import store_image
 from streamlux.model import Binding, Page
 from streamlux.title_style import TitleStyle
 
@@ -178,6 +182,36 @@ class HardwareTest(unittest.TestCase):
         self.assertEqual(target.writes, expected)
         self.assertEqual(reconnected.writes, expected)
         self.assertEqual(self.received, [("keys", 1, "press", True)])
+
+    def test_animation_updates_key_and_strip_without_retransmitting_static_controls(self):
+        deck = Deck("usb-1", "demo-A")
+        self.scan(deck)
+        self.hardware.open(deck.id())
+        with TemporaryDirectory() as work, io.BytesIO() as raw:
+            red, blue = (Image.new("RGB", (72, 72), color) for color in ("red", "blue"))
+            red.save(raw, "GIF", save_all=True, append_images=[blue], duration=[200, 300], loop=0)
+            directory = Path(work)
+            image = store_image(directory, raw.getvalue())
+            animated = Binding("paste_text", value="Animated", image=image, show_title=False)
+            page = Page("Home", keys={"0,0": animated, "1,0": Binding("paste_text", "Static")},
+                        dials={"0:press": replace(animated, dial_keypad=True)})
+            with patch("streamlux.image_animation.elapsed_ms", return_value=0) as clock:
+                self.hardware.sync(page, 67, directory)
+                self.assertEqual(self.hardware.animated_keys, {0})
+                self.assertTrue(self.hardware.animated_strip)
+                first = deck.key_images[0], deck.strip
+                deck.writes.clear()
+                clock.return_value = 240
+                self.hardware.sync(page, 67, directory, animated_only=True)
+                second = deck.key_images[0], deck.strip
+                self.assertNotEqual(second[0], first[0])
+                self.assertNotEqual(second[1], first[1])
+                self.assertEqual(deck.writes, [("key", 0), ("strip", 800, 100)])
+                self.hardware.sync(page, 67, directory, animated_only=True)
+                self.assertEqual(len(deck.writes), 2)
+                clock.return_value = 500
+                self.hardware.sync(page, 67, directory, animated_only=True)
+                self.assertEqual((deck.key_images[0], deck.strip), first)
 
     def test_input_queued_across_a_lock_is_discarded(self):
         deck = Deck("usb-1", "demo-A")

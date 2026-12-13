@@ -1325,7 +1325,7 @@ class PluginHost:
 
     def _save_feedback_image(self, data):
         directory = Path(self.images.name)
-        filename = store_image(directory, data)
+        filename = store_image(directory, data, animate=False)
         image = self._image_files.get(filename)
         if image is None:
             path = directory / filename

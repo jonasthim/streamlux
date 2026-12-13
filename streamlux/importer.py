@@ -25,6 +25,7 @@ from .actions import (
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 from .folder_exit import STAY_IN_FOLDER, elgato_exit_delay
+from .image_animation import MAX_IMAGE, decode_animation, encode_animation
 from .infobar import import_infobar
 from .layouts import ELGATO_LAYOUTS, GALLEON_100_MODEL
 from .model import (
@@ -68,7 +69,6 @@ from .web_links import ELGATO_WEBSITE, elgato_website
 
 MAX_MANIFEST = 4 * 1024 * 1024
 MAX_PROFILE_MANIFESTS = 512
-MAX_IMAGE = 8 * 1024 * 1024
 MAX_IMPORTED_SOUND = 128 * 1024 * 1024
 MAX_IMPORTED_RESOURCES = 128 * 1024 * 1024
 SYSTEM = "com.elgato.streamdeck.system."
@@ -112,7 +112,7 @@ def profile_folder(identity):
     return encoded.translate(str.maketrans("UV", "VW")) + "Z"
 
 
-def normalize_image(data, *, svg=False, size=(512, 512)):
+def normalize_image(data, *, svg=False, size=(512, 512), animate=False):
     if svg:
         with svg_image(data, size) as image, io.BytesIO() as output:
             image.save(output, format="PNG")
@@ -122,6 +122,8 @@ def normalize_image(data, *, svg=False, size=(512, 512)):
         with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "GIF", "WEBP", "BMP"]) as image:
             if max(image.size) > 4096:
                 raise ValueError("Images must be at most 4096 pixels per side")
+            if animate and getattr(image, "is_animated", False) and (animation := decode_animation(image)):
+                return encode_animation(animation)
             result = image.convert("RGBA")
             result.thumbnail(size, Image.Resampling.LANCZOS)
             with io.BytesIO() as output:
@@ -158,10 +160,10 @@ def svg_image(data, size):
         raise ValueError("Could not read the SVG image") from error
 
 
-def store_image(directory, data, *, svg=False):
+def store_image(directory, data, *, svg=False, animate=True):
     if len(data) > MAX_IMAGE:
         raise ValueError("Images must be at most 8 MB")
-    image = normalize_image(data, svg=svg)
+    image = normalize_image(data, svg=svg, animate=animate)
     filename = hashlib.sha256(image).hexdigest() + ".png"
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / filename

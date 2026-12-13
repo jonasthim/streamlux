@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 from .actions import ACTIONS
-from .importer import MAX_IMAGE
+from .image_animation import MAX_IMAGE, decode_animation
 from .model import IMAGE_ID, Workspace
 from .resource_assets import (
     RESOURCE_DIRECTORY,
@@ -74,8 +74,10 @@ def check_image(name, data):
         with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
             if max(image.size) > 512:
                 raise ValueError("Backup image exceeds the original 512 pixel limit")
+            if getattr(image, "is_animated", False):
+                return decode_animation(image)
             image.verify()
-    except (OSError, SyntaxError, Image.DecompressionBombError) as error:
+    except (OSError, SyntaxError, EOFError, Image.DecompressionBombError) as error:
         raise ValueError(f"Image asset is invalid or damaged: {name}") from error
 
 

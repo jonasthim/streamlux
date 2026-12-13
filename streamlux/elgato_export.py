@@ -27,6 +27,7 @@ from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, check_image
 from .clocks import ELGATO_CLOCK, LOCAL, clock_format, export_elgato_clock
 from .countdowns import ELGATO_TIMER, alarm_mode, duration_seconds
 from .folder_exit import STAY_IN_FOLDER
+from .image_animation import encode_animation
 from .importer import (
     ACTION_WHEEL,
     ADAPTOR,
@@ -46,6 +47,7 @@ from .importer import (
     WINDOW_BOUNDS,
     WINDOW_LAYOUT,
     WINDOW_MAXIMIZE,
+    normalize_image,
 )
 from .infobar import INFOBAR_ADDRESS, NEO_CLOCK, NEO_PAGINATION
 from .layouts import DEVICE_MODELS, ELGATO_LAYOUTS, GALLEON_100_MODEL, PREVIEWS
@@ -291,14 +293,20 @@ class ActionPackage:
             raise ValueError("Action package manifest exceeds the size limit")
         self.add(path, payload)
 
-    def image(self, name):
+    def image(self, name, *, animate=True):
         if not name:
             return ""
         if IMAGE_ID.fullmatch(name) is None:
             raise ValueError("Invalid shared image")
         with (self.store.images / name).open("rb") as handle:
             data = handle.read(MAX_IMAGE + 1)
-        check_image(name, data)
+        animation = check_image(name, data)
+        if animation:
+            if animate:
+                data = encode_animation(animation, "WEBP")
+                name = str(PurePosixPath(name).with_suffix(".webp"))
+            else:
+                data = normalize_image(data)
         relative = f"Images/{name}"
         self.add(self.page_path / relative, data)
         return relative
@@ -712,7 +720,7 @@ class ActionPackage:
         encoder = {"Type": "Encoder", "Actions": dials or None}
         if routes:
             encoder["Routers"] = routes
-        icon = self.profile_control(page, "Page icon", self.image, page.icon) or ""
+        icon = self.profile_control(page, "Page icon", lambda: self.image(page.icon, animate=False)) or ""
         self.add_json(self.page_path / "manifest.json", {"Name": page.name, "Icon": icon, "Controllers": [
             {"Type": "Keypad", "Actions": keys or None}, encoder,
             {"Type": "Neo", "Actions": {INFOBAR_ADDRESS: neo} if neo is not None else None},

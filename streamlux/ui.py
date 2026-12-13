@@ -18,8 +18,7 @@ from .control_panel import (
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
@@ -39,6 +38,7 @@ from .actions import (
     switch_face_title,
     switch_next,
 )
+from .animated_image import artwork_image
 from .applications import (
     ApplicationChooser,
     ApplicationField,
@@ -87,6 +87,7 @@ from .hardware import (
     paint_clock,
 )
 from .icon_library import IconLibrary
+from .image_animation import ARTWORK_TICK_MS
 from .importer import MAX_IMAGE, read_profiles, store_image
 from .infobar import INFOBAR_ADDRESS, read_infobar, sibling_pages
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
@@ -313,6 +314,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_handler = None
         self.device_selection_source = None
         self.sync_source = None
+        self.artwork_source = None
         self.note_source = None
         self.clipboard = None
         self.drag_token = uid()
@@ -2105,13 +2107,13 @@ class MainWindow(Gtk.ApplicationWindow):
             title.set_max_width_chars(17)
             if page.icon:
                 try:
-                    picture = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(self.store.images / page.icon), 18, 18, True)
+                    picture = artwork_image(self.store.images / page.icon, 18, scale_static=True)
                 except GLib.Error:
                     pass
                 else:
                     contents = box(spacing=6)
                     item.set_child(None)
-                    contents.append(Gtk.Image.new_from_pixbuf(picture))
+                    contents.append(picture)
                     contents.append(title)
                     item.set_child(contents)
                     item.update_property([Gtk.AccessibleProperty.LABEL], [page.name])
@@ -2184,8 +2186,7 @@ class MainWindow(Gtk.ApplicationWindow):
                     face = binding.steps[state]
                     face_path = self.store.images / face.image
                     if face.image and face_path.is_file():
-                        image = Gtk.Image.new_from_file(str(face_path))
-                        image.set_pixel_size(26)
+                        image = artwork_image(face_path, 26)
                         dial_text.append(image)
                     else:
                         dial_text.append(label(f"{state + 1}/2", "dial-mark", .5))
@@ -2195,8 +2196,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 elif binding.dial_keypad:
                     path = self.store.images / binding.image
                     if binding.image and path.is_file():
-                        graphic = Gtk.Image.new_from_file(str(path))
-                        graphic.set_pixel_size(26)
+                        graphic = artwork_image(path, 26)
                     else:
                         graphic = label("◉", "dial-mark", .5)
                     dial_text.append(graphic)
@@ -2260,7 +2260,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if switch_state is not None and not (binding.image and path.is_file()):
                 graphic = label(str(switch_state + 1), "dial-mark", .5)
             else:
-                graphic = (Gtk.Image.new_from_file(str(path)) if binding.image and path.is_file()
+                graphic = (artwork_image(path, 24) if binding.image and path.is_file()
                            else Gtk.Image.new_from_icon_name(icon))
                 graphic.set_pixel_size(24)
             content.append(graphic)
@@ -5748,9 +5748,33 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sync_source = None
         for view in self.active_deck_views():
             self.sync_usb_view(view)
+        self.update_artwork_timer()
         return False
 
-    def sync_usb_view(self, view):
+    def artwork_targets(self):
+        if self.app.exiting or self.system_sleeping or self.session_locked:
+            return None, []
+        panel = self.panel if self.panel_visible and self.panel.animated_keys else None
+        views = [view for view in self.active_deck_views() if view.hardware.deck and not view.hardware.sleeping
+                 and view.hardware.animated_artwork and not self.checking_device(view)]
+        return panel, views
+
+    def update_artwork_timer(self):
+        if self.artwork_source is None and any(self.artwork_targets()):
+            self.artwork_source = GLib.timeout_add(ARTWORK_TICK_MS, self.tick_artwork)
+
+    def tick_artwork(self):
+        panel, views = self.artwork_targets()
+        if not (panel or views):
+            self.artwork_source = None
+            return GLib.SOURCE_REMOVE
+        if panel:
+            panel.refresh_artwork()
+        for view in views:
+            self.sync_usb_view(view, animated_only=True)
+        return GLib.SOURCE_CONTINUE
+
+    def sync_usb_view(self, view, *, animated_only=False):
         if self.system_sleeping:
             return
         transport = view.hardware
@@ -5784,7 +5808,7 @@ class MainWindow(Gtk.ApplicationWindow):
                            key_statuses={address: self.plugins.key_status(address, binding, view=sdk_id)
                                          for address, binding in page.keys.items()},
                            dial_statuses={index: self.plugins.dial_status(page, index, view=sdk_id)
-                                          for index in range(transport.layout.dials)})
+                                          for index in range(transport.layout.dials)}, animated_only=animated_only)
             if check is not None:
                 self.observe_device_frame(transport, brightness)
         except TransportError as error:
@@ -5856,7 +5880,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_view.key_gestures.cancel()
         self.deck_view.folder_return.cancel()
         self.plugins.close()
-        for source in (self.tick_source, self.sync_source, self.deck_view.deck_idle_source, self.note_source, self.plugin_redraw,
+        for source in (self.tick_source, self.sync_source, self.artwork_source, self.deck_view.deck_idle_source,
+                       self.note_source, self.plugin_redraw,
                        self.device_selection_source, self.clock_source, self.countdown_source):
             if source:
                 GLib.source_remove(source)
