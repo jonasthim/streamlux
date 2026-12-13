@@ -16,6 +16,7 @@ from .actions import (
     elgato_close_settings,
     elgato_default_panel,
     elgato_open_target,
+    elgato_path,
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
@@ -323,6 +324,7 @@ class Profile:
     pinned: Page = field(default_factory=lambda: Page("Pinned controls", PINNED_PARENT))
     source_model: str = ""
     preview_model: str = ""
+    source_application: str = ""
 
     @property
     def page(self):
@@ -447,6 +449,15 @@ def source_device_model(value):
     return ""
 
 
+def source_application_name(value):
+    record = elgato_path({"path": value})
+    if record:
+        name = record[1].name
+        if 0 < len(name) <= 240 and name.isprintable() and name != "*":
+            return name
+    return ""
+
+
 def read_profiles(data, *, strict=False):
     if not isinstance(data, list):
         raise TypeError("Invalid profile list")
@@ -466,7 +477,8 @@ def read_profiles(data, *, strict=False):
         parsed = Profile(profile["name"], profile["id"], pages or [Page("Home")],
                          profile["page_id"], application_id, source, source_profile_uuid(profile.get("source_uuid")),
                          source_model=source_device_model(profile.get("source_model")),
-                         preview_model=source_device_model(profile.get("preview_model")))
+                         preview_model=source_device_model(profile.get("preview_model")),
+                         source_application=source_application_name(profile.get("source_application")))
         if "pinned" in profile:
             parsed.pinned = read_page(profile["pinned"])
             if (parsed.pinned.id != PINNED_PARENT or parsed.pinned.parent or parsed.pinned.folder_exit_ms is not None

@@ -730,7 +730,7 @@ class ActionPackage:
                     self.write_page(self.pages[identity])
             self.omissions.extend(f"{page.name} · Folder. No exported action opens this folder"
                                   for page in self.profile.pages if page.id not in exported)
-            if self.profile.application_id:
+            if self.profile.application_id or self.profile.source_application:
                 self.omissions.append("Linked application. Choose a Windows application after importing the profile")
             if self.profile.page.id in self.page_indices:
                 current = self.page_ids[self.profile.page.id]

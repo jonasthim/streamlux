@@ -28,6 +28,7 @@ from .action_sharing import ACTION_EXTENSION, export_action, prepare_action
 from .actions import (
     ACTIONS,
     APPLICATION_ACTIONS,
+    OPEN_APPLICATION_HINTS,
     SWITCH_FACE_KINDS,
     brightness_percent,
     command,
@@ -118,7 +119,7 @@ from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_fitting import prepare_fitted_profile
 from .profile_import import prepare_elgato_import
-from .profile_setup import setup_editor_page, setup_issues
+from .profile_setup import application_setup, setup_editor_page, setup_issues
 from .profile_sharing import (
     PROFILE_EXTENSION,
     add_profile_bundle,
@@ -1053,9 +1054,11 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.refresh_binding_controls is not None:
             self.refresh_binding_controls()
 
-    def choose_profile_application(self):
-        profile = self.profile
-        ApplicationChooser(self, lambda app: self.link_profile_application(profile, app.get_id())).present()
+    def choose_profile_application(self, profile=None):
+        profile = self.profile if profile is None else profile
+        name = Path(profile.source_application).stem if not profile.application_id else ""
+        hint = OPEN_APPLICATION_HINTS.get(name.casefold(), name)
+        ApplicationChooser(self, lambda app: self.link_profile_application(profile, app.get_id()), hint).present()
 
     def link_profile_application(self, profile, application_id):
         if application_id and any(item is not profile and desktop_key(item.application_id) == desktop_key(application_id)
@@ -1161,7 +1164,8 @@ class MainWindow(Gtk.ApplicationWindow):
         application_id = self.profile.application_id
         app = desktop_application(application_id)
         self.link_button.set_label(app.get_display_name() if app is not None else application_id or "Choose application")
-        self.link_button.set_tooltip_text(application_id or "Link an installed application to the selected profile")
+        hint = application_setup(self.profile)
+        self.link_button.set_tooltip_text(application_id or hint or "Link an installed application to the selected profile")
         self.unlink_button.set_sensitive(bool(application_id) and not self.profile.readonly)
         self.link_button.set_sensitive(not self.profile.readonly)
         self.wake_button.set_visible(self.hardware.sleeping and not self.input_paused)
@@ -4173,6 +4177,18 @@ class MainWindow(Gtk.ApplicationWindow):
         content.add_css_class("dialog-body")
         heading = Gtk.Label(label=profile.name, xalign=0, wrap=True, css_classes=["section-title"])
         content.append(heading)
+        application = application_setup(profile)
+        if application:
+            content.append(Gtk.Label(label=application, wrap=True, xalign=0, css_classes=["subtle"]))
+
+            def choose_application(_button):
+                dialog.destroy()
+                self.choose_profile_application(profile)
+
+            choose = button("Choose Linux application", choose_application, "quiet")
+            choose.set_halign(Gtk.Align.START)
+            choose.set_sensitive(not profile.readonly)
+            content.append(choose)
         issues = list(setup_issues(profile, self.workspace.profiles, self.plugins))
         if issues:
             scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -4198,7 +4214,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 entry.set_sensitive(page is not None and not profile.readonly)
                 entry.update_property([Gtk.AccessibleProperty.LABEL], [f"{issue.location}. {detail}"])
                 rows.append(entry)
-        else:
+        elif not application:
             content.append(label("No setup items for this profile.", "subtle"))
         dialog.add_button("Close", Gtk.ResponseType.CLOSE).add_css_class("quiet")
         dialog.connect("response", lambda *_: dialog.destroy())
@@ -4257,7 +4273,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash(f"Imported {len(profiles)} profile{'s' if len(profiles) != 1 else ''}")
 
         if notes:
-            contents.extend(["Actions to set up", *notes])
+            contents.extend(["Setup needed", *notes])
         self.review_profile_changes("Review Elgato import", "Profiles to add", contents, "Add profiles", finish,
                                     cleanup=temporary.cleanup)
 

@@ -40,6 +40,7 @@ class ProfileBundleTest(unittest.TestCase):
             studio.preview_model = "Stream Deck Neo"
             studio.plugin_source = PluginProfileSource("test.plugin", "Studio", 7, True)
             studio.application_id = "fixture.desktop"
+            studio.source_application = "Studio.exe"
             backstage = Page("Backstage")
             live.pages.append(backstage)
             studio.page.keys["0,0"] = Binding("sequence", steps=[
@@ -71,6 +72,7 @@ class ProfileBundleTest(unittest.TestCase):
             added_studio, added_live = prepared.profiles
             self.assertEqual(added_studio.name, "Studio (2)")
             self.assertTrue(any("already linked" in note for note in prepared.notes))
+            self.assertTrue(any("Originally linked to Studio.exe" in note for note in prepared.notes))
             self.assertTrue(any("Reassign Stream Deck +" in note for note in prepared.notes))
             self.assertNotEqual(added_live.id, live.id)
             add_profile_bundle(destination, workspace, prepared)
@@ -94,6 +96,7 @@ class ProfileBundleTest(unittest.TestCase):
             self.assertEqual(live.page.keys["1,0"].value, str(clap))
 
             reloaded = destination.load()
+            self.assertEqual(reloaded.profiles[-2].source_application, "Studio.exe")
             self.assertEqual(reloaded.move_history(revert=True), "import profile bundle")
             self.assertEqual([profile.name for profile in reloaded.profiles], ["Studio"])
             self.assertEqual(reloaded.move_history(revert=False), "import profile bundle")

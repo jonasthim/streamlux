@@ -24,6 +24,12 @@ class SetupIssue:
     message: str
 
 
+def application_setup(profile):
+    if profile.source_application and not profile.application_id:
+        return f"Originally linked to {profile.source_application}. Choose the corresponding Linux application."
+    return ""
+
+
 def setup_controls(page):
     for address, binding in page.keys.items():
         yield "keys", address, None, "keys", f"Key {address}", binding

@@ -2,7 +2,7 @@
 
 from .importer import read_profiles
 from .layouts import ELGATO_LAYOUTS
-from .profile_setup import setup_issues
+from .profile_setup import application_setup, setup_issues
 from .profile_sharing import distinct_profile_name
 
 
@@ -21,6 +21,8 @@ def prepare_elgato_import(path, staging, workspace, plugins):
         if folders:
             details += f" · {folders} {'folder' if folders == 1 else 'folders'}"
         contents.append(f"{details} · {model}" if model else details)
+        if message := application_setup(profile):
+            notes.append(f"{profile.name} · {message}")
         notes.extend(f"{profile.name} · {issue.location} · {issue.title}. {issue.message}"
                      for issue in setup_issues(profile, available, plugins))
     return profiles, contents, notes

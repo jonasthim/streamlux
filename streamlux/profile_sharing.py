@@ -7,6 +7,7 @@ from pathlib import Path
 from .action_sharing import embed_audio
 from .backup import PROFILE_FORMAT, export_backup, read_backup, store_media
 from .model import Profile, Workspace, uid
+from .profile_setup import application_setup
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 
 PROFILE_EXTENSION = f".{PROFILE_FORMAT}"
@@ -133,6 +134,8 @@ def prepare_profile_import(path, workspace):
             profile.application_id = ""
         if profile.application_id:
             linked_apps[profile.application_id] = profile.name
+        elif message := application_setup(profile):
+            notes.append(f"{profile.name} · {message}")
     return ProfileBundle(profiles, media, notes)
 
 
