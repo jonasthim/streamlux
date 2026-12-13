@@ -219,8 +219,6 @@ def main():
 
 
 def check_appearance(editor, panel, path, wait_until):
-    from gi.repository import Gdk
-
     from streamlux.model import Store
 
     appearance = panel.appearance
@@ -235,9 +233,8 @@ def check_appearance(editor, panel, path, wait_until):
         assert save.call_count == 1
     appearance.color_button.popup()
     wait_until(appearance.chooser.get_mapped)
-    color = Gdk.RGBA()
-    assert color.parse("#e64895")
-    appearance.chooser.set_rgba(color)
+    for (channel, _), component in zip(appearance.channels, (230, 72, 149)):
+        channel.set_value(component)
     assert editor.workspace.panel_frame_color == "#e64895"
     panel.options_button.set_active(False)
     wait_until(lambda: not appearance.chooser.get_mapped())

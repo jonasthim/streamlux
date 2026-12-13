@@ -8,6 +8,21 @@ from gi.repository import Gdk, GLib, Gtk
 
 from .model import PANEL_MIN_OPACITY
 
+FRAME_COLORS = (
+    ("Slate", "#697381"),
+    ("Coral", "#ee796a"),
+    ("Amber", "#f0ac48"),
+    ("Lime", "#d2f65a"),
+    ("Mint", "#70dbb1"),
+    ("Blue", "#76aeff"),
+    ("Violet", "#ac99f9"),
+    ("Rose", "#e64895"),
+)
+
+
+def swatch_texture(rgb):
+    return Gdk.MemoryTexture.new(1, 1, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(rgb), 3)
+
 
 class PanelAppearance(Gtk.Box):
     def __init__(self, panel):
@@ -22,7 +37,7 @@ class PanelAppearance(Gtk.Box):
         self.append(opacity_row)
         opacity_row.append(Gtk.Label(label="Opacity"))
         self.opacity = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, PANEL_MIN_OPACITY, 100, 1)
-        self.opacity.add_css_class("panel-opacity")
+        self.opacity.add_css_class("panel-appearance-scale")
         self.opacity.set_value(panel.owner.workspace.panel_opacity)
         self.opacity.set_hexpand(True)
         self.opacity.set_draw_value(True)
@@ -34,9 +49,7 @@ class PanelAppearance(Gtk.Box):
 
         frame_row = Gtk.Box(spacing=8)
         self.append(frame_row)
-        self.chooser = Gtk.ColorChooserWidget(use_alpha=False, margin_start=6, margin_end=6,
-                                              margin_top=6, margin_bottom=6)
-        self.color_handler = self.chooser.connect("notify::rgba", self.change_color)
+        self.chooser = self.build_color_chooser()
         self.color_button = Gtk.MenuButton(tooltip_text="Choose frame color", always_show_arrow=True,
                                            css_classes=["quiet"])
         self.color_button.update_property([Gtk.AccessibleProperty.LABEL], ["Choose frame color"])
@@ -53,6 +66,29 @@ class PanelAppearance(Gtk.Box):
         self.reset = panel.button("Reset frame color", lambda: self.set_color(""), "edit-undo-symbolic")
         frame_row.append(self.reset)
 
+    def build_color_chooser(self):
+        palette = Gtk.Grid(column_spacing=8, row_spacing=6, margin_start=8, margin_end=8, margin_top=8, margin_bottom=8)
+        presets = Gtk.Box(spacing=4)
+        palette.attach(presets, 0, 0, 2, 1)
+        for label, color in FRAME_COLORS:
+            button = self.panel.button(label, lambda color=color: self.set_color(color))
+            button.add_css_class("panel-color-preset")
+            button.set_child(Gtk.Picture(paintable=swatch_texture(bytes.fromhex(color[1:])),
+                                         width_request=15, height_request=15))
+            presets.append(button)
+        self.channels = []
+        for row, name in enumerate(("Red", "Green", "Blue"), start=1):
+            palette.attach(Gtk.Label(label=name, xalign=0), 0, row, 1, 1)
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 255, 1)
+            scale.add_css_class("panel-appearance-scale")
+            scale.set_hexpand(True)
+            scale.set_draw_value(True)
+            scale.set_value_pos(Gtk.PositionType.RIGHT)
+            scale.update_property([Gtk.AccessibleProperty.LABEL], [name])
+            self.channels.append((scale, scale.connect("value-changed", self.change_color)))
+            palette.attach(scale, 1, row, 1, 1)
+        return palette
+
     def sync(self, workspace):
         self.panel.set_opacity(workspace.panel_opacity / 100)
         if self.opacity.get_value() != workspace.panel_opacity:
@@ -66,34 +102,31 @@ class PanelAppearance(Gtk.Box):
         self.panel.set_opacity(workspace.panel_opacity / 100)
         self.queue_save()
 
-    def change_color(self, chooser, _property):
-        color = chooser.get_rgba()
-        value = "#{:02x}{:02x}{:02x}".format(*(round(channel * 255) for channel in (color.red, color.green, color.blue)))
-        self.set_color(value, sync_chooser=False)
+    def change_color(self, _scale):
+        rgb = bytes(round(channel.get_value()) for channel, _ in self.channels)
+        self.set_color("#" + rgb.hex())
 
-    def set_color(self, value, *, sync_chooser=True):
+    def set_color(self, value):
         workspace = self.panel.owner.workspace
         if workspace.panel_frame_color == value:
             return
         workspace.panel_frame_color = value
-        self.render_color(value, sync_chooser=sync_chooser)
+        self.render_color(value)
         self.queue_save()
 
-    def render_color(self, value, *, sync_chooser=True):
+    def render_color(self, value):
         if self.frame_color == value:
             return
         self.frame_color = value
         self.reset.set_sensitive(bool(value))
         css = f"window.control-panel {{ border: 2px solid {value}; }}" if value else ""
         self.provider.load_from_data(css.encode())
-        swatch = value or "#323238"
-        if sync_chooser:
-            color = Gdk.RGBA()
-            color.parse(swatch)
-            with self.chooser.handler_block(self.color_handler):
-                self.chooser.set_rgba(color)
-        pixel = GLib.Bytes.new(bytes.fromhex(swatch[1:]))
-        self.swatch.set_paintable(Gdk.MemoryTexture.new(1, 1, Gdk.MemoryFormat.R8G8B8, pixel, 3))
+        rgb = bytes.fromhex(value[1:] if value else "323238")
+        for (channel, handler), component in zip(self.channels, rgb):
+            if channel.get_value() != component:
+                with channel.handler_block(handler):
+                    channel.set_value(component)
+        self.swatch.set_paintable(swatch_texture(rgb))
 
     def queue_save(self):
         if self.save_source is not None:
