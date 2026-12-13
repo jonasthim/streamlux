@@ -6,9 +6,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from gi.repository import GLib
+import gi
+from gi.repository import Gio, GLib
 
 from .storage import atomic_file
+
+try:
+    gi.require_version("GioUnix", "2.0")
+    from gi.repository import GioUnix
+except (ImportError, ValueError):
+    GioUnix = Gio
 
 DESKTOP_NAME = "dev.streamlux.Streamlux"
 PORTABLE_NAME = DESKTOP_NAME + ".Portable"
@@ -16,6 +23,16 @@ NATIVE_LAUNCHER = Path("/usr/bin/streamlux")
 GROUP = "Desktop Entry"
 MARKER = "X-Streamlux-Managed"
 PROFILE_MIME = Path("mime/packages") / f"{DESKTOP_NAME}.mime.xml"
+
+
+def desktop_application(application_id):
+    if not application_id.endswith(".desktop") or "/" in application_id or "\x00" in application_id:
+        return None
+    try:
+        return GioUnix.DesktopAppInfo.new(application_id)
+    except TypeError:
+        # Some PyGObject versions raise when the GIO constructor returns NULL.
+        return None
 
 
 def desktop_exec_argument(value):

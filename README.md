@@ -20,6 +20,8 @@ For the AppImage, make the file executable and run it with `--install-desktop`. 
 
 When the installed app starts, it restores the native menu entry if an older Streamlux launcher overrides it. The recognized old entry is kept under `$XDG_DATA_HOME/streamlux/launcher-backups`. Quit any running copy with **Ctrl Q** before opening a newly installed version. If the menu still opens the old copy, start `/usr/bin/streamlux` from your terminal. [Release verification](docs/releases.md)
 
+Run `streamlux --doctor` to see which copy your shell and app menu find, which supported USB decks are detected, and whether your user has read and write permission on each USB device node. The same option works with the AppImage and portable launcher and can run from a terminal without a display.
+
 ## Run from source
 
 Install Python 3.11 or later, GTK 4 and its introspection data, PyGObject, libsoup 3 and its introspection data, HIDAPI with the libusb backend, and DejaVu Sans. On Arch these are provided by `python gtk4 python-gobject libsoup3 hidapi ttf-dejavu`. On Debian 12 or later use `python3 python3-venv python3-gi gir1.2-gtk-4.0 gir1.2-soup-3.0 libhidapi-libusb0 fonts-dejavu-core`.

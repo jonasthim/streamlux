@@ -25,6 +25,20 @@ def host_clock():
     return clock_gettime(CLOCK_BOOTTIME)
 
 
+def usb_port(path, vendor, product, sysfs=USB_SYSFS):
+    if not path or Path(path).name != path:
+        return None
+    try:
+        # The libusb interface entry resolves to the parent device with its USB descriptors.
+        parent = (sysfs / path).resolve(strict=True).parent
+        if (int((parent / "idVendor").read_text(), 16),
+                int((parent / "idProduct").read_text(), 16)) == (vendor, product):
+            return parent
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def is_galleon_interface(path, sysfs):
     if not path or Path(path).name != path:
         return False

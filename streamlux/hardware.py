@@ -1,7 +1,6 @@
 import hashlib
 from dataclasses import dataclass, replace
 from math import cos, sin, tau
-from pathlib import Path
 from time import monotonic
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -31,7 +30,7 @@ from .layouts import (
 from .model import DIAL_MODES, Layout
 from .screensaver import compose_artwork
 from .title_font import match_title_font
-from .usb import Galleon100SD, USBDeviceManager
+from .usb import USB_SYSFS, Galleon100SD, USBDeviceManager, usb_port
 
 WHEEL_SIDE_FRACTION = .22
 DIAL_LAYOUT_SIZE = (200, 100)
@@ -210,7 +209,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, ani
                     frame = source.convert("RGBA")
             icon = ImageOps.contain(frame, size, Image.Resampling.LANCZOS)
             image.paste(icon, ((width - icon.width) // 2, (height - icon.height) // 2), icon)
-        except OSError:
+        except (OSError, ValueError):
             pass
     draw = ImageDraw.Draw(image)
     caption_box = key_caption_box(height, binding)
@@ -309,18 +308,14 @@ class DeviceIdentity:
         return self.serial == other.serial if self.serial else self.path == other.path
 
 
-def physical_identity(deck, sysfs=Path("/sys/bus/usb/devices")):
+def physical_identity(deck, sysfs=USB_SYSFS):
     path = deck.id()
     vendor, product = deck.vendor_id(), deck.product_id()
     serial = ""
-    if path and Path(path).name == path:
-        # The libusb interface entry resolves to the parent device with its USB descriptors.
+    if port := usb_port(path, vendor, product, sysfs):
         try:
-            port = (sysfs / path).resolve().parent
-            if (int((port / "idVendor").read_text(), 16),
-                    int((port / "idProduct").read_text(), 16)) == (vendor, product):
-                serial = (port / "serial").read_text().strip()
-        except (OSError, ValueError):
+            serial = (port / "serial").read_text().strip()
+        except OSError:
             pass
     return DeviceIdentity(path, vendor, product, serial)
 

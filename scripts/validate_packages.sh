@@ -124,6 +124,14 @@ for format in portable appimage; do
     XDG_DATA_HOME="$data_home" "${invoke[@]}" --install-desktop
     XDG_DATA_HOME="$data_home" "${invoke[@]}" --install-desktop
     desktop-file-validate "$data_home/applications/dev.streamlux.Streamlux.Portable.desktop"
+    diagnostics=$(env -u DISPLAY -u WAYLAND_DISPLAY XDG_DATA_HOME="$data_home" XDG_DATA_DIRS="$scratch/deb/usr/share" \
+        PATH="$scratch/deb/usr/bin:$PATH" "${invoke[@]}" --doctor)
+    grep -Fx "$expect" <<< "$diagnostics"
+    grep -Fx "Shell command · $scratch/deb/usr/bin/streamlux" <<< "$diagnostics"
+    grep -Fx "Streamlux menu entry · launches $scratch/deb/usr/bin/streamlux · $scratch/deb/usr/share/applications/$desktop_id.desktop" \
+        <<< "$diagnostics"
+    grep -Fx "Streamlux (Portable) menu entry · launches $launcher · $data_home/applications/$desktop_id.Portable.desktop" \
+        <<< "$diagnostics"
     XDG_DATA_HOME="$data_home" XDG_DATA_DIRS="$scratch/deb/usr/share" PATH="$scratch/deb/usr/bin:$PATH" \
         /usr/bin/python3 - "$launcher" <<'PY'
 import shlex
@@ -464,6 +472,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "show external volume and mute changes in the editor, controls, USB key faces and touch strip",
                                  "discover and page through app mixer controls and return to the saved deck profile"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version", "include the Pedal and Galleon USB access rules",
+                              "diagnose native and portable menu routes from a terminal without a display",
                               "build the Arch recipe from its pinned binary",
                               "upgrade the installed RC 12 streamlux-bin package and preserve its launcher, file association, and workspace",
                               "restore the installed menu entry on the first native launch after an RC 12 upgrade",

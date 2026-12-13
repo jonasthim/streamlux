@@ -8,22 +8,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, Gtk
 
 from .actions import focus_existing_window
-
-try:
-    gi.require_version("GioUnix", "2.0")
-    from gi.repository import GioUnix
-except (ImportError, ValueError):
-    GioUnix = Gio
-
-
-def desktop_application(application_id):
-    if not application_id.endswith(".desktop") or "/" in application_id or "\x00" in application_id:
-        return None
-    try:
-        return GioUnix.DesktopAppInfo.new(application_id)
-    except TypeError:
-        # Some PyGObject versions raise when the GIO constructor returns NULL.
-        return None
+from .launcher import desktop_application
 
 
 class ApplicationFocusField(Gtk.CheckButton):

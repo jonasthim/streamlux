@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--mixer", action="store_true", help="Open the application mixer")
     parser.add_argument("--config", type=Path, help="Use a separate workspace JSON file")
     parser.add_argument("--list-devices", action="store_true", help="List supported connected decks")
+    parser.add_argument("--doctor", action="store_true", help="Report the active launcher, menu entries, and USB access")
     parser.add_argument("--verify-device-check", type=Path, metavar="REPORT",
                         help="Verify a saved USB device check report for this release")
     parser.add_argument("--verify-windows-dial-check", nargs=3, metavar=("MODEL", "STANDARD", "FITTED"),
@@ -26,6 +27,9 @@ def main():
     if args.panel_id is not None and (not args.panel_id or not (args.panel or args.toggle_panel) or args.mixer
                                       or args.target is not None):
         parser.error("--panel-id requires --panel or --toggle-panel")
+    if args.doctor:
+        from .doctor import run_doctor
+        return run_doctor()
     if args.install_desktop:
         from .launcher import install_desktop
         try:
