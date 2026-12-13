@@ -161,6 +161,7 @@ class Tray:
             del self.actions[item]
 
         layout_changed = tuple(items) != tuple(self.panel_items)
+        parent = SAVED_PANELS if self.panel_items and items else 0
         self.panel_items = items
         if layout_changed:
             if items:
@@ -171,11 +172,14 @@ class Tray:
             else:
                 self.menu.pop(SAVED_PANELS, None)
             self.menu_revision += 1
-            self.bus.emit_signal(None, MENU, MENU_INTERFACE, "LayoutUpdated",
-                                 GLib.Variant("(ui)", (self.menu_revision, 0)))
+            self.publish_layout(parent)
         if updated:
             self.bus.emit_signal(None, MENU, MENU_INTERFACE, "ItemsPropertiesUpdated",
                                  GLib.Variant("(a(ia{sv})a(ias))", (updated, [])))
+
+    def publish_layout(self, parent, recipient=None):
+        self.bus.emit_signal(recipient, MENU, MENU_INTERFACE, "LayoutUpdated",
+                             GLib.Variant("(ui)", (self.menu_revision, parent)))
 
     def watcher_ready(self, bus, _name, owner):
         bus.call(owner, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem",
@@ -259,8 +263,15 @@ class Tray:
         elif method == "EventGroup":
             value = GLib.Variant("(ai)", ([event[0] for event in args[0] if not self.event(sender, event)],))
         elif method == "AboutToShow":
-            value = GLib.Variant("(b)", (False,))
+            item, = args
+            if item == 0 and self.panel_items:
+                # Plasma may only fetch the first level before trying to open a submenu.
+                self.publish_layout(SAVED_PANELS, sender)
+            value = GLib.Variant("(b)", (item == SAVED_PANELS and bool(self.panel_items),))
         else:
             errors = [item for item in args[0] if item not in self.menu]
-            value = GLib.Variant("(aiai)", ([], errors))
+            updated = [SAVED_PANELS] if self.panel_items and SAVED_PANELS in args[0] else []
+            if self.panel_items and 0 in args[0]:
+                self.publish_layout(SAVED_PANELS, sender)
+            value = GLib.Variant("(aiai)", (updated, errors))
         invocation.return_value(value)

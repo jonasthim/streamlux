@@ -144,6 +144,10 @@ def exercise(desktop, compact):
             assert children[0][1]["toggle-type"] == "checkmark" and children[0][1]["toggle-state"] == 0
             assert children[1][1]["enabled"] and not children[2][1]["enabled"]
             assert not layout(bus, depth=1)[1][2][2][2]
+            updates.clear()
+            assert call(bus, MENU, MENU_INTERFACE, "AboutToShow", GLib.Variant("(i)", (0,))) == (False,)
+            assert ("LayoutUpdated", (revision, submenu)) in updates
+            assert call(bus, MENU, MENU_INTERFACE, "AboutToShow", GLib.Variant("(i)", (submenu,))) == (True,)
             assert layout(bus, submenu, 1)[1][2] == children
             activate_menu(bus, missing_item)
             assert missing not in win.virtual_panels
@@ -179,6 +183,7 @@ def exercise(desktop, compact):
             win.refresh_virtual_panel_controls()
             current, (_, _, children) = layout(bus, submenu)
             assert current > revision and [item for item, _, _ in children] == [work_item, missing_item]
+            assert ("LayoutUpdated", (current, submenu)) in updates
             stale = GLib.Variant("(a(isvu))", ([(media_item, "clicked", GLib.Variant("s", ""), 0)],))
             assert call(bus, MENU, MENU_INTERFACE, "EventGroup", stale) == ([media_item],)
             win.workspace.virtual_panels.clear()
