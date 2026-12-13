@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from package_release import ARCH_PACKAGE, RELEASE, TAG, sha
+from package_release import ARCH_PACKAGE, RELEASE, TAG, WINDOWS_DIAL_CHECK, sha
 
 FILES = {
     ARCH_PACKAGE,
@@ -16,6 +16,7 @@ FILES = {
     f"Streamlux-{RELEASE}-x86_64.AppImage",
     f"streamlux-bin-{RELEASE}-aur.tar.gz",
     f"streamlux-appimage-runtime-source-relink-{RELEASE}.tar.gz",
+    WINDOWS_DIAL_CHECK,
     "RELEASE_NOTES.md",
 }
 PAYLOADS = {"portable", "deb", "arch", "rpm", "appimage"}

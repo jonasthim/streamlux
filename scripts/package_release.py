@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import zipfile
@@ -22,6 +23,7 @@ DOWNLOADS = f"https://github.com/jonasthim/streamlux/releases/download/{TAG}"
 ARCH_VERSION = RELEASE.replace("-", "")
 ARCH_PACKAGE = f"streamlux-{ARCH_VERSION}-1-any.pkg.tar.zst"
 AUR_RECIPE = f"streamlux-bin-{RELEASE}-aur.tar.gz"
+WINDOWS_DIAL_CHECK = f"streamlux-windows-dial-check-{RELEASE}.zip"
 USB_WHEEL = "streamdeck-0.10.0-py3-none-any.whl"
 USB_SHA = "c1b9acee34c186eeb3a954cf873bbaac4b1ffda26dac12d9f7c475d89f70ef0c"
 DESKTOP = "dev.streamlux.Streamlux"
@@ -73,6 +75,11 @@ bash -c '
 ```
 
 After installation, search your app menu for **Streamlux**.
+
+## Windows dial profile check
+
+The [Windows dial check]({DOWNLOADS}/{WINDOWS_DIAL_CHECK}) contains standard and fitted test profiles
+for the Stream Deck Plus and Plus XL, with instructions for testing them in Elgato Stream Deck for Windows.
 """)
     destination.chmod(0o644)
 
@@ -229,6 +236,22 @@ def appimage(out, payload, tools, epoch):
     return image
 
 
+def windows_dial_check(out, payload, build, source):
+    directory = build / "windows-dial-check"
+    directory.mkdir()
+    guide = (ROOT / "docs/windows-dial-check.md").read_text(encoding="utf-8")
+    (directory / "README.md").write_text(f"Streamlux {TAG}\nSource commit {source}\n\n{guide}", encoding="utf-8")
+    script = ROOT / "scripts/windows_dial_check.py"
+    lib = payload / "usr/lib/streamlux"
+    for model in ("plus", "plus-xl"):
+        for suffix, options in (("", ()), ("-fitted", ("--fitted",))):
+            profile = directory / f"{model}{suffix}.streamDeckProfile"
+            run(sys.executable, "-IB", str(script), "--payload", str(lib), *options, "create", model, str(profile))
+    with zipfile.ZipFile(out / WINDOWS_DIAL_CHECK, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        for file in sorted(directory.iterdir()):
+            bundle.write(file, file.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
@@ -247,6 +270,7 @@ def main():
         stage(payload, tools, source)
         install(payload / "usr/share/doc/streamlux/RELEASE_NOTES.md", out / "RELEASE_NOTES.md")
         run(str(payload / "usr/bin/streamlux"), "--version")
+        windows_dial_check(out, payload, build, source)
         archive(out / f"streamlux-{RELEASE}-linux.tar.gz", payload, ["usr"], epoch, "gzip")
         debian(out, payload, build, epoch)
         arch(out, payload, epoch)

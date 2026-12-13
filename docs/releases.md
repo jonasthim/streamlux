@@ -38,4 +38,4 @@ If publication is interrupted, rerun the workflow with the same CI run ID, diges
 
 The binary AUR recipe pins the released Arch artifact. The packager adds a command for that exact recipe to the release notes, and package validation checks that the public and installed notes match. Registry publication is a separate operation.
 
-Before publishing stable 1.0, complete the hardware gate and review the remaining compatibility scope, including the [Windows dial profile check](windows-dial-check.md) on an attached deck. Set the version to `1.0.0` and build that commit through main CI to obtain the stable artifacts and digest.
+Before publishing stable 1.0, complete the hardware gate and review the remaining compatibility scope, including the [Windows dial profile check](windows-dial-check.md) on an attached deck. The release includes a ZIP of the four test profiles and the instructions, generated from the packaged Python files. Set the version to `1.0.0` and build that commit through main CI to obtain the stable artifacts and digest.

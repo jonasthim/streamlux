@@ -247,13 +247,22 @@ dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desk
     "$classic_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 
 windows_check="$repo/scripts/windows_dial_check.py"
+windows_bundle="streamlux-windows-dial-check-${tag#v}.zip"
+grep -Fq "https://github.com/jonasthim/streamlux/releases/download/$tag/$windows_bundle" "$assets/RELEASE_NOTES.md"
+windows_profiles="$scratch/windows-dial-check"
+mkdir "$windows_profiles"
+diff -u <(printf '%s\n' README.md plus-fitted.streamDeckProfile plus-xl-fitted.streamDeckProfile \
+    plus-xl.streamDeckProfile plus.streamDeckProfile | LC_ALL=C sort) \
+    <(bsdtar -tf "$assets/$windows_bundle" | LC_ALL=C sort)
+bsdtar -xf "$assets/$windows_bundle" -C "$windows_profiles"
+diff -u <(printf 'Streamlux %s\nSource commit %s\n\n' "$tag" "$source_commit"; cat "$repo/docs/windows-dial-check.md") \
+    "$windows_profiles/README.md"
 for payload in "$scratch/deb/usr/lib/streamlux" "$scratch/image/squashfs-root/usr/lib/streamlux"; do
-    windows_profiles=$(mktemp -d "$scratch/windows.XXXXXX")
     for model in plus plus-xl; do
         "$python_for_desktop" -I "$windows_check" --payload "$payload" \
-            create "$model" "$windows_profiles/$model.streamDeckProfile"
+            verify "$model" "$windows_profiles/$model.streamDeckProfile"
         "$python_for_desktop" -I "$windows_check" --payload "$payload" --fitted \
-            create "$model" "$windows_profiles/$model-fitted.streamDeckProfile"
+            verify "$model" "$windows_profiles/$model-fitted.streamDeckProfile"
     done
 done
 
@@ -392,7 +401,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
            "package_checks": ["extract", "compare payload", "verify installed CLI version", "include the Pedal and Galleon USB access rules",
                               "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers alongside the native desktop entry",
-                              "generate and inspect native and fitted Plus and Plus XL profiles on Linux",
+                              "verify the published Windows dial check bundle against the packaged Plus and Plus XL profile importer",
                               "verify saved Plus and Plus XL USB check reports against the exact release source"],
            "physical_events": "outside of hosted desktop tests"}
 (Path(output) / "ACCEPTANCE.json").write_text(json.dumps(receipt, indent=2) + "\n")
