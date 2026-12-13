@@ -353,12 +353,14 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     win.show_view("activity")
     assert win.check_start.get_sensitive()
     exercise_device_check_interruptions(win, inventory, deck, transport, wait_until)
-    win.brightness.set_value(63)
+    win.brightness.set_value(40)
+    wait_until(lambda: transport.brightness == 40)
+    first_write = len(transport.brightness_writes)
     page_id = win.deck_page.id
     win.check_start.emit("clicked")
     check = win.device_check
     wait_until(lambda: check.observed.get("initial_frame_written"))
-    assert win.hardware.last_brightness == transport.brightness == 40
+    assert win.hardware.last_brightness == transport.brightness == 80
     pattern = transport.screen
     first_keys = dict(transport.keys)
     assert len(first_keys) == deck.key_count()
@@ -398,17 +400,19 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
         callback(*args)
     assert check.phase == "reconnected_input" and check.observed["reconnected_input"] == {}
     assert win.check_prompt.get_text().startswith("After reconnect")
-    assert win.hardware.last_brightness == transport.brightness == 40
+    assert win.hardware.last_brightness == transport.brightness == 80
     reopened_dial = (dial + 1) % deck.dial_count()
     exercise_inputs(1, reopened_dial)
     wait_until(lambda: len(check.observed["reconnected_input"]) == 4)
     assert check.phase == "reconnected_input" and transport.screen == reconnected_pattern
-    assert win.deck_page.id == page_id and win.workspace.brightness == 63
+    assert win.deck_page.id == page_id and win.workspace.brightness == 40
     transport.press(dial, True)
     wait_until(lambda: dial in win.hardware.held_dials)
     transport.touch(left + 30, 30)
     wait_until(lambda: check.phase == "complete")
-    assert win.hardware.last_brightness == transport.brightness == win.workspace.brightness == 63
+    assert win.hardware.last_brightness == transport.brightness == win.workspace.brightness == 40
+    assert transport.brightness_writes[first_write:] == [80, 80, 40]
+    print("The USB check wrote 80% before and after reconnect, then restored the saved 40%.")
     assert transport.screen not in {pattern, reconnected_pattern}
     assert ("dials", dial) in win.deck_view.locked_presses
     transport.press(dial, False)
@@ -419,7 +423,8 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
         win.check_save.emit("clicked")
     report = json.loads(output.read_text())
     assert report["version"] == 2 and report["status"] == "complete"
-    assert report["starting_brightness"] == report["observed"]["restored_brightness"] == 63
+    assert report["starting_brightness"] == report["observed"]["restored_brightness"] == 40
+    assert report["test_brightness"] == 80
     assert set(report["observed"]) == {"key_press", "counterclockwise", "clockwise", "dial_press", "touch_tap",
                                       "initial_frame_written", "initial_display_confirmed", "device_disappeared",
                                       "same_device_reopened", "reconnected_frame_written",
@@ -551,6 +556,7 @@ def exercise(path, desktop, compact, xl):
             self.key_chunks = {}
             self.keys = {}
             self.brightness = None
+            self.brightness_writes = []
 
         def write(self, report):
             if report[:2] == b"\x02\x07":
@@ -572,6 +578,7 @@ def exercise(path, desktop, compact, xl):
         def write_feature(self, report):
             if report[:2] == b"\x03\x08":
                 self.brightness = report[2]
+                self.brightness_writes.append(self.brightness)
 
         def turn(self, dial, ticks):
             report = bytearray(report_size)

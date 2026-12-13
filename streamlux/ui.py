@@ -62,7 +62,7 @@ from .backup import (
 )
 from .browser_editor import BrowserField
 from .deck_runtime import DeckRuntime
-from .device_check import CHECK_MODELS, TEST_BRIGHTNESS, DeviceCheck
+from .device_check import CHECK_MODELS, DeviceCheck
 from .elgato_export import (
     ELGATO_ACTION_EXTENSION,
     ELGATO_BACKUP_EXTENSION,
@@ -6589,8 +6589,8 @@ class MainWindow(Gtk.ApplicationWindow):
         sdk_id = view.sdk_id
         try:
             if check is not None and check.test_pattern:
-                transport.sync(check.page, TEST_BRIGHTNESS, self.store.images)
-                self.observe_device_frame(transport, TEST_BRIGHTNESS)
+                transport.sync(check.page, check.test_brightness, self.store.images)
+                self.observe_device_frame(transport, check.test_brightness)
                 return
             if self.session_locked:
                 self.sleep_for_session_lock(view)

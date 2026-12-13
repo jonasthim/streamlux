@@ -15,8 +15,8 @@ from streamlux.layouts import PREVIEWS
 class DeviceCheckTests(unittest.TestCase):
     def setUp(self):
         self.session = object()
-        identity = DeviceIdentity("private-usb-port", 0x0FD9, 0x0084, "private-device-serial")
-        self.check = DeviceCheck(PREVIEWS[0], identity, self.session, 67)
+        self.identity = DeviceIdentity("private-usb-port", 0x0FD9, 0x0084, "private-device-serial")
+        self.check = DeviceCheck(PREVIEWS[0], self.identity, self.session, 67)
 
     def capture(self, group, index, mode, value):
         self.check.capture(self.session, group, index, mode, value)
@@ -143,17 +143,30 @@ class DeviceCheckTests(unittest.TestCase):
         self.assertFalse(self.check.retryable)
 
     def completed_report(self):
-        self.check.frame_written(self.session, 40)
+        self.check.frame_written(self.session, self.check.test_brightness)
         self.collect_inputs()
         self.check.confirm_display()
         self.check.observe_connection(False, None)
         self.session = object()
         self.check.observe_connection(True, self.session)
-        self.check.frame_written(self.session, 40)
+        self.check.frame_written(self.session, self.check.test_brightness)
         self.check.confirm_display()
         self.collect_inputs()
-        self.check.frame_written(self.session, 67)
+        self.check.frame_written(self.session, self.check.starting_brightness)
         return self.check.report("wayland")
+
+    def test_report_requires_a_distinct_test_brightness_at_the_previous_fixed_level(self):
+        self.check = DeviceCheck(PREVIEWS[0], self.identity, self.session, 40)
+        self.assertEqual(self.check.test_brightness, 80)
+        self.check.frame_written(self.session, 40)
+        self.assertNotIn("initial_frame_written", self.check.observed)
+        report = self.completed_report()
+        self.assertEqual(report["test_brightness"], 80)
+        self.assertEqual(report["observed"]["restored_brightness"], 40)
+        verify_report(report)
+        report["test_brightness"] = 40
+        with self.assertRaisesRegex(ValueError, "expected change in brightness"):
+            verify_report(report)
 
     def test_report_verifier_rejects_mismatched_release_and_incomplete_evidence(self):
         with patch("streamlux.device_check.release_source", return_value="1" * 40):

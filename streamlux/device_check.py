@@ -10,7 +10,6 @@ from .layouts import PREVIEW_MODELS
 from .model import Binding, Page
 
 CHECK_MODELS = {"Stream Deck +": "0084", "Stream Deck + XL": "00c6"}
-TEST_BRIGHTNESS = 40
 INPUT_PROMPTS = {
     "key_press": "Press and release a key.",
     "counterclockwise": "Turn a dial counterclockwise.",
@@ -56,6 +55,10 @@ def report_time(value):
         if instant.utcoffset() is not None:
             return instant
     raise ValueError("Expected a timestamp with a time zone")
+
+
+def test_pattern_brightness(starting):
+    return 40 if starting >= 60 else 80
 
 
 def verify_inputs(events, layout, phase):
@@ -113,9 +116,11 @@ def verify_report(report):
     verify_inputs(observed.get("reconnected_input"), layout, "Inputs after reconnect")
     starting = report.get("starting_brightness")
     restored = observed.get("restored_brightness")
-    if (type(starting) is not int or not 0 <= starting <= 100 or type(restored) is not int or restored != starting
-            or type(report.get("test_brightness")) is not int or report["test_brightness"] != TEST_BRIGHTNESS):
+    pattern = report.get("test_brightness")
+    if type(starting) is not int or not 0 <= starting <= 100 or type(restored) is not int or restored != starting:
         raise ValueError("The report does not show restoration of the starting brightness")
+    if type(pattern) is not int or pattern != test_pattern_brightness(starting):
+        raise ValueError("The report does not show the expected change in brightness")
     return model, source
 
 
@@ -142,6 +147,7 @@ class DeviceCheck:
         self.identity = identity.sdk_id
         self.hardware = {"model": layout.name, "vendor": f"{identity.vendor:04x}", "product": f"{identity.product:04x}"}
         self.starting_brightness = starting_brightness
+        self.test_brightness = test_pattern_brightness(starting_brightness)
         self.phase = "input"
         self.held = set()
         self.observed = {}
@@ -218,10 +224,10 @@ class DeviceCheck:
     def frame_written(self, session, brightness):
         if session is not self.session:
             return
-        if self.phase == "input" and brightness == TEST_BRIGHTNESS:
+        if self.phase == "input" and brightness == self.test_brightness:
             self.observed["initial_frame_written"] = True
             self.advance_input()
-        elif self.phase == "repaint" and brightness == TEST_BRIGHTNESS:
+        elif self.phase == "repaint" and brightness == self.test_brightness:
             self.observed["reconnected_frame_written"] = True
             self.phase = "verify_reconnected_display"
         elif self.phase == "restore":
@@ -285,5 +291,5 @@ class DeviceCheck:
                 "source": release_source(), "desktop": desktop, "hardware": dict(self.hardware), "started": self.started,
                 "finished": self.finished, "status": "in_progress" if self.active else self.phase,
                 "step": self.phase, "starting_brightness": self.starting_brightness,
-                "test_brightness": TEST_BRIGHTNESS, "observed": dict(self.observed),
+                "test_brightness": self.test_brightness, "observed": dict(self.observed),
                 "reason": self.reason or None}
