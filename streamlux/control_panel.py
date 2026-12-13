@@ -338,6 +338,8 @@ class ControlPanel(Gtk.ApplicationWindow):
                 name = layout.pedal_label(col, row) or f"Key {index + 1}"
                 control = self.button(name, lambda index=index: self.tap("keys", index))
                 control.add_css_class("panel-key")
+                control.set_halign(Gtk.Align.CENTER)
+                control.set_valign(Gtk.Align.CENTER)
                 control.set_child(Gtk.Image(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER))
                 gesture = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
                 gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
