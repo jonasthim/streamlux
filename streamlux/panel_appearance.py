@@ -42,12 +42,14 @@ class PanelAppearance(Gtk.Box):
         self.color_button.update_property([Gtk.AccessibleProperty.LABEL], ["Choose frame color"])
         color_label = Gtk.Box(spacing=6)
         color_label.append(Gtk.Label(label="Frame color"))
-        self.swatch = Gtk.DrawingArea(content_width=15, content_height=15, valign=Gtk.Align.CENTER)
-        self.swatch.set_draw_func(self.draw_swatch)
+        self.swatch = Gtk.Picture(width_request=15, height_request=15, valign=Gtk.Align.CENTER)
         color_label.append(self.swatch)
         self.color_button.set_child(color_label)
-        self.color_button.set_popover(Gtk.Popover(child=self.chooser, css_classes=["panel-color-chooser"]))
+        # A non-grabbing popover also works on the unfocused Layer Shell window.
+        self.color_button.set_popover(Gtk.Popover(child=self.chooser, autohide=False,
+                                                 css_classes=["panel-color-chooser"]))
         frame_row.append(self.color_button)
+        self.connect("unmap", lambda _: self.color_button.popdown())
         self.reset = panel.button("Reset frame color", lambda: self.set_color(""), "edit-undo-symbolic")
         frame_row.append(self.reset)
 
@@ -84,19 +86,14 @@ class PanelAppearance(Gtk.Box):
         self.reset.set_sensitive(bool(value))
         css = f"window.control-panel {{ border: 2px solid {value}; }}" if value else ""
         self.provider.load_from_data(css.encode())
+        swatch = value or "#323238"
         if sync_chooser:
             color = Gdk.RGBA()
-            color.parse(value or "#323238")
+            color.parse(swatch)
             with self.chooser.handler_block(self.color_handler):
                 self.chooser.set_rgba(color)
-        self.swatch.queue_draw()
-
-    def draw_swatch(self, _area, context, width, height):
-        color = Gdk.RGBA()
-        color.parse(self.frame_color or "#323238")
-        context.set_source_rgb(color.red, color.green, color.blue)
-        context.rectangle(0, 0, width, height)
-        context.fill()
+        pixel = GLib.Bytes.new(bytes.fromhex(swatch[1:]))
+        self.swatch.set_paintable(Gdk.MemoryTexture.new(1, 1, Gdk.MemoryFormat.R8G8B8, pixel, 3))
 
     def queue_save(self):
         if self.save_source is not None:

@@ -239,7 +239,8 @@ def check_appearance(editor, panel, path, wait_until):
     assert color.parse("#e64895")
     appearance.chooser.set_rgba(color)
     assert editor.workspace.panel_frame_color == "#e64895"
-    appearance.color_button.popdown()
+    panel.options_button.set_active(False)
+    wait_until(lambda: not appearance.chooser.get_mapped())
     wait_until(lambda: Store(path).load().panel_frame_color == "#e64895")
     panel.close()
     editor.open_control_panel()
