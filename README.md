@@ -119,6 +119,8 @@ Choose **Near pointer** in **Panel position** to summon the controls next to the
 
 The editor and on-screen controls expand to fit assignments across every page of the profile, including Neo Infobar controls. In **Virtual preview**, imported profiles use their recorded device model when available. Choose **Settings → Device preview** to save a different model for this profile, or return to **Use profile layout**. Virtual controls beyond the physical deck remain available in the editor and on-screen controls.
 
+Use **Settings → Device preview → Custom key grid** to set between one and eight rows and columns per profile. Virtual preview uses that grid in the editor and on-screen controls, with the profile’s dials and Info Bar. When keys need to move to fit a smaller grid, review the changes before creating a fitted copy. Use **Reset grid** to restore the selected device layout.
+
 On **Stream Deck Neo**, the two Touch Points change pages. The left Touch Point returns to the parent from the first page in a folder and exits the application mixer from its first page. Select the Infobar below the editor grid to choose a profile and page readout, a larger page number, a world clock, or an installed Neo plugin action. The deck, editor, and on-screen controls share the active Infobar. Reimport a Neo profile to recover its page indicator or plugin assignment.
 
 On **Stream Deck Pedal**, assign actions to the left, center, and right pedals. Use **Stream Deck Pedal** in the profile preview picker to configure them without USB, or choose it as the target when exporting an Elgato profile for Windows. The Pedal can run alongside a visual deck in simultaneous USB mode. Its inputs stay active when a deck display sleeps.

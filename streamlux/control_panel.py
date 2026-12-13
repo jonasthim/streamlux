@@ -210,7 +210,16 @@ class ControlPanel(Gtk.ApplicationWindow):
             options.append(self.dock.options)
         if self.layered:
             header.set_show_title_buttons(False)
+            header.remove(self.options_button)
             header.pack_end(self.button("Close controls", self.close, "window-close-symbolic"))
+            header.pack_end(self.options_button)
+            # Layer Shell hides the window decorations. Keep the toolbar in the content.
+            self.set_titlebar(None)
+            self.set_child(None)
+            frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            frame.append(header)
+            frame.append(body)
+            self.set_child(frame)
 
     @staticmethod
     def button(text, activate, icon=None):

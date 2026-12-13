@@ -119,6 +119,7 @@ def main():
             wait_until(lambda: panel.get_mapped() and panel.buttons[("keys", 0)].get_mapped())
             assert editor.hardware.session is None
             assert panel.layered == args.layer
+            assert panel.options_button.get_mapped(), "the display options toolbar must be visible"
             initial_layout = panel.layout
             assert (initial_layout.rows, initial_layout.columns, initial_layout.dials) == (4, 9, 6)
             assert editor.editor_layout == initial_layout and len(panel.buttons) == 36 + 3 * 6

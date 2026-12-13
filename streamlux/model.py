@@ -46,6 +46,7 @@ PANEL_MIN_OPACITY = 40
 PANEL_DOCKS = ("", "top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right", "pointer")
 DIAL_MODES = ("press", "cw", "ccw")
 MAX_DIAL_LAYERS = 64
+MAX_PREVIEW_GRID = 8
 DECK_ID = re.compile(r"streamlux-[0-9a-f]{32}\Z")
 PINNED_PARENT = "streamlux-pinned-keys"
 KEY_ADDRESS = re.compile(r"(?:[0-9]|[1-9][0-9]),(?:[0-9]|[1-9][0-9])\Z")
@@ -315,6 +316,20 @@ class Page:
         return result
 
 
+@dataclass(frozen=True)
+class PreviewGrid:
+    rows: int
+    columns: int
+
+    @classmethod
+    def from_data(cls, data):
+        if isinstance(data, dict):
+            rows, columns = data.get("rows"), data.get("columns")
+            if all(type(size) is int and 1 <= size <= MAX_PREVIEW_GRID for size in (rows, columns)):
+                return cls(rows, columns)
+        return None
+
+
 @dataclass
 class Profile:
     name: str
@@ -329,6 +344,7 @@ class Profile:
     preview_model: str = ""
     source_application: str = ""
     windows_application: str = ""
+    preview_grid: PreviewGrid | None = None
 
     @property
     def page(self):
@@ -494,7 +510,8 @@ def read_profiles(data, *, strict=False):
                          source_model=source_device_model(profile.get("source_model")),
                          preview_model=source_device_model(profile.get("preview_model")),
                          source_application=source_application_name(profile.get("source_application")),
-                         windows_application=windows_profile_application(profile.get("windows_application")))
+                         windows_application=windows_profile_application(profile.get("windows_application")),
+                         preview_grid=PreviewGrid.from_data(profile.get("preview_grid")))
         if "pinned" in profile:
             parsed.pinned = read_page(profile["pinned"])
             if (parsed.pinned.id != PINNED_PARENT or parsed.pinned.parent or parsed.pinned.folder_exit_ms is not None

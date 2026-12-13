@@ -147,7 +147,14 @@ def main():
         from streamlux.backup import export_backup
         from streamlux.gestures import HOLD_MS
         from streamlux.importer import read_profiles
-        from streamlux.model import Binding, DialStack, Page, Profile, Store
+        from streamlux.model import (
+            Binding,
+            DialStack,
+            Page,
+            PreviewGrid,
+            Profile,
+            Store,
+        )
         from streamlux.ui import Application, Gdk, Gtk
 
         app = Application(SimpleNamespace(config=path, preview=True, background=False))
@@ -486,6 +493,66 @@ def main():
             win.workspace.profiles[:] = [item for item in win.workspace.profiles if item.id not in {source.id, fitted_id}]
             win.save()
             win.refresh()
+
+        def check_custom_key_grid(win):
+            original_id = win.profile.id
+            brightness = win.workspace.brightness
+            source = Profile("Custom grid fixture", preview_model="Stream Deck +")
+            source.page.keys["0,0"] = Binding("set_brightness", value="55")
+            source.page.dials["3:press"] = Binding("set_brightness", value="57")
+            win.workspace.profiles.append(source)
+            win.choose_profile(source)
+            win.show_view("settings")
+
+            def open_grid(rows, columns):
+                editor_button(win.views, "Custom key grid…").emit("clicked")
+                dialog = next(window for window in Gtk.Window.list_toplevels()
+                              if window.get_title() == "Custom key grid")
+                row, column = descendants(dialog, Gtk.SpinButton)
+                row.set_value(rows)
+                column.set_value(columns)
+                return dialog
+
+            open_grid(8, 8).response(Gtk.ResponseType.OK)
+            assert source.preview_grid == Store(path).load().profile.preview_grid == PreviewGrid(8, 8)
+            assert (win.editor_layout.rows, win.editor_layout.columns, win.editor_layout.dials) == (8, 8, 4)
+            source.page.keys["7,7"] = Binding("set_brightness", value="63")
+            win.refresh()
+            win.open_control_panel()
+            panel = win.panel
+            panel.sync()
+            assert len([key for group, key in panel.buttons if group == "keys"]) == 64
+            panel.buttons[("keys", 63)].emit("clicked")
+            assert win.workspace.brightness == 63
+            panel.close()
+
+            dialog = open_grid(1, 1)
+            dialog.response(Gtk.ResponseType.OK)
+            assert dialog.get_visible() and win.profile is source
+            assert any("stays outside the selected grid" in label.get_text() for label in descendants(dialog, Gtk.Label))
+            dialog.response(Gtk.ResponseType.CANCEL)
+            open_grid(2, 3).response(Gtk.ResponseType.OK)
+            review = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Review fitted profile")
+            assert win.profile is source and source.preview_grid == PreviewGrid(8, 8)
+            editor_button(review, "Create fitted copy").emit("clicked")
+            fitted = win.profile
+            assert fitted.id != source.id and fitted.preview_grid == PreviewGrid(2, 3)
+            assert fitted.page.keys["1,0"].value == "63" and source.page.keys["7,7"].value == "63"
+            assert fitted.page.dials["3:press"] == source.page.dials["3:press"]
+            assert (win.editor_layout.rows, win.editor_layout.columns) == (2, 3)
+            open_grid(2, 3).response(Gtk.ResponseType.REJECT)
+            assert fitted.preview_grid is None and win.editor_layout.columns == 4
+            win.change_history(True)
+            assert win.profile.preview_grid == PreviewGrid(2, 3)
+
+            win.brightness.set_value(brightness)
+            win.choose_profile(next(item for item in win.workspace.profiles if item.id == original_id))
+            win.workspace.profiles[:] = [item for item in win.workspace.profiles if item.id not in {source.id, fitted.id}]
+            win.show_view("deck")
+            win.save()
+            win.refresh()
+            print("Custom key grid saved an 8 × 8 preview, ran its last key, and reviewed a smaller copy with dials")
 
         def check_page_icons(win):
             original_id = win.profile.id
@@ -951,6 +1018,8 @@ def main():
                 complete.add("review fitted Windows export keys and trigger an action from its More folder")
                 check_native_profile_fit(win)
                 complete.add("fit profile keys and dials in a Linux copy and route simulated deck input")
+                check_custom_key_grid(win)
+                complete.add("save, use, shrink and reset a custom virtual grid")
                 check_page_icons(win)
                 complete.add("import, edit, undo and export page icons")
                 complete.add("cancel an Elgato import before adding profiles or staged media")
@@ -1234,8 +1303,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 25:
-            raise RuntimeError(f"Expected 25 desktop workflows, completed {len(complete)}")
+        if len(complete) != 26:
+            raise RuntimeError(f"Expected 26 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

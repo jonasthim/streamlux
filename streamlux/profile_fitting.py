@@ -5,7 +5,8 @@ from collections import deque
 from copy import deepcopy
 from dataclasses import replace
 
-from .model import DIAL_MODES, KEY_ADDRESS, Binding, Page, uid
+from .layouts import CUSTOM_GRID_NAME
+from .model import DIAL_MODES, KEY_ADDRESS, Binding, Page, PreviewGrid, uid
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 
 KEY_COORDINATES = re.compile(r"[0-9]{1,2},[0-9]{1,2}")
@@ -15,6 +16,12 @@ PAGE_ACTIONS = {"back", "next", "previous", "page", "switch_profile"}
 
 def key_slots(layout):
     return [layout.key_address_at(index) for index in range(layout.rows * layout.columns)]
+
+
+def keys_outside(profile, target):
+    slots = set(key_slots(target))
+    return [(page, address) for page in (profile.pinned, *profile.pages) for address, binding in page.keys.items()
+            if address not in slots and binding.kind != "empty"]
 
 
 def can_change_page(binding):
@@ -287,7 +294,11 @@ def prepare_fitted_profile(workspace, source, target):
     copy.application_id = ""
     copy.plugin_source = None
     copy.source_uuid = ""
-    copy.preview_model = target.name
+    if target.name == CUSTOM_GRID_NAME:
+        copy.preview_grid = PreviewGrid(target.rows, target.columns)
+    else:
+        copy.preview_model = target.name
+        copy.preview_grid = None
     notes = fit_pinned_keys(copy, target)
     budget = sum(len(page.keys) for page in copy.pages)
     groups = []
@@ -302,10 +313,8 @@ def prepare_fitted_profile(workspace, source, target):
         notes.extend(fit_page_dials(copy, pages, target))
     copy.pages = [page for pages in groups for page in pages]
     remap_fitted_pages(copy, source, workspace.profiles)
-    slots = set(key_slots(target))
     remaining = [f"{page.name} · Key {address} stays outside the selected grid."
-                 for page in (copy.pinned, *copy.pages) for address, binding in page.keys.items()
-                 if address not in slots and binding.kind != "empty"]
+                 for page, address in keys_outside(copy, target)]
     for page in (copy.pinned, *copy.pages):
         remaining.extend(f"{page.name} · Dial {int(index) + 1} stays outside the selected layout."
                          for index in extra_dials(page, target))

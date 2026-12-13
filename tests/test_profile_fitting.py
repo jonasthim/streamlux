@@ -4,8 +4,21 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from streamlux.layouts import PREVIEW_MODELS
-from streamlux.model import Binding, DialStack, Page, Profile, Store, Workspace
+from streamlux.layouts import (
+    PREVIEW_MODELS,
+    custom_key_layout,
+    fit_profile,
+    profile_preview,
+)
+from streamlux.model import (
+    Binding,
+    DialStack,
+    Page,
+    PreviewGrid,
+    Profile,
+    Store,
+    Workspace,
+)
 from streamlux.profile_fitting import key_slots, prepare_fitted_profile
 from streamlux.profile_sharing import add_profiles
 
@@ -14,6 +27,32 @@ PLUS = PREVIEW_MODELS["Stream Deck +"]
 
 
 class ProfileFittingTest(unittest.TestCase):
+    def test_virtual_grid_round_trip_and_fit_back_to_a_hardware_preset(self):
+        source = Profile("Live", preview_model=PLUS.name, preview_grid=PreviewGrid(8, 8))
+        source.page.keys["7,7"] = Binding("mute")
+        source.page.keys["11,6"] = Binding()
+        workspace = Workspace(profiles=[source])
+        parsed = Workspace.from_data(workspace.to_data())
+        self.assertEqual(parsed.profile.preview_grid, PreviewGrid(8, 8))
+        preview = profile_preview(parsed.profile, MINI)
+        self.assertEqual((preview.rows, preview.columns, preview.dials), (8, 8, 4))
+        self.assertEqual(fit_profile(preview, parsed.profile), preview)
+
+        target = custom_key_layout(PLUS, PreviewGrid(2, 3))
+        fitted, _, remaining = prepare_fitted_profile(workspace, source, target)
+        self.assertEqual(remaining, [])
+        self.assertEqual(fitted.preview_grid, PreviewGrid(2, 3))
+        self.assertEqual(profile_preview(fitted, MINI), target)
+        self.assertEqual(fitted.page.keys["0,0"].kind, "mute")
+        preset, _, _ = prepare_fitted_profile(workspace, source, MINI)
+        self.assertIsNone(preset.preview_grid)
+        self.assertEqual(profile_preview(preset, PLUS), MINI)
+
+        data = workspace.to_data()
+        for invalid in (None, {}, {"rows": 9, "columns": 3}, {"rows": 2, "columns": True}):
+            data["profiles"][0]["preview_grid"] = invalid
+            self.assertIsNone(Workspace.from_data(data).profile.preview_grid)
+
     def test_move_pin_and_override_keep_local_links_and_leave_timed_action_on_its_page(self):
         source = Profile("Live", application_id="live.desktop")
         home = source.page

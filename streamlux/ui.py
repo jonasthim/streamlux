@@ -101,6 +101,7 @@ from .layouts import (
     GALLEON_100_NAME,
     PREVIEW_MODELS,
     PREVIEWS,
+    custom_key_layout,
     fit_profile,
     profile_preview,
 )
@@ -109,12 +110,14 @@ from .model import (
     DECK_IDLE_MINUTES,
     DIAL_MODES,
     KEY_GESTURES,
+    MAX_PREVIEW_GRID,
     PINNED_PARENT,
     Binding,
     DialStack,
     KeyAppearance,
     Page,
     PluginProfileSource,
+    PreviewGrid,
     Profile,
     Store,
     Workspace,
@@ -124,7 +127,7 @@ from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .panel_shortcut import PanelShortcut
 from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
-from .profile_fitting import prepare_fitted_profile
+from .profile_fitting import keys_outside, prepare_fitted_profile
 from .profile_import import elgato_pack_entries, prepare_elgato_import
 from .profile_setup import application_setup, setup_editor_page, setup_issues
 from .profile_sharing import (
@@ -847,7 +850,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.preview_handler = self.preview_picker.connect("notify::selected", self.change_preview)
         self.preview_status = label("", "subtle")
         self.preview_status.set_wrap(True)
-        card.append(self.preview_picker)
+        preview_actions = box(spacing=8)
+        preview_actions.append(self.preview_picker)
+        preview_actions.append(button("Custom key grid…", lambda _: self.edit_preview_grid(), "quiet"))
+        card.append(preview_actions)
         card.append(self.preview_status)
         runtime = box(True, 12, "settings-card")
         content.append(runtime)
@@ -2135,11 +2141,15 @@ class MainWindow(Gtk.ApplicationWindow):
         before = self.workspace.snapshot()
         previous = self.layout
         self.profile.preview_model = self.preview_choices[index]
+        self.profile.preview_grid = None
+        self.commit_preview_edit("change device preview", before, previous)
+
+    def commit_preview_edit(self, description, before, previous):
         if self.usb_layout is None and self.layout != previous:
             self.deck_view.sdk_profiles.clear()
             self.deck_view.sdk_pages.clear()
             self.selection = ("keys", self.editor_layout.key_address(0, 0))
-        self.commit_edit("change device preview", before)
+        self.commit_edit(description, before)
 
     def show_preview(self):
         selected = self.profile.preview_model
@@ -2148,9 +2158,83 @@ class MainWindow(Gtk.ApplicationWindow):
             self.preview_picker.handler_block(self.preview_handler)
             self.preview_picker.set_selected(index)
             self.preview_picker.handler_unblock(self.preview_handler)
-        model = profile_preview(self.profile, self.preview).name
-        self.preview_status.set_text(f"{self.profile.name} · {model}")
-        self.preview_status.set_tooltip_text(self.profile.source_model or model)
+        layout = profile_preview(self.profile, self.preview)
+        details = layout.name
+        if self.profile.preview_grid:
+            details = f"{layout.columns} × {layout.rows} custom key grid"
+            fitted = fit_profile(layout, self.profile)
+            if (layout.columns, layout.rows) != (fitted.columns, fitted.rows):
+                details += f" · {fitted.columns} × {fitted.rows} with current assignments"
+        self.preview_status.set_text(f"{self.profile.name} · {details}")
+        self.preview_status.set_tooltip_text(self.profile.source_model or details)
+
+    def edit_preview_grid(self):
+        source = self.profile
+        preview = profile_preview(source, self.preview)
+        dialog = Gtk.Dialog(title="Custom key grid", transient_for=self, modal=True, default_width=400)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(label(source.name, "section-title"))
+        controls = box(spacing=12)
+        content.append(controls)
+        fields = {}
+        for caption, size in (("Rows", preview.rows), ("Columns", preview.columns)):
+            control = Gtk.SpinButton.new_with_range(1, MAX_PREVIEW_GRID, 1)
+            control.set_value(min(size, MAX_PREVIEW_GRID))
+            control.set_numeric(True)
+            control.update_property([Gtk.AccessibleProperty.LABEL], [caption])
+            controls.append(label(caption))
+            controls.append(control)
+            fields[caption] = control
+        hint = label("", "subtle")
+        hint.set_wrap(True)
+        content.append(hint)
+        if source.preview_grid is not None:
+            dialog.add_button("Reset grid", Gtk.ResponseType.REJECT).add_css_class("quiet")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        apply = dialog.add_button("Apply", Gtk.ResponseType.OK)
+        apply.add_css_class("accent")
+
+        def grid_and_target():
+            grid = PreviewGrid(fields["Rows"].get_value_as_int(), fields["Columns"].get_value_as_int())
+            return grid, custom_key_layout(fit_profile(preview, source), grid)
+
+        def update(*_args):
+            _, target = grid_and_target()
+            overflow = keys_outside(source, target)
+            apply.set_label("Review fitted copy" if overflow else "Apply")
+            hint.set_text("Review where assignments will move in a new profile." if overflow
+                          else "Used in Virtual preview and its on-screen controls.")
+
+        def respond(_, response):
+            if response not in (Gtk.ResponseType.OK, Gtk.ResponseType.REJECT) or self.profile is not source:
+                dialog.destroy()
+                return
+            for control in fields.values():
+                control.update()
+            grid, target = grid_and_target()
+            if response == Gtk.ResponseType.REJECT:
+                grid = None
+            elif keys_outside(source, target):
+                profile, notes, remaining = prepare_fitted_profile(self.workspace, source, target)
+                if remaining:
+                    hint.set_text(f"Some assignments cannot fit. {remaining[0]}")
+                    return
+                dialog.destroy()
+                self.review_profile_changes("Review fitted profile", profile.name, notes,
+                                            "Create fitted copy", lambda: self.save_fitted_profile(profile))
+                return
+            dialog.destroy()
+            before, previous = self.workspace.snapshot(), self.layout
+            source.preview_grid = grid
+            self.commit_preview_edit("change custom key grid", before, previous)
+
+        for control in fields.values():
+            control.connect("value-changed", update)
+        update()
+        dialog.connect("response", respond)
+        dialog.present()
 
     def on_brightness(self, scale):
         brightness = int(scale.get_value())

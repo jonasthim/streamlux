@@ -11,6 +11,7 @@ from streamlux.model import (
     DeckAssignment,
     Page,
     PluginProfileSource,
+    PreviewGrid,
     Profile,
     Store,
     Workspace,
@@ -38,6 +39,7 @@ class ProfileBundleTest(unittest.TestCase):
             studio, live, unused = Profile("Studio"), Profile("Live"), Profile("Unused")
             studio.source_model = "20GBD9901"
             studio.preview_model = "Stream Deck Neo"
+            studio.preview_grid = PreviewGrid(5, 6)
             studio.plugin_source = PluginProfileSource("test.plugin", "Studio", 7, True)
             studio.application_id = "fixture.desktop"
             studio.source_application = "Studio.exe"
@@ -88,6 +90,7 @@ class ProfileBundleTest(unittest.TestCase):
             self.assertIsNone(added_studio.plugin_source)
             self.assertTrue(studio.readonly)
             self.assertEqual((added_studio.source_model, added_studio.preview_model), ("20GBD9901", "Stream Deck Neo"))
+            self.assertEqual(added_studio.preview_grid, PreviewGrid(5, 6))
             switch = added_studio.page.keys["0,0"].steps[0]
             self.assertEqual((switch.value, switch.settings["target_page"]), (added_live.id, backstage.id))
             back = added_live.pinned.dials["0:press"]

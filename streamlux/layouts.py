@@ -7,6 +7,7 @@ from .model import PEDAL_MODEL, Layout
 GALLEON_100_NAME = "Galleon 100 SD"
 GALLEON_100_MODEL = "GRETSCH"
 CLASSIC_USB_MODELS = {0x0060: "Stream Deck (2017)", 0x006D: "Stream Deck (2019)"}
+CUSTOM_GRID_NAME = "Custom key grid"
 
 PREVIEWS = [
     Layout("Stream Deck +", 2, 4, 4),
@@ -70,7 +71,9 @@ def fit_profile(base, profile):
     infobar = base.infobar or has_infobar(profile)
     max_rows, max_columns, max_dials = max(last_row + 1, 8), max(columns, 16), max(dials, 6)
     for page in (*profile.pages, profile.pinned):
-        for address in page.keys:
+        for address, binding in page.keys.items():
+            if base.name == CUSTOM_GRID_NAME and binding.kind == "empty":
+                continue
             x, _, y = address.partition(",")
             if x.isdecimal() and y.isdecimal() and len(x) <= 2 and len(y) <= 2:
                 col, row = int(x), int(y)
@@ -87,7 +90,17 @@ def fit_profile(base, profile):
     return Layout("Expanded profile", rows, columns, dials, infobar, base.model_name or base.name, first_row)
 
 
+def custom_key_layout(base, grid):
+    return replace(base, name=CUSTOM_GRID_NAME, rows=grid.rows, columns=grid.columns,
+                   model_name=base.model_name or base.name, key_row_offset=0)
+
+
 def profile_preview(profile, fallback):
+    base = default_preview(profile, fallback)
+    return custom_key_layout(base, profile.preview_grid) if profile.preview_grid else base
+
+
+def default_preview(profile, fallback):
     if profile.preview_model in PREVIEW_MODELS:
         return PREVIEW_MODELS[profile.preview_model]
     if model := ELGATO_LAYOUTS.get(profile.source_model.upper()):
