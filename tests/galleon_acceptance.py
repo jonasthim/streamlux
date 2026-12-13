@@ -42,6 +42,11 @@ def exercise(path, desktop, compact):
     from streamlux.ui import Application, GLib
     from streamlux.usb import GALLEON_USB, Galleon100SD, USBDeviceManager, host_clock
 
+    host_offset = 0.0
+
+    def device_time():
+        return host_clock() + host_offset
+
     sysfs = path.parent / "sysfs"
     sysfs.mkdir()
 
@@ -59,9 +64,9 @@ def exercise(path, desktop, compact):
         fixture = ReportTransport(name)
         return SimpleNamespace(path=name, number=number, product=product, reports=fixture.reports, present=True,
                                opens=0, closes=0, pings=0, screen=None, screen_writes=0, brightness=None, keys={},
-                               last_feature_at=None, leds={}, ring_writes=[])
+                               last_feature_at=None, last_ping=None, mode_ready_at=None, leds={}, ring_writes=[])
 
-    first, moved = module("1-1", 0), module("1-2", 0)
+    first, moved, interrupted = module("1-1", 0), module("1-2", 0), module("1-4", 0)
     keypad, consumer, keyboard = module("1-1", 1), module("1-1", 2), module("1-3", 0, 0x2B0C)
     inventory = [first, keypad, consumer, keyboard]
 
@@ -82,6 +87,7 @@ def exercise(path, desktop, compact):
         def open(self):
             self.module.opens += 1
             super().open()
+            self.module.opened_at = device_time()
 
         def close(self):
             if self.opened:
@@ -94,6 +100,8 @@ def exercise(path, desktop, compact):
             return super().read(length)
 
         def write_feature(self, payload):
+            if not self.module.present:
+                raise TransportError("Test device unplugged")
             assert self.opened and len(payload) == 32
             now = time.monotonic()
             if self.module.last_feature_at is not None:
@@ -101,6 +109,11 @@ def exercise(path, desktop, compact):
             self.module.last_feature_at = now
             if payload[:2] == b"\x03\x27":
                 assert not any(payload[2:])
+                ping = device_time()
+                assert ping - self.module.opened_at >= .199
+                if self.module.last_ping is None or ping - self.module.last_ping >= 2.0:
+                    self.module.mode_ready_at = ping + 1
+                self.module.last_ping = ping
                 self.module.pings += 1
             elif payload[:2] == b"\x03\x24":
                 index = payload[2]
@@ -113,6 +126,7 @@ def exercise(path, desktop, compact):
 
         def write(self, payload):
             assert self.opened and self.module.pings and len(payload) == 1024
+            assert device_time() >= self.module.mode_ready_at
             if payload[:2] == b"\x02\x07":
                 index = payload[2]
                 assert 0 <= index < 12
@@ -227,9 +241,13 @@ def exercise(path, desktop, compact):
     app = Application(SimpleNamespace(config=path, preview=False, background=False))
     audio_start = patch.object(AudioMonitor, "start", lambda monitor: monitor.publish_status(CHECKING))
     audio_start.start()
+    clock = patch("streamlux.usb.host_clock", new=device_time)
+    clock.start()
     with patch("streamlux.ui.Hardware", side_effect=hardware):
         app.register(None)
+        started = time.monotonic()
         app.activate()
+        activate_time = time.monotonic() - started
     win = app.window
     if compact:
         win.set_default_size(960, 660)
@@ -277,10 +295,14 @@ def exercise(path, desktop, compact):
         leds = (5, 4, 7, 6) if index == 0 else (3, 2, 1, 0)
         return tuple(module.leds.get(led) for led in leds)
 
-    host_offset = 0.0
-    clock = patch("streamlux.usb.host_clock", side_effect=lambda: host_clock() + host_offset)
-    clock.start()
+    def check_editor_responsive(module, screen_writes):
+        on_idle = []
+        GLib.idle_add(lambda: on_idle.append(module.screen_writes))
+        wait_until(lambda: on_idle)
+        assert on_idle == [screen_writes]
+
     try:
+        check_editor_responsive(first, 0)
         wait_until(lambda: win.hardware.deck and win.panel.dial_routes.get(1) and first.screen is not None)
         assert win.hardware.deck.id() == first.path and win.layout == layout and not win.hardware.deck.is_touch()
         assert win.plugins.device_type(win.layout) == 12
@@ -289,7 +311,7 @@ def exercise(path, desktop, compact):
             assert frame.size == (160, 160)
         with Image.open(io.BytesIO(first.screen)) as frame:
             assert frame.size == (720, 384)
-        assert first.pings >= 3
+        assert first.pings >= 2
         dark = (0, 0, 0)
         assert ring(first, 0) == ring(first, 1) == (dark,) * 4
         assert win.audio_monitor.targets == {left_target, right_target}
@@ -304,8 +326,12 @@ def exercise(path, desktop, compact):
         win.sync_deck()
         assert first.screen_writes == screen_writes
         host_offset += 3.0
+        started = time.monotonic()
         win.sync_deck()
-        assert first.screen_writes == screen_writes + 1 and first.brightness == 70
+        recovery_time = time.monotonic() - started
+        assert first.screen_writes == screen_writes
+        check_editor_responsive(first, screen_writes)
+        wait_until(lambda: first.screen_writes == screen_writes + 1 and first.brightness == 70)
         assert first.ring_writes[ring_writes:] == [5, 4, 7, 6, 3, 2, 1, 0]
         assert pixel(first.screen, (500, 198))[1] > 170
         assert pixel(first.screen, (500, 6))[1] < 100
@@ -350,6 +376,12 @@ def exercise(path, desktop, compact):
         wait_until(lambda: first.brightness == 20 and pixel(first.screen, (360, 192))[0] > 200)
         assert pixel(first.keys[11], (80, 80))[2] > 200
         assert ring(first, 0) == ring(first, 1) == (dark,) * 4
+        screen_writes = first.screen_writes
+        host_offset += 3.0
+        win.sync_deck()
+        check_editor_responsive(first, screen_writes)
+        wait_until(lambda: first.screen_writes == screen_writes + 1)
+        assert first.brightness == 20 and ring(first, 0) == ring(first, 1) == (dark,) * 4
         dial(first, turn=True, left=1)
         wait_until(lambda: not win.hardware.sleeping and first.brightness == 25)
         publish_audio(41, right=51)
@@ -358,13 +390,28 @@ def exercise(path, desktop, compact):
         first.present = False
         wait_until(lambda: first.closes == 1)
         pings = first.pings
+        inventory[:] = [interrupted, keyboard]
+        win.scan(now=True)
+        win.scan(now=True)
+        wait_until(lambda: interrupted.pings >= 1)
+        check_editor_responsive(interrupted, 0)
+        interrupted_session = win.hardware.session
+        interrupted.present = False
         inventory[:] = [moved, keyboard]
+        started = time.monotonic()
         win.scan(now=True)
         win.scan(now=True)
+        reconnect_time = time.monotonic() - started
+        assert interrupted.closes == 1
+        check_editor_responsive(moved, 0)
+        with patch.object(win.hardware, "output_ready") as ready:
+            win.hardware.redraw_after_settling(interrupted_session)
+            ready.assert_not_called()
         wait_until(lambda: win.hardware.deck and win.hardware.deck.id() == moved.path and moved.screen is not None)
         assert win.page.dial_stacks["1"].selected == 1 and moved.brightness == 25
         wait_until(lambda: moved.pings >= 2)
-        assert first.pings == pings and not any(state.opens for state in (keypad, consumer, keyboard))
+        assert first.pings == pings and interrupted.screen_writes == 0
+        assert not any(state.opens for state in (keypad, consumer, keyboard))
         publish_audio(41, right=51)
         wait_until(lambda: ring(moved, 1) == ((64, 42, 17), (64, 42, 17), (64, 42, 17), dark))
         press(True, moved)
@@ -374,6 +421,8 @@ def exercise(path, desktop, compact):
         print(f"{desktop}: Galleon restored both dial slots and their route, recognized tap and hold, and exported the selection")
         print(f"{desktop}: Galleon USB discovery, keepalive recovery, key images, upper display, sleep, and reconnect passed")
         print(f"{desktop}: Galleon dial rings followed volume and mute, respected brightness, and recovered after sleep and reconnect")
+        print(f"{desktop}: Galleon editor remained responsive during USB settling "
+              f"(activation {activate_time:.3f}s, recovery sync {recovery_time:.3f}s, reconnect scans {reconnect_time:.3f}s)")
     finally:
         app.close_application()
         clock.stop()

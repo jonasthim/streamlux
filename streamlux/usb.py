@@ -73,8 +73,11 @@ class Galleon100SD(StreamDeckPlus):
         self.host_lock = Lock()
         self.last_keepalive = None
         self.next_feature_at = 0.0
+        self.first_keepalive_at = 0.0
         self.display_ready_at = 0.0
+        self.stream_ready = False
         self.display_reset = False
+        self.output_ready = None
 
     def open(self):
         if self.is_open():
@@ -92,15 +95,17 @@ class Galleon100SD(StreamDeckPlus):
     def close(self):
         self.run_read_thread = False
         with self.host_lock:
+            self.stream_ready = False
             super().close()
 
     def _maintain_host_mode(self, now):
-        if self.last_keepalive is None or now - self.last_keepalive >= HOST_MODE_TIMEOUT:
-            self.display_ready_at = now + HOST_MODE_SETTLE
-            self.display_reset = True
         if self.last_keepalive is None or now - self.last_keepalive >= KEEPALIVE_INTERVAL:
             self._write_feature(0x27)
-            self.last_keepalive = now
+            sent_at = host_clock()
+            if self.last_keepalive is None or sent_at - self.last_keepalive >= HOST_MODE_TIMEOUT:
+                self.display_ready_at = sent_at + HOST_MODE_SETTLE
+                self.stream_ready = False
+            self.last_keepalive = sent_at
 
     def _write_feature(self, command, *args):
         delay = self.next_feature_at - host_clock()
@@ -110,23 +115,19 @@ class Galleon100SD(StreamDeckPlus):
         self.next_feature_at = host_clock() + FEATURE_REPORT_SPACING
 
     def prepare_display(self):
-        """Keep the host active and report when retained output needs redrawing."""
+        """Return None while settling, or whether the output cache needs redrawing."""
         with self.host_lock:
-            now = host_clock()
-            self._maintain_host_mode(now)
-            while now < self.display_ready_at:
-                sleep(min(KEEPALIVE_INTERVAL, self.display_ready_at - now))
-                now = host_clock()
-                self._maintain_host_mode(now)
+            if not self.stream_ready or host_clock() - self.last_keepalive >= HOST_MODE_TIMEOUT:
+                return None
             reset, self.display_reset = self.display_reset, False
             return reset
 
     def _reset_key_stream(self):
         self._verify_interface()
-        sleep(DEVICE_OPEN_SETTLE)
+        # The reader observes the firmware's open and host-mode settling deadlines.
+        self.first_keepalive_at = host_clock() + DEVICE_OPEN_SETTLE
         self.last_keepalive = None
-        self.prepare_display()
-        super()._reset_key_stream()
+        self.stream_ready = False
 
     def _verify_interface(self):
         if not is_galleon_interface(self.device.path(), self.sysfs):
@@ -134,7 +135,19 @@ class Galleon100SD(StreamDeckPlus):
 
     def _read_control_states(self):
         with self.host_lock:
-            self._maintain_host_mode(host_clock())
+            now = host_clock()
+            if not self.run_read_thread or now < self.first_keepalive_at:
+                return None
+            self._maintain_host_mode(now)
+            if now < self.display_ready_at:
+                return None
+            notify = not self.stream_ready
+            if notify:
+                super()._reset_key_stream()
+                self.stream_ready = True
+                self.display_reset = True
+        if notify and self.output_ready is not None:
+            self.output_ready()
         report = self.device.read(512)
         if not report:
             return None

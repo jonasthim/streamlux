@@ -374,6 +374,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def create_deck_view(self):
         hardware = Hardware(GLib.idle_add, lambda *args: self.on_hardware(*args, device=view))
+        hardware.output_ready = self.schedule_sync
         hardware.locked_input = lambda *args: self.track_locked_input(view, *args)
         hardware.set_input_locked(self.input_paused)
         gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True, device=view),

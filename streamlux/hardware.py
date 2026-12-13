@@ -305,6 +305,7 @@ class Hardware:
     def __init__(self, dispatch, callback, *, identity=physical_identity, clock=monotonic):
         self.dispatch = dispatch
         self.callback = callback
+        self.output_ready = None
         self.locked_input = None
         self.input_locked = False
         self.input_epoch = object()
@@ -397,6 +398,8 @@ class Hardware:
             if deck.is_touch():
                 deck.set_touchscreen_callback(lambda _, event, value: emit(
                     "touch", event.name, "touch", value))
+            if isinstance(deck, Galleon100SD):
+                deck.output_ready = lambda: self.dispatch(self.redraw_after_settling, session)
             deck.open()
         except (OSError, TransportError, ValueError):
             if deck.is_open():
@@ -459,16 +462,30 @@ class Hardware:
         self.last_brightness = None
         self.last_idle = None
 
+    def redraw_after_settling(self, session):
+        if self.owns_input(session) and self.output_ready is not None:
+            self.output_ready()
+        return False
+
+    def prepare_display(self):
+        if not self.has_display:
+            return False
+        if isinstance(self.deck, Galleon100SD):
+            reset = self.deck.prepare_display()
+            if reset is None:
+                return False
+            if reset:
+                self.invalidate_outputs()
+        return True
+
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
              infobar=None, dial_frames=None, key_statuses=None, dial_statuses=None):
-        if not self.has_display:
-            return
-        deck = self.deck
         if self.sleeping:
             self.sync_idle()
             return
-        if isinstance(deck, Galleon100SD) and deck.prepare_display():
-            self.invalidate_outputs()
+        if not self.prepare_display():
+            return
+        deck = self.deck
         self.last_idle = None
         self.sync_brightness(deck, brightness)
         key_size = deck.key_image_format()["size"]
@@ -525,11 +542,9 @@ class Hardware:
             self.last_screen = payload
 
     def sync_idle(self, frame=None, brightness=0, fit="fill"):
-        if not self.has_display:
+        if not self.prepare_display():
             return
         deck = self.deck
-        if isinstance(deck, Galleon100SD) and deck.prepare_display():
-            self.invalidate_outputs()
         brightness = brightness if frame is not None else 0
         self.sync_brightness(deck, brightness)
         if isinstance(deck, (StreamDeckStudio, Galleon100SD)):
