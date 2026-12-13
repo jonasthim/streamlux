@@ -1,9 +1,11 @@
 import json
+import os
 import shlex
 import zipfile
 from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -218,10 +220,18 @@ ROUTED_DIAL_HOLD_SECONDS = 3
 class Application(Gtk.Application):
     def __init__(self, args):
         flags = Gio.ApplicationFlags.HANDLES_COMMAND_LINE
-        if args.config or args.preview:
+        identity = "dev.streamlux.Streamlux"
+        config = Path(args.config).absolute() if args.config else None
+        if config is not None:
+            try:
+                config = config.resolve()
+            except (OSError, RuntimeError):
+                pass
+        if args.preview:
             flags |= Gio.ApplicationFlags.NON_UNIQUE
-        super().__init__(application_id="dev.streamlux.Streamlux",
-                         flags=flags)
+        elif config is not None:
+            identity += ".Workspace" + sha256(os.fsencode(config)).hexdigest()
+        super().__init__(application_id=identity, flags=flags)
         self.add_main_option("panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Open on-screen controls", None)
         self.add_main_option("toggle-panel", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE, "Toggle on-screen controls", None)
         self.add_main_option("panel-id", 0, GLib.OptionFlags.NONE, GLib.OptionArg.STRING, "Target a saved panel", None)
@@ -229,7 +239,7 @@ class Application(Gtk.Application):
         self.add_main_option("background", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
                              "Start with the editor hidden", None)
         self.args = args
-        self.store = Store(args.config)
+        self.store = Store(config)
         self.load_error = None
         self.window = None
         self.tray = None
@@ -2302,8 +2312,9 @@ class MainWindow(Gtk.ApplicationWindow):
                                    "quiet", "input-dialpad-symbolic")
             toggle_button.set_sensitive(profile is not None)
             row.append(toggle_button)
-            row.append(button("Copy shortcut command", lambda _, target=identity: self.copy_panel_command(target),
-                              "quiet", "edit-copy-symbolic"))
+            if not self.app.get_flags() & Gio.ApplicationFlags.NON_UNIQUE:
+                row.append(button("Copy shortcut command", lambda _, target=identity: self.copy_panel_command(target),
+                                  "quiet", "edit-copy-symbolic"))
             row.append(button("Edit panel", lambda _, target=identity: self.edit_virtual_panel(target),
                               "quiet", "document-edit-symbolic"))
             row.append(button("Remove panel", lambda _, target=identity: self.confirm_remove_virtual_panel(target),

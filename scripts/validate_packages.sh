@@ -178,7 +178,7 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     ' bash "$scratch" "$python_for_desktop" "$repo/tests/window_layout_acceptance.py" \
         "$repo/tests/panel_acceptance.py" "$repo/tests/close_windows_acceptance.py"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
-    "$repo/tests/panel_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
+    "$repo/tests/panel_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux" --separate-workspace
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$focus_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 dbus-run-session -- env XDG_CURRENT_DESKTOP=GNOME bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \

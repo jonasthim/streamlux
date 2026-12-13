@@ -40,7 +40,7 @@ With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` 
 - `streamlux --panel` opens the on-screen controls.
 - `streamlux --toggle-panel` shows or hides the on-screen controls. Use this command for a shortcut in your desktop settings.
 - `streamlux --mixer` opens the application mixer in the control window.
-- `streamlux --config /path/to/workspace.json` opens a separate workspace.
+- `streamlux --config /path/to/workspace.json` opens a separate workspace. Later commands for that path reach its running instance.
 - The first launch opens the first available deck. Later launches wait for the last selected deck or reopen **Virtual preview**, according to your toolbar selection. Choose **Auto-connect** from the preview to accept the first available deck again. If the USB connection drops, pending gestures and sequences started from that deck are canceled. Streamlux repaints the deck and restores its brightness on reconnect. Linux must grant your desktop session access to the USB device. See the [HIDAPI setup in the Stream Deck library documentation](https://python-elgato-streamdeck.readthedocs.io/en/stable/pages/installation.html#hid-backend-setup).
 
 Enable **Settings → Runtime → Start Streamlux when I log in** from the default workspace to start the deck in the background when your desktop session begins. Open Streamlux from the menu to show the same editor. The setting registers the launcher for your Linux user. If you move a portable copy or an AppImage, open it from the new location and enable the setting again. [Desktop autostart specification](https://specifications.freedesktop.org/autostart/latest/)

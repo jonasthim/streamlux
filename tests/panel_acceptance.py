@@ -46,6 +46,7 @@ def main():
     parser.add_argument("--compact", action="store_true")
     parser.add_argument("--layer", action="store_true")
     parser.add_argument("--virtual-output-change", action="store_true")
+    parser.add_argument("--separate-workspace", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(args.payload.resolve()))
 
@@ -57,7 +58,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="streamlux-controls-") as directory:
         work = Path(directory)
-        path = work / "workspace.json"
+        path = work / ("test workspace.json" if args.separate_workspace else "workspace.json")
         workspace = Workspace()
         home, child = workspace.profile.page, Page("Scenes", parent=workspace.profile.page.id)
         workspace.profile.pages.append(child)
@@ -83,7 +84,8 @@ def main():
         child.dials["5:press"] = Binding("set_brightness", "Sixth dial", "50")
         workspace.profile.pinned_keys["8,2"] = Binding("set_brightness", "Pinned", "42")
         Store(path).save(workspace)
-        app = Application(SimpleNamespace(config=None, preview=False, background=False))
+        app = Application(SimpleNamespace(config=path if args.separate_workspace else None,
+                                          preview=False, background=False))
         # A unique app receives real remote CLI invocations on the fixture's private session bus.
         app.args.preview = True
         app.store = Store(path)
@@ -105,7 +107,8 @@ def main():
 
         def remote_option(*options, expected=0):
             entry = "import sys; sys.path.insert(0,sys.argv.pop(1)); from streamlux.__main__ import main; sys.exit(main())"
-            command = [sys.executable, "-I", "-c", entry, str(args.payload.resolve()), *options]
+            config = ["--config", str(path)] if args.separate_workspace else []
+            command = [sys.executable, "-I", "-c", entry, str(args.payload.resolve()), *config, *options]
             with subprocess.Popen(command) as sender:
                 try:
                     wait_until(lambda: sender.poll() is not None)
@@ -272,7 +275,10 @@ def check_saved_panels(editor, path, wait_until, remote_option):
     editor.copy_panel_command(first_id)
     editor.get_clipboard().read_text_async(None, lambda clipboard, result: copied.append(clipboard.read_text_finish(result)))
     wait_until(lambda: copied)
-    assert shlex.split(copied[0])[-3:] == ["--toggle-panel", "--panel-id", first_id]
+    shortcut = shlex.split(copied[0])
+    assert shortcut[-3:] == ["--toggle-panel", "--panel-id", first_id]
+    if editor.app.args.config:
+        assert shortcut[-5:-3] == ["--config", str(path)]
 
     first.appearance.opacity.set_value(68)
     first.appearance.set_color("#6bc08d")
