@@ -779,11 +779,19 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def toggle_control_panel(self, *, startup_id=None):
         if self.panel_visible:
-            self.panel.hide_controls()
-            self.sequences.stop(panel=self.panel)
-            self.sync_deck_controls()
+            self.hide_control_panel()
         else:
             self.open_control_panel(startup_id=startup_id)
+
+    def hide_control_panel(self, *, automatic=False):
+        self.panel.hide_controls(automatic=automatic)
+        self.sequences.stop(panel=self.panel)
+        self.sync_deck_controls()
+
+    def panel_input_pending(self, panel):
+        return (any(run.panel is panel for run in self.sequences.active.values())
+                or self.text_paste.active is not None or bool(self.pending_switches) or bool(self.window_actions.active)
+                or self.plugins.has_unfinished_input(panel))
 
     def close_control_panel(self, panel):
         if self.panel is not panel:
@@ -1066,6 +1074,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.cancel_device_check(reason)
         if self.panel is not None:
             self.panel.cancel_inputs()
+            self.panel.cancel_dismissal()
             self.panel.pause_artwork()
         for view in views:
             view.key_gestures.cancel()
@@ -5191,6 +5200,8 @@ class MainWindow(Gtk.ApplicationWindow):
             elif held and held[0] is binding:
                 if now - held[1] >= HOLD_MS / 1000:
                     self.reset_countdown(binding)
+                    if panel and (dismiss := panel.after_action(binding)):
+                        dismiss()
                 else:
                     self.trigger(binding, 1, (group, address), deck=True, panel=panel, device=view)
             return
@@ -5337,7 +5348,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return (not self.app.exiting and not transport.sleeping
                     and view in self.active_deck_views()
                     and (session is None or transport.owns_input(session))
-                    and (panel is None or (view is self.deck_view and panel is self.panel and panel.get_visible()))
+                    and (panel is None or (view is self.deck_view and panel is self.panel
+                                           and (panel.get_visible() or panel.automatically_hidden)))
                     and self.folder_position(view, *self.deck_position(view)) == position)
 
         return view.folder_return.after_action(delay, available, lambda: self.finish_folder_return(view))
@@ -5350,6 +5362,8 @@ class MainWindow(Gtk.ApplicationWindow):
         view = next((view for view in self.active_deck_views() if view.sdk_id == sdk_id), None)
         if view is not None and (complete := self.folder_action_started(view, binding, panel)):
             complete()
+        if panel and (dismiss := panel.after_action(binding)):
+            dismiss()
 
     def gesture_plugin(self, address, index, action, event, *, device=None, panel=None, notify=True):
         view = (device or self.deck_view).sdk_id
@@ -5458,6 +5472,14 @@ class MainWindow(Gtk.ApplicationWindow):
         return_to_parent = None
         if view and key not in self.sequences.active:
             return_to_parent = self.folder_action_started(view, binding, panel)
+        dismiss = panel.after_action(binding) if panel else None
+
+        def after_action():
+            if return_to_parent:
+                return_to_parent()
+            if dismiss:
+                dismiss()
+
         if binding.kind in {"sequence", "sequence_switch", "random_action"}:
             available = panel.get_visible if panel is not None else (self.deck_input_guard(view) if view else None)
             run_binding = binding
@@ -5482,29 +5504,50 @@ class MainWindow(Gtk.ApplicationWindow):
             def after_sequence():
                 if completed:
                     completed()
-                if return_to_parent:
-                    return_to_parent()
+                after_action()
 
             self.sequences.start(key, run_binding, direction, deck=deck, available=available,
-                                 on_complete=after_sequence if completed or return_to_parent else None,
+                                 on_complete=after_sequence if completed or return_to_parent or dismiss else None,
                                  panel=panel, device=view)
             return
+        completion = after_action if return_to_parent or dismiss else None
         try:
-            wait = return_to_parent is not None and (
+            wait = ((completion is not None and (
                 binding.kind in {"hotkey", "paste_text", "window_layout", "scroll", "close_app"}
-                or binding.kind == "app" and focus_existing_window(binding.settings))
+                or binding.kind == "app" and focus_existing_window(binding.settings)))
+                or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS,
+                                                             "play", "next_track", "prev_track", "media_stop", "sound")))
             delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
-                                            wait=wait, after_shortcut=return_to_parent)
+                                            wait=wait, after_shortcut=completion, wait_for_sound_end=False)
         except (OSError, ValueError, GLib.Error) as error:
             self.flash(str(error), True)
             return
-        if return_to_parent and binding.kind != "hotkey_switch":
-            if wait and delivery is not None:
-                delivery.callback = lambda error: self.complete_folder_delivery(binding.kind, error, return_to_parent)
-            else:
-                return_to_parent()
+        if completion is None or binding.kind == "hotkey_switch":
+            return
+        if wait and delivery is not None:
+            if binding.kind in OBS_ACTIONS:
+                report = delivery.callback
 
-    def complete_folder_delivery(self, kind, error, complete):
+                def delivered(data, error):
+                    report(data, error)
+                    if error is None:
+                        completion()
+
+                delivery.callback = delivered
+            elif isinstance(delivery, Gio.Subprocess):
+                def process_finished(process, result):
+                    self.action_finished(process, result, binding.title or ACTIONS[binding.kind][0])
+                    if process.get_successful():
+                        completion()
+
+                delivery.wait_async(None, process_finished)
+            else:
+                delivery.callback = lambda error: self.complete_action_delivery(binding, error, completion)
+        else:
+            completion()
+
+    def complete_action_delivery(self, binding, error, complete):
+        kind = binding.kind
         if kind == "hotkey":
             self.shortcut_finished(error)
         elif kind == "window_layout":
@@ -5515,6 +5558,11 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash(error or "Application requested", error is not None)
         elif kind == "scroll":
             self.scroll_finished(error)
+        elif kind in MIXER_ACTIONS:
+            name = binding.title or ACTIONS[kind][0]
+            self.flash(error or f"{name} applied", error is not None)
+        elif kind == "sound":
+            self.flash(error or "Sound started", error is not None)
         else:
             self.flash(error or "Text pasted", error is not None)
         if error is None:
@@ -5680,7 +5728,7 @@ class MainWindow(Gtk.ApplicationWindow):
         send_next()
 
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None, device=None,
-                        sequence_key=None, after_shortcut=None):
+                        sequence_key=None, after_shortcut=None, wait_for_sound_end=True):
         view = device or self.deck_view
         if panel is not None and binding.kind in {"hotkey", "hotkey_switch", "paste_text", "window_layout"}:
             panel.require_target()
@@ -5765,7 +5813,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.scroll_finished(None)
             return None
         if binding.kind == "sound":
-            delivery = self.soundboard.play(binding, slot, wait=wait)
+            delivery = self.soundboard.play(binding, slot, wait=wait and wait_for_sound_end)
             if wait:
                 return delivery
             if delivery is not None:

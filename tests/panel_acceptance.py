@@ -8,6 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 RECIPIENT = """
 import sys
@@ -65,6 +66,10 @@ def main():
                 Binding("delay", value="500"), Binding("set_brightness", value="10"),
             ]),
             "4,0": Binding("toggle_panel"),
+            "5,0": Binding("sequence", "Broken sequence", steps=[
+                Binding("app", value="missing-streamlux-panel-fixture.desktop"),
+            ]),
+            "6,0": Binding("close_app", "Close fixture", "test.streamlux.Fixture.desktop"),
             "0,1": Binding("key_gestures", "Hold to dim", steps=[
                 Binding(), Binding(), Binding("set_brightness", value="55"),
             ]),
@@ -189,15 +194,84 @@ def main():
             assert not editor.panel_visible
             editor.lookup_action("panel").activate(None)
             wait_until(panel.get_mapped)
+            assert editor.workspace.brightness == before
+            check_auto_hide(editor, panel, path, GLib, wait_until)
             panel.close()
             assert editor.panel is None and not editor.sequences.active and editor.get_visible()
-            assert editor.workspace.brightness == before
             print(f"{args.desktop}: fitted all pages to the Plus XL layout without USB, ran keys and dials, "
                   "hid empty keys, resized visible keys, kept pinned keys and positions across page changes, "
                   "checked shortcut focus, toggled the same panel using an action and the CLI, "
                   "and canceled a delayed control-window action")
         finally:
             app.close_application()
+
+
+def check_auto_hide(editor, panel, path, glib, wait_until):
+    from streamlux.model import Store
+
+    def key(index):
+        return panel.buttons[("keys", index)]
+
+    def allow_dismissal_time():
+        elapsed = []
+        glib.timeout_add(160, lambda: elapsed.append(True) or glib.SOURCE_REMOVE)
+        wait_until(lambda: elapsed)
+
+    panel.options_button.set_active(True)
+    panel.hide_after_action.set_active(True)
+    assert Store(path).load().panel_hide_after_action
+    panel.options_button.set_active(False)
+
+    key(1).emit("clicked")
+    wait_until(lambda: panel.title_text.get_label().endswith(" · Scenes"))
+    assert editor.panel_visible
+    editor.deck_page.folder_exit_ms = 300
+    key(0).emit("clicked")
+    assert editor.deck_page.name == "Scenes"
+    wait_until(lambda: not editor.panel_visible)
+    assert panel.automatically_hidden and editor.workspace.brightness == 35
+    wait_until(lambda: editor.deck_page.name == "Home")
+    editor.open_control_panel()
+
+    key(3).emit("clicked")
+    wait_until(lambda: any(run.position == 1 for run in editor.sequences.active.values()))
+    allow_dismissal_time()
+    assert editor.sequences.active and editor.panel_visible and editor.workspace.brightness == 35
+    wait_until(lambda: not editor.panel_visible)
+    assert not editor.sequences.active and editor.workspace.brightness == 10
+    editor.open_control_panel()
+    key(5).emit("clicked")
+    wait_until(lambda: any("Broken sequence stopped" in message and error for message, error in editor.activity))
+    allow_dismissal_time()
+    assert editor.panel_visible
+
+    pressed = SimpleNamespace(set_state=lambda _state: None)
+    panel.key_pressed(pressed, 1, 0, 0, panel.layout.columns)
+    wait_until(lambda: editor.workspace.brightness == 55)
+    allow_dismissal_time()
+    assert editor.panel_visible
+    panel.key_released(pressed, 1, 0, 0, panel.layout.columns)
+    wait_until(lambda: not editor.panel_visible)
+    editor.open_control_panel()
+
+    request = SimpleNamespace(callback=None)
+    with patch.object(editor.window_actions, "close_windows", return_value=request):
+        key(6).emit("clicked")
+        allow_dismissal_time()
+        assert editor.panel_visible and request.callback is not None
+        request.callback(None)
+        wait_until(lambda: not editor.panel_visible)
+        editor.open_control_panel()
+
+        key(6).emit("clicked")
+        editor.toggle_control_panel()
+        editor.open_control_panel()
+        request.callback(None)
+        allow_dismissal_time()
+        assert editor.panel_visible
+
+    print("Auto-hide waited for the sequence, hold release and desktop delivery, preserved folder return, "
+          "and left the panel open after failure or manual reopening")
 
 
 def check_x11_focus(panel, work, wait_until):

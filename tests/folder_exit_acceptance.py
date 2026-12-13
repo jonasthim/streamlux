@@ -222,6 +222,22 @@ def exercise(folder, desktop, compact):
         wait_until(lambda: active(left_id) == home.id and win.workspace.brightness == 67)
         panel.close()
 
+        key(left, 0)
+        wait_until(lambda: active(left_id) == tools.id)
+        win.open_control_panel()
+        panel = win.panel
+        wait_until(lambda: panel.get_mapped() and panel.context == win.panel_context)
+        panel.hide_after_action.set_active(True)
+        slot = win.plugins.slots["keys", "3,0"]
+        win.on_panel_input(panel, "keys", 3, "press", True)
+        wait_until(lambda: received("keyDown"))
+        assert panel.get_visible() and active(left_id) == tools.id
+        win.on_panel_input(panel, "keys", 3, "press", False)
+        wait_until(lambda: received("keyUp") and not panel.get_visible() and active(left_id) == home.id)
+        assert panel.automatically_hidden
+        panel.hide_after_action.set_active(False)
+        panel.close()
+
         win.pick("keys", "0,0")
         click("Pin to profile")
         assert store.load().profile.pinned_keys["0,0"].value == tools.id
@@ -288,7 +304,8 @@ def exercise(folder, desktop, compact):
         assert restored.profile.pinned.dial_binding(1, "cw").title == "Shared dial"
         assert saved.folder_exit_ms == 4000 and saved.keys["2,0"].folder_exit_ms == -1
         assert saved.keys["3,0"].folder_exit_ms == 0
-        print(f"{desktop}: folder exits and pinned keys preserve overrides, SDK actions, and per-deck navigation")
+        print(f"{desktop}: folder exits and pinned keys preserve overrides, SDK actions, and per-deck navigation. "
+              "Auto-hide waited for the on-screen SDK key release")
     finally:
         app.close_application()
 

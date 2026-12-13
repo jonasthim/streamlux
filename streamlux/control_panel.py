@@ -24,12 +24,14 @@ from .actions import (
     ACTIONS,
     SWITCH_FACE_KINDS,
     dial_artwork_face,
+    hold_to_close,
     switch_face_title,
     switch_next,
 )
 from .animated_image import AnimatedImage, artwork_image
 from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_reading, audio_title
+from .folder_exit import can_exit_folder
 from .gestures import HOLD_MS, KeyGestures
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
 from .image_animation import AnimationSample, elapsed_ms
@@ -140,6 +142,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.layout = None
         self.update_source = None
         self.artwork_source = None
+        self.dismiss_source = None
+        self.presentation = object()
+        self.automatically_hidden = False
         self.x11 = None
         self.layered = False
         self.buttons = {}
@@ -207,6 +212,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.hide_empty = Gtk.CheckButton(label="Hide unassigned keys")
         self.hide_empty.connect("toggled", lambda control: self.change_display("panel_hide_empty_keys", control.get_active()))
         options.append(self.hide_empty)
+        self.hide_after_action = Gtk.CheckButton(label="Hide after running an action")
+        self.hide_after_action.connect("toggled", self.change_hide_after_action)
+        options.append(self.hide_after_action)
         sizes = Gtk.Box(spacing=8)
         sizes.append(Gtk.Label(label="Key size"))
         self.key_sizes = {}
@@ -223,6 +231,12 @@ class ControlPanel(Gtk.ApplicationWindow):
     def change_key_size(self, control, size):
         if control.get_active():
             self.change_display("panel_key_size", size)
+
+    def change_hide_after_action(self, control):
+        enabled = control.get_active()
+        if not enabled:
+            self.cancel_dismissal()
+        self.change_display("panel_hide_after_action", enabled)
 
     def change_display(self, setting, value):
         workspace = self.owner.workspace
@@ -277,6 +291,7 @@ class ControlPanel(Gtk.ApplicationWindow):
 
     def show_controls(self):
         if not self.get_visible():
+            self.automatically_hidden = False
             if self.update_source is not None:
                 GLib.source_remove(self.update_source)
             self.sync()
@@ -286,13 +301,47 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.present()
         self.schedule_artwork()
 
-    def hide_controls(self):
+    def hide_controls(self, *, automatic=False):
+        self.cancel_dismissal()
+        self.automatically_hidden = automatic
         self.cancel_inputs()
         self.stop_artwork()
         if self.update_source is not None:
             GLib.source_remove(self.update_source)
             self.update_source = None
         self.set_visible(False)
+
+    def after_action(self, binding):
+        workspace = self.owner.workspace
+        if (not workspace.panel_hide_after_action or not can_exit_folder(binding.kind)
+                or binding.kind in {"audio_mixer", "switch_profile", "toggle_panel", "tutorial"}):
+            return None
+        presentation = self.presentation
+
+        def dismiss():
+            if (self.presentation is presentation and self.owner.workspace is workspace and self.get_visible()
+                    and workspace.panel_hide_after_action and self.dismiss_source is None):
+                self.dismiss_source = GLib.timeout_add(75, self.dismiss_when_ready)
+
+        return dismiss
+
+    def dismiss_when_ready(self):
+        owner = self.owner
+        if (owner.panel is not self or not self.get_visible() or owner.input_paused or owner.app.exiting
+                or not owner.workspace.panel_hide_after_action):
+            self.dismiss_source = None
+            return GLib.SOURCE_REMOVE
+        if self.held or self.feedback_presses or self.gestures.pending or owner.panel_input_pending(self):
+            return GLib.SOURCE_CONTINUE
+        self.dismiss_source = None
+        owner.hide_control_panel(automatic=True)
+        return GLib.SOURCE_REMOVE
+
+    def cancel_dismissal(self):
+        self.presentation = object()
+        if self.dismiss_source is not None:
+            GLib.source_remove(self.dismiss_source)
+            self.dismiss_source = None
 
     def target_focused(self):
         if not self.get_visible() or any(window.is_active() for window in Gtk.Window.list_toplevels()):
@@ -427,7 +476,8 @@ class ControlPanel(Gtk.ApplicationWindow):
             return
         profile, page = self.owner.deck_position(self.owner.deck_view)
         binding = profile.key_binding(page, self.layout.key_address_at(index))
-        if binding and binding.kind in {"key_gestures", "countdown"}:
+        if binding and (binding.kind in {"key_gestures", "countdown"}
+                        or binding.kind == "app" and hold_to_close(binding.settings)):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self.held.add(index)
             self.owner.on_panel_input(self, "keys", index, "press", True)
@@ -462,6 +512,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.layout = layout
             self.build_controls(layout)
         self.hide_empty.set_active(owner.workspace.panel_hide_empty_keys)
+        self.hide_after_action.set_active(owner.workspace.panel_hide_after_action)
         self.key_sizes[owner.workspace.panel_key_size].set_active(True)
         self.title_text.set_text(f"{owner.deck_profile.name} · {page.name}")
         siblings = sibling_pages(owner.deck_profile, page)
@@ -683,6 +734,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             turn.update_property([Gtk.AccessibleProperty.LABEL], [detail])
 
     def dispose_controls(self):
+        self.cancel_dismissal()
         self.cancel_inputs()
         self.pause_artwork()
         if self.update_source is not None:

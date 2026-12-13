@@ -592,6 +592,7 @@ class Workspace:
     screensaver: Screensaver = field(default_factory=Screensaver)
     panel_key_size: str = "standard"
     panel_hide_empty_keys: bool = False
+    panel_hide_after_action: bool = False
 
     @property
     def profile(self):
@@ -662,7 +663,8 @@ class Workspace:
                 "preferred_deck": self.preferred_deck,
                 "deck_assignments": {identity: asdict(value) for identity, value in self.deck_assignments.items()},
                 "multi_deck": self.multi_deck, "screensaver": asdict(self.screensaver),
-                "panel_key_size": self.panel_key_size, "panel_hide_empty_keys": self.panel_hide_empty_keys}
+                "panel_key_size": self.panel_key_size, "panel_hide_empty_keys": self.panel_hide_empty_keys,
+                "panel_hide_after_action": self.panel_hide_after_action}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -694,7 +696,7 @@ class Workspace:
                    {identity: DeckAssignment.from_data(value) for identity, value in assignments.items()},
                    data.get("multi_deck") is True, Screensaver.from_data(data.get("screensaver", {})),
                    panel_key_size if panel_key_size in PANEL_KEY_SIZES else "standard",
-                   data.get("panel_hide_empty_keys") is True)
+                   data.get("panel_hide_empty_keys") is True, data.get("panel_hide_after_action") is True)
 
 
 class Store:

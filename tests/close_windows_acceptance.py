@@ -209,9 +209,13 @@ def exercise(path, backend, launch_marker):
     win.open_control_panel()
     panel = win.panel
     wait_until(panel.get_mapped)
-    win.on_panel_input(panel, "keys", 1, "press", True)
+    panel.hide_after_action.set_active(True)
+    pressed = SimpleNamespace(set_state=lambda _state: None)
+    panel.key_pressed(pressed, 1, 0, 0, 1)
     wait_until(lambda: not launch_window.get_mapped())
-    win.on_panel_input(panel, "keys", 1, "press", False)
+    assert panel.get_visible()
+    panel.key_released(pressed, 1, 0, 0, 1)
+    wait_until(lambda: not panel.get_visible())
     assert unrelated.get_mapped() and not launch_marker.exists()
 
     unrelated.destroy()

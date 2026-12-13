@@ -1760,6 +1760,10 @@ class PluginHost:
     def has_pressed_actions(self, view):
         return any(slot.view == view and slot.pressed_by for slot in self._slots.values())
 
+    def has_unfinished_input(self, source):
+        return (any(source in slot.pressed_by for slot in self._slots.values())
+                or any(item.source is source for plugin in self.installed.values() for item in plugin.pending_inputs))
+
     def multi_step(self, binding, view, retry):
         address = str(id(binding))
         slot = self._slot("multi", address, view)
