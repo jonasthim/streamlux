@@ -419,7 +419,7 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(loaded.page.dial_binding(0, "ccw").title, "Browse")
             clockwise.settings["wheel_steps"] = 2
             plan = prepare_elgato_profile(store, profile, "Stream Deck +")
-            self.assertTrue(any("Dial 0" in omission for omission in plan.omissions), plan.omissions)
+            self.assertTrue(any("Dial 1" in omission for omission in plan.omissions), plan.omissions)
 
     def test_virtual_deck_toggle_round_trip_and_target_reassignment(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -835,7 +835,8 @@ class ElgatoExportTests(unittest.TestCase):
             output = base / "dials.StreamDeckProfilesBackup"
             plan.save(output)
             restored, = read_profiles(output)
-            root, studio, more = restored.pages
+            pages = {page.name: page for page in restored.pages}
+            root, studio, more = (pages[name] for name in ("Home", "Studio", "Studio · More 1"))
             self.assertEqual(restored.visible_page(root).dial_binding(3, "press").value, "Global cue")
             self.assertEqual(restored.visible_page(studio).dial_binding(3, "press").value, "Studio override")
             self.assertEqual(more.dial_binding(2, "press").value, "Local cue")
