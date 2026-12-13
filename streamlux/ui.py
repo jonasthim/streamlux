@@ -4592,8 +4592,8 @@ class MainWindow(Gtk.ApplicationWindow):
             row.append(picker)
             rows.append(row)
             choices.append((profile, check, picker))
-        fit_keys = Gtk.CheckButton(label="Fit extra keys to each target deck")
-        content.append(fit_keys)
+        fit_controls = Gtk.CheckButton(label="Fit extra keys and dials to each target deck")
+        content.append(fit_controls)
         keep_application = Gtk.CheckButton(label="Keep original Windows application links")
         if any(profile.windows_application for profile, _, _ in choices):
             content.append(keep_application)
@@ -4613,7 +4613,7 @@ class MainWindow(Gtk.ApplicationWindow):
                         if check.get_active()]
             try:
                 archive = prepare_elgato_backup(self.store, selected, plugins=self.plugins.actions,
-                                                fit_keys=fit_keys.get_active(),
+                                                fit_keys=fit_controls.get_active(), fit_dials=fit_controls.get_active(),
                                                 include_windows_application=keep_application.get_active())
             except (OSError, ValueError, TypeError) as error:
                 self.flash(f"Elgato backup export failed. {error}", True)
@@ -4656,9 +4656,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if model in targets:
             target.set_selected(targets.index(model))
         content.append(target)
-        fit_keys = Gtk.CheckButton(label="Fit extra keys to the target deck")
-        fit_keys.set_tooltip_text("Move extra keys into unused positions or put them in More folders.")
-        content.append(fit_keys)
+        fit_controls = Gtk.CheckButton(label="Fit extra keys and dials to the target deck")
+        fit_controls.set_tooltip_text("Move compatible assignments to unused positions or into More folders.")
+        content.append(fit_controls)
         keep_application = Gtk.CheckButton(label="Keep original Windows application")
         keep_application.set_tooltip_text("Include the original executable path in the Windows export.")
         if profile.windows_application:
@@ -4672,7 +4672,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             try:
                 archive = prepare_elgato_profile(self.store, profile, targets[target.get_selected()],
-                                                 plugins=self.plugins.actions, fit_keys=fit_keys.get_active(),
+                                                 plugins=self.plugins.actions, fit_keys=fit_controls.get_active(),
+                                                 fit_dials=fit_controls.get_active(),
                                                  include_windows_application=keep_application.get_active())
             except (OSError, ValueError, TypeError) as error:
                 self.flash(f"Profile export failed. {error}", True)

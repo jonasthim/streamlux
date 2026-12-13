@@ -63,7 +63,12 @@ from .model import (
     windows_profile_application,
 )
 from .panel_target import windows_panel_settings
-from .profile_fitting import KEY_COORDINATES, fit_page_keys, fit_pinned_keys
+from .profile_fitting import (
+    KEY_COORDINATES,
+    fit_page_keys,
+    fit_pinned_keys,
+    fit_profile_dials,
+)
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
     switch_deck_id,
@@ -292,10 +297,16 @@ class ActionPackage:
         self.required_plugins = set()
 
     def probe_key(self, page, binding):
-        # This disposable package checks one key without retaining its assets.
-        self.page_path = self.root / "Profiles" / self.page_ids[page.id].upper()
+        return self.probe_control(page, self.action, binding, page)
+
+    def probe_dial(self, page, index):
+        return self.probe_control(page, self.dial, page, index)
+
+    def probe_control(self, page, build, *args):
+        # This disposable package checks one control without retaining its assets.
+        self.page_path = self.root / "Profiles" / self.page_ids.get(page.id, page.id).upper()
         try:
-            return self.action(binding, page) is not None
+            return build(*args) is not None
         except (OSError, TypeError, ValueError):
             return False
         finally:
@@ -751,7 +762,8 @@ class ActionPackage:
         dials, routes = {}, {}
         for index in sorted(indexed):
             pin = ("dial", index) if self.profile.pinned.has_dial(index) else None
-            action = self.profile_control(page, f"Dial {index}", self.profile_dial, page, index, pin=pin)
+            number = int(index) + 1 if re.fullmatch(r"[0-9]{1,2}", index) else index
+            action = self.profile_control(page, f"Dial {number}", self.profile_dial, page, index, pin=pin)
             if action is not None:
                 slots, active = action
                 dials.update(slots)
@@ -831,7 +843,7 @@ def export_elgato_action(path, store, profile, page, group, address, *, plugins=
     ActionPackage(store, collection, plugins or {}).prepare().save(path)
 
 
-def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_keys=False,
+def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_keys=False, fit_dials=False,
                            include_windows_application=False, backup_destinations=None):
     if target_name not in EXPORT_TARGETS:
         raise ValueError("Choose a supported Stream Deck model for the export")
@@ -839,20 +851,30 @@ def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_key
     application = windows_profile_application(profile.windows_application) if include_windows_application else ""
     options = {"windows_application": application, "backup_destinations": backup_destinations}
     fit_keys = fit_keys and len(profile.pages) <= MAX_PROFILE_PAGES
-    if fit_keys:
+    fit_dials = fit_dials and target.dials > 0 and len(profile.pages) <= MAX_PROFILE_PAGES
+    if fit_keys or fit_dials:
         profile = deepcopy(profile)
     archive = ActionPackage(store, profile, plugins or {}, target, **options)
     adjustments = []
-    if fit_keys:
-        pages = []
+    if fit_keys or fit_dials:
+        groups = []
         budget = MAX_PROFILE_PAGES - len(profile.pages)
         for page in profile.pages:
-            fitted, notes = fit_page_keys(profile, page, target, budget, archive.probe_key)
-            pages.extend(fitted)
-            budget -= len(fitted) - 1
+            if fit_keys:
+                fitted, notes = fit_page_keys(profile, page, target, budget, archive.probe_key)
+                budget -= len(fitted) - 1
+                adjustments.extend(notes)
+            else:
+                fitted = [page]
+            groups.append(fitted)
+        if fit_keys:
+            profile.pages = [page for pages in groups for page in pages]
+            adjustments.extend(fit_pinned_keys(profile, target, archive.probe_key))
+        if fit_dials:
+            groups, notes = fit_profile_dials(profile, groups, target, probe_dial=archive.probe_dial,
+                                              probe_key=archive.probe_key, max_pages=MAX_PROFILE_PAGES)
             adjustments.extend(notes)
-        profile.pages = pages
-        adjustments.extend(fit_pinned_keys(profile, target, archive.probe_key))
+            profile.pages = [page for pages in groups for page in pages]
         if adjustments:
             archive = ActionPackage(store, profile, plugins or {}, target, **options)
     archive.prepare()
@@ -883,7 +905,8 @@ class ElgatoBackup:
         write_package(path, self.files)
 
 
-def prepare_elgato_backup(store, selections, *, plugins=None, fit_keys=False, include_windows_application=False):
+def prepare_elgato_backup(store, selections, *, plugins=None, fit_keys=False, fit_dials=False,
+                          include_windows_application=False):
     selections = list(selections)
     if not selections:
         raise ValueError("Select at least one profile")
@@ -900,6 +923,7 @@ def prepare_elgato_backup(store, selections, *, plugins=None, fit_keys=False, in
     size, manifests = 0, 1
     for profile, target_name in selections:
         archive = prepare_elgato_profile(store, profile, target_name, plugins=plugins, fit_keys=fit_keys,
+                                         fit_dials=fit_dials,
                                          include_windows_application=include_windows_application,
                                          backup_destinations=destinations)
         adjustments.extend(f"{profile.name} · {note}" for note in archive.adjustments)

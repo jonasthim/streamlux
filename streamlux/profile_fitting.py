@@ -29,6 +29,12 @@ def can_change_page(binding):
     return all(part.kind not in PAGE_ACTIONS and part.folder_exit_ms is None for part in binding.walk())
 
 
+def needs_windows_back_slot(page, geometry):
+    top = page.keys.get(geometry[0])
+    return (page.parent and top is not None and top.kind not in {"back", "empty"}
+            and not any(page.keys[address].kind == "back" for address in geometry[1:] if address in page.keys))
+
+
 def fit_page_keys(profile, page, target, folder_budget, probe=None):
     """Place overflow keys, using an optional Windows action compatibility check."""
     coordinates = {address: tuple(map(int, address.split(","))) for address in page.keys
@@ -43,14 +49,11 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
                   if address not in profile.pinned_keys]
     free = [address for address in open_slots if address not in occupied]
 
-    top = page.keys.get(first)
-    if windows and page.parent and top and top.kind not in {"back", "empty"}:
+    if windows and needs_windows_back_slot(page, geometry):
         # Windows needs the first slot for Back. Leave room for the original first action.
-        has_back = any(page.keys[address].kind == "back" for address in geometry[1:] if address in page.keys)
-        if not has_back:
-            if not free:
-                return [page], []
-            free.pop(0)
+        if not free:
+            return [page], []
+        free.pop(0)
 
     def movable(address):
         binding = page.keys[address]
@@ -185,9 +188,12 @@ def move_dial(source, index, destination, slot):
             destination.dials[f"{slot}:{mode}"] = binding
 
 
-def fit_pinned_dials(profile, groups, target):
+def fit_pinned_dials(profile, groups, target, place_dials, probe_dial):
     notes = []
     for index in extra_dials(profile.pinned, target):
+        copies = [profile.pinned, *(pages[0] for pages in groups if pages[0].has_dial(index))]
+        if probe_dial is not None and any(not probe_dial(page, index) for page in copies):
+            continue
         candidates = [str(slot) for slot in range(target.dials) if not profile.pinned.has_dial(slot)
                       and not any(page.has_dial(slot) for pages in groups for page in pages[1:])]
         candidates.sort(key=lambda slot: sum(pages[0].has_dial(slot) for pages in groups))
@@ -197,7 +203,7 @@ def fit_pinned_dials(profile, groups, target):
             for pages in trial:
                 root = pages[0]
                 if root.has_dial(slot):
-                    moves.extend(fit_page_dials(profile, pages, target, displaced=slot))
+                    moves.extend(place_dials(pages, trial, displaced=slot))
                     if root.has_dial(slot):
                         break
             else:
@@ -218,34 +224,52 @@ def portable_dial(page, index):
     return all(can_change_page(binding) for binding in bindings)
 
 
-def add_dial_folder(pages, keys, notes):
+def add_dial_folder(profile, pages, target, notes, probe_key):
     parent = pages[-1]
+    geometry = key_slots(target)
+    keys = [address for address in geometry if address not in profile.pinned_keys]
     if not keys:
         return None
-    door = next((address for address in reversed(keys) if address not in parent.keys), None)
-    if door is None and len(keys) >= 2:
-        door = next((address for address in reversed(keys)
-                     if parent.keys[address].kind != "empty" and can_change_page(parent.keys[address])), None)
+    windows = probe_key is not None
+    back = geometry[0] if windows else keys[0]
+    slots = [address for address in keys if not (windows and parent.parent and address == back)]
+    free = [address for address in slots if address not in parent.keys]
+    if windows and needs_windows_back_slot(parent, geometry):
+        if not free:
+            return None
+        free.pop(0)
+    door = free[-1] if free else None
+
+    moved_to = next((address for address in keys if address != back), None)
+    if door is None and moved_to is not None:
+        for address in reversed(slots):
+            binding = parent.keys.get(address)
+            if (binding is not None and binding.kind != "empty" and can_change_page(binding)
+                    and (probe_key is None or probe_key(parent, binding))):
+                door = address
+                break
     if door is None:
         return None
-
     folder = Page(f"{pages[0].name} · More {len(pages)}", parent=parent.id)
-    folder.keys[keys[0]] = Binding("back", "Back")
+    if not windows:
+        folder.keys[back] = Binding("back", "Back")
     if (binding := parent.keys.get(door)) is not None:
-        folder.keys[keys[1]] = binding
-        notes.append(f"{parent.name} · Key {door} moves to {folder.name} · Key {keys[1]}.")
+        folder.keys[moved_to] = binding
+        notes.append(f"{parent.name} · Key {door} moves to {folder.name} · Key {moved_to}.")
     parent.keys[door] = Binding("page", "More", folder.id)
     notes.append(f"{parent.name} · Key {door} opens {folder.name}.")
     pages.append(folder)
     return folder
 
 
-def fit_page_dials(profile, pages, target, *, displaced=None):
+def fit_page_dials(profile, pages, target, *, displaced, probe_dial, probe_key, folder_budget):
     source = pages[0]
     slots = [str(index) for index in range(target.dials)
              if str(index) != displaced and not profile.pinned.has_dial(index)]
     overflow = ([displaced] if displaced is not None
                 else [index for index in extra_dials(source, target) if not profile.pinned.has_dial(index)])
+    if probe_dial is not None:
+        overflow = [index for index in overflow if probe_dial(source, index)]
     if not slots or not overflow:
         return []
     portable = {index for index in overflow if portable_dial(source, index)}
@@ -269,10 +293,26 @@ def fit_page_dials(profile, pages, target, *, displaced=None):
     pending = deque(index for index in pending if index in portable)
     for folder in pages[1:]:
         place(folder, pending)
-    keys = [address for address in key_slots(target) if address not in profile.pinned_keys]
-    while pending and (folder := add_dial_folder(pages, keys, notes)) is not None:
+    while pending and (folder_budget is None or folder_budget > 0):
+        folder = add_dial_folder(profile, pages, target, notes, probe_key)
+        if folder is None:
+            break
+        if folder_budget is not None:
+            folder_budget -= 1
         place(folder, pending)
     return notes
+
+
+def fit_profile_dials(profile, groups, target, *, probe_dial=None, probe_key=None, max_pages=None):
+    def place_dials(pages, all_groups, *, displaced=None):
+        budget = None if max_pages is None else max_pages - sum(map(len, all_groups))
+        return fit_page_dials(profile, pages, target, displaced=displaced, probe_dial=probe_dial,
+                             probe_key=probe_key, folder_budget=budget)
+
+    groups, notes = fit_pinned_dials(profile, groups, target, place_dials, probe_dial)
+    for pages in groups:
+        notes.extend(place_dials(pages, groups))
+    return groups, notes
 
 
 def remap_fitted_pages(copy, source, profiles):
@@ -321,10 +361,8 @@ def prepare_fitted_profile(workspace, source, target):
         notes.extend(moves)
         budget -= len(fitted) - 1
         groups.append(fitted)
-    groups, moves = fit_pinned_dials(copy, groups, target)
+    groups, moves = fit_profile_dials(copy, groups, target)
     notes.extend(moves)
-    for pages in groups:
-        notes.extend(fit_page_dials(copy, pages, target))
     copy.pages = [page for pages in groups for page in pages]
     remap_fitted_pages(copy, source, workspace.profiles)
     remaining = [f"{page.name} · Key {address} stays outside the selected grid."

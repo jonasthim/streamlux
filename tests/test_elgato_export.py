@@ -19,6 +19,7 @@ from streamlux.backup import export_backup, read_backup, store_media
 from streamlux.countdowns import write_chime
 from streamlux.elgato_export import (
     export_elgato_action,
+    prepare_elgato_backup,
     prepare_elgato_profile,
     windows_hotkey,
 )
@@ -769,6 +770,80 @@ class ElgatoExportTests(unittest.TestCase):
             mouse_archive.save(output, compatible_only=True)
             restored, = read_profiles(output)
             self.assertEqual({key: binding.value for key, binding in restored.page.keys.items()}, {"0,7": "Portable"})
+
+    def test_profile_dial_fitting_reuses_more_folders_and_keeps_complete_dials(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            profile = Profile("Wide controls", preview_model="Stream Deck + XL")
+            home = profile.page
+            home.keys = {f"{x},{y}": Binding("paste_text", value=f"Key {x},{y}")
+                         for y in range(2) for x in range(5)}
+            home.dials = {f"{index}:press": Binding("paste_text", value=f"Dial {index}") for index in range(4)}
+            home.dials.update({
+                "4:press": Binding("hotkey", value="space"),
+                "4:ccw": Binding("hotkey", value="Left"),
+                "4:cw": Binding("hotkey", value="Right"),
+            })
+            home.dial_stacks["5"] = DialStack([
+                {"ccw": Binding("brightness", value="10"), "cw": Binding("brightness", value="10")},
+                {"press": Binding("set_brightness", value="50")},
+            ], selected=1, show_indicator=False)
+            standard = prepare_elgato_profile(store, profile, "Stream Deck +", fit_keys=True)
+            self.assertEqual(len(standard.omissions), 2)
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +", fit_keys=True, fit_dials=True)
+            self.assertEqual(plan.omissions, [])
+            output = base / "dials.streamDeckProfile"
+            plan.save(output)
+            restored, = read_profiles(output)
+            root, more = restored.pages
+            self.assertIn(more.id, [key.value for key in root.keys.values() if key.kind == "page"])
+            self.assertEqual((more.parent, more.keys["0,0"].kind), (root.id, "back"))
+            self.assertEqual([root.dial_binding(index, "press").value for index in range(4)],
+                             [f"Dial {index}" for index in range(4)])
+            self.assertEqual([more.dial_binding(0, mode).value for mode in ("press", "ccw", "cw")],
+                             ["space", "Left", "Right"])
+            stack = more.dial_stacks["1"]
+            self.assertEqual((stack.selected, stack.show_indicator), (1, False))
+            self.assertEqual(stack.layers[0]["ccw"].value, "10")
+            self.assertEqual(stack.layers[1]["press"].value, "50")
+            self.assertEqual(len(profile.pages), 1)
+            self.assertEqual(home.dials["4:cw"].value, "Right")
+            self.assertIn("5", home.dial_stacks)
+
+    def test_backup_dial_fitting_keeps_pins_and_preserves_a_folder_back_slot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home, folder = Page("Home"), Page("Studio")
+            folder.parent = home.id
+            home.keys["0,0"] = Binding("page", value=folder.id)
+            folder.keys["0,0"] = Binding("paste_text", value="Original top left")
+            folder.keys.update({f"{x},1": Binding("paste_text", value=f"Bottom {x}") for x in range(3)})
+            profile = Profile("Studio backup", pages=[home, folder])
+            profile.pinned.keys["0,0"] = Binding("paste_text", value="Pinned top left")
+            profile.pinned.dials = {f"{index}:press": Binding("paste_text", value=f"Pinned {index}") for index in range(2)}
+            profile.pinned.dials["5:press"] = Binding("paste_text", value="Global cue")
+            home.dials["2:press"] = Binding("paste_text", value="Home cue")
+            folder.dials["2:press"] = Binding("paste_text", value="Existing studio cue")
+            folder.dials["5:press"] = Binding("paste_text", value="Studio override")
+            folder.dials["3:press"] = Binding("paste_text", value="Local cue")
+
+            plan = prepare_elgato_backup(store, [(profile, "Stream Deck +")], fit_dials=True)
+            self.assertEqual(plan.omissions, [])
+            self.assertIn("Studio backup · Pinned controls · Dial 6 moves to dial 4.", plan.adjustments)
+            output = base / "dials.StreamDeckProfilesBackup"
+            plan.save(output)
+            restored, = read_profiles(output)
+            root, studio, more = restored.pages
+            self.assertEqual(restored.visible_page(root).dial_binding(3, "press").value, "Global cue")
+            self.assertEqual(restored.visible_page(studio).dial_binding(3, "press").value, "Studio override")
+            self.assertEqual(more.dial_binding(2, "press").value, "Local cue")
+            self.assertEqual((studio.parent, more.parent), (root.id, studio.id))
+            self.assertEqual(studio.keys["0,0"].kind, "back")
+            self.assertEqual(studio.keys["1,0"].value, "Original top left")
+            self.assertEqual(more.keys["0,0"].kind, "back")
+            self.assertIn(more.id, [key.value for key in studio.keys.values() if key.kind == "page"])
 
     def test_profile_round_trips_neo_infobar_and_plugin_resources(self):
         with tempfile.TemporaryDirectory() as temporary:

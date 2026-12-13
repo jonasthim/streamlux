@@ -382,14 +382,16 @@ def main():
             win.save()
             win.refresh()
 
-        def check_profile_key_fit(win):
+        def check_windows_profile_fit(win):
             original = win.profile
             brightness = win.workspace.brightness
-            profile = Profile("Wide layout", preview_model="Stream Deck Mini")
+            profile = Profile("Wide layout", preview_model="Stream Deck +")
             profile.page.keys = {
-                f"{x},{y}": Binding("paste_text", value=f"Keep {x},{y}") for y in range(2) for x in range(3)
+                f"{x},{y}": Binding("paste_text", value=f"Keep {x},{y}") for y in range(2) for x in range(4)
             }
             profile.page.keys["4,1"] = Binding("set_brightness", value="25")
+            profile.page.dials = {f"{index}:press": Binding("set_brightness", value="50") for index in range(4)}
+            profile.page.dials["4:press"] = Binding("set_brightness", value="75")
             folder = Page("Utilities", parent=profile.page.id, keys={
                 "1,0": Binding("set_brightness", value="50"),
             })
@@ -400,18 +402,19 @@ def main():
             win.export_profile()
             settings = next(window for window in Gtk.Window.list_toplevels()
                             if window.get_title() == "Export Elgato profile")
-            assert next(descendants(settings, Gtk.DropDown)).get_selected_item().get_string() == "Stream Deck Mini"
+            assert next(descendants(settings, Gtk.DropDown)).get_selected_item().get_string() == "Stream Deck +"
             fit = next(descendants(settings, Gtk.CheckButton))
-            assert fit.get_label() == "Fit extra keys to the target deck" and not fit.get_active()
+            assert fit.get_label() == "Fit extra keys and dials to the target deck" and not fit.get_active()
             fit.set_active(True)
             settings.response(Gtk.ResponseType.OK)
             review = next(window for window in Gtk.Window.list_toplevels()
                           if window.get_title() == "Review profile export")
             buffer = next(descendants(review, Gtk.TextView)).get_buffer()
             details = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-            assert "Key 4,0 moves to key 1,1." in details, details
-            assert "Key 4,1 moves to Home · More 1 · Key 0,1." in details, details
-            assert "Key 2,1 opens Home · More 1." in details
+            assert "Key 4,0 moves to key 2,1." in details, details
+            assert "Key 4,1 moves to Home · More 1 · Key 3,0." in details, details
+            assert "Key 3,1 opens Home · More 1." in details
+            assert "Dial 5 moves to Home · More 1 · Dial 1." in details, details
             assert "Save profile" in [button.get_label() for button in descendants(review, Gtk.Button)]
             output = directory / "fitted-profile.streamDeckProfile"
             with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
@@ -423,15 +426,18 @@ def main():
             win.open_control_panel()
             panel = win.panel
             panel.sync()
-            panel.buttons["keys", 5].emit("clicked")
+            panel.buttons["keys", 7].emit("clicked")
             assert win.page.name == "Home · More 1"
             panel.sync()
             panel.buttons["keys", 3].emit("clicked")
             assert win.workspace.brightness == 25
+            win.on_hardware("dials", 0, "press", True)
+            win.on_hardware("dials", 0, "press", False)
+            assert win.workspace.brightness == 75
             panel.buttons["keys", 0].emit("clicked")
             assert win.page.name == "Home"
             panel.sync()
-            panel.buttons["keys", 4].emit("clicked")
+            panel.buttons["keys", 6].emit("clicked")
             assert win.page.name == "Utilities"
             panel.sync()
             panel.buttons["keys", 1].emit("clicked")
@@ -1027,8 +1033,8 @@ def main():
                 complete.add("match imported device previews and save profile-specific overrides")
                 check_corsair_preview(win)
                 complete.add("preview, run and export the single Nightsword action at its source address")
-                check_profile_key_fit(win)
-                complete.add("review fitted Windows export keys and trigger an action from its More folder")
+                check_windows_profile_fit(win)
+                complete.add("review fitted Windows export keys and dials and trigger them from its More folder")
                 check_native_profile_fit(win)
                 complete.add("fit profile keys and dials in a Linux copy and route simulated deck input")
                 check_custom_key_grid(win)
