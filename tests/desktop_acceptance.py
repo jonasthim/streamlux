@@ -332,6 +332,55 @@ def main():
             win.save()
             win.refresh()
 
+        def check_profile_key_fit(win):
+            original = win.profile
+            brightness = win.workspace.brightness
+            profile = Profile("Wide layout", preview_model="Stream Deck Mini")
+            profile.page.keys = {
+                f"{x},{y}": Binding("paste_text", value=f"Keep {x},{y}") for y in range(2) for x in range(3)
+            }
+            profile.page.keys["4,1"] = Binding("set_brightness", value="25")
+            win.workspace.profiles.append(profile)
+            win.choose_profile(profile)
+            win.export_profile()
+            settings = next(window for window in Gtk.Window.list_toplevels()
+                            if window.get_title() == "Export Elgato profile")
+            assert next(descendants(settings, Gtk.DropDown)).get_selected_item().get_string() == "Stream Deck Mini"
+            fit = next(descendants(settings, Gtk.CheckButton))
+            assert fit.get_label() == "Fit extra keys to the target deck" and not fit.get_active()
+            fit.set_active(True)
+            settings.response(Gtk.ResponseType.OK)
+            review = next(window for window in Gtk.Window.list_toplevels()
+                          if window.get_title() == "Review profile export")
+            buffer = next(descendants(review, Gtk.TextView)).get_buffer()
+            details = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            assert "Key 4,1 moves to Home · More 1 · Key 2,0." in details, details
+            assert "Key 2,1 opens Home · More 1." in details
+            assert "Save profile" in [button.get_label() for button in descendants(review, Gtk.Button)]
+            output = directory / "fitted-profile.streamDeckProfile"
+            with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
+                review.response(Gtk.ResponseType.OK)
+            assert len(profile.pages) == 1 and profile.page.keys["4,1"].value == "25"
+            win.import_file(output)
+            restored = win.profile
+            win.open_control_panel()
+            panel = win.panel
+            panel.sync()
+            panel.buttons["keys", 5].emit("clicked")
+            assert win.page.name == "Home · More 1"
+            panel.sync()
+            panel.buttons["keys", 2].emit("clicked")
+            assert win.workspace.brightness == 25
+            panel.buttons["keys", 0].emit("clicked")
+            assert win.page.name == "Home"
+            panel.close()
+            win.brightness.set_value(brightness)
+            win.choose_profile(original)
+            win.workspace.profiles.remove(profile)
+            win.workspace.profiles.remove(restored)
+            win.save()
+            win.refresh()
+
         def assign_application(win):
             win.pick("keys", "3,1")
             choices = next(descendants(win.editor, Gtk.DropDown))
@@ -665,6 +714,8 @@ def main():
                 complete.add("match imported device previews and save profile-specific overrides")
                 check_corsair_preview(win)
                 complete.add("preview, run and export the single Nightsword action at its source address")
+                check_profile_key_fit(win)
+                complete.add("review fitted Windows export keys and trigger an action from its More folder")
                 check_profile_bundle(win)
                 complete.add("export, merge and undo linked Streamlux profiles")
 
@@ -942,8 +993,8 @@ def main():
             GLib.source_remove(watchdog_id)
         if errors:
             raise errors[0]
-        if len(complete) != 19:
-            raise RuntimeError(f"Expected 19 desktop workflows, completed {len(complete)}")
+        if len(complete) != 20:
+            raise RuntimeError(f"Expected 20 desktop workflows, completed {len(complete)}")
         print(f"{args.desktop} {'compact' if args.compact else 'wide'}: {', '.join(sorted(complete))}")
 
 

@@ -3857,6 +3857,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if model in targets:
             target.set_selected(targets.index(model))
         content.append(target)
+        fit_keys = Gtk.CheckButton(label="Fit extra keys to the target deck")
+        fit_keys.set_tooltip_text("Move extra keys into unused positions or put them in More folders.")
+        content.append(fit_keys)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
         dialog.add_button("Review export", Gtk.ResponseType.OK).add_css_class("accent")
 
@@ -3866,7 +3869,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             try:
                 archive = prepare_elgato_profile(self.store, profile, targets[target.get_selected()],
-                                                 plugins=self.plugins.actions)
+                                                 plugins=self.plugins.actions, fit_keys=fit_keys.get_active())
             except (OSError, ValueError, TypeError) as error:
                 self.flash(f"Profile export failed. {error}", True)
                 return

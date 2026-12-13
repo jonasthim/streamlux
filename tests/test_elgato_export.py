@@ -516,6 +516,97 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(folder.keys["0,0"].value, "Folder action")
             self.assertEqual(folder.keys["1,0"].kind, "back")
 
+    def test_profile_export_fits_extra_keys_with_reachable_folders(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home, other = Page("Home"), Page("Other")
+            profile = Profile("Test", pages=[home, other])
+            profile.pinned.keys["0,0"] = Binding("mute")
+            profile.pinned.keys["2,0"] = Binding("paste_text", value="Pinned")
+            home.keys = {
+                "1,0": Binding("page", value=other.id),
+                "2,0": Binding("paste_text", value="Keep"),
+                "0,1": Binding("paste_text", value="Keep here too"),
+                "1,1": Binding("paste_text", value="Displaced"),
+                "2,1": Binding("next"),
+                **{f"{index},0": Binding("paste_text", value=f"Extra {index}") for index in range(3, 11)},
+                "0,2": Binding("command", value="local command"),
+                "1,2": Binding("page", value=other.id),
+            }
+            other.keys["3,0"] = Binding("paste_text", value="Fill a free key")
+            original = home.keys.copy()
+            standard = prepare_elgato_profile(store, profile, "Stream Deck Mini")
+            self.assertEqual(len(standard.omissions), 11)
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini", fit_keys=True)
+            self.assertEqual(len(plan.omissions), 2)
+            self.assertTrue(all(f"Key {index},2" in line for index, line in enumerate(plan.omissions)))
+            self.assertIn("Other · Key 3,0 moves to key 1,0.", plan.adjustments)
+            self.assertEqual(home.keys, original)
+            self.assertEqual(len(profile.pages), 2)
+
+            output = base / "fitted.streamDeckProfile"
+            plan.save(output, compatible_only=True)
+            restored, = read_profiles(output)
+            by_id = {page.id: page for page in restored.pages}
+            restored_home, restored_other = [page for page in restored.pages if not page.parent]
+            self.assertEqual(restored_home.keys["1,0"].value, restored_other.id)
+            self.assertEqual(restored_home.keys["2,1"].kind, "next")
+            self.assertEqual(restored_home.keys["2,0"].value, "Keep")
+            self.assertEqual(restored_other.keys["1,0"].value, "Fill a free key")
+            self.assertEqual(restored.pinned.keys["0,0"].kind, "mute")
+            self.assertEqual(restored.pinned.keys["2,0"].value, "Pinned")
+            more = restored_home.keys["1,1"]
+            values = []
+            parent = restored_home
+            for number in range(1, 4):
+                child = by_id[more.value]
+                self.assertEqual((child.name, child.parent), (f"Home · More {number}", parent.id))
+                self.assertEqual(child.keys["0,0"].kind, "back")
+                self.assertNotIn("2,0", child.keys)
+                values.extend(binding.value for binding in child.keys.values() if binding.kind == "paste_text")
+                more = next((binding for binding in child.keys.values() if binding.kind == "page"), None)
+                parent = child
+            self.assertIsNone(more)
+            self.assertCountEqual(values, ["Displaced", *(f"Extra {index}" for index in range(3, 11))])
+
+    def test_profile_key_fitting_respects_back_timing_and_single_key_targets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home = Page("Home")
+            folder = Page("Timed", parent=home.id, folder_exit_ms=4000, keys={
+                "0,0": Binding("paste_text", value="Top left"),
+                "1,0": Binding("paste_text", value="Existing"),
+                **{f"{index},0": Binding("paste_text", value=f"Extra {index}") for index in range(3, 7)},
+            })
+            home.keys["0,0"] = Binding("page", value=folder.id)
+            profile = Profile("Test", pages=[home, folder])
+            output = base / "timed.streamDeckProfile"
+            archive = prepare_elgato_profile(store, profile, "Stream Deck Mini", fit_keys=True)
+            self.assertEqual(len(archive.omissions), 1)
+            self.assertIn("Key 6,0", archive.omissions[0])
+            archive.save(output, compatible_only=True)
+            restored, = read_profiles(output)
+            self.assertEqual(len(restored.pages), 2)
+            preserved = restored.pages[1]
+            self.assertEqual(preserved.folder_exit_ms, 4000)
+            self.assertEqual(preserved.keys["0,0"].kind, "back")
+            self.assertEqual(preserved.keys["2,0"].value, "Top left")
+            self.assertCountEqual([key.value for key in preserved.keys.values() if key.kind == "paste_text"],
+                                  ["Top left", "Existing", "Extra 3", "Extra 4", "Extra 5"])
+
+            mouse = Profile("Mouse")
+            mouse.page.keys.update({"0,0": Binding("command", value="unsupported"),
+                                    "1,0": Binding("paste_text", value="Portable"),
+                                    "2,0": Binding("paste_text", value="Second")})
+            mouse_archive = prepare_elgato_profile(store, mouse, "Nightsword v2 Wireless SD", fit_keys=True)
+            self.assertEqual(len(mouse_archive.omissions), 2)
+            self.assertEqual(mouse_archive.adjustments, ["Home · Key 1,0 moves to key 0,7."])
+            mouse_archive.save(output, compatible_only=True)
+            restored, = read_profiles(output)
+            self.assertEqual({key: binding.value for key, binding in restored.page.keys.items()}, {"0,7": "Portable"})
+
     def test_profile_round_trips_neo_infobar_and_plugin_resources(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

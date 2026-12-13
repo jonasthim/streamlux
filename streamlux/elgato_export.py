@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import zipfile
+from collections import deque
 from dataclasses import replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -47,7 +48,7 @@ from .importer import (
 )
 from .infobar import INFOBAR_ADDRESS, NEO_CLOCK, NEO_PAGINATION
 from .layouts import DEVICE_MODELS, ELGATO_LAYOUTS, GALLEON_100_MODEL, PREVIEWS
-from .model import DIAL_MODES, Binding, Page, Profile, uid
+from .model import DIAL_MODES, KEY_ADDRESS, Binding, Page, Profile, uid
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
     switch_deck_id,
@@ -77,6 +78,9 @@ STORAGE_DEVICE = "Fake/Storage"
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 PLUGIN_ROOT = "com.elgato.streamdeck."
 EXPORT_TARGETS = {layout.name: layout for layout in PREVIEWS if layout.name in DEVICE_MODELS}
+MAX_PROFILE_PAGES = 509
+PAGE_ACTIONS = {"back", "next", "previous", "page", "switch_profile"}
+WINDOWS_KEY_ADDRESS = re.compile(r"[0-9]{1,2},[0-9]{1,2}")
 
 PRESET_ACTIONS = {
     "back": PROFILE + "backtoparent", "next": PAGE + "next", "previous": PAGE + "previous",
@@ -200,6 +204,90 @@ def default_audio_settings(step="5"):
     return {"deviceId": "default", "friendlyName": "", "style": "vertical", "volume": "50", "volumeStep": step}
 
 
+def fit_page_keys(profile, page, target, folder_budget, probe):
+    """Place portable overflow keys while preserving navigation and pinned positions."""
+    coordinates = {address: tuple(map(int, address.split(","))) for address in page.keys
+                   if WINDOWS_KEY_ADDRESS.fullmatch(address)}
+    occupied = {f"{x},{y}" for x, y in coordinates.values()}
+    if len(occupied) != len(coordinates):
+        return [page], []
+    geometry = [target.key_address_at(index) for index in range(target.rows * target.columns)]
+    first = geometry[0]
+    open_slots = [address for address in (geometry[1:] if page.parent else geometry)
+                  if address not in profile.pinned_keys]
+    free = [address for address in open_slots if address not in occupied]
+
+    top = page.keys.get(first)
+    if page.parent and top and top.kind not in {"back", "empty"}:
+        # Windows needs the first slot for Back. Leave room for the original first action.
+        has_back = any(page.keys[address].kind == "back" for address in geometry[1:] if address in page.keys)
+        if not has_back:
+            if not free:
+                return [page], []
+            free.pop(0)
+
+    def movable(address):
+        binding = page.keys[address]
+        return (address not in profile.pinned_keys and binding.kind != "empty"
+                and all(part.kind not in PAGE_ACTIONS and part.folder_exit_ms is None for part in binding.walk())
+                and probe(page, binding))
+
+    overflow = sorted((address for address, coordinate in coordinates.items() if KEY_ADDRESS.fullmatch(address)
+                       and not target.contains_key(*coordinate) and movable(address)),
+                      key=lambda address: coordinates[address][::-1])
+    if not overflow:
+        return [page], []
+
+    continuation_slots = [address for address in geometry[1:] if address not in profile.pinned_keys]
+    # Each continuation needs one incoming link and contributes its other available keys.
+    gain = len(continuation_slots) - 1
+    door = None
+    folder_count = 0
+    excess = len(overflow) - len(free)
+    if excess > 0 and gain > 0 and folder_budget and page.folder_exit_ms is None:
+        door = free[-1] if free else next((address for address in reversed(open_slots)
+                                         if address in page.keys and movable(address)), None)
+        if door:
+            folder_count = min(folder_budget, (excess + gain - 1) // gain)
+
+    selected = overflow[:len(free) + folder_count * max(0, gain)]
+    if not selected:
+        return [page], []
+    current = replace(page, keys=page.keys.copy())
+    for address in selected:
+        del current.keys[address]
+    pages = [current]
+    adjustments = []
+    moves = deque(selected)
+    if door in free:
+        free.pop()
+    elif door:
+        moves.appendleft(door)
+
+    def place(destination, slots):
+        for address in slots:
+            if not moves:
+                break
+            source = moves.popleft()
+            destination.keys[address] = page.keys[source]
+            where = f"key {address}" if destination.id == page.id else f"{destination.name} · Key {address}"
+            adjustments.append(f"{page.name} · Key {source} moves to {where}.")
+
+    place(current, free)
+    for index in range(folder_count):
+        child = Page(f"{page.name} · More {index + 1}", parent=current.id)
+        current.keys[door] = Binding("page", "More", child.id)
+        adjustments.append(f"{current.name} · Key {door} opens {child.name}.")
+        pages.append(child)
+        current = child
+        if index + 1 == folder_count:
+            place(current, continuation_slots)
+        else:
+            place(current, continuation_slots[:-1])
+            door = continuation_slots[-1]
+    return pages, adjustments
+
+
 class ActionPackage:
     def __init__(self, store, profile, plugins, target=None, *, exclude_pins=()):
         self.store = store
@@ -226,6 +314,20 @@ class ActionPackage:
         self.size = 0
         self.resources = {}
         self.required_plugins = set()
+
+    def probe_key(self, page, binding):
+        # This disposable package checks one key without retaining its assets.
+        self.page_path = self.root / "Profiles" / self.page_ids[page.id].upper()
+        try:
+            return self.action(binding, page) is not None
+        except (OSError, TypeError, ValueError):
+            return False
+        finally:
+            self.files.clear()
+            self.resources.clear()
+            self.folder_targets.clear()
+            self.required_plugins.clear()
+            self.size = 0
 
     def add(self, path, data):
         path = str(path)
@@ -539,7 +641,7 @@ class ActionPackage:
 
     def key(self, page, address, binding):
         if self.target is not None:
-            if not re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", address):
+            if not WINDOWS_KEY_ADDRESS.fullmatch(address):
                 raise ValueError("Invalid key position")
             x, y = map(int, address.split(","))
             if not self.target.contains_key(x, y):
@@ -654,7 +756,7 @@ class ActionPackage:
     def prepare(self):
         if not self.root_pages:
             raise ValueError("The profile needs at least one top-level page")
-        if self.target is not None and (len(self.profile.pages) > 509 or len(self.pages) != len(self.profile.pages)
+        if self.target is not None and (len(self.profile.pages) > MAX_PROFILE_PAGES or len(self.pages) != len(self.profile.pages)
                                         or self.default.id in self.pages):
             raise ValueError("A profile export needs unique pages and supports up to 509 pages and folders")
         self.write_page(self.default)
@@ -709,12 +811,26 @@ def export_elgato_action(path, store, profile, page, group, address, *, plugins=
     ActionPackage(store, collection, plugins or {}).prepare().save(path)
 
 
-def prepare_elgato_profile(store, profile, target_name, *, plugins=None):
+def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_keys=False):
     if target_name not in EXPORT_TARGETS:
         raise ValueError("Choose a supported Stream Deck model for the export")
     target = EXPORT_TARGETS[target_name]
-    archive = ActionPackage(store, profile, plugins or {}, target).prepare()
+    archive = ActionPackage(store, profile, plugins or {}, target)
+    adjustments = []
+    if fit_keys and len(profile.pages) <= MAX_PROFILE_PAGES:
+        pages = []
+        budget = MAX_PROFILE_PAGES - len(profile.pages)
+        for page in profile.pages:
+            fitted, notes = fit_page_keys(profile, page, target, budget, archive.probe_key)
+            pages.extend(fitted)
+            budget -= len(fitted) - 1
+            adjustments.extend(notes)
+        if adjustments:
+            profile = replace(profile, pages=pages)
+            archive = ActionPackage(store, profile, plugins or {}, target)
+    archive.prepare()
     if archive.conflicting_pins:
         exclusions = archive.conflicting_pins
         archive = ActionPackage(store, profile, plugins or {}, target, exclude_pins=exclusions).prepare()
+    archive.adjustments[:0] = adjustments
     return archive
