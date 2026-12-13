@@ -1,11 +1,15 @@
 """Track the observations made during a guided USB device check."""
 
+import json
+import re
 from datetime import UTC, datetime
+from pathlib import Path
 
 from . import __version__
+from .layouts import PREVIEW_MODELS
 from .model import Binding, Page
 
-CHECK_MODELS = {"Stream Deck +", "Stream Deck + XL"}
+CHECK_MODELS = {"Stream Deck +": "0084", "Stream Deck + XL": "00c6"}
 TEST_BRIGHTNESS = 40
 INPUT_PROMPTS = {
     "key_press": "Press and release a key.",
@@ -26,6 +30,102 @@ PROMPTS = {
     "complete": "Device check complete.",
     "canceled": "Device check canceled.",
 }
+REQUIRED_OBSERVATIONS = {
+    "initial_frame_written": "initial test pattern",
+    "initial_display_confirmed": "initial display confirmation",
+    "device_disappeared": "USB removal",
+    "same_device_reopened": "reopening the same deck",
+    "reconnected_frame_written": "test pattern after reconnect",
+    "reconnected_display_confirmed": "display confirmation after reconnect",
+}
+
+
+def release_source():
+    try:
+        source = Path(__file__).with_name("source-commit.txt").read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(r"[a-f0-9]{40}", source):
+        raise ValueError("The installed build has invalid source metadata")
+    return source
+
+
+def report_time(value):
+    if isinstance(value, str):
+        instant = datetime.fromisoformat(value)
+        if instant.utcoffset() is not None:
+            return instant
+    raise ValueError("Expected a timestamp with a time zone")
+
+
+def verify_inputs(events, layout, phase):
+    if not isinstance(events, dict):
+        raise TypeError(f"{phase} are missing")
+    for event, field, limit in (
+        ("key_press", "control", layout.rows * layout.columns),
+        ("dial_press", "control", layout.dials),
+        ("counterclockwise", "dial", layout.dials),
+        ("clockwise", "dial", layout.dials),
+    ):
+        entry = events.get(event)
+        position = entry.get(field) if isinstance(entry, dict) else None
+        if type(position) is not int or not 1 <= position <= limit:
+            raise ValueError(f"{phase} have no valid {event.replace('_', ' ')}")
+        if event in {"clockwise", "counterclockwise"}:
+            ticks = entry.get("ticks")
+            if type(ticks) is not int or ticks * (1 if event == "clockwise" else -1) <= 0:
+                raise ValueError(f"{phase} have no valid {event} turn")
+    if events.get("touch_tap") is not True:
+        raise ValueError(f"{phase} have no touch-strip tap")
+
+
+def verify_report(report):
+    if (not isinstance(report, dict) or report.get("format") != "streamlux-device-check"
+            or type(report.get("version")) is not int or report["version"] != 2):
+        raise ValueError("Expected a Streamlux USB device check report")
+    if report.get("streamlux_version") != __version__:
+        raise ValueError(f"Open this report with Streamlux {report.get('streamlux_version', '(version missing)')}")
+    source = release_source()
+    if source is not None and report.get("source") != source:
+        raise ValueError("This report does not match the installed release source commit")
+    if report.get("status") != "complete" or report.get("step") != "complete" or report.get("reason") is not None:
+        raise ValueError("The USB device check did not complete")
+    try:
+        if report_time(report.get("finished")) < report_time(report.get("started")):
+            raise ValueError
+    except ValueError as error:
+        raise ValueError("The report has invalid start or finish times") from error
+    if report.get("desktop") not in ("x11", "wayland", "unknown"):
+        raise ValueError("The report has an invalid desktop")
+    hardware = report.get("hardware")
+    model = hardware.get("model") if isinstance(hardware, dict) else None
+    if (not isinstance(model, str) or model not in CHECK_MODELS or hardware.get("vendor") != "0fd9"
+            or hardware.get("product") != CHECK_MODELS[model]):
+        raise ValueError("The report does not identify a supported Stream Deck + or + XL")
+    observed = report.get("observed")
+    if not isinstance(observed, dict):
+        raise TypeError("The report has no USB observations")
+    for field, description in REQUIRED_OBSERVATIONS.items():
+        if observed.get(field) is not True:
+            raise ValueError(f"The report is missing the recorded {description}")
+    layout = PREVIEW_MODELS[model]
+    verify_inputs(observed, layout, "Inputs before reconnect")
+    verify_inputs(observed.get("reconnected_input"), layout, "Inputs after reconnect")
+    starting = report.get("starting_brightness")
+    restored = observed.get("restored_brightness")
+    if (type(starting) is not int or not 0 <= starting <= 100 or type(restored) is not int or restored != starting
+            or type(report.get("test_brightness")) is not int or report["test_brightness"] != TEST_BRIGHTNESS):
+        raise ValueError("The report does not show restoration of the starting brightness")
+    return model, source
+
+
+def verify_report_file(path):
+    report = json.loads(path.read_text(encoding="utf-8"))
+    model, source = verify_report(report)
+    print(f"Verified the recorded {model} inputs, reconnect, displays, and brightness recovery.")
+    print(f"Streamlux {__version__} on {report['desktop']}.")
+    if source is not None:
+        print(f"Release source {source} matches the report.")
 
 
 def check_page(layout, title):
@@ -160,7 +260,7 @@ class DeviceCheck:
 
     def report(self, desktop):
         return {"format": "streamlux-device-check", "version": 2, "streamlux_version": __version__,
-                "desktop": desktop, "hardware": dict(self.hardware), "started": self.started,
+                "source": release_source(), "desktop": desktop, "hardware": dict(self.hardware), "started": self.started,
                 "finished": self.finished, "status": "in_progress" if self.active else self.phase,
                 "step": self.phase, "starting_brightness": self.starting_brightness,
                 "test_brightness": TEST_BRIGHTNESS, "observed": dict(self.observed),

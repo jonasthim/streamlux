@@ -17,6 +17,7 @@ bsdtar -xf "$assets"/*.rpm -C "$scratch/rpm"
 appimage="$assets/Streamlux-${tag#v}-x86_64.AppImage"
 (cd "$scratch/image" && "$appimage" --appimage-extract >/dev/null)
 [[ $("$appimage" --appimage-extract-and-run --version) == "$expect" ]]
+[[ $(<"$scratch/portable/usr/lib/streamlux/streamlux/source-commit.txt") == "$source_commit" ]]
 for name in portable deb arch rpm; do
     verify_root="$scratch/$name"
     [[ $("$verify_root/usr/bin/streamlux" --version) == "$expect" ]]
@@ -387,7 +388,8 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
            "package_checks": ["extract", "compare payload", "verify installed CLI version", "include the Pedal and Galleon USB access rules",
                               "build the Arch recipe from its pinned binary",
                               "register portable and AppImage launchers alongside the native desktop entry",
-                              "generate and inspect native and fitted Plus and Plus XL profiles on Linux"],
+                              "generate and inspect native and fitted Plus and Plus XL profiles on Linux",
+                              "verify saved Plus and Plus XL USB check reports against the exact release source"],
            "physical_events": "outside of hosted desktop tests"}
 (Path(output) / "ACCEPTANCE.json").write_text(json.dumps(receipt, indent=2) + "\n")
 PY

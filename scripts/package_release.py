@@ -77,7 +77,7 @@ After installation, search your app menu for **Streamlux**.
     destination.chmod(0o644)
 
 
-def stage(destination, tools):
+def stage(destination, tools, source):
     usb = tools / USB_WHEEL
     if sha(usb) != USB_SHA:
         raise ValueError("Unexpected Stream Deck library checksum")
@@ -87,6 +87,9 @@ def stage(destination, tools):
         if (file.is_file() and "__pycache__" not in file.parts
                 and file.suffix in {".py", ".css", ".ttf", ".txt", ".js", ".json"}):
             install(file, lib / file.relative_to(ROOT))
+    source_stamp = lib / "streamlux/source-commit.txt"
+    source_stamp.write_text(source + "\n", encoding="ascii")
+    source_stamp.chmod(0o644)
     with zipfile.ZipFile(usb) as wheel:
         for path in wheel.namelist():
             if path.startswith("StreamDeck/") and path.endswith(".py"):
@@ -241,7 +244,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="streamlux-dist-") as work:
         build = Path(work)
         payload = build / "Streamlux.AppDir"
-        stage(payload, tools)
+        stage(payload, tools, source)
         install(payload / "usr/share/doc/streamlux/RELEASE_NOTES.md", out / "RELEASE_NOTES.md")
         run(str(payload / "usr/bin/streamlux"), "--version")
         archive(out / f"streamlux-{RELEASE}-linux.tar.gz", payload, ["usr"], epoch, "gzip")

@@ -16,6 +16,8 @@ def main():
     parser.add_argument("--mixer", action="store_true", help="Open the application mixer")
     parser.add_argument("--config", type=Path, help="Use a separate workspace JSON file")
     parser.add_argument("--list-devices", action="store_true", help="List supported connected decks")
+    parser.add_argument("--verify-device-check", type=Path, metavar="REPORT",
+                        help="Verify a saved USB device check report for this release")
     parser.add_argument("--install-desktop", action="store_true", help="Register this copy in the application menu")
     parser.add_argument("target", nargs="?", help="Review a local profile archive or open a Stream Deck plugin link")
     args = parser.parse_args()
@@ -36,6 +38,13 @@ def main():
         from .usb import USBDeviceManager
         for deck in USBDeviceManager().enumerate():
             print(f"{deck.deck_type()}  {deck.vendor_id():04x}:{deck.product_id():04x}")
+        return 0
+    if args.verify_device_check is not None:
+        from .device_check import verify_report_file
+        try:
+            verify_report_file(args.verify_device_check)
+        except (OSError, TypeError, ValueError) as error:
+            parser.exit(1, f"Could not verify the device check. {error}\n")
         return 0
     from .ui import Application
     options = [flag for flag, enabled in (("--panel", args.panel), ("--toggle-panel", args.toggle_panel),

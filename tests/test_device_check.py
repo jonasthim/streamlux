@@ -1,7 +1,13 @@
 import json
+import subprocess
+import sys
 import unittest
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from streamlux.device_check import DeviceCheck
+from streamlux.device_check import DeviceCheck, verify_report
 from streamlux.hardware import DeviceIdentity
 from streamlux.layouts import PREVIEWS
 
@@ -111,3 +117,56 @@ class DeviceCheckTests(unittest.TestCase):
     def test_an_unexpected_reopen_cannot_leave_the_check_waiting_on_an_old_session(self):
         self.check.observe_connection(True, object())
         self.assertEqual(self.check.phase, "canceled")
+
+    def completed_report(self):
+        self.check.frame_written(self.session, 40)
+        self.collect_inputs()
+        self.check.confirm_display()
+        self.check.observe_connection(False, None)
+        self.session = object()
+        self.check.observe_connection(True, self.session)
+        self.check.frame_written(self.session, 40)
+        self.check.confirm_display()
+        self.collect_inputs()
+        self.check.frame_written(self.session, 67)
+        return self.check.report("wayland")
+
+    def test_report_verifier_rejects_mismatched_release_and_incomplete_evidence(self):
+        with patch("streamlux.device_check.release_source", return_value="1" * 40):
+            report = self.completed_report()
+            self.assertEqual(verify_report(report), ("Stream Deck +", "1" * 40))
+            for path, value, message in (
+                (("source",), "2" * 40, "release source commit"),
+                (("streamlux_version",), "0.0.0", "Streamlux 0.0.0"),
+                (("status",), "in_progress", "did not complete"),
+                (("finished",), "2010-01-01T00:00:00+00:00", "start or finish times"),
+                (("hardware", "product"), "00c6", "does not identify"),
+                (("observed", "same_device_reopened"), False, "reopening the same deck"),
+                (("observed", "reconnected_display_confirmed"), False, "display confirmation after reconnect"),
+                (("observed", "reconnected_input", "clockwise", "ticks"), -1, "clockwise turn"),
+                (("observed", "reconnected_input", "touch_tap"), None, "touch-strip tap"),
+                (("observed", "restored_brightness"), 68, "restoration of the starting brightness"),
+            ):
+                with self.subTest(path=path):
+                    changed = deepcopy(report)
+                    entry = changed
+                    for field in path[:-1]:
+                        entry = entry[field]
+                    entry[path[-1]] = value
+                    with self.assertRaisesRegex(ValueError, message):
+                        verify_report(changed)
+
+    def test_cli_verifies_a_saved_report_without_the_window(self):
+        report = self.completed_report()
+        with TemporaryDirectory() as work:
+            path = Path(work) / "device-check.json"
+            command = [sys.executable, "-m", "streamlux", "--verify-device-check", path]
+            repo = Path(__file__).resolve().parents[1]
+            path.write_text(json.dumps(report))
+            checked = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=False)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertIn("Verified the recorded Stream Deck + inputs", checked.stdout)
+            path.write_text("[]")
+            invalid = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=False)
+            self.assertEqual(invalid.returncode, 1)
+            self.assertIn("Expected a Streamlux USB device check report", invalid.stderr)

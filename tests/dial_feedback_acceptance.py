@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import time
@@ -367,6 +368,17 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
         "touch_tap": True,
     }
     assert "fixture-plus" not in output.read_text()
+    from streamlux.device_check import release_source, verify_report
+
+    assert verify_report(report) == (win.hardware.layout.name, release_source())
+    if report["source"] is not None:
+        import streamlux
+
+        entrypoint = Path(streamlux.__file__).resolve().parents[1] / "entrypoint.py"
+        verified = subprocess.run([sys.executable, "-I", entrypoint, "--verify-device-check", output],
+                                  check=True, capture_output=True, text=True)
+        assert f"Release source {report['source']} matches the report." in verified.stdout
+        print(f"Verified the simulated {report['hardware']['model']} USB report against release source {report['source']}.")
     transport.key(0)
     wait_until(lambda: win.deck_page.id != page_id)
 
