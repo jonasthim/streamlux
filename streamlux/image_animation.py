@@ -5,6 +5,8 @@ import warnings
 from bisect import bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import cached_property
+from itertools import accumulate
 from math import isqrt
 from time import monotonic_ns
 
@@ -17,7 +19,7 @@ MAX_ANIMATION_PIXELS = 1_048_576
 MAX_CACHE_PIXELS = 32 * MAX_ANIMATION_PIXELS
 MAX_CACHE_ENTRIES = 1024
 MIN_FRAME_MS = 20
-ARTWORK_TICK_MS = 100
+USB_ARTWORK_TICK_MS = 100
 ORIGIN = monotonic_ns()
 
 
@@ -26,10 +28,16 @@ class Animation:
     frames: tuple
     ends: tuple
 
-    def sample(self, elapsed_ms):
-        offset = elapsed_ms % self.ends[-1]
-        index = bisect_right(self.ends, offset)
-        return index, self.frames[index], self.ends[index] - offset
+    @cached_property
+    def usb_ends(self):
+        frame_times = (end - start for start, end in zip((0, *self.ends[:-1]), self.ends, strict=True))
+        return tuple(accumulate(max(USB_ARTWORK_TICK_MS, duration) for duration in frame_times))
+
+    def sample(self, elapsed_ms, *, usb=False):
+        ends = self.usb_ends if usb else self.ends
+        offset = elapsed_ms % ends[-1]
+        index = bisect_right(ends, offset)
+        return index, self.frames[index], ends[index] - offset
 
     @property
     def pixels(self):
@@ -114,14 +122,17 @@ def stored_animation(path):
 
 
 class AnimationSample:
-    """Use one frame time across a display update and track rendered animations."""
+    """Use one frame time across a display update and find its next transition."""
 
-    def __init__(self):
+    def __init__(self, *, usb=False):
         self.elapsed = elapsed_ms()
-        self.count = 0
+        self.usb = usb
+        self.deadline = None
 
     def frame(self, path):
         if animation := stored_animation(path):
-            self.count += 1
-            return animation.sample(self.elapsed)[1]
+            _, frame, remaining = animation.sample(self.elapsed, usb=self.usb)
+            deadline = self.elapsed + remaining
+            self.deadline = deadline if self.deadline is None else min(self.deadline, deadline)
+            return frame
         return None

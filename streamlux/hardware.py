@@ -509,17 +509,17 @@ class Hardware:
         timer_frames = timer_frames or {}
         audio_frames = audio_frames or {}
         key_statuses = key_statuses or {}
-        animation = AnimationSample()
+        animation = AnimationSample(usb=True)
         animated_keys = set()
         for index in range(deck.key_count()):
             if animated_only and index not in self.animated_keys:
                 continue
             address = self.layout.key_address_at(index)
             binding = page.keys.get(address)
-            before = animation.count
+            animation.deadline = None
             image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
                               audio=audio_reading(binding, audio_frames), animation=animation)
-            if animation.count != before:
+            if animation.deadline is not None:
                 animated_keys.add(index)
             paint_status(image, key_statuses.get(address))
             self.sync_key(deck, index, PILHelper.to_native_key_format(deck, image))
@@ -527,21 +527,21 @@ class Hardware:
 
         if deck.is_touch() and self.layout.dials and (not animated_only or self.animated_strip):
             width, height = deck.touchscreen_image_format()["size"]
-            before = animation.count
+            animation.deadline = None
             strip = paint_strip(width, height, self.layout.dials, page, display_dials, image_dir, now,
                                 timer_frames=timer_frames, audio_frames=audio_frames, dial_frames=dial_frames,
                                 dial_statuses=dial_statuses, animation=animation)
-            self.animated_strip = animation.count != before
+            self.animated_strip = animation.deadline is not None
             self.sync_strip(deck, strip)
         if isinstance(deck, (StreamDeckStudio, Galleon100SD)):
             dials = page.visible_dials() if display_dials is None else display_dials
             if isinstance(deck, Galleon100SD) and (not animated_only or self.animated_screen):
-                before = animation.count
+                animation.deadline = None
                 screen = paint_galleon_display(deck.screen_image_format()["size"], page, dials, image_dir, now,
                                                timer_frames=timer_frames, audio_frames=audio_frames,
                                                dial_frames=dial_frames or {}, dial_statuses=dial_statuses or {},
                                                animation=animation)
-                self.animated_screen = animation.count != before
+                self.animated_screen = animation.deadline is not None
                 self.sync_screen(deck, screen)
             if not animated_only:
                 self.sync_dial_lights(deck, brightness, dials, audio_frames)

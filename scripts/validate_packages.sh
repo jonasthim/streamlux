@@ -190,6 +190,11 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
     "$python_for_desktop" -I "$repo/tests/sound_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$repo/tests/sound_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
+animation_acceptance="$repo/tests/animation_acceptance.py"
+xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
+    "$python_for_desktop" -I "$animation_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+    "$animation_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 
 python3 - "$assets" "$source_commit" "$tag" <<'PY'
 import json
@@ -203,6 +208,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
            "desktop_workflows": ["editing and history", "key and dial routing", "backup and recovery",
                                  "fit profile keys and dials in a Linux copy and route simulated deck input",
                                  "import, edit, undo and export page icons",
+                                 "play short animation frames on editor keys, page icons and on-screen controls",
                                  "review Elgato import setup and cancel without adding profiles or staged media",
                                  "jump from profile setup to pins, inactive dial layers, sequence steps and Infobar actions",
                                  "share Streamlux and Elgato actions with export, import, drop and undo",

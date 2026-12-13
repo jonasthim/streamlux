@@ -7,12 +7,22 @@ from PIL import Image
 
 from streamlux.backup import export_backup, read_backup
 from streamlux.elgato_export import prepare_elgato_profile
-from streamlux.image_animation import decode_animation
+from streamlux.image_animation import Animation, decode_animation
 from streamlux.importer import normalize_image, read_profiles, store_image
 from streamlux.model import Binding, Store
 
 
 class AnimatedArtworkTest(unittest.TestCase):
+    def test_short_frames_keep_desktop_timing_and_get_a_full_usb_tick(self):
+        animation = Animation(("red", "green", "blue"), (50, 350, 370))
+        self.assertEqual(animation.sample(49), (0, "red", 1))
+        self.assertEqual(animation.sample(50), (1, "green", 300))
+        self.assertEqual(animation.sample(350), (2, "blue", 20))
+        self.assertEqual(animation.sample(99, usb=True), (0, "red", 1))
+        self.assertEqual(animation.sample(100, usb=True), (1, "green", 300))
+        self.assertEqual(animation.sample(400, usb=True), (2, "blue", 100))
+        self.assertEqual(animation.sample(500, usb=True), (0, "red", 100))
+
     def test_artwork_remains_animated_in_backups_and_windows_profiles(self):
         colors = ["red", "lime", "blue"]
         frames = [Image.new("RGBA", (40, 40)) for _ in colors]

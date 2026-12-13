@@ -87,7 +87,7 @@ from .hardware import (
     paint_clock,
 )
 from .icon_library import IconLibrary
-from .image_animation import ARTWORK_TICK_MS
+from .image_animation import USB_ARTWORK_TICK_MS
 from .importer import MAX_IMAGE, read_profiles, store_image
 from .infobar import INFOBAR_ADDRESS, read_infobar, sibling_pages
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
@@ -314,7 +314,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_handler = None
         self.device_selection_source = None
         self.sync_source = None
-        self.artwork_source = None
+        self.usb_artwork_source = None
         self.note_source = None
         self.clipboard = None
         self.drag_token = uid()
@@ -968,6 +968,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.cancel_device_check(reason)
         if self.panel is not None:
             self.panel.cancel_inputs()
+            self.panel.stop_artwork()
         for view in views:
             view.key_gestures.cancel()
             view.clear_presses()
@@ -5748,28 +5749,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sync_source = None
         for view in self.active_deck_views():
             self.sync_usb_view(view)
-        self.update_artwork_timer()
+        if self.usb_artwork_source is None and self.animated_usb_views():
+            self.usb_artwork_source = GLib.timeout_add(USB_ARTWORK_TICK_MS, self.tick_usb_artwork)
         return False
 
-    def artwork_targets(self):
-        if self.app.exiting or self.system_sleeping or self.session_locked:
-            return None, []
-        panel = self.panel if self.panel_visible and self.panel.animated_keys else None
-        views = [view for view in self.active_deck_views() if view.hardware.deck and not view.hardware.sleeping
-                 and view.hardware.animated_artwork and not self.checking_device(view)]
-        return panel, views
+    def animated_usb_views(self):
+        if self.app.exiting or self.input_paused:
+            return []
+        return [view for view in self.active_deck_views() if view.hardware.deck and not view.hardware.sleeping
+                and view.hardware.animated_artwork and not self.checking_device(view)]
 
-    def update_artwork_timer(self):
-        if self.artwork_source is None and any(self.artwork_targets()):
-            self.artwork_source = GLib.timeout_add(ARTWORK_TICK_MS, self.tick_artwork)
-
-    def tick_artwork(self):
-        panel, views = self.artwork_targets()
-        if not (panel or views):
-            self.artwork_source = None
+    def tick_usb_artwork(self):
+        views = self.animated_usb_views()
+        if not views:
+            self.usb_artwork_source = None
             return GLib.SOURCE_REMOVE
-        if panel:
-            panel.refresh_artwork()
         for view in views:
             self.sync_usb_view(view, animated_only=True)
         return GLib.SOURCE_CONTINUE
@@ -5880,7 +5874,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_view.key_gestures.cancel()
         self.deck_view.folder_return.cancel()
         self.plugins.close()
-        for source in (self.tick_source, self.sync_source, self.artwork_source, self.deck_view.deck_idle_source,
+        for source in (self.tick_source, self.sync_source, self.usb_artwork_source, self.deck_view.deck_idle_source,
                        self.note_source, self.plugin_redraw,
                        self.device_selection_source, self.clock_source, self.countdown_source):
             if source:

@@ -8,7 +8,7 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
-from .image_animation import ARTWORK_TICK_MS, elapsed_ms, stored_animation
+from .image_animation import elapsed_ms, stored_animation
 
 
 class AnimatedImage(Gtk.Image):
@@ -24,14 +24,15 @@ class AnimatedImage(Gtk.Image):
     def refresh(self):
         self.source = None
         if animation := stored_animation(self.path):
-            index, frame, remaining = animation.sample(elapsed_ms())
+            now = elapsed_ms()
+            index, frame, remaining = animation.sample(now)
             if self.frame_index != index:
                 preview = ImageOps.contain(frame, (self.size, self.size), Image.Resampling.LANCZOS)
                 texture = Gdk.MemoryTexture.new(preview.width, preview.height, Gdk.MemoryFormat.R8G8B8A8,
                                                 GLib.Bytes.new(preview.tobytes()), preview.width * 4)
                 self.set_from_paintable(texture)
                 self.frame_index = index
-            self.source = GLib.timeout_add(max(ARTWORK_TICK_MS, remaining), self.refresh)
+            self.source = GLib.timeout_add(max(1, now + remaining - elapsed_ms()), self.refresh)
         return GLib.SOURCE_REMOVE
 
     def stop(self, _widget):

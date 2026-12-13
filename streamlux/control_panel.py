@@ -25,7 +25,7 @@ from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_reading, audio_title
 from .gestures import HOLD_MS, KeyGestures
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
-from .image_animation import AnimationSample
+from .image_animation import AnimationSample, elapsed_ms
 from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES
 from .plugins import format_trigger_descriptions
@@ -108,6 +108,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.context = None
         self.layout = None
         self.update_source = None
+        self.artwork_source = None
         self.x11 = None
         self.layered = False
         self.buttons = {}
@@ -117,7 +118,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.dial_routes = {}
         self.feedback_presses = {}
         self.rendered = {}
-        self.animated_keys = set()
+        self.animated_keys = {}
         self.held = set()
         self.countdown_presses = {}
         self.gestures = KeyGestures(lambda *args: owner.trigger(*args, deck=True, panel=self),
@@ -216,10 +217,11 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.set_visible(True)
         else:
             self.present()
-        self.owner.update_artwork_timer()
+        self.schedule_artwork()
 
     def hide_controls(self):
         self.cancel_inputs()
+        self.stop_artwork()
         if self.update_source is not None:
             GLib.source_remove(self.update_source)
             self.update_source = None
@@ -434,29 +436,51 @@ class ControlPanel(Gtk.ApplicationWindow):
                 feedback.set_tooltip_text(description)
                 feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
             feedback.set_visible(frame is not None)
-        owner.update_artwork_timer()
+        self.schedule_artwork()
         return GLib.SOURCE_REMOVE
 
     def paint_keys(self, controls, now, *, animated_only=False):
         animation = AnimationSample()
-        keys = set()
+        keys = {}
         indices = sorted(self.animated_keys) if animated_only else range(self.layout.rows * self.layout.columns)
         for index in indices:
+            if animated_only and self.animated_keys[index] > animation.elapsed:
+                keys[index] = self.animated_keys[index]
+                continue
             address = self.layout.key_address_at(index)
             binding = controls.keys.get(address)
             display = self.owner.plugins.display("keys", address, binding) if binding else None
-            before = animation.count
+            animation.deadline = None
             self.paint_button(index, display, now, self.owner.plugins.key_status(address, binding), animation)
-            if animation.count != before:
-                keys.add(index)
+            if animation.deadline is not None:
+                keys[index] = animation.deadline
         self.animated_keys = keys
 
+    def stop_artwork(self):
+        if self.artwork_source is not None:
+            GLib.source_remove(self.artwork_source)
+            self.artwork_source = None
+
+    def can_animate(self):
+        return self.get_visible() and not (self.owner.input_paused or self.owner.app.exiting)
+
+    def schedule_artwork(self):
+        self.stop_artwork()
+        if self.animated_keys and self.can_animate():
+            delay = max(1, min(self.animated_keys.values()) - elapsed_ms())
+            self.artwork_source = GLib.timeout_add(delay, self.refresh_artwork)
+
     def refresh_artwork(self):
-        if self.context != self.owner.panel_context:
+        self.artwork_source = None
+        if not self.can_animate():
+            return GLib.SOURCE_REMOVE
+        if self.context == self.owner.panel_context:
+            profile, page = self.owner.deck_position(self.owner.deck_view)
+            self.paint_keys(profile.visible_page(page), clocks.clock_now(), animated_only=True)
+            self.schedule_artwork()
+        else:
             self.queue_sync()
-            return
-        profile, page = self.owner.deck_position(self.owner.deck_view)
-        self.paint_keys(profile.visible_page(page), clocks.clock_now(), animated_only=True)
+        return GLib.SOURCE_REMOVE
 
     def paint_button(self, index, binding, now, status=None, animation=None):
         control = self.buttons[("keys", index)]
@@ -552,6 +576,7 @@ class ControlPanel(Gtk.ApplicationWindow):
 
     def dispose_controls(self):
         self.cancel_inputs()
+        self.stop_artwork()
         if self.update_source is not None:
             GLib.source_remove(self.update_source)
             self.update_source = None

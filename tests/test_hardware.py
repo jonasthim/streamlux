@@ -189,7 +189,7 @@ class HardwareTest(unittest.TestCase):
         self.hardware.open(deck.id())
         with TemporaryDirectory() as work, io.BytesIO() as raw:
             red, blue = (Image.new("RGB", (72, 72), color) for color in ("red", "blue"))
-            red.save(raw, "GIF", save_all=True, append_images=[blue], duration=[200, 300], loop=0)
+            red.save(raw, "GIF", save_all=True, append_images=[blue], duration=[50, 50], loop=0)
             directory = Path(work)
             image = store_image(directory, raw.getvalue())
             animated = Binding("paste_text", value="Animated", image=image, show_title=False)
@@ -201,7 +201,7 @@ class HardwareTest(unittest.TestCase):
                 self.assertTrue(self.hardware.animated_strip)
                 first = deck.key_images[0], deck.strip
                 deck.writes.clear()
-                clock.return_value = 240
+                clock.return_value = 100
                 self.hardware.sync(page, 67, directory, animated_only=True)
                 second = deck.key_images[0], deck.strip
                 self.assertNotEqual(second[0], first[0])
@@ -209,7 +209,7 @@ class HardwareTest(unittest.TestCase):
                 self.assertEqual(deck.writes, [("key", 0), ("strip", 800, 100)])
                 self.hardware.sync(page, 67, directory, animated_only=True)
                 self.assertEqual(len(deck.writes), 2)
-                clock.return_value = 500
+                clock.return_value = 200
                 self.hardware.sync(page, 67, directory, animated_only=True)
                 self.assertEqual((deck.key_images[0], deck.strip), first)
 
