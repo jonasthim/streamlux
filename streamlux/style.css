@@ -166,6 +166,7 @@ button.panel-key {
 }
 button.panel-key:hover { border-color: #9db83f; }
 .control-panel button.located-control { box-shadow: inset 0 0 0 2px #d2f65a; }
+.finder-overlay { border: 1px solid #44444b; border-radius: 10px; }
 .finder-row { padding: 6px 8px; }
 .panel-dials button.quiet { padding: 4px 5px; }
 .control-panel checkbutton radio:checked { background-color: #d2f65a; color: #11140a; border-color: #9db83f; }
@@ -187,14 +188,15 @@ button.panel-key:hover { border-color: #9db83f; }
   box-shadow: none;
   border-radius: 7px;
 }
-.streamlux list.application-results, .streamlux list.plugin-files {
+.streamlux list.application-results, .streamlux list.plugin-files, .streamlux listview.finder-results {
   background: #111113;
   color: #f4f4f5;
   border: 1px solid #2c2c31;
   border-radius: 8px;
 }
 .streamlux list.application-results row:hover, .streamlux list.application-results row:selected,
-.streamlux list.plugin-files row:hover, .streamlux list.plugin-files row:selected {
+.streamlux list.plugin-files row:hover, .streamlux list.plugin-files row:selected,
+.streamlux listview.finder-results row:hover, .streamlux listview.finder-results row:selected {
   background: #222711;
   color: #e9ffd1;
 }

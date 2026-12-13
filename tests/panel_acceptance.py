@@ -276,6 +276,11 @@ def check_saved_panels(editor, path, wait_until, remote_option, output_change=Fa
     first.find_button.emit("clicked")
     finder = first.finder
     wait_until(finder.get_mapped)
+    if first.layered:
+        shell = first.dock.layer
+        assert shell.get_layer(finder) == shell.Layer.OVERLAY
+        assert shell.get_keyboard_mode(finder) == shell.KeyboardMode.EXCLUSIVE
+        assert shell.get_keyboard_mode(first) == shell.KeyboardMode.NONE
     finder.search.set_text("unassigned fixture search")
     assert not finder.matches
     finder.search.emit("activate")

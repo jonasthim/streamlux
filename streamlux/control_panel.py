@@ -566,7 +566,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             return
         profile, page = self.owner.deck_position(self.view)
         controls = assigned_controls(profile, page, self.current_context[2], self.owner.plugins, self.view.sdk_id)
-        dialog = self.finder = PanelFinder(self, controls)
+        dialog = self.finder = PanelFinder(self, controls, LayerShell if self.layered else None)
         self.reset_pointer_leave()
 
         def choose(index):

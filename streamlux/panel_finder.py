@@ -63,14 +63,15 @@ def assigned_controls(profile, current, layout, plugins, device):
 
 
 class PanelFinder(Gtk.Window):
-    def __init__(self, panel, controls):
+    def __init__(self, panel, controls, layer_shell):
         width, height = panel.output_limit or (460, 360)
         super().__init__(application=panel.owner.app, title="Find a key or dial", modal=True,
-                         transient_for=None if panel.layered else panel,
-                         default_width=min(width, 460), default_height=min(height, 360), css_classes=["streamlux"])
+                         transient_for=None if layer_shell else panel,
+                         default_width=min(width, 460), default_height=min(height, 360),
+                         css_classes=["streamlux", "panel-finder"])
         self.controls = tuple(controls)
         self.matches = []
-        self.search = Gtk.SearchEntry(placeholder_text="Search this profile")
+        self.search = Gtk.SearchEntry(placeholder_text="Search this profile", hexpand=True)
         self.search.update_property([Gtk.AccessibleProperty.LABEL], ["Search this profile"])
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["dialog-body"])
         self.set_child(content)
@@ -78,19 +79,43 @@ class PanelFinder(Gtk.Window):
         keyboard.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keyboard.connect("key-pressed", self.cancel_search)
         self.add_controller(keyboard)
-        content.append(self.search)
+        if layer_shell:
+            self.configure_layer(panel, layer_shell)
+            header = Gtk.Box(spacing=8)
+            header.append(self.search)
+            close = Gtk.Button(icon_name="window-close-symbolic", tooltip_text="Close finder", css_classes=["quiet"])
+            close.update_property([Gtk.AccessibleProperty.LABEL], ["Close finder"])
+            close.connect("clicked", lambda *_: self.close())
+            header.append(close)
+            content.append(header)
+        else:
+            content.append(self.search)
         self.model = Gtk.StringList.new([])
         self.selection = Gtk.SingleSelection.new(self.model)
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self.setup_row)
         factory.connect("bind", self.bind_row)
-        self.results = Gtk.ListView(model=self.selection, factory=factory, single_click_activate=True)
+        self.results = Gtk.ListView(
+            model=self.selection, factory=factory, single_click_activate=True, css_classes=["finder-results"]
+        )
         self.empty = Gtk.Label(xalign=0, wrap=True, css_classes=["subtle"])
         content.append(self.empty)
         self.scroller = Gtk.ScrolledWindow(child=self.results, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         content.append(self.scroller)
         self.search.connect("changed", self.filter_results)
         self.filter_results()
+
+    def configure_layer(self, panel, layer_shell):
+        # A regular window can appear beneath a docked panel. Only the finder needs keyboard focus.
+        self.set_decorated(False)
+        self.add_css_class("finder-overlay")
+        layer_shell.init_for_window(self)
+        layer_shell.set_layer(self, layer_shell.Layer.OVERLAY)
+        layer_shell.set_keyboard_mode(self, layer_shell.KeyboardMode.EXCLUSIVE)
+        monitor = panel.get_display().get_monitor_at_surface(panel.get_surface())
+        layer_shell.set_monitor(self, monitor)
+        if hasattr(layer_shell, "set_respect_close"):
+            layer_shell.set_respect_close(self, True)
 
     def cancel_search(self, _controller, keyval, _keycode, _state):
         if keyval == Gdk.KEY_Escape:
