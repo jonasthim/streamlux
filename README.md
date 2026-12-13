@@ -119,6 +119,8 @@ Enable **Bring an existing window to the front** to reuse an open application wi
 
 Elgato exports preserve left and right modifiers and modifier-only chords. A dial with keyboard shortcuts and one shared appearance exports as an Elgato **Hotkey** dial. Dials with per-direction appearances use **Action Trigger** so each face is preserved.
 
+Windows shortcut export keeps keypad Enter and keypad Clear distinct from the main Enter and Clear keys. Keypad Separator remains available for Linux shortcuts and requires reassignment for a Windows export.
+
 **Keyboard shortcut switch** alternates between two shortcuts each time you press a key or press or tap a dial. Give each shortcut its own title and image to show which one is next. Streamlux saves the next shortcut after the desktop accepts delivery. A failed shortcut stays selected so you can retry it.
 
 **Paste text** sends multiline text to the focused app. It defaults to `Ctrl+V`. Set a different **Paste shortcut** for apps such as terminals, and enable **Press Enter after pasting** if you want to submit the text. Streamlux restores the previous clipboard formats after the paste and keeps any new selection you copy in the meantime. On a Wayland desktop with clipboard portal support, use **Settings → Desktop input → Allow keyboard and clipboard control**. Copy something once after granting access if your desktop only reports clipboard changes. Keeping a restored selection after Streamlux exits depends on your desktop's clipboard manager.

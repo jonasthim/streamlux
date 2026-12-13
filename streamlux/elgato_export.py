@@ -62,11 +62,14 @@ from .scroll import ELGATO_WHEEL, ELGATO_WHEEL_TURNS, wheel_steps
 from .shortcuts import (
     ELGATO_HOTKEY,
     ELGATO_HOTKEY_SWITCH,
+    ELGATO_KEYPAD_MODIFIER,
     ELGATO_LEGACY_MODIFIERS,
     ELGATO_SIDED_MODIFIERS,
     ELGATO_UNASSIGNED_HOTKEY,
     KEY_NAMES,
-    QT_NAMES,
+    QT_CLEAR,
+    QT_KEYPAD_ENTER,
+    WINDOWS_SPECIAL_KEYS,
     elgato_unassigned_hotkey,
 )
 from .sleep_target import ELGATO_SLEEP, windows_sleep_target
@@ -111,12 +114,7 @@ PLUGIN_METADATA = {WINDOW_MOVER: ("Window Mover", "1.1.1.80"), CLOCKS: ("Clocks"
                    VOLUME_PLUGIN: ("Volume Controller", "2.0.3.187")}
 WINDOWS_MODIFIERS = {side + label.lower(): (bit, shift) for bit, _, label in ELGATO_LEGACY_MODIFIERS
                      for side, shift in (("", 0), ("left", 4), ("right", 8))}
-WINDOWS_SPECIAL_KEYS = dict(zip(
-    ("BackSpace", "Tab", "Return", "Pause", "Escape", "Page_Up", "Page_Down", "End", "Home",
-     "Left", "Up", "Right", "Down", "Print", "Insert", "Delete", "Menu"),
-    (8, 9, 13, 19, 27, 33, 34, 35, 36, 37, 38, 39, 40, 44, 45, 46, 93),
-    strict=True,
-))
+WINDOWS_VIRTUAL_KEYS = {name.casefold(): (qt, vk) for name, (qt, vk, _) in WINDOWS_SPECIAL_KEYS.items()}
 WINDOWS_OEM_KEYS = {
     "space": (" ", 0x20), "semicolon": (";", 0xBA), "equal": ("=", 0xBB), "comma": (",", 0xBC),
     "minus": ("-", 0xBD), "period": (".", 0xBE), "slash": ("/", 0xBF), "grave": ("`", 0xC0),
@@ -124,10 +122,10 @@ WINDOWS_OEM_KEYS = {
     "apostrophe": ("'", 0xDE),
 }
 WINDOWS_KEYPAD = {
-    "KP_Multiply": ("*", 0x6A), "KP_Add": ("+", 0x6B), "KP_Separator": (",", 0x6C),
-    "KP_Subtract": ("-", 0x6D), "KP_Decimal": (".", 0x6E), "KP_Divide": ("/", 0x6F),
+    "kp_multiply": (ord("*"), 0x6A), "kp_add": (ord("+"), 0x6B),
+    "kp_subtract": (ord("-"), 0x6D), "kp_decimal": (ord("."), 0x6E), "kp_divide": (ord("/"), 0x6F),
+    "kp_begin": (QT_CLEAR, 0x0C), "kp_enter": (QT_KEYPAD_ENTER, -1),
 }
-WINDOWS_QT_KEYS = {name.casefold(): code for code, name in QT_NAMES.items()}
 CONTAINER_NAMES = {ADAPTOR: "Action Trigger", DIAL_STACK: "Dial Stack", ACTION_WHEEL: "Action Wheel"}
 
 
@@ -153,12 +151,10 @@ def windows_hotkey(shortcut):
         return {**fields, "KeyModifiers": flags}
 
     key = KEY_NAMES.get(parts[-1], parts[-1])
-    specials = {name.casefold(): code for name, code in WINDOWS_SPECIAL_KEYS.items()}
-    keypad = {name.casefold(): code for name, code in WINDOWS_KEYPAD.items()}
     oem = WINDOWS_OEM_KEYS | {glyph: (glyph, vk) for glyph, vk in WINDOWS_OEM_KEYS.values()}
     name = key.casefold()
-    if name in specials:
-        qt_key, vk = WINDOWS_QT_KEYS[name], specials[name]
+    if name in WINDOWS_VIRTUAL_KEYS:
+        qt_key, vk = WINDOWS_VIRTUAL_KEYS[name]
     elif re.fullmatch(r"[a-z0-9]", name):
         qt_key = vk = ord(key.upper())
     elif re.fullmatch(r"f(?:[1-9]|1[0-9]|2[0-4])", name):
@@ -169,15 +165,14 @@ def windows_hotkey(shortcut):
         qt_key = ord(glyph)
     elif re.fullmatch(r"kp_[0-9]", name):
         qt_key, vk = ord(name[-1]), 0x60 + int(name[-1])
-        flags |= 0x4000
-    elif name in keypad:
-        glyph, vk = keypad[name]
-        qt_key = ord(glyph)
-        flags |= 0x24000 if name == "kp_divide" else 0x4000
+        flags |= ELGATO_KEYPAD_MODIFIER
+    elif name in WINDOWS_KEYPAD:
+        qt_key, vk = WINDOWS_KEYPAD[name]
+        flags |= 0x24000 if name == "kp_divide" else ELGATO_KEYPAD_MODIFIER
     else:
         raise ValueError(f"{shortcut} uses a key that this Windows format cannot represent")
     return {**fields, "KeyModifiers": flags, "NativeCode": vk, "QTKeyCode": qt_key,
-            "VKeyCode": -1 if flags & 0x4000 else vk}
+            "VKeyCode": -1 if flags & ELGATO_KEYPAD_MODIFIER else vk}
 
 
 def windows_hotkey_slots(values):

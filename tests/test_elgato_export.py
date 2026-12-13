@@ -976,3 +976,59 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(restored.page.dials["2:ccw"].title, "Previous")
             self.assertEqual(restored.page.dials["2:cw"].title, "Next")
             self.assertEqual([state.value for state in restored.page.keys["0,0"].steps], ["RightCtrl", "LeftShift+F2"])
+
+    def test_windows_special_keys_export_with_distinct_keypad_assignments(self):
+        cases = {
+            "Return": (0x01000004, 0x0D, 0),
+            "KP_Enter": (0x01000005, -1, 0x4000),
+            "Clear": (0x0100000B, 0xFE, 0),
+            "KP_Begin": (0x0100000B, -1, 0x4000),
+            "Help": (0x01000058, 0x2F, 0),
+            "Sleep": (0x01020004, 0x5F, 0),
+        }
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            store = Store(base / "workspace.json")
+            profile = Profile("Keypad shortcuts")
+            for index, value in enumerate(cases):
+                profile.page.keys[f"{index % 4},{index // 4}"] = Binding("hotkey", value=value)
+            profile.page.dials["0:press"] = Binding("hotkey", value="RightCtrl+KP_Enter")
+            profile.page.dials["0:ccw"] = Binding("hotkey", value="KP_Begin")
+            profile.page.dials["0:cw"] = Binding("hotkey", value="Clear")
+            output = base / "keyboard.streamDeckProfile"
+            archive = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertFalse(archive.omissions)
+            archive.save(output)
+            recovered, = read_profiles(output)
+            for original, restored in zip(profile.page.keys.values(), recovered.page.keys.values(), strict=True):
+                self.assertEqual(restored.value, original.value)
+                record = restored.settings["Hotkeys"][0]
+                self.assertEqual((record["QTKeyCode"], record["VKeyCode"], record["KeyModifiers"]), cases[original.value])
+            self.assertEqual(recovered.page.dials["0:press"].value, "RightCtrl+KP_Enter")
+            self.assertEqual(recovered.page.dials["0:ccw"].value, "KP_Begin")
+            self.assertEqual(recovered.page.dials["0:cw"].value, "Clear")
+            shared = base / "keypad.streamDeckAction"
+            export_elgato_action(shared, store, profile, profile.page, "dials", "0:press")
+            placed, _, _ = prepare_action(shared, Page("Recipient"), "dials", "1:press")
+            self.assertEqual(placed.dials["1:press"].value, "RightCtrl+KP_Enter")
+            with self.assertRaisesRegex(ValueError, "cannot represent"):
+                windows_hotkey("KP_Separator")
+
+    def test_imports_windows_key_table_flags_from_existing_bindings(self):
+        cases = (
+            (0x01000004, -1, 0x40000, "Return"),
+            (0x01000016, 0x21, 0x70202, "RightCtrl+Page_Up"),
+            (0x01000058, -1, 0x40000, "Help"),
+            (ord(";"), 0xBA, 0x40000000, "semicolon"),
+            (ord("\\"), 0xDC, 0x40000000, "backslash"),
+            (ord(";"), 0xBC, 0x40000000, ""),
+            (ord("z"), -1, 0x40000000, ""),
+        )
+        for qt, vk, flags, expected in cases:
+            with self.subTest(qt=qt, flags=flags):
+                record = {"QTKeyCode": qt, "VKeyCode": vk, "KeyModifiers": flags}
+                settings = {"Hotkeys": [record]}
+                self.assertEqual(elgato_shortcut(settings, "press"), expected)
+                saved = Binding.from_data({"kind": "unavailable", "value": ELGATO_HOTKEY, "settings": settings})
+                self.assertEqual((saved.kind, saved.value), ("hotkey", expected) if expected
+                                 else ("unavailable", ELGATO_HOTKEY))

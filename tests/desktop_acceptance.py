@@ -174,6 +174,7 @@ def main():
             mixing.keys["2,1"].value = APP_ID
             folder.keys["0,0"] = Binding("paste_text", value="Keep this folder action")
             folder.keys["1,0"] = Binding("back")
+            folder.keys["0,1"] = Binding("hotkey", "Keypad Enter", "KP_Enter")
             profile.pinned.keys["2,0"] = Binding("mute")
             win.workspace.profiles.append(profile)
             win.choose_profile(profile)
@@ -229,6 +230,10 @@ def main():
             assert exported.pages[2].parent == exported.pages[1].id
             assert exported.pages[2].keys["0,0"].kind == "back"
             assert exported.pages[2].keys["1,0"].value == "Keep this folder action"
+            keypad_enter = exported.pages[2].keys["0,1"]
+            assert (keypad_enter.kind, keypad_enter.value) == ("hotkey", "KP_Enter")
+            keypad_record = keypad_enter.settings["Hotkeys"][0]
+            assert keypad_record["QTKeyCode"] == 0x01000005 and keypad_record["KeyModifiers"] == 0x4000
             assert exported.pinned.keys["2,0"].kind == "mute"
             assert "1,0" not in exported.page.keys
             assert exported.source_model == "20GAI9901" and win.editor_layout.name == "Stream Deck Mini"
@@ -732,7 +737,7 @@ def main():
                 complete.add("export, import and drop shared actions with undo")
                 check_profile_export(win)
                 complete.add("review, export and reimport a complete Elgato profile")
-                complete.add("preserve Windows Close settings, modifier-only hotkeys, unassigned keys and missing plugin owners")
+                complete.add("preserve Windows Close settings, keypad Enter, modifier-only hotkeys and unassigned keys")
                 complete.add("match imported device previews and save profile-specific overrides")
                 check_corsair_preview(win)
                 complete.add("preview, run and export the single Nightsword action at its source address")

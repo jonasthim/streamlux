@@ -7,6 +7,7 @@ ELGATO_UNASSIGNED_HOTKEY = {
     "KeyShift": False, "NativeCode": 146, "QTKeyCode": 0x1FFFFFF, "VKeyCode": -1,
 }
 ELGATO_SIDED_MODIFIERS = 0x10000
+ELGATO_KEYPAD_MODIFIER = 0x4000
 ELGATO_LEGACY_MODIFIERS = (
     (1, "KeyShift", "Shift"), (2, "KeyCtrl", "Ctrl"), (4, "KeyOption", "Alt"), (8, "KeyCmd", "Super"),
 )
@@ -31,22 +32,34 @@ PUNCTUATION = {
     "]": "bracketright", "^": "asciicircum", "_": "underscore", "`": "grave", "{": "braceleft",
     "|": "bar", "}": "braceright", "~": "asciitilde",
 }
-QT_NAMES = {
-    0x01000000: "Escape", 0x01000001: "Tab", 0x01000003: "BackSpace", 0x01000004: "Return",
-    0x01000005: "KP_Enter", 0x01000006: "Insert", 0x01000007: "Delete", 0x01000008: "Pause",
-    0x01000009: "Print", 0x01000010: "Home", 0x01000011: "End",
-    0x01000012: "Left", 0x01000013: "Up", 0x01000014: "Right", 0x01000015: "Down",
-    0x01000016: "Page_Up", 0x01000017: "Page_Down", 0x01000055: "Menu",
+# Qt code, Windows virtual-key code, and flags from Elgato's Windows key table.
+WINDOWS_SPECIAL_KEYS = {
+    "Escape": (0x01000000, 0x1B, 0x40000), "Tab": (0x01000001, 0x09, 0x40000),
+    "BackSpace": (0x01000003, 0x08, 0x40000), "Return": (0x01000004, 0x0D, 0x40000),
+    "Insert": (0x01000006, 0x2D, 0x60000), "Delete": (0x01000007, 0x2E, 0x60000),
+    "Pause": (0x01000008, 0x13, 0), "Print": (0x01000009, 0x2C, 0x40000),
+    "Clear": (0x0100000B, 0xFE, 0), "Home": (0x01000010, 0x24, 0x60000),
+    "End": (0x01000011, 0x23, 0x60000), "Left": (0x01000012, 0x25, 0x60000),
+    "Up": (0x01000013, 0x26, 0x60000), "Right": (0x01000014, 0x27, 0x60000),
+    "Down": (0x01000015, 0x28, 0x60000), "Page_Up": (0x01000016, 0x21, 0x60000),
+    "Page_Down": (0x01000017, 0x22, 0x60000), "Menu": (0x01000055, 0x5D, 0),
+    "Help": (0x01000058, 0x2F, 0x40000), "Sleep": (0x01020004, 0x5F, 0),
 }
+QT_KEYPAD_ENTER = 0x01000005
+QT_CLEAR = WINDOWS_SPECIAL_KEYS["Clear"][0]
+QT_NAMES = {code: name for name, (code, _, _) in WINDOWS_SPECIAL_KEYS.items()} | {QT_KEYPAD_ENTER: "KP_Enter"}
 KEYPAD_NAMES = {"+": "KP_Add", "-": "KP_Subtract", "*": "KP_Multiply", "/": "KP_Divide",
                 ".": "KP_Decimal", ",": "KP_Separator", "=": "KP_Equal"}
-# Qt key, Windows virtual-key code, and legacy flags without the four modifier bits.
-# These combinations occur in Elgato's Windows default profiles.
-LEGACY_WINDOWS_PUNCTUATION = {
-    (ord("="), 0xBB, 0x80000000),
-    (ord(","), 0xBC, 0x80000000),
-    (ord("."), 0xBE, 0x80000000),
-    (ord("/"), 0x6F, 0x24000),
+WINDOWS_LEGACY_KEY_FLAGS = {
+    (code, flags): vk for code, vk, flags in WINDOWS_SPECIAL_KEYS.values() if flags
+} | {
+    (ord(" "), 0x40000): 0x20, (ord(";"), 0x40000000): 0xBA,
+    (ord("="), 0x80000000): 0xBB, (ord(","), 0x80000000): 0xBC,
+    (ord("-"), 0x80000000): 0xBD, (ord("."), 0x80000000): 0xBE,
+    (ord("/"), 0x40000000): 0xBF, (ord("/"), 0x24000): 0x6F,
+    (ord("`"), 0x40000000): 0xC0, (ord("["), 0x40000000): 0xDB,
+    (ord("\\"), 0x40000000): 0xDC, (ord("]"), 0x40000000): 0xDD,
+    (ord("'"), 0x40000000): 0xDE,
 }
 ELGATO_MODIFIERS = {
     "Ctrl": "Ctrl", "Shift": "Shift", "Opt": "Alt", "Alt": "Alt", "Win": "Super", "Cmd": "Super",
@@ -109,10 +122,10 @@ def elgato_shortcut(settings, mode, *, dial=False):
     sided = bool(flags & ELGATO_SIDED_MODIFIERS)
     modifier_mask = 0xfff | ELGATO_SIDED_MODIFIERS if sided else 0xf
     key_flags = flags & ~modifier_mask
-    if key_flags not in {0, 0x4000}:
-        native = slot.get("NativeCode")
-        if (type(native) is not int or slot.get("VKeyCode") != -1
-                or (code, native, key_flags) not in LEGACY_WINDOWS_PUNCTUATION):
+    if key_flags not in {0, ELGATO_KEYPAD_MODIFIER}:
+        vk = WINDOWS_LEGACY_KEY_FLAGS.get((code, key_flags))
+        recorded_codes = (slot.get("NativeCode", -1), slot.get("VKeyCode", -1))
+        if vk is None or any(type(value) is not int or value not in {-1, vk} for value in recorded_codes):
             return ""
     if sided:
         modifiers = [side + label for side, shift in (("Left", 4), ("Right", 8))
@@ -122,12 +135,13 @@ def elgato_shortcut(settings, mode, *, dial=False):
                      if flags & bit or slot.get(field) is True]
     if code == ELGATO_UNASSIGNED_HOTKEY["QTKeyCode"] and slot.get("VKeyCode", -1) == -1:
         return "+".join(modifiers)
-    key = QT_NAMES.get(code)
+    keypad = bool(flags & ELGATO_KEYPAD_MODIFIER)
+    key = "KP_Begin" if code == QT_CLEAR and keypad else QT_NAMES.get(code)
     if 0x01000030 <= code <= 0x01000047:
         key = f"F{code - 0x0100002f}"
     if 32 <= code < 127:
         character = chr(code)
-        if flags & 0x4000:
+        if keypad:
             key = f"KP_{character}" if character.isdigit() else KEYPAD_NAMES.get(character)
         else:
             key = PUNCTUATION.get(character, character.lower())
