@@ -13,8 +13,9 @@ class WindowsDialCheckTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
 
-    def command(self, operation, target, path):
-        return subprocess.run([sys.executable, "-I", CHECK, operation, target, path],
+    def command(self, operation, target, path, *, fitted=False):
+        options = ["--fitted"] if fitted else []
+        return subprocess.run([sys.executable, "-I", CHECK, *options, operation, target, path],
                               check=False, capture_output=True, text=True)
 
     def rewrite(self, source, update):
@@ -37,6 +38,42 @@ class WindowsDialCheckTests(unittest.TestCase):
                 self.assertEqual(created.returncode, 0, created.stderr)
                 reviewed = self.command("verify", target, profile)
                 self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+
+    def test_fitted_profiles_verify_folder_links_independently_of_folder_names(self):
+        def rename_folders(manifest):
+            if manifest.get("Name") in {"Utilities", "Cue bank", "Utilities · More 1"}:
+                manifest["Name"] = "Folder"
+
+        for target in ("plus", "plus-xl"):
+            with self.subTest(target=target):
+                profile = self.directory / f"{target}-fitted.streamDeckProfile"
+                created = self.command("create", target, profile, fitted=True)
+                self.assertEqual(created.returncode, 0, created.stderr)
+                reviewed = self.command("verify", target, self.rewrite(profile, rename_folders), fitted=True)
+                self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+
+    def test_fitted_profile_rejects_missing_pin_override_navigation_and_dial(self):
+        profile = self.directory / "plus-fitted.streamDeckProfile"
+        created = self.command("create", "plus", profile, fitted=True)
+        self.assertEqual(created.returncode, 0, created.stderr)
+
+        for name, controller, slot, error in (
+            ("Pinned controls", "Keypad", "3,1", "Pinned controls · keys · 3,1"),
+            ("Utilities", "Keypad", "3,1", "Utilities · keys · 3,1"),
+            ("Utilities", "Keypad", "1,1", "Key 1,1 does not open the expected folder"),
+            ("Utilities · More 1", "Keypad", "0,0", "More · keys · 0,0"),
+            ("Utilities · More 1", "Encoder", "0,0", "More · dials · 0:ccw"),
+        ):
+            with self.subTest(name=name, slot=slot):
+                def remove(manifest, name=name, controller=controller, slot=slot):
+                    if manifest.get("Name") == name:
+                        actions = next(item["Actions"] for item in manifest["Controllers"]
+                                       if item["Type"] == controller)
+                        del actions[slot]
+
+                observed = self.command("verify", "plus", self.rewrite(profile, remove), fitted=True)
+                self.assertNotEqual(observed.returncode, 0)
+                self.assertIn(error, observed.stderr)
 
     def test_rejects_reassignment_to_a_keypad(self):
         profile = self.directory / "plus.streamDeckProfile"

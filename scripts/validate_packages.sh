@@ -245,6 +245,17 @@ xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
     "$classic_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
 
+windows_check="$repo/scripts/windows_dial_check.py"
+for payload in "$scratch/deb/usr/lib/streamlux" "$scratch/image/squashfs-root/usr/lib/streamlux"; do
+    windows_profiles=$(mktemp -d "$scratch/windows.XXXXXX")
+    for model in plus plus-xl; do
+        "$python_for_desktop" -I "$windows_check" --payload "$payload" \
+            create "$model" "$windows_profiles/$model.streamDeckProfile"
+        "$python_for_desktop" -I "$windows_check" --payload "$payload" --fitted \
+            create "$model" "$windows_profiles/$model-fitted.streamDeckProfile"
+    done
+done
+
 python3 - "$assets" "$source_commit" "$tag" <<'PY'
 import json
 import platform
@@ -375,7 +386,8 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "discover and page through app mixer controls and return to the saved deck profile"],
            "package_checks": ["extract", "compare payload", "verify installed CLI version", "include the Pedal and Galleon USB access rules",
                               "build the Arch recipe from its pinned binary",
-                              "register portable and AppImage launchers alongside the native desktop entry"],
+                              "register portable and AppImage launchers alongside the native desktop entry",
+                              "generate and inspect native and fitted Plus and Plus XL profiles on Linux"],
            "physical_events": "outside of hosted desktop tests"}
 (Path(output) / "ACCEPTANCE.json").write_text(json.dumps(receipt, indent=2) + "\n")
 PY
