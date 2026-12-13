@@ -5408,9 +5408,9 @@ class MainWindow(Gtk.ApplicationWindow):
         return False
 
     def sync_usb_view(self, view):
-        transport = view.hardware
-        if self.system_sleeping or not transport.has_display:
+        if self.system_sleeping:
             return
+        transport = view.hardware
         check = self.device_check if self.checking_device(view) else None
         if check is not None and not transport.owns_input(check.session):
             return
