@@ -2176,7 +2176,7 @@ class MainWindow(Gtk.ApplicationWindow):
         content = dialog.get_content_area()
         content.add_css_class("dialog-body")
         content.append(label(source.name, "section-title"))
-        controls = box(spacing=12)
+        controls = box(spacing=12, css="preview-grid")
         content.append(controls)
         fields = {}
         for caption, size in (("Rows", preview.rows), ("Columns", preview.columns)):
