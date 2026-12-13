@@ -130,6 +130,9 @@ def install_desktop():
         raise ValueError(error.message) from error
 
     command = desktop_exec_argument(executable)
+    if "%" in str(executable):
+        # GIO checks the first token before expanding the literal-percent field code.
+        command = f"env -- {command}"
     entry.set_string(GROUP, "Exec", f"{command} %u")
     entry.set_string(GROUP, "TryExec", str(executable))
     entry.set_string(GROUP, "Name", "Streamlux (Portable)")

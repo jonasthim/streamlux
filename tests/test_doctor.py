@@ -16,7 +16,7 @@ class DoctorTest(unittest.TestCase):
         with TemporaryDirectory() as work:
             path = Path(work) / 'Streamlux "Demo" 50%.AppImage'
             path.touch(mode=0o755)
-            command = desktop_exec_argument(path) + " %u"
+            command = f"env -- {desktop_exec_argument(path)} %u"
             entry = SimpleNamespace(should_show=lambda: True, get_commandline=lambda: command)
             self.assertEqual(desktop_command_status(entry, GLib), f"launches {path}")
             path.unlink()

@@ -48,6 +48,18 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue((self.data / launcher.PROFILE_MIME).is_file())
         self.assertEqual(launcher.install_desktop(), (target, None))
 
+    def test_portable_appimage_with_percent_in_its_name_is_resolved_by_gio(self):
+        appimage = self.binary.with_name("Streamlux QA 50%.AppImage")
+        appimage.touch(mode=0o755)
+        with patch.dict(os.environ, {"APPIMAGE": str(appimage)}):
+            target, _ = launcher.install_desktop()
+        entry = launcher.GioUnix.DesktopAppInfo.new_from_filename(str(target))
+        self.assertTrue(entry.should_show())
+        keyfile = launcher.GLib.KeyFile.new()
+        keyfile.load_from_file(str(target), launcher.GLib.KeyFileFlags.NONE)
+        self.assertEqual(keyfile.get_string("Desktop Entry", "TryExec"), str(appimage))
+        self.assertEqual(entry.get_commandline(), f"env -- {launcher.desktop_exec_argument(appimage)} %u")
+
     def test_installed_launcher_recovers_the_known_legacy_bootstrap_but_preserves_custom_entries(self):
         with patch.object(launcher, "NATIVE_LAUNCHER", self.binary):
             user_script = self.data / "streamlux/launch"

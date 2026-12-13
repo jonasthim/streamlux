@@ -37,6 +37,8 @@ def desktop_command_status(entry, glib):
         _, arguments = glib.shell_parse_argv(entry.get_commandline() or "")
     except glib.Error:
         return "no usable launch command"
+    if arguments[:2] == ["env", "--"] and len(arguments) > 2:
+        arguments = arguments[2:]
     executable = arguments[0].replace("%%", "%")
     if target := shutil.which(executable):
         return f"launches {target}"

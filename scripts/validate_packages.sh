@@ -110,7 +110,7 @@ PY
 test -f "$scratch/image/squashfs-root/usr/share/doc/streamlux/APPIMAGE_RUNTIME.json"
 cmp "$assets/RELEASE_NOTES.md" "$scratch/image/squashfs-root/usr/share/doc/streamlux/RELEASE_NOTES.md"
 diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux"     "$scratch/image/squashfs-root/usr/lib/streamlux"
-image_copy="$scratch/image/Streamlux QA.AppImage"
+image_copy="$scratch/image/Streamlux QA 50%.AppImage"
 cp -- "$appimage" "$image_copy"
 for format in portable appimage; do
     data_home="$scratch/$format-desktop"
@@ -144,17 +144,19 @@ from gi.repository import Gio, GLib
 info = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.Portable.desktop")
 assert info is not None and info.should_show()
 assert info.get_name() == "Streamlux (Portable)"
-assert shlex.split(info.get_commandline()) == [sys.argv[1], "%u"]
+launcher = sys.argv[1]
+command = ["env", "--", launcher.replace("%", "%%")] if "%" in launcher else [launcher]
+assert shlex.split(info.get_commandline()) == [*command, "%u"]
 assert "x-scheme-handler/streamdeck" in info.get_supported_types()
 assert info.get_id() in {app.get_id() for app in Gio.AppInfo.get_all_for_type("x-scheme-handler/streamdeck")}
-assert info.get_string("TryExec") == sys.argv[1]
+assert info.get_string("TryExec") == launcher
 assert (Path(GLib.get_user_data_dir()) / "icons/hicolor/scalable/apps/dev.streamlux.Streamlux.Portable.svg").is_file()
 keyfile = GLib.KeyFile.new()
 entry = Path(GLib.get_user_data_dir()) / "applications/dev.streamlux.Streamlux.Portable.desktop"
 keyfile.load_from_file(str(entry), GLib.KeyFileFlags.NONE)
 assert "Controls" in info.list_actions()
-assert shlex.split(keyfile.get_string("Desktop Action Controls", "Exec")) == [sys.argv[1], "--panel"]
-assert shlex.split(keyfile.get_string("Desktop Action Mixer", "Exec")) == [sys.argv[1], "--mixer"]
+assert shlex.split(keyfile.get_string("Desktop Action Controls", "Exec")) == [*command, "--panel"]
+assert shlex.split(keyfile.get_string("Desktop Action Mixer", "Exec")) == [*command, "--mixer"]
 native = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.desktop")
 assert native is not None and native.get_commandline() == "streamlux %u"
 assert "x-scheme-handler/streamdeck" in native.get_supported_types()
