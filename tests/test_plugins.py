@@ -17,6 +17,84 @@ from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_restart_replaces_only_the_requested_plugin_and_preserves_input_for_its_new_context(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            identities = ("sample.restart", "sample.unrelated")
+            for identity in identities:
+                plugin_dir = root / (identity + ".sdPlugin")
+                plugin_dir.mkdir()
+                (plugin_dir / "manifest.json").write_text(json.dumps({
+                    "UUID": identity, "CodePath": "plugin.mjs",
+                    "Actions": [{"UUID": identity + ".key", "States": [{}, {}]}],
+                }))
+                (plugin_dir / "plugin.mjs").touch()
+            workspace = Workspace()
+            changed, reports = [], []
+            host = PluginHost(root, workspace, lambda: None, lambda: None, lambda *args: reports.append(args),
+                              plugin_changed=lambda plugin: changed.append((plugin.identity, plugin.runtime_status)))
+            self.addCleanup(host.close)
+            plugin, other = (host.installed[identity] for identity in identities)
+            for each in (plugin, other):
+                each.process = Mock()
+                each.socket = Mock()
+                each.socket.get_state.return_value = Soup.WebsocketState.OPEN
+            old_process, old_socket = plugin.process, plugin.socket
+            other_process, other_socket = other.process, other.socket
+            plugin.token = "expired-token"
+            workspace.plugin_settings[plugin.identity] = {"stored": "global"}
+            binding = Binding("plugin", value=plugin.identity + ".key", settings={"stored": "action"})
+            page = Page("Studio", keys={"0,0": binding, "1,0": Binding("plugin", value=other.identity + ".key")})
+            host.sync(page, "preview", PREVIEWS[0])
+            slot, unrelated = host.slots["keys", "0,0"], host.slots["keys", "1,0"]
+            retired, unrelated_context = slot.context, unrelated.context
+
+            def receive(socket, event, **options):
+                body = {"event": event, **options}
+                host._message(socket, Soup.WebsocketDataType.TEXT, GLib.Bytes.new(json.dumps(body).encode()))
+
+            def action_packets(socket):
+                return [p for call in socket.send_text.call_args_list if "context" in (p := json.loads(call.args[0]))]
+
+            receive(old_socket, "setTitle", context=retired, payload={"title": "Old runtime title"})
+            host.event("keys", "0,0", "keyDown", source="usb")
+            host.restart(plugin)
+            host.restart(plugin)
+            old_process.force_exit.assert_called_once()
+            self.assertIn((plugin.identity, "Restarting"), changed)
+            self.assertEqual([p["event"] for p in action_packets(old_socket)],
+                             ["willAppear", "keyDown", "keyUp", "willDisappear"])
+            self.assertFalse(slot.pressed_by)
+            self.assertIsNone(slot.title)
+            self.assertNotEqual(slot.context, retired)
+            self.assertIs(other.process, other_process)
+            self.assertIs(other.socket, other_socket)
+            self.assertEqual(unrelated.context, unrelated_context)
+            other_process.force_exit.assert_not_called()
+            receive(old_socket, "setSettings", context=retired, payload={"stored": "stale"})
+            host.tap("keys", "0,0", source="panel")
+
+            def start(restarted):
+                restarted.process = Mock()
+                restarted.token = "fresh-token"
+
+            with patch.object(host, "_start", side_effect=start) as launch:
+                host._exited(old_process, Mock(), plugin)
+                host._exited(old_process, Mock(), plugin)
+                launch.assert_called_once_with(plugin)
+            self.assertIsNot(plugin.process, old_process)
+            socket = Mock()
+            socket.get_state.return_value = Soup.WebsocketState.OPEN
+            receive(socket, "registerPlugin", uuid=plugin.token)
+            packets = action_packets(socket)
+            self.assertEqual([(p["event"], p["context"]) for p in packets],
+                             [(event, slot.context) for event in ("willAppear", "keyDown", "keyUp")])
+            self.assertEqual([p["payload"]["state"] for p in packets], [1, 0, 0])
+            self.assertEqual(packets[0]["payload"]["settings"], {"stored": "action"})
+            self.assertEqual(workspace.plugin_settings[plugin.identity], {"stored": "global"})
+            self.assertEqual(changed[-1], (plugin.identity, "Connected"))
+            self.assertEqual(reports, [])
+
     def test_expired_or_interrupted_startup_cannot_deliver_old_actions(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

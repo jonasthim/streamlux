@@ -165,10 +165,20 @@ class Plugin:
     pending_inputs: deque["PendingInput"] = field(default_factory=deque)
     input_timeout: int | None = None
     input_deadline: int = 0
+    name: str = ""
+    restarting: bool = False
 
     @property
     def connected(self):
         return self.socket is not None and self.socket.get_state() == Soup.WebsocketState.OPEN
+
+    @property
+    def runtime_status(self):
+        if self.restarting:
+            return "Restarting"
+        if self.connected:
+            return "Connected"
+        return "Connecting" if self.process is not None else "Stopped"
 
     @classmethod
     def load(cls, root):
@@ -179,10 +189,12 @@ class Plugin:
         actions = {a["UUID"]: a for a in manifest["Actions"] if a.get("UUID")}
         if not actions:
             raise ValueError("Plugin has no actions")
+        name = manifest.get("Name")
         return cls(root, script, actions, manifest.get("UUID") or root.stem,
                    manifest.get("Version") or "1.0.0", manifest.get("PropertyInspectorPath"),
                    profiles=BundledProfile.read(root, manifest.get("Profiles") or []),
-                   monitored_applications=MonitoredApplications.read(manifest.get("ApplicationsToMonitor")))
+                   monitored_applications=MonitoredApplications.read(manifest.get("ApplicationsToMonitor")),
+                   name=name.strip() if isinstance(name, str) and name.strip() else root.stem)
 
 
 def install(archive_path, destination, *, registered=()):
@@ -301,7 +313,7 @@ class PendingInput:
 
 class PluginHost:
     def __init__(self, directory, workspace, save, redraw, report, *, redraw_feedback=None, switch_profile=None,
-                 action_used=None):
+                 action_used=None, plugin_changed=None):
         self.directory = directory
         self.resources = directory.with_name(RESOURCE_DIRECTORY)
         self.workspace = workspace
@@ -311,8 +323,9 @@ class PluginHost:
         self.report = report
         self.switch_profile = switch_profile
         self.action_used = action_used
+        self.plugin_changed = plugin_changed or (lambda plugin: None)
         self.actions = {}
-        self.identities = set()
+        self.installed = {}
         self._slots = {}
         self._visible = {}
         self._running = ()
@@ -335,9 +348,9 @@ class PluginHost:
                 self.report(f"Could not load {path.name}. {error}", True)
 
     def add(self, plugin):
-        if plugin.identity in self.identities:
+        if plugin.identity in self.installed:
             raise ValueError(f"{plugin.identity} is already installed")
-        self.identities.add(plugin.identity)
+        self.installed[plugin.identity] = plugin
         for action in plugin.actions:
             self.actions.setdefault(action, plugin)
 
@@ -431,7 +444,34 @@ class PluginHost:
                 "-info", json.dumps(info)])
             plugin.process.wait_async(None, self._exited, plugin)
         except (GLib.Error, OSError) as error:
+            plugin.token = ""
+            self._clear_pending_input(plugin)
             self.report(f"Could not start {plugin.root.stem}. {error}", True)
+        self.plugin_changed(plugin)
+
+    def restart(self, plugin):
+        if plugin.restarting:
+            return
+        plugin.restarting = True
+        plugin.token = ""
+        self._clear_pending_input(plugin)
+        if self.inspector and self.inspector.slot.plugin is plugin:
+            self.close_inspector()
+        for slot in self._slots.values():
+            if slot.plugin is plugin:
+                self._retire(slot)
+                slot.context = str(uuid4())
+        for key, entry in tuple(self._inactive_images.items()):
+            if (binding := entry.binding()) is not None and self.actions.get(binding.value) is plugin:
+                del self._inactive_images[key]
+        self._disconnect(plugin)
+        self.redraw()
+        if plugin.process is not None:
+            self.plugin_changed(plugin)
+            plugin.process.force_exit()
+        else:
+            plugin.restarting = False
+            self._start(plugin)
 
     def registration_info(self, plugin):
         return {
@@ -638,12 +678,22 @@ class PluginHost:
         if plugin.process is process:
             plugin.process = None
             plugin.token = ""
+            if plugin.restarting:
+                plugin.restarting = False
+                self._start(plugin)
+                return
             self._clear_pending_input(plugin)
-            if socket := plugin.socket:
-                self._closed(socket)
-                if socket.get_state() == Soup.WebsocketState.OPEN:
-                    socket.close(Soup.WebsocketCloseCode.GOING_AWAY, None)
+            if not self._disconnect(plugin):
+                self.plugin_changed(plugin)
             self.report(f"{plugin.root.stem} stopped", True)
+
+    def _disconnect(self, plugin):
+        if socket := plugin.socket:
+            self._closed(socket)
+            if socket.get_state() == Soup.WebsocketState.OPEN:
+                socket.close(Soup.WebsocketCloseCode.GOING_AWAY, None)
+            return True
+        return False
 
     def _client(self, server, message, path, connection):
         if message.get_request_headers().get_one("Origin"):
@@ -656,7 +706,7 @@ class PluginHost:
 
     def _closed(self, connection):
         self.connections.discard(connection)
-        for plugin in self.actions.values():
+        for plugin in self.installed.values():
             if plugin.socket is connection:
                 plugin.socket = None
                 self.application_monitor.unsubscribe(plugin.identity)
@@ -666,6 +716,8 @@ class PluginHost:
                         if slot.layout is not None:
                             slot.layout = slot.frame = slot.hardware_frame = None
                             self.redraw_feedback()
+                self.plugin_changed(plugin)
+                break
 
     def _message(self, connection, encoding, data):
         if encoding != Soup.WebsocketDataType.TEXT:
@@ -674,11 +726,11 @@ class PluginHost:
             body = json.loads(bytes(data.get_data()))
             if not isinstance(body, dict):
                 return
-            plugin = next((p for p in self.actions.values() if p.socket is connection), None)
+            plugin = next((p for p in self.installed.values() if p.socket is connection), None)
             event = body.get("event")
             if plugin is None:
                 token = body.get("uuid", "")
-                plugin = next((p for p in self.actions.values() if p.token and p.token == token), None)
+                plugin = next((p for p in self.installed.values() if p.token and p.token == token), None)
                 if event == "registerPlugin" and plugin and not plugin.socket:
                     plugin.socket = connection
                     self._sync_devices(plugin)
@@ -692,6 +744,7 @@ class PluginHost:
                         self._emit(self.inspector.slot, "propertyInspectorDidAppear")
                     self.application_monitor.subscribe(plugin.identity, plugin.monitored_applications,
                                                        lambda packet: self._send(plugin, packet))
+                    self.plugin_changed(plugin)
                     self._deliver_pending_input(plugin)
                 else:
                     connection.close(Soup.WebsocketCloseCode.POLICY_VIOLATION, "Unknown plugin")
@@ -1105,7 +1158,7 @@ class PluginHost:
                 del self._slots[address]
         if self.devices != devices:
             self.devices = devices
-            for plugin in {id(plugin): plugin for plugin in self.actions.values()}.values():
+            for plugin in self.installed.values():
                 self._sync_devices(plugin)
         for (view, address), (binding, controller, target) in visible.items():
             if (view, address) in self._slots:
@@ -1171,7 +1224,7 @@ class PluginHost:
                 self._stop_input_timeout(plugin)
 
     def cancel_pending_input(self, *, view=None, source=None):
-        for plugin in {id(plugin): plugin for plugin in self.actions.values()}.values():
+        for plugin in self.installed.values():
             self._filter_pending_input(plugin, lambda pending: (view is None or pending.slot.view == view)
                                        and (source is None or pending.source is source))
 
@@ -1299,7 +1352,7 @@ class PluginHost:
         for connection in tuple(self.connections):
             if connection.get_state() == Soup.WebsocketState.OPEN:
                 connection.close(Soup.WebsocketCloseCode.GOING_AWAY, None)
-        for plugin in {id(p): p for p in self.actions.values()}.values():
+        for plugin in self.installed.values():
             if plugin.process:
                 process, plugin.process = plugin.process, None
                 process.force_exit()

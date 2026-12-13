@@ -323,8 +323,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.register_shortcuts()
         self.plugins = PluginHost(self.store.plugins, workspace, self.save,
                                   self.redraw_plugin, self.flash, redraw_feedback=self.redraw_feedback,
-                                  switch_profile=self.switch_plugin_profile, action_used=self.plugin_action_used)
+                                  switch_profile=self.switch_plugin_profile, action_used=self.plugin_action_used,
+                                  plugin_changed=self.update_sdk_plugin_status)
         self.plugin_redraw = None
+        self.list_sdk_plugins()
         self.connect("notify::visible", self.update_audio_monitor)
         self.views.connect("notify::visible-child-name", self.update_audio_monitor)
         self.configure_session_lock()
@@ -741,7 +743,12 @@ class MainWindow(Gtk.ApplicationWindow):
         plugin_card = box(True, 12, "settings-card")
         content.append(plugin_card)
         plugin_card.append(label("SDK plugins", "section-title"))
-        plugin_card.append(button("Install SDK plugin", lambda _: self.install_plugin(), "quiet"))
+        self.sdk_plugins = box(True, 10)
+        self.sdk_plugin_rows = {}
+        plugin_card.append(self.sdk_plugins)
+        install_button = button("Install SDK plugin", lambda _: self.install_plugin(), "quiet")
+        install_button.set_halign(Gtk.Align.START)
+        plugin_card.append(install_button)
         content.append(self.obs_settings_card())
         if self.keyboard.portal is not None:
             content.append(self.keyboard_settings_card())
@@ -3971,6 +3978,40 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         self.flash("Plugin settings opened in your browser")
 
+    def list_sdk_plugins(self):
+        clear(self.sdk_plugins)
+        self.sdk_plugin_rows.clear()
+        self.sdk_plugins.set_visible(bool(self.plugins.installed))
+        for plugin in sorted(self.plugins.installed.values(), key=lambda item: (item.name.casefold(), item.identity)):
+            row = box(spacing=12)
+            title = label(plugin.name, "field-label")
+            title.set_ellipsize(3)
+            title.set_tooltip_text(plugin.identity)
+            info = box(True, 3)
+            info.set_hexpand(True)
+            info.append(title)
+            status = label("", "subtle")
+            status.set_ellipsize(3)
+            info.append(status)
+            row.append(info)
+            restart = button("", lambda _, plugin=plugin: self.plugins.restart(plugin), "quiet")
+            restart.set_valign(Gtk.Align.CENTER)
+            row.append(restart)
+            self.sdk_plugins.append(row)
+            self.sdk_plugin_rows[plugin.identity] = status, restart
+            self.update_sdk_plugin_status(plugin)
+
+    def update_sdk_plugin_status(self, plugin):
+        if row := self.sdk_plugin_rows.get(plugin.identity):
+            status, control = row
+            status.set_text(f"{plugin.version} · {plugin.runtime_status}")
+            action = "Start" if plugin.process is None else "Restart"
+            control.set_label(action)
+            description = f"{action} {plugin.name}"
+            control.set_tooltip_text(description)
+            control.update_property([Gtk.AccessibleProperty.LABEL], [description])
+            control.set_sensitive(not plugin.restarting)
+
     def install_plugin(self):
         def confirm(path):
             dialog = Gtk.MessageDialog(transient_for=self, modal=True,
@@ -3984,12 +4025,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 if answer != Gtk.ResponseType.OK:
                     return
                 try:
-                    plugin = install(path, self.store.plugins, registered=self.plugins.identities)
+                    plugin = install(path, self.store.plugins, registered=self.plugins.installed)
                     self.plugins.add(plugin)
                 except (OSError, KeyError, TypeError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
                     self.flash(f"Plugin install failed. {error}", True)
                     return
                 imported = self.install_bundled_profiles(plugin)
+                self.list_sdk_plugins()
                 self.refresh()
                 suffix = f" with {imported} bundled profile{'s' if imported != 1 else ''}" if imported else ""
                 self.flash(f"Installed {path.stem}{suffix}")

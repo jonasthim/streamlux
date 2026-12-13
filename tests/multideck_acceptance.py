@@ -584,6 +584,35 @@ def exercise(folder, desktop, compact):
         inventory.append(relocated)
         win.scan(now=True)
         wait_until(lambda: win.hardware.deck is relocated and slot_title(second_id, "Office"))
+
+        studio_slot = win.plugins._slot("keys", "0,0", first_id)
+        office_slot = win.plugins._slot("keys", "0,0", second_id)
+        old_contexts = {studio_slot.context, office_slot.context}
+        saved = dict(studio_slot.binding.settings)
+        sessions = {view.sdk_id: view.hardware.session for view in win.active_deck_views()}
+        first.key_callback(first, 0, True)
+        wait_until(lambda: studio_slot.pressed_by and slot_title(first_id, saved["title"] + "!"))
+        process, old_token = plugin.process, plugin.token
+        win.show_view("settings")
+        settings = win.views.get_child_by_name("settings")
+        status, restart = win.sdk_plugin_rows[PLUGIN]
+        assert status.get_text() == "1.0.0 · Connected"
+        click(settings, "Restart Simultaneous Decks")
+        assert not restart.get_sensitive() and status.get_text() == "1.0.0 · Restarting"
+        assert not studio_slot.pressed_by and studio_slot.binding.settings == saved
+        first.key_callback(first, 0, False)
+        wait_until(lambda: plugin.connected and plugin.process is not process
+                   and slot_title(first_id, saved["title"]) and slot_title(second_id, "Office"))
+        assert restart.get_sensitive() and status.get_text() == "1.0.0 · Connected"
+        assert plugin.token != old_token
+        assert not old_contexts.intersection({studio_slot.context, office_slot.context})
+        assert {view.sdk_id: view.hardware.session for view in win.active_deck_views()} == sessions
+        assert not any(p.get("context") == studio_slot.context and p["event"] == "keyUp" for p in packet_history())
+        key(first, 0)
+        wait_until(lambda: slot_title(first_id, saved["title"] + "!") and any(
+            p.get("context") == studio_slot.context and p["event"] == "keyUp" for p in packet_history()))
+        print(f"{desktop}: restarted the SDK plugin from Settings while both USB decks kept their sessions")
+
         win.device_picker.set_selected(win.picker_ids.index(IDLE))
         wait_until(lambda: not win.hardware.deck and win.device == IDLE)
         assert first.opened and relocated.opened
