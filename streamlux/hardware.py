@@ -467,6 +467,8 @@ class Hardware:
         if self.sleeping:
             self.sync_idle()
             return
+        if isinstance(deck, Galleon100SD) and deck.prepare_display():
+            self.invalidate_outputs()
         self.last_idle = None
         self.sync_brightness(deck, brightness)
         key_size = deck.key_image_format()["size"]
@@ -527,6 +529,8 @@ class Hardware:
         if not self.has_display:
             return
         deck = self.deck
+        if isinstance(deck, Galleon100SD) and deck.prepare_display():
+            self.invalidate_outputs()
         brightness = brightness if frame is not None else 0
         self.sync_brightness(deck, brightness)
         if isinstance(deck, StreamDeckStudio):

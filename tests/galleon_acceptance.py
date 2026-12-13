@@ -39,7 +39,7 @@ def exercise(path, desktop, compact):
     )
     from streamlux.screensaver import Screensaver, store_artwork
     from streamlux.ui import Application, GLib
-    from streamlux.usb import GALLEON_USB, Galleon100SD, USBDeviceManager
+    from streamlux.usb import GALLEON_USB, Galleon100SD, USBDeviceManager, host_clock
 
     sysfs = path.parent / "sysfs"
     sysfs.mkdir()
@@ -234,20 +234,23 @@ def exercise(path, desktop, compact):
         raise AssertionError(f"Galleon fixture timed out. {win.activity[-10:]}")
 
     def dial(state, *, left=0, right=0, turn=False):
-        state.reports.put(bytes((1, 3, 3, 0, turn, left % 256, right % 256)) + bytes(9))
+        state.reports.put(bytes((1, 3, 3, 0, turn, left % 256, right % 256)) + bytes(505))
 
     def press(down, state=first):
         dial(state, right=int(down))
         wait_until(lambda: (("dials", 1) in win.hardware.held_buttons) == down)
 
     def key(state, index):
-        state.reports.put(bytes((1, 0, 12, 0)) + bytes(int(number == index) for number in range(12)))
-        state.reports.put(bytes((1, 0, 12, 0)) + bytes(12))
+        state.reports.put(bytes((1, 0, 12, 0)) + bytes(int(number == index) for number in range(12)) + bytes(496))
+        state.reports.put(bytes((1, 0, 12, 0)) + bytes(508))
 
     def pixel(image, point):
         with Image.open(io.BytesIO(image)) as frame:
             return frame.getpixel(point)
 
+    host_offset = 0.0
+    clock = patch("streamlux.usb.host_clock", side_effect=lambda: host_clock() + host_offset)
+    clock.start()
     try:
         wait_until(lambda: win.hardware.deck and win.panel.dial_routes.get(1) and first.screen is not None)
         assert win.hardware.deck.id() == first.path and win.layout == layout and not win.hardware.deck.is_touch()
@@ -257,10 +260,13 @@ def exercise(path, desktop, compact):
             assert frame.size == (160, 160)
         with Image.open(io.BytesIO(first.screen)) as frame:
             assert frame.size == (720, 384)
-        wait_until(lambda: first.pings >= 2)
+        assert first.pings >= 3
         screen_writes = first.screen_writes
         win.sync_deck()
         assert first.screen_writes == screen_writes
+        host_offset += 3.0
+        win.sync_deck()
+        assert first.screen_writes == screen_writes + 1 and first.brightness == 70
         assert pixel(first.screen, (500, 198))[1] > 170
         assert pixel(first.screen, (500, 6))[1] < 100
         current = win.page.dial_stacks["1"]
@@ -318,9 +324,10 @@ def exercise(path, desktop, compact):
         press(False, moved)
         wait_until(lambda: moved.brightness == 75)
         print(f"{desktop}: Galleon restored both dial slots and their route, recognized tap and hold, and exported the selection")
-        print(f"{desktop}: Galleon USB discovery, keepalive, key images, upper display, sleep, and reconnect passed")
+        print(f"{desktop}: Galleon USB discovery, keepalive recovery, key images, upper display, sleep, and reconnect passed")
     finally:
         app.close_application()
+        clock.stop()
 
 
 def main():

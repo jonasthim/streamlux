@@ -2,7 +2,8 @@
 
 from pathlib import Path
 from struct import unpack_from
-from time import monotonic, sleep
+from threading import Lock
+from time import CLOCK_BOOTTIME, clock_gettime, sleep
 
 from StreamDeck.DeviceManager import DeviceManager
 from StreamDeck.Devices.StreamDeck import ControlType, DialEventType
@@ -14,6 +15,13 @@ from .layouts import GALLEON_100_NAME
 GALLEON_USB = (0x1B1C, 0x2B18)
 USB_SYSFS = Path("/sys/bus/usb/devices")
 KEEPALIVE_INTERVAL = 0.5
+HOST_MODE_TIMEOUT = 2.0
+HOST_MODE_SETTLE = 1.0
+DEVICE_OPEN_SETTLE = 0.2
+
+
+def host_clock():
+    return clock_gettime(CLOCK_BOOTTIME)
 
 
 def is_galleon_interface(path, sysfs):
@@ -59,6 +67,10 @@ class Galleon100SD(StreamDeckPlus):
     def __init__(self, transport, *, sysfs=USB_SYSFS):
         super().__init__(transport)
         self.sysfs = sysfs
+        self.host_lock = Lock()
+        self.last_keepalive = None
+        self.display_ready_at = 0.0
+        self.display_reset = False
 
     def open(self):
         if self.is_open():
@@ -75,17 +87,34 @@ class Galleon100SD(StreamDeckPlus):
 
     def close(self):
         self.run_read_thread = False
-        super().close()
+        with self.host_lock:
+            super().close()
 
-    def _send_keepalive(self):
-        self.device.write_feature(b"\x03\x27" + bytes(30))
-        self.next_keepalive = monotonic() + KEEPALIVE_INTERVAL
+    def _maintain_host_mode(self, now):
+        if self.last_keepalive is None or now - self.last_keepalive >= HOST_MODE_TIMEOUT:
+            self.display_ready_at = now + HOST_MODE_SETTLE
+            self.display_reset = True
+        if self.last_keepalive is None or now - self.last_keepalive >= KEEPALIVE_INTERVAL:
+            self.device.write_feature(b"\x03\x27" + bytes(30))
+            self.last_keepalive = now
+
+    def prepare_display(self):
+        """Keep the host active and report when retained output needs redrawing."""
+        with self.host_lock:
+            now = host_clock()
+            self._maintain_host_mode(now)
+            while now < self.display_ready_at:
+                sleep(min(KEEPALIVE_INTERVAL, self.display_ready_at - now))
+                now = host_clock()
+                self._maintain_host_mode(now)
+            reset, self.display_reset = self.display_reset, False
+            return reset
 
     def _reset_key_stream(self):
         self._verify_interface()
-        self._send_keepalive()
-        # Give the firmware time to enter host mode before sending images.
-        sleep(0.2)
+        sleep(DEVICE_OPEN_SETTLE)
+        self.last_keepalive = None
+        self.prepare_display()
         super()._reset_key_stream()
 
     def _verify_interface(self):
@@ -93,9 +122,9 @@ class Galleon100SD(StreamDeckPlus):
             raise TransportError("Galleon Stream Deck interface changed before opening")
 
     def _read_control_states(self):
-        if monotonic() >= self.next_keepalive:
-            self._send_keepalive()
-        report = self.device.read(4 + self.KEY_COUNT)
+        with self.host_lock:
+            self._maintain_host_mode(host_clock())
+        report = self.device.read(512)
         if not report:
             return None
         if report[:4] == b"\x01\x00\x0c\x00" and len(report) >= 4 + self.KEY_COUNT:
