@@ -448,7 +448,10 @@ class Hardware:
     def set_input_locked(self, locked):
         if self.input_locked != locked:
             self.input_locked = locked
-            self.input_epoch = object()
+            self.discard_queued_input()
+
+    def discard_queued_input(self):
+        self.input_epoch = object()
 
     def deliver(self, session, group, index, mode, value, epoch=None):
         if self.owns_input(session):

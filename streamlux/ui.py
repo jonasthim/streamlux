@@ -1959,6 +1959,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.panel is not None:
             self.panel.cancel_inputs()
         hardware = view.hardware
+        self.discard_device_check_input(view)
         self.checked_view = view
         self.device_check = DeviceCheck(hardware.layout, hardware.preference, hardware.session,
                                         self.deck_brightness(view))
@@ -1983,6 +1984,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def confirm_device_check(self):
         if self.checking_device(self.deck_view) and self.device_check.confirmable:
+            if self.device_check.phase == "verify_reconnected_display":
+                self.discard_device_check_input(self.deck_view)
             self.device_check.confirm_display()
             self.update_device_check()
 
@@ -1991,9 +1994,14 @@ class MainWindow(Gtk.ApplicationWindow):
             self.device_check.cancel(reason)
             self.device_check_finished()
 
+    @staticmethod
+    def discard_device_check_input(view):
+        view.hardware.discard_queued_input()
+        view.locked_presses.update(view.hardware.held_buttons)
+
     def device_check_finished(self):
         view = self.checked_view
-        view.locked_presses.update(view.hardware.held_buttons)
+        self.discard_device_check_input(view)
         self.arm_deck_idle(view)
         self.sync_deck_controls()
 

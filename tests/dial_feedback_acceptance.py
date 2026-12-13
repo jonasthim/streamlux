@@ -295,6 +295,51 @@ def exercise_panel_toggle(win, transport, wait_until):
     win.sync_deck_controls()
 
 
+def exercise_device_check_interruptions(win, inventory, deck, transport, wait_until):
+    win.show_view("activity")
+    win.brightness.set_value(63)
+    page_id = win.deck_page.id
+    win.sync_deck_controls()
+    wait_until(lambda: transport.brightness == 63)
+    profile_strip = transport.screen
+
+    queued = []
+    with patch.object(win.hardware, "dispatch", side_effect=lambda *event: queued.append(event)):
+        transport.key(0)
+        wait_until(lambda: len(queued) == 2)
+        win.check_start.emit("clicked")
+    check = win.device_check
+    for callback, *args in queued:
+        callback(*args)
+    assert "key_press" not in check.observed
+    assert win.deck_page.id == page_id
+    wait_until(lambda: check.observed.get("initial_frame_written"))
+    assert transport.screen != profile_strip and transport.brightness == 40
+    queued = []
+    with patch.object(win.hardware, "dispatch", side_effect=lambda *event: queued.append(event)):
+        transport.key(0)
+        wait_until(lambda: len(queued) == 2)
+        win.check_stop.emit("clicked")
+    assert check.phase == "canceled"
+    for callback, *args in queued:
+        callback(*args)
+    assert win.deck_page.id == page_id, "A key queued during the canceled check ran on the active profile"
+    wait_until(lambda: transport.screen == profile_strip and transport.brightness == 63)
+
+    win.check_start.emit("clicked")
+    check = win.device_check
+    wait_until(lambda: check.observed.get("initial_frame_written"))
+    inventory.clear()
+    win.scan(now=True)
+    wait_until(lambda: check.phase == "canceled" and win.hardware.deck is None)
+    assert "disconnected before" in check.reason
+    assert "same_device_reopened" not in check.observed
+    inventory.append(deck)
+    win.scan(now=True)
+    wait_until(lambda: win.hardware.deck is deck and transport.screen == profile_strip and transport.brightness == 63)
+    print("USB check cancellation and early disconnect restored the profile without running queued actions.")
+
+
 def exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left):
     def exercise_inputs(key, knob):
         transport.key(key)
@@ -305,6 +350,7 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
 
     win.show_view("activity")
     assert win.check_start.get_sensitive()
+    exercise_device_check_interruptions(win, inventory, deck, transport, wait_until)
     win.brightness.set_value(63)
     page_id = win.deck_page.id
     win.check_start.emit("clicked")
@@ -332,7 +378,13 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     reconnected_pattern = transport.screen
     assert reconnected_pattern != pattern and transport.keys.keys() == first_keys.keys()
     assert all(transport.keys[index] != image for index, image in first_keys.items())
-    win.check_confirm.emit("clicked")
+    queued = []
+    with patch.object(win.hardware, "dispatch", side_effect=lambda *event: queued.append(event)):
+        transport.touch(left + 30, 30)
+        wait_until(lambda: len(queued) == 1)
+        win.check_confirm.emit("clicked")
+    for callback, *args in queued:
+        callback(*args)
     assert check.phase == "reconnected_input" and check.observed["reconnected_input"] == {}
     assert win.check_prompt.get_text().startswith("After reconnect")
     assert win.hardware.last_brightness == transport.brightness == 40
