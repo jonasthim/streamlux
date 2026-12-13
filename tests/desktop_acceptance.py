@@ -664,9 +664,9 @@ def main():
         def after_hold():
             win = app.window
             try:
-                assert win.workspace.brightness == 65 and win.page.name == "Entry"
+                assert win.workspace.brightness == 70 and win.page.name == "Entry"
                 win.on_hardware("keys", 1, "press", False)
-                assert win.workspace.brightness == 65
+                assert win.workspace.brightness == 70
                 complete.add("edit and trigger key gestures")
                 win.brightness.set_value(60)
                 win.on_hardware("keys", 0, "press", True)
@@ -675,9 +675,9 @@ def main():
                 title = next(descendants(win.editor, Gtk.Entry))
                 title.set_text("Deck dimmer")
                 title.emit("activate")
-                assert win.page.keys["0,0"].value == "-5"
+                assert win.page.keys["0,0"].value == "-10"
                 win.on_hardware("keys", 0, "press", True)
-                assert win.workspace.brightness == 55
+                assert win.workspace.brightness == 50
                 complete.add("imported page jumps and controls")
 
                 entry = win.profile.pages[0]
@@ -700,7 +700,7 @@ def main():
                 waiting = win.sequences.active or len(launched) < 3 or receipts.count("\n") < 2
                 if waiting and GLib.get_monotonic_time() < deadline:
                     return GLib.SOURCE_CONTINUE
-                assert win.workspace.brightness == 50
+                assert win.workspace.brightness == 45
                 assert win.page.name == "Entry"
                 assert ("QA delay completed", False) in win.activity, win.activity[-8:]
                 assert not win.stop_sequences.get_visible()
@@ -776,7 +776,7 @@ def main():
             press()
             assert ("Bright room is already running", True) in win.activity
             win.sequences.stop()
-            assert switch_next(win.page.keys["3,1"]) == 0 and win.workspace.brightness == 50
+            assert switch_next(win.page.keys["3,1"]) == 0 and win.workspace.brightness == 45
             press()
             after_branch(first_finished)
 
