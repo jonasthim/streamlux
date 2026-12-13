@@ -435,6 +435,7 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     with patch.object(win, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
         win.check_save.emit("clicked")
     report = json.loads(output.read_text())
+    assert win.device_check_path.read_bytes() == output.read_bytes()
     assert report["version"] == 3 and report["status"] == "complete"
     assert report["starting_brightness"] == report["observed"]["restored_brightness"] == 40
     assert report["test_brightness"] == 80
@@ -857,10 +858,33 @@ def exercise(path, desktop, compact, xl):
         exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left)
         exercise_check_with_another_deck(win, inventory, deck, transport, other_deck, other_transport,
                                          identities[other_deck.id()].sdk_id, wait_until)
+        report = win.device_check_path.read_bytes()
+        win.show_view("activity")
+        win.start_device_check()
+        assert win.device_check.active
+        win.cancel_device_check("Canceled another run.")
+        assert win.last_check_row.get_visible() and win.device_check_path.read_bytes() == report
         print(f"{desktop}: {deck.deck_type()} routed dial triggers, keypad gestures and Multi Action plugin steps")
         print(f"{desktop}: guided check sent different key and strip frames after reconnect and restored brightness")
     finally:
         app.close_application()
+
+    restarted = Application(SimpleNamespace(config=path, preview=True, background=False))
+    restarted.set_application_id("dev.streamlux.DeviceCheckRestartTest")
+    restarted.register(None)
+    restarted.activate()
+    try:
+        window = restarted.window
+        window.show_view("activity")
+        assert window.device_check is None and window.last_check_row.get_visible()
+        assert ("Stream Deck + XL" if xl else "Stream Deck +") in window.last_check_summary.get_text()
+        output = path.with_name("report-after-restart.json")
+        with patch.object(window, "pick_file", side_effect=lambda _title, _patterns, write, **_: write(output)):
+            window.check_save_last.emit("clicked")
+        assert output.read_bytes() == report
+        print(f"{desktop}: reopened Streamlux and exported the last completed USB report after a later cancellation")
+    finally:
+        restarted.close_application()
 
 
 def main():

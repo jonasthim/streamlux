@@ -62,7 +62,7 @@ from .backup import (
 )
 from .browser_editor import BrowserField
 from .deck_runtime import DeckRuntime
-from .device_check import CHECK_MODELS, DeviceCheck
+from .device_check import CHECK_MODELS, DeviceCheck, load_completed_report, write_report
 from .elgato_export import (
     ELGATO_ACTION_EXTENSION,
     ELGATO_BACKUP_EXTENSION,
@@ -173,7 +173,6 @@ from .sleep_target_editor import SleepTargetField
 from .sound_assets import EXTENSIONS
 from .sound_editor import SoundField
 from .soundboard import Soundboard, local_sound
-from .storage import atomic_file
 from .text_editor import TextField
 from .text_paste import DEFAULT_PASTE, TextPaste
 from .title_style_editor import TitleStyleField, style_preview_title
@@ -428,6 +427,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.monitor_input = False
         self.device_check = None
         self.checked_view = None
+        self.device_check_path = self.store.path.with_name(f"{self.store.path.name}.device-check.json")
+        self.last_device_check = load_completed_report(self.device_check_path)
         self.focus_watcher = None
         self.focus_identity = None
         self.focus_error = ""
@@ -1917,6 +1918,14 @@ class MainWindow(Gtk.ApplicationWindow):
         for control in (self.check_start, self.check_confirm, self.check_retry, self.check_stop, self.check_save):
             controls.append(control)
         check.append(controls)
+        self.last_check_row = box(spacing=8)
+        self.last_check_summary = label("", "subtle")
+        self.last_check_summary.set_wrap(True)
+        self.last_check_row.append(self.last_check_summary)
+        self.check_save_last = button("Save last completed check",
+                                      lambda _: self.save_device_check(previous=True), "quiet")
+        self.last_check_row.append(self.check_save_last)
+        check.append(self.last_check_row)
         content.append(check)
         self.activity_rows = box(True, 6)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -1942,6 +1951,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.check_retry.set_visible(active and check.retryable)
         self.check_stop.set_visible(active)
         self.check_save.set_visible(check is not None)
+        last_report = self.last_device_check
+        show_last = last_report is not None and (check is None or check.phase != "complete")
+        self.last_check_row.set_visible(show_last)
+        if show_last:
+            model = last_report["hardware"]["model"]
+            self.last_check_summary.set_text(f"{model} · Streamlux {last_report['streamlux_version']}")
         if check is not None:
             self.check_prompt.set_text(check.prompt)
         elif self.can_check_device():
@@ -2020,21 +2035,36 @@ class MainWindow(Gtk.ApplicationWindow):
         self.discard_device_check_input(view)
         self.arm_deck_idle(view)
         self.sync_deck_controls()
+        if self.device_check.phase == "complete":
+            try:
+                report = self.current_device_report()
+                self.last_device_check = report
+                write_report(self.device_check_path, report)
+            except (OSError, ValueError) as error:
+                self.flash(f"Could not keep the completed test report locally. {error}", True)
 
-    def save_device_check(self):
-        check = self.device_check
-        if check is None:
+    def current_device_report(self):
+        if self.device_check is None:
+            return None
+        backend = type(self.get_display()).__name__.lower()
+        desktop = "wayland" if "wayland" in backend else "x11" if "x11" in backend else "unknown"
+        return self.device_check.report(desktop)
+
+    def save_device_check(self, *, previous=False):
+        try:
+            report = self.last_device_check if previous else self.current_device_report()
+        except (OSError, ValueError) as error:
+            self.flash(f"Test report could not be saved. {error}", True)
+            return
+        if report is None:
             return
 
         def write(path):
             try:
-                if path.resolve() == self.store.path.resolve() or path.suffix.casefold() != ".json":
+                if (path.resolve() in {self.store.path.resolve(), self.device_check_path.resolve()}
+                        or path.suffix.casefold() != ".json"):
                     raise ValueError("Choose a separate JSON file for the test report")
-                backend = type(self.get_display()).__name__.lower()
-                desktop = "wayland" if "wayland" in backend else "x11" if "x11" in backend else "unknown"
-                with atomic_file(path, "w") as handle:
-                    json.dump(check.report(desktop), handle, indent=2)
-                    handle.write("\n")
+                write_report(path, report)
             except (OSError, ValueError) as error:
                 self.flash(f"Test report could not be saved. {error}", True)
             else:

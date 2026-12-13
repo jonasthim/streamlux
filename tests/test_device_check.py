@@ -7,7 +7,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from streamlux.device_check import DeviceCheck, verify_report
+from streamlux.device_check import (
+    DeviceCheck,
+    load_completed_report,
+    verify_report,
+    write_report,
+)
 from streamlux.hardware import DeviceIdentity
 from streamlux.layouts import PREVIEWS
 
@@ -236,3 +241,19 @@ class DeviceCheckTests(unittest.TestCase):
             invalid = subprocess.run(command, cwd=repo, capture_output=True, text=True, check=False)
             self.assertEqual(invalid.returncode, 1)
             self.assertIn("Expected a Streamlux USB device check report", invalid.stderr)
+
+    def test_loads_a_completed_report_from_an_older_release_unchanged(self):
+        report = self.completed_report()
+        report.update(streamlux_version="1.0.0rc156", source="1" * 40)
+        with TemporaryDirectory() as work:
+            path = Path(work) / "device-check.json"
+            self.assertIsNone(load_completed_report(path))
+            write_report(path, report)
+            self.assertEqual(load_completed_report(path), report)
+            with self.assertRaisesRegex(ValueError, "Open this report with Streamlux 1.0.0rc156"):
+                verify_report(report)
+            report["status"] = "in_progress"
+            write_report(path, report)
+            self.assertIsNone(load_completed_report(path))
+            path.write_text("invalid JSON")
+            self.assertIsNone(load_completed_report(path))

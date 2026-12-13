@@ -8,9 +8,11 @@ from pathlib import Path
 from . import __version__
 from .layouts import PREVIEW_MODELS
 from .model import Binding, Page
+from .storage import atomic_file
 
 CHECK_MODELS = {"Stream Deck +": "0084", "Stream Deck + XL": "00c6"}
 REPORT_VERSION = 3
+MAX_SAVED_REPORT_BYTES = 64 * 1024
 INPUT_PROMPTS = {
     "key_press": "Press and release a key.",
     "counterclockwise": "Turn a dial counterclockwise.",
@@ -86,15 +88,18 @@ def verify_inputs(events, layout, phase):
         raise ValueError(f"{phase} have no touch-strip tap")
 
 
-def verify_report(report):
+def verify_report(report, *, check_release=True):
     if (not isinstance(report, dict) or report.get("format") != "streamlux-device-check"
             or type(report.get("version")) is not int):
         raise ValueError("Expected a Streamlux USB device check report")
-    if report.get("streamlux_version") != __version__:
+    if check_release and report.get("streamlux_version") != __version__:
         raise ValueError(f"Open this report with Streamlux {report.get('streamlux_version', '(version missing)')}")
+    version = report.get("streamlux_version")
+    if not isinstance(version, str) or not 1 <= len(version) <= 64:
+        raise ValueError("The report has no valid Streamlux version")
     if report["version"] != REPORT_VERSION:
         raise ValueError("Unsupported USB device check report version")
-    source = release_source()
+    source = release_source() if check_release else None
     if source is not None and report.get("source") != source:
         raise ValueError("This report does not match the installed release source commit")
     if report.get("status") != "complete" or report.get("step") != "complete" or report.get("reason") is not None:
@@ -128,6 +133,27 @@ def verify_report(report):
     if type(pattern) is not int or pattern != test_pattern_brightness(starting):
         raise ValueError("The report does not show the expected change in brightness")
     return model, source
+
+
+def load_completed_report(path):
+    try:
+        if not path.is_file():
+            return None
+        with path.open("rb") as handle:
+            data = handle.read(MAX_SAVED_REPORT_BYTES + 1)
+        if len(data) > MAX_SAVED_REPORT_BYTES:
+            return None
+        report = json.loads(data)
+        verify_report(report, check_release=False)
+    except (OSError, RecursionError, TypeError, ValueError):
+        return None
+    return report
+
+
+def write_report(path, report):
+    with atomic_file(path, "w") as handle:
+        json.dump(report, handle, indent=2)
+        handle.write("\n")
 
 
 def verify_report_file(path):

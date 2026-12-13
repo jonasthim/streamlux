@@ -261,7 +261,7 @@ Streamlux writes its workspace, imported media, and installed plugins under `$XD
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-To check a connected Stream Deck + or + XL, open **Activity → USB device check**. Follow the prompts for a key press, both dial directions, a dial press, and a short touch-strip tap. Confirm **CHECK 1** on the deck, unplug it, and wait for Streamlux to ask you to reconnect it. Confirm **CHECK 2** and repeat the inputs after reconnecting. Confirm that your profile and saved brightness returned on the keys and touch strip. **Save test report** writes a local JSON record with both input passes and the display confirmations.
+To check a connected Stream Deck + or + XL, open **Activity → USB device check**. Follow the prompts for a key press, both dial directions, a dial press, and a short touch-strip tap. Confirm **CHECK 1** on the deck, unplug it, and wait for Streamlux to ask you to reconnect it. Confirm **CHECK 2** and repeat the inputs after reconnecting. Confirm that your profile and saved brightness returned on the keys and touch strip. **Save test report** exports both input passes and the display confirmations as JSON. After reopening the app, use **Save last completed check** to export the most recent completed report.
 
 Stream Deck + hardware verification covers USB writes to the keys, touch strip, and brightness. The packaged desktop tests simulate HID input and reconnect on the + and + XL. Hands-on input and physical reconnect verification remain open. A fixture using Elgato's Node SDK 3.0.8 exercises registration, key and dial events, settings, and title updates. See [the compatibility notes](docs/compatibility.md) for the Stream Deck 8.0 analysis.
 
