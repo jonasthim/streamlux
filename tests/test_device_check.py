@@ -43,8 +43,11 @@ class DeviceCheckTests(unittest.TestCase):
         self.assertTrue(self.check.confirmable)
 
     def test_requires_inventory_removal_fresh_input_and_a_restored_display(self):
+        self.assertEqual(self.check.page.keys["0,0"].title, "CHECK 1")
+        self.assertEqual(self.check.page.dials["0:press"].title, "CHECK 1")
         self.check.frame_written(self.session, 40)
         self.collect_inputs()
+        self.assertIn("CHECK 1", self.check.prompt)
         self.check.confirm_display()
         reopened = object()
         self.check.observe_connection(True, reopened)
@@ -55,7 +58,10 @@ class DeviceCheckTests(unittest.TestCase):
         self.check.observe_connection(True, reopened)
         self.check.frame_written(reopened, 67)
         self.assertEqual(self.check.phase, "repaint")
+        self.assertEqual(self.check.page.keys["0,0"].title, "CHECK 2")
+        self.assertEqual(self.check.page.dials["0:press"].title, "CHECK 2")
         self.check.frame_written(reopened, 40)
+        self.assertIn("CHECK 2", self.check.prompt)
         self.check.capture(reopened, "touch", "SHORT", "touch", {"x": 1, "y": 2})
         self.check.confirm_display()
         self.assertEqual(self.check.phase, "reconnected_input")
@@ -77,6 +83,23 @@ class DeviceCheckTests(unittest.TestCase):
         self.assertEqual(report["observed"]["reconnected_input"]["key_press"], {"control": 2})
         self.assertEqual(report["hardware"], {"model": "Stream Deck +", "vendor": "0fd9", "product": "0084"})
         self.assertNotIn("private-", json.dumps(report))
+
+    def test_changed_brightness_is_recorded_without_passing_recovery(self):
+        self.check.frame_written(self.session, 40)
+        self.collect_inputs()
+        self.check.confirm_display()
+        self.check.observe_connection(False, None)
+        self.session = object()
+        self.check.observe_connection(True, self.session)
+        self.check.frame_written(self.session, 40)
+        self.check.confirm_display()
+        self.collect_inputs()
+        self.check.frame_written(self.session, 55)
+        report = self.check.report("wayland")
+        self.assertEqual(report["status"], "canceled")
+        self.assertEqual(report["starting_brightness"], 67)
+        self.assertEqual(report["observed"]["final_brightness"], 55)
+        self.assertNotIn("restored_brightness", report["observed"])
 
     def test_disconnecting_during_input_cannot_complete_the_check(self):
         self.capture("keys", 0, "press", True)

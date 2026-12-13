@@ -15,16 +15,23 @@ INPUT_PROMPTS = {
     "touch_tap": "Tap the touch strip once.",
 }
 INPUT_PHASES = {"input", "reconnected_input"}
+RECONNECTED_PHASES = {"repaint", "verify_reconnected_display", "reconnected_input"}
 PROMPTS = {
-    "verify_first_display": "Look for CHECK on the deck keys and touch strip.",
+    "verify_first_display": "Look for CHECK 1 on the deck keys and touch strip.",
     "unplug": "Unplug the deck and wait for Streamlux to detect it.",
     "reconnect": "Reconnect the same deck to the same USB port.",
     "repaint": "Waiting for the deck to redraw.",
-    "verify_reconnected_display": "Look for CHECK on the keys and touch strip again.",
+    "verify_reconnected_display": "Look for CHECK 2 on the deck keys and touch strip.",
     "restore": "Restoring the profile display and saved brightness.",
     "complete": "Device check complete.",
     "canceled": "Device check canceled.",
 }
+
+
+def check_page(layout, title):
+    return Page(title, keys={
+        f"{x},{y}": Binding("paste_text", title) for y in range(layout.rows) for x in range(layout.columns)
+    }, dials={f"{i}:press": Binding("paste_text", title) for i in range(layout.dials)})
 
 
 class DeviceCheck:
@@ -39,9 +46,8 @@ class DeviceCheck:
         self.held = set()
         self.observed = {}
         self.reason = ""
-        self.page = Page("Device check", keys={
-            f"{x},{y}": Binding("paste_text", "CHECK") for y in range(layout.rows) for x in range(layout.columns)
-        }, dials={f"{i}:press": Binding("paste_text", "CHECK") for i in range(layout.dials)})
+        self.initial_page = check_page(layout, "CHECK 1")
+        self.reconnected_page = check_page(layout, "CHECK 2")
 
     @property
     def active(self):
@@ -54,6 +60,10 @@ class DeviceCheck:
     @property
     def test_pattern(self):
         return self.active and self.phase != "restore"
+
+    @property
+    def page(self):
+        return self.reconnected_page if self.phase in RECONNECTED_PHASES else self.initial_page
 
     @property
     def prompt(self):
@@ -105,6 +115,10 @@ class DeviceCheck:
             self.observed["reconnected_frame_written"] = True
             self.phase = "verify_reconnected_display"
         elif self.phase == "restore":
+            if brightness != self.starting_brightness:
+                self.observed["final_brightness"] = brightness
+                self.cancel("Saved brightness changed during the check. Run it again to verify brightness recovery.")
+                return
             self.observed["restored_brightness"] = brightness
             self.finish("complete")
 

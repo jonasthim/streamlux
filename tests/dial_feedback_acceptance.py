@@ -309,13 +309,16 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     win.check_start.emit("clicked")
     check = win.device_check
     wait_until(lambda: check.observed.get("initial_frame_written"))
-    assert win.hardware.last_brightness == 40
+    assert win.hardware.last_brightness == transport.brightness == 40
     pattern = transport.screen
+    first_keys = dict(transport.keys)
+    assert len(first_keys) == deck.key_count()
 
     exercise_inputs(0, dial)
     transport.touch(left + 30, 30)
     wait_until(lambda: win.check_confirm.get_visible())
     assert win.deck_page.id == page_id
+    assert "CHECK 1" in win.check_prompt.get_text()
     win.check_confirm.emit("clicked")
     assert check.phase == "unplug"
     inventory.clear()
@@ -324,22 +327,25 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     inventory.append(deck)
     win.scan(now=True)
     wait_until(lambda: check.phase == "verify_reconnected_display")
-    assert transport.screen == pattern
+    assert "CHECK 2" in win.check_prompt.get_text()
+    reconnected_pattern = transport.screen
+    assert reconnected_pattern != pattern and transport.keys.keys() == first_keys.keys()
+    assert all(transport.keys[index] != image for index, image in first_keys.items())
     win.check_confirm.emit("clicked")
     assert check.phase == "reconnected_input" and check.observed["reconnected_input"] == {}
     assert win.check_prompt.get_text().startswith("After reconnect")
-    assert win.hardware.last_brightness == 40
+    assert win.hardware.last_brightness == transport.brightness == 40
     reopened_dial = (dial + 1) % deck.dial_count()
     exercise_inputs(1, reopened_dial)
     wait_until(lambda: len(check.observed["reconnected_input"]) == 4)
-    assert check.phase == "reconnected_input" and transport.screen == pattern
+    assert check.phase == "reconnected_input" and transport.screen == reconnected_pattern
     assert win.deck_page.id == page_id and win.workspace.brightness == 63
     transport.press(dial, True)
     wait_until(lambda: dial in win.hardware.held_dials)
     transport.touch(left + 30, 30)
     wait_until(lambda: check.phase == "complete")
-    assert win.hardware.last_brightness == 63 and win.workspace.brightness == 63
-    assert transport.screen != pattern
+    assert win.hardware.last_brightness == transport.brightness == win.workspace.brightness == 63
+    assert transport.screen not in {pattern, reconnected_pattern}
     assert ("dials", dial) in win.deck_view.locked_presses
     transport.press(dial, False)
     wait_until(lambda: ("dials", dial) not in win.deck_view.locked_presses)
@@ -391,9 +397,20 @@ def exercise(path, desktop, compact, xl):
         def __init__(self, path):
             super().__init__(path)
             self.chunks = bytearray()
+            self.key_chunks = {}
+            self.keys = {}
+            self.brightness = None
 
         def write(self, report):
-            if report[:2] == b"\x02\x0c":
+            if report[:2] == b"\x02\x07":
+                index = report[2]
+                if report[6:8] == b"\0\0":
+                    self.key_chunks[index] = bytearray()
+                length = int.from_bytes(report[4:6], "little")
+                self.key_chunks[index].extend(report[8:8 + length])
+                if report[3]:
+                    self.keys[index] = bytes(self.key_chunks[index])
+            elif report[:2] == b"\x02\x0c":
                 if report[11:13] == b"\0\0":
                     self.chunks.clear()
                 length = int.from_bytes(report[13:15], "little")
@@ -401,8 +418,9 @@ def exercise(path, desktop, compact, xl):
                 if report[10]:
                     self.screen = bytes(self.chunks)
 
-        def write_feature(self, _report):
-            pass
+        def write_feature(self, report):
+            if report[:2] == b"\x03\x08":
+                self.brightness = report[2]
 
         def turn(self, dial, ticks):
             report = bytearray(report_size)
@@ -660,7 +678,7 @@ def exercise(path, desktop, compact, xl):
         print(f"{desktop}: toggled on-screen controls from USB without changing the active page or connection")
         exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left)
         print(f"{desktop}: {deck.deck_type()} routed dial triggers, keypad gestures and Multi Action plugin steps")
-        print(f"{desktop}: guided check captured USB input before and after reconnect and restored brightness")
+        print(f"{desktop}: guided check sent different key and strip frames after reconnect and restored brightness")
     finally:
         app.close_application()
 
