@@ -16,6 +16,7 @@ ITEM = "/StatusNotifierItem"
 MENU = "/StreamluxMenu"
 ITEM_INTERFACE = "org.kde.StatusNotifierItem"
 MENU_INTERFACE = "com.canonical.dbusmenu"
+SAVED_PANELS = 4
 
 INTERFACES = Gio.DBusNodeInfo.new_for_xml(f"""
 <node>
@@ -58,6 +59,8 @@ INTERFACES = Gio.DBusNodeInfo.new_for_xml(f"""
     <method name="AboutToShowGroup">
       <arg type="ai"/><arg type="ai" direction="out"/><arg type="ai" direction="out"/>
     </method>
+    <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal>
+    <signal name="ItemsPropertiesUpdated"><arg type="a(ia{{sv}})"/><arg type="a(ias)"/></signal>
   </interface>
 </node>
 """)
@@ -82,9 +85,13 @@ def icon_pixmap():
 
 
 class Tray:
-    def __init__(self, bus, open_editor, open_controls, quit_application):
+    def __init__(self, bus, open_editor, open_controls, quit_application, toggle_panel):
         self.bus = bus
         self.pending_activation = None
+        self.toggle_panel = toggle_panel
+        self.panel_items = {}
+        self.next_item = SAVED_PANELS + 1
+        self.menu_revision = 1
         self.actions = {1: open_editor, 2: open_controls, 3: quit_application}
         self.menu = {
             0: {"children-display": GLib.Variant("s", "submenu")},
@@ -124,6 +131,51 @@ class Tray:
         Gio.bus_unwatch_name(self.watch)
         for object_id in self.objects:
             self.bus.unregister_object(object_id)
+        self.actions.clear()
+
+    def set_panels(self, panels):
+        items = {}
+        updated = []
+        for identity, (name, available, visible) in panels.items():
+            item = self.panel_items.get(identity)
+            if item is None:
+                item = self.next_item
+                self.next_item += 1
+                self.actions[item] = lambda token, panel=identity: self.toggle_panel(panel, token)
+            items[identity] = item
+            properties = {
+                "label": GLib.Variant("s", name.replace("_", "__")),
+                "enabled": GLib.Variant("b", available),
+                "toggle-type": GLib.Variant("s", "checkmark"),
+                "toggle-state": GLib.Variant("i", int(visible)),
+            }
+            previous = self.menu.get(item, {})
+            changes = {key: value for key, value in properties.items() if value != previous.get(key)}
+            if changes:
+                self.menu[item] = properties
+                updated.append((item, changes))
+
+        for identity in self.panel_items.keys() - items.keys():
+            item = self.panel_items[identity]
+            del self.menu[item]
+            del self.actions[item]
+
+        layout_changed = tuple(items) != tuple(self.panel_items)
+        self.panel_items = items
+        if layout_changed:
+            if items:
+                self.menu[SAVED_PANELS] = {
+                    "label": GLib.Variant("s", "Saved on-screen panels"),
+                    "children-display": GLib.Variant("s", "submenu"),
+                }
+            else:
+                self.menu.pop(SAVED_PANELS, None)
+            self.menu_revision += 1
+            self.bus.emit_signal(None, MENU, MENU_INTERFACE, "LayoutUpdated",
+                                 GLib.Variant("(ui)", (self.menu_revision, 0)))
+        if updated:
+            self.bus.emit_signal(None, MENU, MENU_INTERFACE, "ItemsPropertiesUpdated",
+                                 GLib.Variant("(a(ia{sv})a(ias))", (updated, [])))
 
     def watcher_ready(self, bus, _name, owner):
         bus.call(owner, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem",
@@ -142,7 +194,10 @@ class Tray:
                 token = pending[1]
 
         def invoke():
-            self.actions[item](token)
+            action = self.actions.get(item)
+            enabled = self.menu.get(item, {}).get("enabled")
+            if action is not None and (enabled is None or enabled.get_boolean()):
+                action(token)
             return GLib.SOURCE_REMOVE
 
         GLib.idle_add(invoke)
@@ -160,6 +215,17 @@ class Tray:
     def properties_for(self, item, names):
         return {key: value for key, value in self.menu[item].items() if not names or key in names}
 
+    def menu_layout(self, item, depth, names):
+        children = ()
+        if depth:
+            if item == 0:
+                children = (1, 2, SAVED_PANELS, 3) if self.panel_items else (1, 2, 3)
+            elif item == SAVED_PANELS:
+                children = self.panel_items.values()
+        return (item, self.properties_for(item, names),
+                [GLib.Variant("(ia{sv}av)", self.menu_layout(child, depth if depth < 0 else depth - 1, names))
+                 for child in children])
+
     def event(self, sender, event):
         item, kind, _, _ = event
         if item not in self.menu:
@@ -175,9 +241,7 @@ class Tray:
             if parent not in self.menu:
                 invocation.return_dbus_error(f"{MENU_INTERFACE}.Error.UnknownId", "Unknown menu item")
                 return
-            children = [GLib.Variant("(ia{sv}av)", (item, self.properties_for(item, names), []))
-                        for item in self.actions] if parent == 0 and depth != 0 else []
-            value = GLib.Variant("(u(ia{sv}av))", (1, (parent, self.properties_for(parent, names), children)))
+            value = GLib.Variant("(u(ia{sv}av))", (self.menu_revision, self.menu_layout(parent, depth, names)))
         elif method == "GetGroupProperties":
             items, names = args
             value = GLib.Variant("(a(ia{sv}))", ([(item, self.properties_for(item, names))

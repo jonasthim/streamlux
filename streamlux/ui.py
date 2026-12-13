@@ -370,7 +370,8 @@ class Application(Gtk.Application):
         self.window = MainWindow(self, workspace)
         if not (self.args.config or self.args.preview) and (bus := self.get_dbus_connection()) is not None:
             self.tray = Tray(bus, self.show_editor_from_tray, self.show_controls_from_tray,
-                             lambda _token: self.close_application())
+                             lambda _token: self.close_application(), self.window.toggle_panel_from_desktop)
+            self.window.refresh_tray_panels()
 
     def show_editor_from_tray(self, token):
         if self.window is not None and not self.exiting:
@@ -400,7 +401,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.virtual_panels = {}
         self.saved_panel_shortcuts = {}
         self.panel_shortcut = (PanelShortcut(self.store.path.parent / "panel-shortcut", self.panel_shortcut_targets,
-                                            self.use_global_panel_shortcut, self.refresh_panel_shortcut)
+                                            self.toggle_panel_from_desktop, self.refresh_panel_shortcut)
                                if not (app.args.config or app.args.preview) else None)
         self.tutorial_window = None
         self.file_choosers = set()
@@ -1413,6 +1414,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.sync_deck_controls()
 
     def sync_deck_controls(self):
+        self.refresh_tray_panels()
         views = self.active_deck_views()
         panels = tuple(panel.view for panel in self.virtual_panels.values() if panel.get_visible())
         for view in (*views, *panels):
@@ -1803,13 +1805,23 @@ class MainWindow(Gtk.ApplicationWindow):
                 **{identity: f"Show or hide {panel.name}"
                    for identity, panel in self.workspace.virtual_panels.items()}}
 
-    def use_global_panel_shortcut(self, identity, token):
+    def toggle_panel_from_desktop(self, identity, token):
         if self.app.exiting or self.input_paused:
             return
         if identity == SHORTCUT:
             self.toggle_control_panel(startup_id=token)
         elif (panel := self.workspace.virtual_panels.get(identity)) and self.profile_by_id(panel.profile_id):
             self.toggle_control_panel(startup_id=token, panel_id=identity)
+
+    def refresh_tray_panels(self):
+        if self.app.tray is None:
+            return
+        panels = {}
+        for identity, saved in self.workspace.virtual_panels.items():
+            panel = self.virtual_panels.get(identity)
+            panels[identity] = (saved.name, self.profile_by_id(saved.profile_id) is not None,
+                                panel is not None and panel.get_visible())
+        self.app.tray.set_panels(panels)
 
     def refresh_panel_shortcut(self):
         shortcut = self.panel_shortcut
@@ -2375,6 +2387,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.panel_shortcut is not None:
             self.panel_shortcut.sync_targets()
             self.refresh_panel_shortcut()
+        self.refresh_tray_panels()
 
     def edit_virtual_panel(self, identity=""):
         workspace = self.workspace

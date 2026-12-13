@@ -45,7 +45,7 @@ With `uv`, use `uv venv --system-site-packages --python /usr/bin/python3 .venv` 
 
 Enable **Settings → Runtime → Start Streamlux when I log in** from the default workspace to start the deck in the background when your desktop session begins. Open Streamlux from the menu to show the same editor. The setting registers the launcher for your Linux user. If you move a portable copy or an AppImage, open it from the new location and enable the setting again. [Desktop autostart specification](https://specifications.freedesktop.org/autostart/latest/)
 
-On desktops with a Status Notifier tray, click the Streamlux icon to open the editor. Its menu also opens **On-screen controls** or quits Streamlux. The application menu can always reopen the editor. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)
+On desktops with a Status Notifier tray, click the Streamlux icon to open the editor. Use **Saved on-screen panels** in its tray menu to show or hide individual panels while the editor is closed. Check marks show which panels are open. The tray menu also opens the default controls or quits Streamlux. [Status Notifier specification](https://specifications.freedesktop.org/status-notifier-item/latest/)
 
 Use **Settings → Runtime → On-screen controls shortcut → Set shortcut** to show or hide the controls from another app. Your desktop assigns the key in its Global Shortcuts dialog. Streamlux restores a saved binding when the default workspace starts. Portable users need to register the desktop launcher first. You can also assign `streamlux --toggle-panel` in your desktop's shortcut settings. [Global Shortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html)
 

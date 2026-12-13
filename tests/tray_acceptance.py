@@ -8,9 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 
 def exercise(desktop, compact):
+    from streamlux.model import VirtualPanel
     from streamlux.tray import ITEM, ITEM_INTERFACE, MENU, MENU_INTERFACE, WATCHER
     from streamlux.ui import Application, Gio, GLib
 
@@ -71,6 +73,14 @@ def exercise(desktop, compact):
         event = GLib.Variant("(isvu)", (item, "clicked", GLib.Variant("s", ""), 0))
         return call(bus, MENU, MENU_INTERFACE, "Event", event)
 
+    def layout(bus, item=0, depth=-1, names=()):
+        args = GLib.Variant("(iias)", (item, depth, names))
+        return call(bus, MENU, MENU_INTERFACE, "GetLayout", args)
+
+    def get_item_property(bus, item, name):
+        value, = call(bus, MENU, MENU_INTERFACE, "GetProperty", GLib.Variant("(is)", (item, name)))
+        return value
+
     hosts = []
     with patch("streamlux.hardware.Hardware.scan", return_value={}):
         assert app.register(None) and not app.get_is_remote()
@@ -103,14 +113,77 @@ def exercise(desktop, compact):
             assert properties["Menu"] == MENU and not properties["ItemIsMenu"]
             width, height, pixels = properties["IconPixmap"][0]
             assert width == height == 32 and len(pixels) == width * height * 4 and any(pixels[::4])
-            _, root = call(bus, MENU, MENU_INTERFACE, "GetLayout", GLib.Variant("(iias)", (0, -1, ["label"])))
+            empty_revision, root = layout(bus, names=["label"])
             assert [child[1]["label"] for child in root[2]] == [
                 "Open Streamlux", "Open on-screen controls", "Quit Streamlux",
             ]
-            _, leafless = call(bus, MENU, MENU_INTERFACE, "GetLayout", GLib.Variant("(iias)", (0, 0, [])))
+            _, leafless = layout(bus, depth=0)
             assert leafless[2] == []
             group, = call(bus, MENU, MENU_INTERFACE, "GetGroupProperties", GLib.Variant("(aias)", ([], ["label"])))
             assert [item for item, _ in group] == [0, 1, 2, 3]
+
+            updates = []
+            bus.signal_subscribe(app.get_dbus_connection().get_unique_name(), MENU_INTERFACE, None, MENU, None,
+                                 Gio.DBusSignalFlags.NONE,
+                                 lambda *args: updates.append((args[-2], args[-1].unpack())))
+            prefix = "streamlux-panel-"
+            work, media, missing = (prefix + uuid4().hex for _ in range(3))
+            win.workspace.virtual_panels.update({
+                work: VirtualPanel("Work_cues", win.profile.id, win.page.id),
+                media: VirtualPanel("Media", win.profile.id, win.page.id),
+                missing: VirtualPanel("Unassigned", "missing-profile", ""),
+            })
+            win.refresh_virtual_panel_controls()
+            revision, root = layout(bus)
+            assert revision > empty_revision
+            assert ("LayoutUpdated", (revision, 0)) in updates
+            submenu, properties, children = root[2][2]
+            assert properties == {"label": "Saved on-screen panels", "children-display": "submenu"}
+            assert [child[1]["label"] for child in children] == ["Work__cues", "Media", "Unassigned"]
+            work_item, media_item, missing_item = (child[0] for child in children)
+            assert children[0][1]["toggle-type"] == "checkmark" and children[0][1]["toggle-state"] == 0
+            assert children[1][1]["enabled"] and not children[2][1]["enabled"]
+            assert not layout(bus, depth=1)[1][2][2][2]
+            assert layout(bus, submenu, 1)[1][2] == children
+            activate_menu(bus, missing_item)
+            assert missing not in win.virtual_panels
+
+            updates.clear()
+            activate_menu(bus, work_item)
+            wait_until(lambda: work in win.virtual_panels and win.virtual_panels[work].get_mapped())
+            assert not win.get_visible()
+            assert get_item_property(bus, work_item, "toggle-state") == 1
+            assert ("ItemsPropertiesUpdated", ([(work_item, {"toggle-state": 1})], [])) in updates
+            activate_menu(bus, media_item)
+            wait_until(lambda: media in win.virtual_panels and win.virtual_panels[media].get_mapped())
+            assert win.virtual_panels[work].get_mapped()
+            assert get_item_property(bus, media_item, "toggle-state") == 1
+            activate_menu(bus, work_item)
+            wait_until(lambda: not win.virtual_panels[work].get_mapped())
+            assert win.virtual_panels[media].get_mapped()
+            assert get_item_property(bus, work_item, "toggle-state") == 0
+            with patch.object(win.virtual_panels[work], "set_startup_id") as startup_id:
+                call(bus, ITEM, ITEM_INTERFACE, "ProvideXdgActivationToken", GLib.Variant("(s)", ("tray-panel",)))
+                activate_menu(bus, work_item)
+                wait_until(win.virtual_panels[work].get_mapped)
+                startup_id.assert_called_once_with("tray-panel")
+
+            win.workspace.virtual_panels[work].name = "Studio"
+            win.refresh_virtual_panel_controls()
+            assert get_item_property(bus, work_item, "label") == "Studio"
+            assert layout(bus)[0] == revision
+            win.close_control_panel(win.virtual_panels[work])
+            assert get_item_property(bus, work_item, "toggle-state") == 0
+            win.close_control_panel(win.virtual_panels[media])
+            del win.workspace.virtual_panels[media]
+            win.refresh_virtual_panel_controls()
+            current, (_, _, children) = layout(bus, submenu)
+            assert current > revision and [item for item, _, _ in children] == [work_item, missing_item]
+            stale = GLib.Variant("(a(isvu))", ([(media_item, "clicked", GLib.Variant("s", ""), 0)],))
+            assert call(bus, MENU, MENU_INTERFACE, "EventGroup", stale) == ([media_item],)
+            win.workspace.virtual_panels.clear()
+            win.refresh_virtual_panel_controls()
+            assert [child[0] for child in layout(bus)[1][2]] == [1, 2, 3]
 
             with patch.object(win, "set_startup_id") as startup_id:
                 call(bus, ITEM, ITEM_INTERFACE, "ProvideXdgActivationToken", GLib.Variant("(s)", ("tray-fixture",)))
@@ -132,7 +205,7 @@ def exercise(desktop, compact):
             activate_menu(bus, 3)
             wait_until(lambda: app.exiting and app.tray is None)
             print(f"{desktop}: tray registered after watcher startup and restart, reopened the editor, "
-                  "opened controls, and quit from the menu")
+                  "toggled saved panels independently, tracked their open state, and quit from the menu")
         finally:
             if not app.exiting:
                 app.close_application()
