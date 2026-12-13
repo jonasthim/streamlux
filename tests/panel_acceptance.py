@@ -137,6 +137,9 @@ def main():
             assert panel.buttons[("keys", 26)].get_visible()
             saved = Store(path).load()
             assert saved.panel_key_size == "small" and saved.panel_hide_empty_keys
+            panel = check_appearance(editor, panel, path, wait_until)
+            key = panel.buttons[("keys", 0)]
+            key_image = key.get_child()
             panel.options_button.set_active(False)
             panel.buttons[("keys", 0)].emit("clicked")
             assert workspace.brightness != editor.workspace.brightness and editor.workspace.brightness == 65
@@ -213,6 +216,48 @@ def main():
                   "and canceled a delayed control-window action")
         finally:
             app.close_application()
+
+
+def check_appearance(editor, panel, path, wait_until):
+    from gi.repository import Gdk
+
+    from streamlux.model import Store
+
+    appearance = panel.appearance
+    assert panel.get_opacity() == 1 and not appearance.reset.get_sensitive()
+    with patch.object(editor, "save", wraps=editor.save) as save:
+        for value in (84, 79, 73):
+            appearance.opacity.set_value(value)
+            assert abs(panel.get_opacity() - value / 100) < .005
+        assert editor.get_opacity() == 1
+        assert save.call_count == 0
+        wait_until(lambda: Store(path).load().panel_opacity == 73)
+        assert save.call_count == 1
+    appearance.color_button.popup()
+    wait_until(appearance.chooser.get_mapped)
+    color = Gdk.RGBA()
+    assert color.parse("#e64895")
+    appearance.chooser.set_rgba(color)
+    assert editor.workspace.panel_frame_color == "#e64895"
+    appearance.color_button.popdown()
+    wait_until(lambda: Store(path).load().panel_frame_color == "#e64895")
+    panel.close()
+    editor.open_control_panel()
+    panel = editor.panel
+    wait_until(panel.get_mapped)
+    assert abs(panel.get_opacity() - .73) < .005 and panel.appearance.frame_color == "#e64895"
+    panel.options_button.set_active(True)
+    panel.appearance.reset.emit("clicked")
+    panel.appearance.opacity.set_value(100)
+    panel.close()
+    saved = Store(path).load()
+    assert saved.panel_opacity == 100 and not saved.panel_frame_color
+    editor.open_control_panel()
+    panel = editor.panel
+    wait_until(lambda: panel.get_mapped() and panel.buttons[("keys", 0)].get_width() > 0)
+    assert panel.get_opacity() == 1 and not panel.appearance.reset.get_sensitive()
+    print("Adjusted opacity and frame color live, kept the editor opaque, and saved and reset appearance")
+    return panel
 
 
 def check_auto_hide(editor, panel, path, glib, wait_until):

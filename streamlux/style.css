@@ -147,6 +147,14 @@ button.dial {
 button.dial:hover, button.dial.selected { border-color: #889a3c; background: #242817; }
 .dial-mark { color: #d2f65a; font-size: 18px; }
 .panel-body { padding: 11px; }
+.panel-opacity trough { min-height: 4px; border-color: #3b3b40; }
+.panel-opacity highlight { min-width: 4px; min-height: 4px; border: 0; }
+.panel-opacity value { color: #ececef; }
+popover.panel-color-chooser > contents, popover.panel-color-chooser > arrow {
+  background: #19191c;
+  color: #ececef;
+  border-color: #323238;
+}
 button.panel-key {
   background: #17171a;
   border: 1px solid #323238;

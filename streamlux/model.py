@@ -42,6 +42,7 @@ MAX_STEPS = 32
 KEY_GESTURES = ("Press", "Double press", "Hold")
 DECK_IDLE_MINUTES = (0, 1, 5, 15, 30, 60)
 PANEL_KEY_SIZES = ("small", "standard", "large")
+PANEL_MIN_OPACITY = 40
 PANEL_DOCKS = ("", "top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right", "pointer")
 DIAL_MODES = ("press", "cw", "ccw")
 MAX_DIAL_LAYERS = 64
@@ -597,6 +598,8 @@ class Workspace:
     panel_dock: str = ""
     panel_display: str = ""
     panel_hide_on_leave: bool = False
+    panel_opacity: int = 100
+    panel_frame_color: str = ""
 
     @property
     def profile(self):
@@ -670,7 +673,8 @@ class Workspace:
                 "panel_key_size": self.panel_key_size, "panel_hide_empty_keys": self.panel_hide_empty_keys,
                 "panel_hide_after_action": self.panel_hide_after_action,
                 "panel_dock": self.panel_dock, "panel_display": self.panel_display,
-                "panel_hide_on_leave": self.panel_hide_on_leave}
+                "panel_hide_on_leave": self.panel_hide_on_leave,
+                "panel_opacity": self.panel_opacity, "panel_frame_color": self.panel_frame_color}
         if include_history:
             data.update(undo=self.undo, redo=self.redo)
         return data
@@ -689,6 +693,8 @@ class Workspace:
         panel_key_size = data.get("panel_key_size")
         panel_dock = data.get("panel_dock")
         panel_display = data.get("panel_display")
+        panel_opacity = data.get("panel_opacity")
+        panel_frame_color = data.get("panel_frame_color")
         if (type(brightness) is not int or not 0 <= brightness <= 100
                 or not isinstance(profile_id, str) or not isinstance(global_settings, dict)
                 or type(idle) is not int or idle not in DECK_IDLE_MINUTES
@@ -707,7 +713,10 @@ class Workspace:
                    data.get("panel_hide_empty_keys") is True, data.get("panel_hide_after_action") is True,
                    panel_dock if panel_dock in PANEL_DOCKS else "",
                    panel_display if isinstance(panel_display, str) and len(panel_display) <= 128 and "\0" not in panel_display
-                   else "", data.get("panel_hide_on_leave") is True)
+                   else "", data.get("panel_hide_on_leave") is True,
+                   panel_opacity if type(panel_opacity) is int and PANEL_MIN_OPACITY <= panel_opacity <= 100 else 100,
+                   panel_frame_color.lower() if isinstance(panel_frame_color, str)
+                   and re.fullmatch(r"#[0-9a-fA-F]{6}", panel_frame_color) else "")
 
 
 class Store:

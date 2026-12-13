@@ -107,6 +107,8 @@ Open **On-screen controls** from the editor toolbar, press **Ctrl+Shift+K**, or 
 
 Open **Display options** in the on-screen controls to hide unassigned keys and choose a small, standard, or large key size. Assigned and pinned keys keep their layout and actions. Streamlux saves these display options with the workspace, including in workspace backups.
 
+Set **Opacity** from 40% to 100% to see the desktop behind the controls. Transparency on X11 requires a compositor. Use **Frame color** to pick a color and **Reset frame color** to restore the theme’s frame.
+
 Enable **Hide after running an action** in the same menu to dismiss the controls after use. Sequences finish and held keys release before the panel hides. Page navigation and dial layer selection keep the controls available for your next action. An action failure stays visible in the panel.
 
 Enable **Hide when the pointer leaves** to dismiss the controls when you move off the panel. This starts after the pointer has entered the panel. Returning within a quarter second keeps it open, and the panel stays visible while you adjust Display options or finish a running sequence.

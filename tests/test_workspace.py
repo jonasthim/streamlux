@@ -16,6 +16,17 @@ from streamlux.sound_assets import store_sound
 
 
 class HistoryTests(unittest.TestCase):
+    def test_workspace_defaults_legacy_and_invalid_panel_appearance(self):
+        data = Workspace().to_data()
+        del data["panel_opacity"], data["panel_frame_color"]
+        loaded = Workspace.from_data(data)
+        self.assertEqual((loaded.panel_opacity, loaded.panel_frame_color), (100, ""))
+        for value in (True, 39, 101, "70"):
+            loaded = Workspace.from_data(dict(data, panel_opacity=value, panel_frame_color="#0f0; color:red"))
+            self.assertEqual((loaded.panel_opacity, loaded.panel_frame_color), (100, ""))
+        loaded = Workspace.from_data(dict(data, panel_opacity=40, panel_frame_color="#51B4E2"))
+        self.assertEqual((loaded.panel_opacity, loaded.panel_frame_color), (40, "#51b4e2"))
+
     def test_edit_history_keeps_the_other_decks_current_profile_and_page(self):
         studio, travel = Profile("Studio"), Profile("Travel")
         controls = Page("During playback")
@@ -73,7 +84,8 @@ class BackupTests(unittest.TestCase):
             base = Path(tmp)
             store = Store(base / "original" / "workspace.json")
             workspace = Workspace(panel_key_size="large", panel_hide_empty_keys=True, panel_hide_after_action=True,
-                                  panel_dock="top-right", panel_display="HDMI-A-1", panel_hide_on_leave=True)
+                                  panel_dock="top-right", panel_display="HDMI-A-1", panel_hide_on_leave=True,
+                                  panel_opacity=73, panel_frame_color="#e64895")
             image = BytesIO()
             Image.new("RGB", (4, 4), "red").save(image, format="PNG")
             picture = store_image(store.images, image.getvalue())

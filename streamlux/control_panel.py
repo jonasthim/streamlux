@@ -37,6 +37,7 @@ from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
 from .image_animation import AnimationSample, elapsed_ms
 from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES, PANEL_KEY_SIZES
+from .panel_appearance import PanelAppearance
 from .panel_dock import PanelDock
 from .plugins import format_trigger_descriptions
 from .x11 import X11Session
@@ -243,6 +244,8 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.key_sizes[size] = control
             sizes.append(control)
         options.append(sizes)
+        self.appearance = PanelAppearance(self)
+        options.append(self.appearance)
         return options
 
     def change_key_size(self, control, size):
@@ -577,6 +580,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.hide_after_action.set_active(owner.workspace.panel_hide_after_action)
         self.hide_on_leave.set_active(owner.workspace.panel_hide_on_leave)
         self.key_sizes[owner.workspace.panel_key_size].set_active(True)
+        self.appearance.sync(owner.workspace)
         if self.dock is not None:
             self.dock.sync()
         self.title_text.set_text(f"{owner.deck_profile.name} · {page.name}")
@@ -799,6 +803,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             turn.update_property([Gtk.AccessibleProperty.LABEL], [detail])
 
     def dispose_controls(self):
+        self.appearance.flush()
         self.cancel_dismissal()
         self.cancel_inputs()
         self.pause_artwork()
