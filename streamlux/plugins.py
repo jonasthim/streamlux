@@ -14,6 +14,7 @@ import tempfile
 import zipfile
 from collections import OrderedDict, deque
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
 from io import BytesIO
@@ -573,8 +574,60 @@ class PluginHost:
         self.plugin_changed(plugin)
 
     def restart(self, plugin):
-        if plugin.update is None and not plugin.restarting:
+        if self.installed.get(plugin.identity) is plugin and plugin.update is None and not plugin.restarting:
             self._begin_restart(plugin)
+
+    def uninstall(self, plugin):
+        if self.installed.get(plugin.identity) is not plugin:
+            raise ValueError("This plugin is no longer installed")
+        if plugin.restarting or plugin.update is not None:
+            raise ValueError("Wait for the plugin to finish restarting before uninstalling it")
+        archive = self._archive_plugin(plugin.root)
+        plugin.token = ""
+        self._clear_pending_input(plugin)
+        self._clear_pending_links(plugin)
+        if self.inspector and self.inspector.slot.plugin is plugin:
+            self.close_inspector()
+        for address, slot in tuple(self._slots.items()):
+            if slot.plugin is plugin:
+                self._retire(slot)
+                del self._slots[address]
+        self._discard_cached_images(plugin)
+        for key, (owner, _) in tuple(self._action_states.items()):
+            if (binding := owner()) is not None and self.actions.get(binding.value) is plugin:
+                del self._action_states[key]
+        self._disconnect(plugin)
+        if plugin.process is not None:
+            process, plugin.process = plugin.process, None
+            process.force_exit()
+        del self.installed[plugin.identity]
+        for action in plugin.actions:
+            if self.actions.get(action) is plugin:
+                del self.actions[action]
+                self._default_faces.pop(action, None)
+        cached_file_pixmap.cache_clear()
+        self._sync_views()
+        self.redraw()
+        return archive
+
+    def _archive_plugin(self, source):
+        if source.parent.resolve() != self.directory.resolve():
+            raise ValueError("The package is outside the installed plugin folder")
+        try:
+            source.lstat()
+        except FileNotFoundError:
+            return None
+        removed = self.directory / "removed"
+        removed.mkdir(exist_ok=True)
+        if removed.is_symlink():
+            raise ValueError("The removed plugin folder must be a local directory")
+        directory = Path(tempfile.mkdtemp(prefix="plugin-", dir=removed))
+        try:
+            return source.rename(directory / source.name)
+        except OSError:
+            with suppress(OSError):
+                directory.rmdir()
+            raise
 
     def _begin_restart(self, plugin):
         plugin.restarting = True
@@ -587,9 +640,7 @@ class PluginHost:
             if slot.plugin is plugin:
                 self._retire(slot)
                 slot.context = str(uuid4())
-        for key, entry in tuple(self._inactive_images.items()):
-            if (binding := entry.binding()) is not None and self.actions.get(binding.value) is plugin:
-                del self._inactive_images[key]
+        self._discard_cached_images(plugin)
         self._disconnect(plugin)
         self.redraw()
         if plugin.process is not None:
@@ -597,6 +648,11 @@ class PluginHost:
             plugin.process.force_exit()
         else:
             self._finish_restart(plugin)
+
+    def _discard_cached_images(self, plugin):
+        for key, entry in tuple(self._inactive_images.items()):
+            if (binding := entry.binding()) is not None and self.actions.get(binding.value) is plugin:
+                del self._inactive_images[key]
 
     def update_plugin(self, plugin, package, complete):
         if self.installed.get(plugin.identity) is not plugin or plugin.identity != package.plugin.identity:
@@ -1568,6 +1624,9 @@ class PluginHost:
                 self._start(plugin)
 
     def display(self, group, address, binding, *, view=None, hardware=False):
+        if binding.kind == "plugin" and binding.value not in self.actions:
+            return replace(binding, kind="unavailable", title=binding.title or "Plugin unavailable",
+                           image="", show_title=True)
         slot = self._slot(group, address, view)
         if not slot or slot.binding is not binding:
             if binding.kind == "plugin" and not self.user_title_enabled(binding.value):

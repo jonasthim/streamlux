@@ -4101,20 +4101,60 @@ class MainWindow(Gtk.ApplicationWindow):
             restart = button("", lambda _, plugin=plugin: self.plugins.restart(plugin), "quiet")
             restart.set_valign(Gtk.Align.CENTER)
             row.append(restart)
+            uninstall = button("Uninstall", lambda _, plugin=plugin: self.uninstall_sdk_plugin(plugin), "quiet")
+            description = f"Uninstall {plugin.name}"
+            uninstall.set_tooltip_text(description)
+            uninstall.update_property([Gtk.AccessibleProperty.LABEL], [description])
+            uninstall.set_valign(Gtk.Align.CENTER)
+            row.append(uninstall)
             self.sdk_plugins.append(row)
-            self.sdk_plugin_rows[plugin.identity] = status, restart
+            self.sdk_plugin_rows[plugin.identity] = status, restart, uninstall
             self.update_sdk_plugin_status(plugin)
 
     def update_sdk_plugin_status(self, plugin):
         if row := self.sdk_plugin_rows.get(plugin.identity):
-            status, control = row
+            status, control, uninstall = row
             status.set_text(f"{plugin.version} · {plugin.runtime_status}")
             action = "Start" if plugin.process is None else "Restart"
             control.set_label(action)
             description = f"{action} {plugin.name}"
             control.set_tooltip_text(description)
             control.update_property([Gtk.AccessibleProperty.LABEL], [description])
-            control.set_sensitive(not plugin.restarting and plugin.update is None)
+            ready = not plugin.restarting and plugin.update is None
+            control.set_sensitive(ready)
+            uninstall.set_sensitive(ready)
+
+    def uninstall_sdk_plugin(self, plugin):
+        dialog = Gtk.MessageDialog(
+            transient_for=self, modal=True, text=f"Uninstall {plugin.name}?",
+            secondary_text="Streamlux moves the package to the removed folder in the plugin directory. "
+                           "Your profiles, action assignments, and settings are kept.")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Uninstall", Gtk.ResponseType.OK).add_css_class("destructive-action")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+        def respond(_, answer):
+            dialog.destroy()
+            if answer != Gtk.ResponseType.OK:
+                return
+            try:
+                archive = self.plugins.uninstall(plugin)
+            except (OSError, ValueError) as error:
+                self.flash(f"Plugin uninstall failed. {error}", True)
+                return
+            bundled = {profile.id for profile in self.workspace.profiles
+                       if profile.plugin_source and profile.plugin_source.plugin == plugin.identity}
+            for view in self.active_deck_views():
+                view.sdk_profiles[:] = [identity for identity in view.sdk_profiles if identity not in bundled]
+                for identity in bundled:
+                    view.sdk_pages.pop(identity, None)
+            self.list_sdk_plugins()
+            self.refresh()
+            location = f" Package saved at {archive}." if archive is not None else ""
+            self.flash(f"Uninstalled {plugin.name}.{location}")
+
+        dialog.connect("response", respond)
+        dialog.present()
 
     def show_sdk_plugin_logs(self, plugin):
         dialog = Gtk.Dialog(title=f"{plugin.name} logs", transient_for=self, modal=True,

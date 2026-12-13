@@ -31,10 +31,83 @@ from streamlux.plugins import (
     Soup,
     install,
 )
+from streamlux.resource_assets import store_resource
 from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_uninstall_archives_the_package_and_preserves_saved_actions(self):
+        with tempfile.TemporaryDirectory() as work:
+            plugins = Path(work) / "plugins"
+            root = plugins / "fixture.uninstall.sdPlugin"
+            root.mkdir(parents=True)
+            identity, action = "fixture.uninstall", "fixture.uninstall.action"
+            (root / "plugin.mjs").write_text("// Fixture source")
+            (root / "manifest.json").write_text(json.dumps({
+                "UUID": identity, "CodePath": "plugin.mjs", "Actions": [{"UUID": action}],
+            }))
+            workspace = Workspace()
+            workspace.plugin_settings[identity] = {"account": "fixture"}
+            host = PluginHost(plugins, workspace, Mock(), Mock(), Mock())
+            self.addCleanup(host.close)
+            plugin = host.installed[identity]
+            process = plugin.process = Mock()
+            socket = plugin.socket = Mock()
+            socket.get_state.return_value = Soup.WebsocketState.OPEN
+            reference = store_resource(host.resources, "preset.txt", b"saved preset")
+            binding = Binding("plugin", "Mapped action", action, settings={"value": 4}, resources={"preset": reference})
+            page = workspace.profile.page
+            page.keys["0,0"] = binding
+            host.sync(page, "deck", PREVIEWS[0])
+            assert host.event("keys", "0,0", "keyDown")
+            slot = host.slots["keys", "0,0"]
+
+            with patch.object(Path, "rename", side_effect=PermissionError("fixture")), self.assertRaises(PermissionError):
+                host.uninstall(plugin)
+            self.assertTrue(root.exists())
+            self.assertIs(host.slots["keys", "0,0"], slot)
+            self.assertTrue(slot.pressed_by)
+            process.force_exit.assert_not_called()
+
+            archive = host.uninstall(plugin)
+            self.assertEqual((archive / "plugin.mjs").read_text(), "// Fixture source")
+            self.assertFalse(root.exists())
+            self.assertEqual(list(plugins.glob("*.sdPlugin")), [])
+            process.force_exit.assert_called_once_with()
+            self.assertFalse(host.slots)
+            self.assertEqual([json.loads(call.args[0])["event"] for call in socket.send_text.call_args_list][-2:],
+                             ["keyUp", "willDisappear"])
+            self.assertEqual(host.display("keys", "0,0", binding).kind, "unavailable")
+            self.assertEqual(binding.kind, "plugin")
+            self.assertEqual(binding.settings, {"value": 4})
+            self.assertEqual(binding.resources, {"preset": reference})
+            self.assertEqual((host.resources / reference).read_bytes(), b"saved preset")
+            self.assertEqual(workspace.plugin_settings[identity], {"account": "fixture"})
+            with patch.object(host, "_start") as start:
+                host.restart(plugin)
+            start.assert_not_called()
+
+            root.symlink_to(archive, target_is_directory=True)
+            linked = Plugin.load(root)
+            host.add(linked)
+            linked.process = Mock()
+            linked.token = "connecting-fixture-token"
+            host.sync(page, "deck", PREVIEWS[0])
+            assert host.event("keys", "0,0", "keyDown")
+            host.receive_deep_link(f"streamdeck://plugins/message/{identity}/return")
+            self.assertTrue(linked.pending_inputs and linked.pending_links)
+            archived_link = host.uninstall(linked)
+            self.assertTrue(archived_link.is_symlink())
+            self.assertEqual(archived_link.resolve(), archive)
+            self.assertTrue((archive / "manifest.json").is_file())
+            self.assertFalse(linked.pending_inputs or linked.pending_links)
+            self.assertIsNone(linked.input_timeout)
+            self.assertIsNone(linked.link_timeout)
+            late = Mock()
+            packet = GLib.Bytes.new(b'{"event":"registerPlugin","uuid":"connecting-fixture-token"}')
+            host._message(late, Soup.WebsocketDataType.TEXT, packet)
+            late.close.assert_called_once_with(Soup.WebsocketCloseCode.POLICY_VIOLATION, "Unknown plugin")
+
     def test_queued_browser_callbacks_expire_before_late_registration(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

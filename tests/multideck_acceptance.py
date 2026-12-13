@@ -31,6 +31,7 @@ def plugin_fixture(store, target, version="1.0.0", *, broken=False):
         root = (PLUGIN if version == "1.0.0" else PLUGIN + "-candidate") + ".sdPlugin/"
         archive.writestr(root + "manifest.json", json.dumps({
             "Name": "Simultaneous Decks", "UUID": PLUGIN, "CodePath": "plugin.mjs", "Version": version,
+            "PropertyInspectorPath": "settings.html",
             "Actions": [{"Name": "Deck counter", "UUID": ACTION}, {"Name": "Return", "UUID": RETURN},
                         {"Name": "Face", "UUID": FACE, "DisableAutomaticStates": True, "States": [
                             {"Title": "Idle", "Image": "inactive"}, {"Title": "Ready", "Image": "fallback"},
@@ -43,6 +44,7 @@ def plugin_fixture(store, target, version="1.0.0", *, broken=False):
                          else {"Name": "New action", "UUID": UPGRADED})],
             "Profiles": [{"Name": "Extra", "DeviceType": 7, "AutoInstall": False}],
         }))
+        archive.writestr(root + "settings.html", "<html><body></body></html>")
         for name, color in (("inactive", "#dd3222"), ("fallback", "#1322ef"), ("hardware", "#22cc55")):
             with io.BytesIO() as data:
                 Image.new("RGB", (72, 72), color).save(data, format="PNG")
@@ -231,6 +233,82 @@ def exercise_suspend(win, first, second, inventory, wait_until, packet_history, 
     finally:
         if not service.is_closed():
             service.close_sync()
+
+
+def exercise_uninstall(win, store, fixture, first_id, second_id, wait_until, click, settings):
+    from streamlux.model import Binding
+    from streamlux.plugins import Plugin
+    from streamlux.ui import Gtk
+
+    identity = "fixture.neighbour"
+    action = identity + ".key"
+    root = store.plugins / f"{identity}.sdPlugin"
+    root.mkdir()
+    (root / "manifest.json").write_text(json.dumps({
+        "UUID": identity, "CodePath": "plugin.mjs", "Actions": [{"UUID": action}],
+    }))
+    (root / "plugin.mjs").write_text("""
+        const args = process.argv.slice(2);
+        const options = Object.fromEntries(args.filter((_, n) => n % 2 === 0)
+            .map((key, n) => [key, args[n * 2 + 1]]));
+        const socket = new WebSocket('ws://127.0.0.1:' + options['-port']);
+        socket.onopen = () => socket.send(JSON.stringify({
+            event: options['-registerEvent'], uuid: options['-pluginUUID'],
+        }));
+    """)
+    other = Plugin.load(root)
+    win.plugins.add(other)
+    studio = win.usb_views[first_id]
+    win.deck_position(studio)[1].keys["2,1"] = Binding("plugin", "Adjacent SDK action", action)
+    win.refresh()
+    wait_until(lambda: other.connected)
+    neighbour = win.plugins._slot("keys", "2,1", first_id)
+    other_process = other.process
+    plugin = win.plugins.installed[PLUGIN]
+    installed = plugin.root
+    prior = win.deck_page
+    saved = prior.keys["0,0"].settings.copy()
+    sessions = {view.sdk_id: view.hardware.session for view in win.active_deck_views()}
+    win.switch_plugin_profile(plugin, "Extra", 0, second_id)
+    assert win.deck_page is not prior and win.active_plugin_profile is not None
+    bundled = win.active_plugin_profile
+    win.plugins.open_inspector("keys", "0,0")
+    inspector = win.plugins.inspector
+
+    def confirm(answer):
+        click(settings, "Uninstall Simultaneous Decks")
+        dialog = next(item for item in Gtk.Window.list_toplevels() if isinstance(item, Gtk.MessageDialog))
+        assert dialog.get_property("text") == "Uninstall Simultaneous Decks?"
+        dialog.response(answer)
+
+    confirm(Gtk.ResponseType.CANCEL)
+    assert installed.is_dir() and plugin.connected and inspector.server is not None
+    assert win.active_plugin_profile is bundled and win.plugins.installed[PLUGIN] is plugin
+    confirm(Gtk.ResponseType.OK)
+    assert PLUGIN not in win.plugins.installed and not installed.exists()
+    assert plugin.process is None and plugin.socket is None and inspector.server is None
+    assert win.plugins.inspector is None and win.active_plugin_profile is None and win.deck_page is prior
+    assert bundled in win.workspace.profiles
+    assert other.connected and other.process is other_process
+    assert win.plugins._slot("keys", "2,1", first_id) is neighbour
+    assert {view.sdk_id: view.hardware.session for view in win.active_deck_views()} == sessions
+    assert win.plugins._slot("keys", "0,0", second_id) is None
+    assert prior.keys["0,0"].settings == saved and prior.keys["0,0"].kind == "plugin"
+    assert win.plugins.display("keys", "0,0", prior.keys["0,0"], view=second_id).kind == "unavailable"
+    archive, = store.plugins.glob(f"removed/*/{installed.name}")
+    assert (archive / "manifest.json").is_file() and (archive / "logs/fixture.0.log").is_file()
+
+    with patch.object(win, "pick_file", side_effect=lambda _label, _patterns, callback, **_: callback(fixture)):
+        win.install_plugin()
+    dialog = next(item for item in Gtk.Window.list_toplevels() if isinstance(item, Gtk.MessageDialog))
+    assert dialog.get_property("text") == "Install Simultaneous Decks?"
+    dialog.response(Gtk.ResponseType.OK)
+    wait_until(lambda: win.plugins.installed[PLUGIN].connected and win.plugins._slot("keys", "0,0", second_id) is not None)
+    restored = win.plugins._slot("keys", "0,0", second_id)
+    assert restored.plugin is win.plugins.installed[PLUGIN] and restored.plugin is not plugin
+    assert restored.binding.settings == saved and restored.binding is prior.keys["0,0"]
+    assert win.plugins._slot("keys", "2,1", first_id) is neighbour
+    assert other.process is other_process
 
 
 def exercise(folder, desktop, compact):
@@ -712,10 +790,11 @@ def exercise(folder, desktop, compact):
         process, old_token = plugin.process, plugin.token
         win.show_view("settings")
         settings = win.views.get_child_by_name("settings")
-        status, restart = win.sdk_plugin_rows[PLUGIN]
+        status, restart, uninstall = win.sdk_plugin_rows[PLUGIN]
         assert status.get_text() == "1.0.0 · Connected"
         click(settings, "Restart Simultaneous Decks")
-        assert not restart.get_sensitive() and status.get_text() == "1.0.0 · Restarting"
+        assert not restart.get_sensitive() and not uninstall.get_sensitive()
+        assert status.get_text() == "1.0.0 · Restarting"
         assert not studio_slot.pressed_by and studio_slot.binding.settings == saved
         first.key_callback(first, 0, False)
         wait_until(lambda: plugin.connected and plugin.process is not process
@@ -792,6 +871,8 @@ def exercise(folder, desktop, compact):
 
         exercise_suspend(win, first, relocated, inventory, wait_until, packet_history, sequence)
         print(f"{desktop}: refreshed SDK actions once on resume, restored deck displays and preserved deck sleep")
+        exercise_uninstall(win, store, replacement, first_id, second_id, wait_until, click, settings)
+        print(f"{desktop}: uninstalled and reinstalled an SDK plugin, kept its assignments and the other plugin active")
 
         win.device_picker.set_selected(win.picker_ids.index(IDLE))
         wait_until(lambda: not win.hardware.deck and win.device == IDLE)
