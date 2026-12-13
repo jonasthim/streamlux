@@ -39,6 +39,14 @@ class InputDelivery:
         self.events.extend((key, 0) for key in reversed(self.pressed))
 
 
+@dataclass
+class TextDelivery(InputDelivery):
+    available: Callable[[], bool] | None = None
+
+    def cancel(self):
+        self.release_only()
+
+
 class PortalKeyboard:
     def __init__(self, status, *, connection=None):
         self.bus = connection
@@ -204,6 +212,14 @@ class PortalKeyboard:
         events = ([(key, 1) for key in keys] + [(key, 0) for key in reversed(keys)]) * repeat
         return self._deliver(InputDelivery(deque(events)))
 
+    def type_text(self, symbols, *, available=None):
+        if not self.enabled:
+            raise ValueError("Allow keyboard control in Streamlux Settings before typing text")
+        if any(isinstance(pending, TextDelivery) for pending in self.deliveries):
+            raise ValueError("Wait for the current text action to finish")
+        events = deque((key, state) for key in symbols for state in (1, 0))
+        return self._deliver(TextDelivery(events, available=available))
+
     def scroll(self, axis, steps):
         if not self.pointer_enabled:
             raise ValueError("Include mouse wheel control when allowing keyboard control in Streamlux Settings")
@@ -216,8 +232,17 @@ class PortalKeyboard:
     def _deliver(self, delivery):
         self.deliveries.append(delivery)
         if len(self.deliveries) == 1:
-            self._send_event()
+            if isinstance(delivery, TextDelivery):
+                # Let the caller set its completion callback before checking availability.
+                GLib.idle_add(self._start_text, delivery)
+            else:
+                self._send_event()
         return delivery
+
+    def _start_text(self, delivery):
+        if self.deliveries and self.deliveries[0] is delivery:
+            self._send_event()
+        return GLib.SOURCE_REMOVE
 
     def _send_event(self):
         while self.deliveries and not self.deliveries[0].events:
@@ -226,6 +251,10 @@ class PortalKeyboard:
             return
         session = self.session
         delivery = self.deliveries[0]
+        if (isinstance(delivery, TextDelivery) and not delivery.pressed
+                and delivery.available is not None and not delivery.available()):
+            self._finish_delivery(delivery, "The source control is no longer available for typing")
+            return
         delivery.started = True
         first, second = delivery.events.popleft()
         if not delivery.scroll:
@@ -239,7 +268,7 @@ class PortalKeyboard:
                 bus.call_finish(result)
             except GLib.Error as error:
                 if self.session == session:
-                    action = "mouse wheel event" if delivery.scroll else "shortcut"
+                    action = "text" if isinstance(delivery, TextDelivery) else "mouse wheel event" if delivery.scroll else "shortcut"
                     self.disable(f"Could not send {action}. {error.message}")
                 return
             if self.session != session:
@@ -248,14 +277,17 @@ class PortalKeyboard:
             if delivery.events:
                 self._send_event()
                 return
-            self.deliveries.popleft()
-            if self.deliveries:
-                self._send_event()
-            if delivery.callback is not None:
-                delivery.callback(None)
+            self._finish_delivery(delivery)
 
         method, signature = (("NotifyPointerAxisDiscrete", "(oa{sv}ui)") if delivery.scroll
                              else ("NotifyKeyboardKeysym", "(oa{sv}iu)"))
         self.bus.call(DESTINATION, DESKTOP, REMOTE, method,
                       GLib.Variant(signature, (session, {}, first, second)), None,
                       Gio.DBusCallFlags.NONE, CALL_TIMEOUT, None, sent)
+
+    def _finish_delivery(self, delivery, error=None):
+        self.deliveries.popleft()
+        if self.deliveries:
+            self._send_event()
+        if delivery.callback is not None:
+            delivery.callback(error)

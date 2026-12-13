@@ -8,7 +8,7 @@ from time import monotonic
 
 from gi.repository import Gio, GLib
 
-from .actions import ACTIONS, focus_existing_window
+from .actions import ACTIONS, TEXT_ACTIONS, focus_existing_window
 from .audio_devices import MIXER_ACTIONS, AudioRequest
 from .obs import OBS_ACTIONS, ObsRequest
 from .portal_keyboard import InputDelivery
@@ -19,7 +19,8 @@ from .window_layout import WindowRequest
 STEP_LIMIT_MS = 30_000
 PLUGIN_CONNECT_TIMEOUT = 5
 MULTI_ACTION_KINDS = {"sequence", "sequence_switch", "random_action"}
-SEQUENCE_KINDS = ("app", "close_app", "window_layout", "command", "hotkey", "paste_text", "scroll", "sound", "stop_sound",
+SEQUENCE_KINDS = ("app", "close_app", "window_layout", "command", "hotkey", "paste_text", "type_text", "scroll",
+                  "sound", "stop_sound",
                   "url", "file", "tutorial", "delay",
                   "play", "prev_track", "next_track",
                   "media_stop", "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
@@ -107,7 +108,7 @@ class Sequences:
                 self.deliver_plugin(key, run, binding, monotonic() + PLUGIN_CONNECT_TIMEOUT)
             elif binding.kind in SEQUENCE_KINDS:
                 wait = (binding.kind in MIXER_ACTIONS
-                        or binding.kind in (*OBS_ACTIONS, "hotkey", "paste_text", "sound", "window_layout", "close_app")
+                        or binding.kind in (*OBS_ACTIONS, *TEXT_ACTIONS, "hotkey", "sound", "window_layout", "close_app")
                         or binding.kind == "app" and focus_existing_window(binding.settings)
                         or binding.settings.get("wait", binding.kind not in {"app", "url", "file"}))
                 options = {"wait": wait, "deck": run.deck, "slot": (key, run.position)}

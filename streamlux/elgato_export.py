@@ -18,6 +18,8 @@ from .actions import (
     ELGATO_OPEN,
     ELGATO_OPEN_APP,
     ELGATO_PANEL_TOGGLE,
+    ELGATO_TEXT,
+    TEXT_ACTIONS,
     elgato_open_app,
     elgato_path,
     focus_existing_window,
@@ -219,7 +221,7 @@ def windows_draft_name(action, settings):
         if (settings.keys() <= {"Coalesce", "Hotkeys"} and isinstance(settings.get("Coalesce", True), bool)
                 and isinstance(slots, list) and 1 <= len(slots) <= 4 and all(map(elgato_unassigned_hotkey, slots))):
             return "Hotkey"
-    if action == SYSTEM + "text":
+    if action == ELGATO_TEXT:
         empty_text = {"text": "", "pastedText": "", "isTypingMode": False, "typing_mode": False,
                       "isSendingEnter": False, "send_enter": False}
         fields = settings.keys() - {"Hotkey"}
@@ -495,9 +497,9 @@ class ActionPackage:
             if "browser_id" not in binding.settings and isinstance(binding.settings.get("browser"), str):
                 settings["browser"] = binding.settings["browser"]
             return self.record(ELGATO_WEBSITE, binding, settings)
-        if kind == "paste_text":
-            return self.record(SYSTEM + "text", binding, {"pastedText": value, "isTypingMode": False,
-                                                         "isSendingEnter": binding.settings.get("send_enter") is True})
+        if kind in TEXT_ACTIONS:
+            return self.record(ELGATO_TEXT, binding, {"pastedText": value, "isTypingMode": kind == "type_text",
+                                                     "isSendingEnter": binding.settings.get("send_enter") is True})
         if kind == "app" and (source := elgato_open_app(binding.settings)) is not None:
             targets = [source.get(field) for field in ("id", "bundle_id", "bundle_path", "exec", "source")]
             if any(targets) and not any(isinstance(target, str) and PureWindowsPath(target).is_absolute()

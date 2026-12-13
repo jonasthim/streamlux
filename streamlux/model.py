@@ -11,11 +11,13 @@ from .actions import (
     ELGATO_CLOSE,
     ELGATO_OPEN,
     ELGATO_PANEL_TOGGLE,
+    ELGATO_TEXT,
     SWITCH_FACE_KINDS,
     elgato_brightness_action,
     elgato_close_settings,
     elgato_open_target,
     elgato_path,
+    elgato_text,
 )
 from .clocks import elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
@@ -195,6 +197,11 @@ class Binding:
         elif (binding.kind == "unavailable" and binding.value == ELGATO_HOTKEY
               and (shortcut := elgato_shortcut(binding.settings, "press", dial=dial))):
             binding.kind, binding.value = "hotkey", shortcut
+        elif (binding.kind == "unavailable" and binding.value == ELGATO_TEXT
+              and (text_action := elgato_text(binding.settings))):
+            if binding.title == ELGATO_TEXT:
+                binding.title = ""
+            binding.kind, binding.value, binding.settings = text_action
         elif binding.kind in {"plugin", "unavailable"} and binding.value == ELGATO_SWITCH_PROFILE:
             binding.kind, binding.value = "switch_profile", ""
             if binding.title == ELGATO_SWITCH_PROFILE:

@@ -32,6 +32,7 @@ from .actions import (
     APPLICATION_ACTIONS,
     OPEN_APPLICATION_HINTS,
     SWITCH_FACE_KINDS,
+    TEXT_ACTIONS,
     brightness_percent,
     command,
     dial_artwork_face,
@@ -3460,7 +3461,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(timer_choose)
         timer_reset = button("Reset timer", lambda _: self.reset_countdown(binding), "quiet")
         self.editor.append(timer_reset)
-        text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
+        text = TextField(binding.value, binding.settings) if binding.kind in TEXT_ACTIONS else TextField()
         self.editor.append(text)
         scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {},
                              dial_turn=group == "dials" and not wheel and self.dial_mode != "press")
@@ -3705,10 +3706,12 @@ class MainWindow(Gtk.ApplicationWindow):
             value_caption.set_wrap(False)
             value_caption.set_visible(bool(value_label))
             value.set_visible(bool(value_label)
-                              and kind not in APPLICATION_ACTIONS | {"page", "paste_text", "sound", "window_layout"})
+                              and kind not in APPLICATION_ACTIONS | TEXT_ACTIONS | {"page", "sound", "window_layout"})
             browser.show_for_website(kind == "url")
             tutorial.set_visible(kind == "tutorial")
-            text.set_visible(kind == "paste_text")
+            text.set_visible(kind in TEXT_ACTIONS)
+            if kind in TEXT_ACTIONS:
+                text.show_mode(kind == "type_text")
             scroll.set_visible(kind == "scroll")
             sound.set_visible(kind == "sound")
             audio.set_visible(kind in AUDIO_KINDS)
@@ -3812,7 +3815,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
-            elif kind == "paste_text":
+            elif kind in TEXT_ACTIONS:
                 try:
                     argument, action_settings = text.read(validate=True)
                 except ValueError as error:
@@ -6103,7 +6106,7 @@ class MainWindow(Gtk.ApplicationWindow):
         completion = after_action if return_to_parent or dismiss else None
         try:
             wait = ((completion is not None and (
-                binding.kind in {"hotkey", "paste_text", "window_layout", "scroll", "close_app"}
+                binding.kind in TEXT_ACTIONS | {"hotkey", "window_layout", "scroll", "close_app"}
                 or binding.kind == "app" and focus_existing_window(binding.settings)))
                 or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS,
                                                              "play", "next_track", "prev_track", "media_stop", "sound")))
@@ -6325,7 +6328,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None, device=None,
                         sequence_key=None, after_shortcut=None, wait_for_sound_end=True):
         view = device or self.deck_view
-        if panel is not None and binding.kind in {"hotkey", "hotkey_switch", "paste_text", "window_layout"}:
+        if panel is not None and binding.kind in TEXT_ACTIONS | {"hotkey", "hotkey_switch", "window_layout"}:
             panel.require_target()
         if binding.kind == "tutorial":
             self.show_tutorial(binding.value, panel)
@@ -6394,10 +6397,21 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 self.shortcut_finished(None)
             return None
-        if binding.kind == "paste_text":
+        if binding.kind in TEXT_ACTIONS:
             available = panel.target_focused if panel is not None else (self.deck_input_guard(view) if deck else None)
+            send_enter = binding.settings.get("send_enter") is True
+            if binding.kind == "type_text":
+                if self.text_paste.active is not None:
+                    raise ValueError("Wait for the text paste to finish")
+                delivery = self.keyboard.type_text(binding.value, send_enter, available=available)
+                if not wait:
+                    if delivery is None:
+                        self.flash("Text typed")
+                    else:
+                        delivery.callback = lambda error: self.flash(error or "Text typed", error is not None)
+                return delivery
             delivery = self.text_paste.start(binding.value, binding.settings.get("paste_shortcut", DEFAULT_PASTE),
-                                             binding.settings.get("send_enter") is True, available=available)
+                                             send_enter, available=available)
             self.paste_from_deck = view if deck and panel is None else None
             if wait:
                 return delivery

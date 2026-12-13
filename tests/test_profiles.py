@@ -14,6 +14,7 @@ from streamlux.actions import (
     ELGATO_BRIGHTNESS,
     ELGATO_CLOSE,
     ELGATO_OPEN,
+    ELGATO_TEXT,
     command,
     switch_next,
 )
@@ -532,6 +533,33 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual((again.kind, again.title, again.value, again.settings),
                          (binding.kind, binding.title, binding.value, binding.settings))
 
+    def test_imports_and_exports_both_elgato_text_modes(self):
+        typing = {"text": "First line\nSecond line", "typing_mode": True, "send_enter": True}
+        paste = {"pastedText": "Clipboard text", "isTypingMode": False, "isSendingEnter": True}
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            path = folder / "Text.streamDeckProfile"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({"Actions": {
+                    address: {"UUID": ELGATO_TEXT, "Settings": settings}
+                    for address, settings in (("0,0", typing), ("1,0", paste))
+                }}))
+            profile, = read_profiles(path)
+            output = folder / "Re-exported.streamDeckProfile"
+            plan = prepare_elgato_profile(Store(folder / "workspace.json"), profile, "Stream Deck +")
+            self.assertFalse(plan.omissions)
+            plan.save(output)
+            recovered, = read_profiles(output)
+        for candidate in (profile, recovered):
+            typed, pasted = (candidate.page.keys[address] for address in ("0,0", "1,0"))
+            self.assertEqual((typed.kind, typed.value, typed.settings["send_enter"]), ("type_text", typing["text"], True))
+            self.assertEqual((pasted.kind, pasted.value, pasted.settings["send_enter"]), ("paste_text", paste["pastedText"], True))
+        saved = Binding("unavailable", ELGATO_TEXT, ELGATO_TEXT,
+                        settings={"pastedText": "Older typing", "isTypingMode": True, "isSendingEnter": True})
+        migrated = Binding.from_data(asdict(saved))
+        self.assertEqual((migrated.kind, migrated.title, migrated.value, migrated.settings["send_enter"]),
+                         ("type_text", "", "Older typing", True))
+
     def test_imports_silent_timer_and_retains_invalid_duration_for_reassignment(self):
         def timer(settings):
             return {"UUID": ELGATO_TIMER, "Settings": settings}
@@ -644,7 +672,7 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(main.dials["1:press"].kind, "mute")
         self.assertEqual(command(main.dials["1:ccw"], -1)[-1], "5%-")
 
-    def test_imports_legacy_and_current_paste_actions(self):
+    def test_imports_legacy_and_current_text_actions(self):
         samples = {
             "0,0": {"pastedText": "Legacy\nexample", "isSendingEnter": True},
             "1,0": {"text": "Current", "typing_mode": False, "send_enter": False},
@@ -663,9 +691,9 @@ class ProfilesTest(unittest.TestCase):
         self.assertTrue(bindings["0,0"].settings["send_enter"])
         self.assertEqual((bindings["1,0"].kind, bindings["1,0"].value), ("paste_text", "Current"))
         self.assertFalse(bindings["1,0"].settings["send_enter"])
-        for key in ("2,0", "3,0"):
-            self.assertEqual(bindings[key].kind, "unavailable")
-            self.assertEqual(bindings[key].settings, samples[key])
+        self.assertEqual((bindings["2,0"].kind, bindings["2,0"].value), ("type_text", "Typed"))
+        self.assertEqual(bindings["3,0"].kind, "unavailable")
+        self.assertEqual(bindings["3,0"].settings, samples["3,0"])
 
     def test_imports_soundboard_resource_by_catalog_id(self):
         samples = {

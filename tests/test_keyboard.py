@@ -1,6 +1,6 @@
 import unittest
 
-from streamlux.keyboard import Gdk, captured_shortcut, parse
+from streamlux.keyboard import Gdk, captured_shortcut, parse, typing_symbols
 from streamlux.model import Binding
 from streamlux.portal_keyboard import (
     DESKTOP,
@@ -37,6 +37,12 @@ INTERFACES = Gio.DBusNodeInfo.new_for_xml(f"""<node>
 
 
 class KeyboardTest(unittest.TestCase):
+    def test_typing_translates_printable_symbols_and_line_breaks(self):
+        self.assertEqual(typing_symbols("Ab@å\r\n\t", True),
+                         (Gdk.KEY_A, Gdk.KEY_b, Gdk.KEY_at, Gdk.KEY_aring, Gdk.KEY_Return, Gdk.KEY_Tab, Gdk.KEY_Return))
+        with self.assertRaisesRegex(ValueError, "printable characters"):
+            typing_symbols("ab\x1b")
+
     def test_mouse_wheel_counts_detents_and_validates_settings(self):
         self.assertEqual(wheel_event(Binding("scroll", value="up"), -3), (0, -3))
         self.assertEqual(wheel_event(Binding("scroll", value="right", settings={"wheel_steps": 2}), 3), (1, 6))
@@ -74,11 +80,14 @@ class KeyboardTest(unittest.TestCase):
         loop = GLib.MainLoop()
         portal = PortalKeyboard(statuses.append, connection=client)
         grant = 0
+        cancel_on_key = []
 
         def call(bus, sender, _path, _interface, name, parameters, invocation):
             arguments = parameters.unpack()
             received.append((name, arguments))
             if name in {"NotifyKeyboardKeysym", "NotifyPointerAxisDiscrete"}:
+                if name == "NotifyKeyboardKeysym" and cancel_on_key:
+                    cancel_on_key.pop()()
                 invocation.return_value(GLib.Variant("()", ()))
                 return
             token = arguments[-1]["handle_token"]
@@ -153,6 +162,28 @@ class KeyboardTest(unittest.TestCase):
         wait_until(lambda: not portal.deliveries)
         events = [args for name, args in received[offset:] if name == "NotifyKeyboardKeysym"]
         self.assertEqual(events, [(session, {}, keys[0], 1), (session, {}, keys[0], 0)])
+        offset = len(received)
+        symbols = typing_symbols("Ab", True)
+        portal.type_text(symbols).callback = errors.append
+        wait_until(lambda: len(errors) == 4)
+        self.assertIsNone(errors[-1])
+        events = [args for name, args in received[offset:] if name == "NotifyKeyboardKeysym"]
+        self.assertEqual(events, [(session, {}, symbol, state) for symbol in symbols for state in (1, 0)])
+
+        offset = len(received)
+        delivery = portal.type_text(typing_symbols("abc"), available=lambda: len(received) == offset)
+        delivery.callback = errors.append
+        wait_until(lambda: len(errors) == 5)
+        self.assertIn("no longer available for typing", errors[-1])
+        events = [args for name, args in received[offset:] if name == "NotifyKeyboardKeysym"]
+        self.assertEqual(events, [(session, {}, Gdk.KEY_a, 1), (session, {}, Gdk.KEY_a, 0)])
+
+        offset = len(received)
+        delivery = portal.type_text(typing_symbols("abc"))
+        cancel_on_key.append(delivery.cancel)
+        wait_until(lambda: not portal.deliveries)
+        events = [args for name, args in received[offset:] if name == "NotifyKeyboardKeysym"]
+        self.assertEqual(events, [(session, {}, Gdk.KEY_a, 1), (session, {}, Gdk.KEY_a, 0)])
         service.emit_signal(client.get_unique_name(), session, SESSION, "Closed", GLib.Variant("(a{sv})", ({},)))
         wait_until(lambda: statuses[-1] == "Desktop keyboard control ended")
         self.assertFalse(portal.enabled)

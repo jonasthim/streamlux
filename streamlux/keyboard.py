@@ -21,6 +21,20 @@ CAPTURE_MASKS = (
     (Gdk.ModifierType.CONTROL_MASK, "Ctrl"), (Gdk.ModifierType.SHIFT_MASK, "Shift"),
     (Gdk.ModifierType.ALT_MASK, "Alt"), (Gdk.ModifierType.SUPER_MASK, "Super"),
 )
+TYPED_TEXT_LIMIT = 4096
+
+
+def typing_symbols(content, send_enter=False):
+    text = content.replace("\r\n", "\n").replace("\r", "\n")
+    if not text:
+        raise ValueError("Enter text to type")
+    if len(text) > TYPED_TEXT_LIMIT:
+        raise ValueError(f"Type text supports up to {TYPED_TEXT_LIMIT} characters per action")
+    controls = {"\n": Gdk.KEY_Return, "\t": Gdk.KEY_Tab}
+    if any(not char.isprintable() and char not in controls for char in text):
+        raise ValueError("Type text supports printable characters, line breaks, and tabs")
+    symbols = tuple(controls[char] if char in controls else Gdk.unicode_to_keyval(ord(char)) for char in text)
+    return (*symbols, Gdk.KEY_Return) if send_enter else symbols
 
 
 def parse(text):
@@ -69,7 +83,8 @@ class XkbState(ctypes.Structure):
     _fields_ = [
         ("group", ctypes.c_ubyte), ("locked_group", ctypes.c_ubyte),
         ("base_group", ctypes.c_ushort), ("latched_group", ctypes.c_ushort),
-        ("modifiers", ctypes.c_ubyte * 3), ("locked_modifiers", ctypes.c_ubyte),
+        ("modifiers", ctypes.c_ubyte), ("base_modifiers", ctypes.c_ubyte), ("latched_modifiers", ctypes.c_ubyte),
+        ("locked_modifiers", ctypes.c_ubyte),
         ("lookup_state", ctypes.c_ubyte * 5), ("pointer_buttons", ctypes.c_ushort),
     ]
 
@@ -100,34 +115,55 @@ def x11_input(display):
         x11.XCloseDisplay(connection)
 
 
+def x11_current_keys(x11, connection):
+    pointer = ctypes.c_void_p
+    x11.XQueryKeymap.argtypes = [pointer, ctypes.POINTER(ctypes.c_char)]
+    x11.XkbGetState.argtypes = [pointer, ctypes.c_uint, ctypes.POINTER(XkbState)]
+    x11.XkbKeysymToModifiers.argtypes = [pointer, ctypes.c_ulong]
+    x11.XkbKeysymToModifiers.restype = ctypes.c_uint
+    state = XkbState()
+    if x11.XkbGetState(connection, 0x0100, ctypes.byref(state)):
+        raise ValueError("Could not read the active X11 keyboard layout")
+    level_three = x11.XkbKeysymToModifiers(connection, Gdk.KEY_ISO_Level3_Shift)
+    held = ctypes.create_string_buffer(32)
+    x11.XQueryKeymap(connection, held)
+    return state, level_three, held.raw
+
+
+def tap_x11_keys(xtest, connection, keys):
+    xtest.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    pressed = []
+    try:
+        for code in keys:
+            if not xtest.XTestFakeKeyEvent(connection, code, 1, 0):
+                raise ValueError("X11 could not send the key")
+            pressed.append(code)
+    finally:
+        for code in reversed(pressed):
+            xtest.XTestFakeKeyEvent(connection, code, 0, 0)
+
+
 def send_x11(display, symbols, repeat):
     with x11_input(display) as (x11, xtest, connection):
-        pointer = ctypes.c_void_p
-        x11.XQueryKeymap.argtypes = [pointer, ctypes.POINTER(ctypes.c_char)]
-        x11.XkbGetState.argtypes = [pointer, ctypes.c_uint, ctypes.POINTER(XkbState)]
-        x11.XkbKeysymToModifiers.argtypes = [pointer, ctypes.c_ulong]
-        x11.XkbKeysymToModifiers.restype = ctypes.c_uint
-        xtest.XTestFakeKeyEvent.argtypes = [pointer, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
-        state = XkbState()
-        if x11.XkbGetState(connection, 0x0100, ctypes.byref(state)):
-            raise ValueError("Could not read the active X11 keyboard layout")
-        level_three = x11.XkbKeysymToModifiers(connection, Gdk.KEY_ISO_Level3_Shift)
+        state, level_three, held = x11_current_keys(x11, connection)
         codes = x11_keycodes(display, symbols, state.group, state.locked_modifiers, level_three)
-        held = ctypes.create_string_buffer(32)
-        x11.XQueryKeymap(connection, held)
-        if held.raw[codes[-1] // 8] & (1 << (codes[-1] % 8)):
+        if held[codes[-1] // 8] & (1 << (codes[-1] % 8)):
             raise ValueError("Release the shortcut key before triggering it again")
-        keys = [code for code in codes if not held.raw[code // 8] & (1 << (code % 8))]
+        keys = [code for code in codes if not held[code // 8] & (1 << (code % 8))]
         for _ in range(repeat):
-            pressed = []
-            try:
-                for code in keys:
-                    if not xtest.XTestFakeKeyEvent(connection, code, 1, 0):
-                        raise ValueError("X11 could not send the shortcut")
-                    pressed.append(code)
-            finally:
-                for code in reversed(pressed):
-                    xtest.XTestFakeKeyEvent(connection, code, 0, 0)
+            tap_x11_keys(xtest, connection, keys)
+
+
+def type_x11(display, symbols):
+    with x11_input(display) as (x11, xtest, connection):
+        state, level_three, held = x11_current_keys(x11, connection)
+        if any(held) or state.base_modifiers or state.latched_modifiers:
+            raise ValueError("Release the keyboard keys before typing text")
+        # Resolve the full text before sending any portion of it.
+        keys = {symbol: x11_keycodes(display, (symbol,), state.group, state.locked_modifiers, level_three,
+                                    typing=True) for symbol in dict.fromkeys(symbols)}
+        for symbol in symbols:
+            tap_x11_keys(xtest, connection, keys[symbol])
 
 
 def scroll_x11(display, axis, steps):
@@ -140,7 +176,7 @@ def scroll_x11(display, axis, steps):
                 raise ValueError("X11 could not send the mouse wheel event")
 
 
-def x11_keycodes(display, symbols, group, locked, level_three):
+def x11_keycodes(display, symbols, group, locked, level_three, *, typing=False):
     shift = int(Gdk.ModifierType.SHIFT_MASK)
     ordinary = [(0, ()), (shift, (Gdk.KEY_Shift_L,))]
     levels = ordinary
@@ -148,7 +184,8 @@ def x11_keycodes(display, symbols, group, locked, level_three):
         altgr = Gdk.KEY_ISO_Level3_Shift
         levels = ordinary + [(level_three, (altgr,)), (shift | level_three, (Gdk.KEY_Shift_L, altgr))]
     # Keep Num Lock in layout lookups without changing the shortcut's physical key under Caps Lock.
-    locked &= ~int(Gdk.ModifierType.LOCK_MASK)
+    if not typing:
+        locked &= ~int(Gdk.ModifierType.LOCK_MASK)
 
     def resolve(symbol, options):
         found, keys = display.map_keyval(symbol)
@@ -188,6 +225,17 @@ class Keyboard:
     def close(self):
         if self.portal is not None:
             self.portal.disable()
+
+    def type_text(self, text, send_enter=False, *, available=None):
+        symbols = typing_symbols(text, send_enter)
+        if available is not None and not available():
+            raise ValueError("The source control is no longer available for typing")
+        if self.portal is not None:
+            return self.portal.type_text(symbols, available=available)
+        if "x11" not in type(self.display).__name__.casefold():
+            raise ValueError("Typing requires an X11 or Wayland display")
+        type_x11(self.display, symbols)
+        return None
 
     def release_keys(self):
         if self.portal is not None:

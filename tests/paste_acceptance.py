@@ -116,6 +116,29 @@ def main():
                 save.emit("clicked")
                 assert win.page.keys["0,0"].value == CONTENT
 
+                win.pick("keys", "1,0")
+                child = win.editor.get_first_child()
+                while not isinstance(child, Gtk.DropDown):
+                    child = child.get_next_sibling()
+                assert "Type text" in labels, "The action picker did not offer Type text"
+                child.set_selected(labels.index("Type text"))
+                child = win.editor.get_first_child()
+                typed_field = typed_save = None
+                while child:
+                    if isinstance(child, TextField):
+                        typed_field = child
+                    if isinstance(child, Gtk.Button) and child.get_label() == "Save binding":
+                        typed_save = child
+                    child = child.get_next_sibling()
+                letters = "Å{‰?x" if args.x11_altgr else "Ab@?x"
+                typed = letters + "\nTyped"
+                assert typed_field and typed_field.get_visible() and typed_save
+                assert not typed_field.shortcut.get_visible()
+                typed_field.text.get_buffer().set_text(typed)
+                typed_field.enter.set_active(True)
+                typed_save.emit("clicked")
+                assert win.page.keys["1,0"].kind == "type_text" and win.page.keys["1,0"].value == typed
+
                 if args.desktop == "wayland":
                     win.show_view("settings")
                     win.allow_shortcuts(None, clipboard=True)
@@ -200,6 +223,25 @@ def main():
                 assert current == [new], current
                 print(f"{args.desktop}: saved, pasted multiline Unicode, sent Enter, restored clipboard, advanced sequence")
                 print(f"{args.desktop}: restored clipboard and skipped Enter when the deck disconnected")
+
+                buffer.set_text("")
+                if args.desktop == "x11":
+                    win.trigger(Binding("type_text", value="valid first 漢"), 1)
+                    assert not buffer.get_char_count()
+                    assert "unavailable in the active X11 keyboard layout" in win.activity[-1][0]
+                typing_sequence = Binding("sequence", "Typing acceptance", steps=[win.page.keys["1,0"],
+                                                                                 Binding("brightness", value="-5")])
+                win.trigger(typing_sequence, 1)
+                wait_until(lambda: not win.sequences.active and buffer.get_char_count() == len(typed) + 1)
+                assert ("Typing acceptance completed", False) in win.activity, win.activity
+                assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == typed + "\n"
+                assert win.workspace.brightness == 60
+                current.clear()
+                clipboard.read_text_async(None, lambda selection, result: current.append(
+                    selection.read_text_finish(result)))
+                wait_until(lambda: bool(current))
+                assert current == [new], current
+                print(f"{args.desktop}: typed with Shift and symbols, sent Enter, advanced the sequence, and kept the clipboard")
                 target.destroy()
                 app.close_application()
             finally:

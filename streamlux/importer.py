@@ -18,9 +18,11 @@ from .actions import (
     ELGATO_OPEN,
     ELGATO_OPEN_APP,
     ELGATO_PANEL_TOGGLE,
+    ELGATO_TEXT,
     elgato_brightness_action,
     elgato_close_settings,
     elgato_open_target,
+    elgato_text,
 )
 from .clocks import elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
@@ -290,13 +292,9 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                                          show_title=face.get("ShowTitle") is not False,
                                          title_style=TitleStyle.from_elgato(face)))
         return binding
-    elif action == SYSTEM + "text":
-        content = settings.get("text", settings.get("pastedText"))
-        typing = settings.get("typing_mode", settings.get("isTypingMode"))
-        if isinstance(content, str) and content and typing is not True:
-            binding.kind, binding.value = "paste_text", content
-            binding.settings = {**settings, "send_enter": settings.get("send_enter", settings.get("isSendingEnter"))
-                                is True}
+    elif action == ELGATO_TEXT:
+        if text_action := elgato_text(settings):
+            binding.kind, binding.value, binding.settings = text_action
         else:
             binding.kind = "unavailable"
     elif action == SOUNDBOARD + "playaudio":

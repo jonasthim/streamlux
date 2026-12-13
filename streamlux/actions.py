@@ -16,6 +16,7 @@ ACTIONS = {
     "hotkey": ("Keyboard shortcut", "input-keyboard-symbolic", "mint", "Shortcut"),
     "hotkey_switch": ("Keyboard shortcut switch", "input-keyboard-symbolic", "mint", "First shortcut"),
     "paste_text": ("Paste text", "edit-paste-symbolic", "mint", "Text"),
+    "type_text": ("Type text", "input-keyboard-symbolic", "mint", "Text"),
     "scroll": ("Mouse wheel", "input-mouse-symbolic", "mint", ""),
     "sound": ("Play sound", "audio-x-generic-symbolic", "iris", "Audio"),
     "stop_sound": ("Stop soundboard", "media-playback-stop-symbolic", "iris", ""),
@@ -53,6 +54,7 @@ ACTIONS = {
 
 SWITCH_FACE_KINDS = {"hotkey_switch": "hotkey", "sequence_switch": "sequence"}
 APPLICATION_ACTIONS = {"app", "close_app"}
+TEXT_ACTIONS = {"paste_text", "type_text"}
 
 
 def switch_next(binding):
@@ -91,6 +93,7 @@ ELGATO_OPEN = "com.elgato.streamdeck.system.open"
 ELGATO_OPEN_APP = "com.elgato.streamdeck.system.openapp"
 ELGATO_CLOSE = "com.elgato.streamdeck.system.close"
 ELGATO_PANEL_TOGGLE = "com.elgato.streamdeck.system.vsdtoggle"
+ELGATO_TEXT = "com.elgato.streamdeck.system.text"
 OPEN_APPLICATION_SUFFIXES = {".app", ".appimage", ".bat", ".cmd", ".com", ".desktop", ".exe", ".lnk"}
 OPEN_APPLICATION_HINTS = {
     "calc": "Calculator",
@@ -101,6 +104,15 @@ OPEN_APPLICATION_HINTS = {
     "streamdeck": "Stream Deck",
     "wavelink": "Wave Link",
 }
+
+
+def elgato_text(settings):
+    content = settings.get("text", settings.get("pastedText"))
+    if not isinstance(content, str) or not content:
+        return None
+    typing = settings.get("typing_mode", settings.get("isTypingMode")) is True
+    enter = settings.get("send_enter", settings.get("isSendingEnter")) is True
+    return "type_text" if typing else "paste_text", content, {**settings, "send_enter": enter}
 
 
 def elgato_path(settings):

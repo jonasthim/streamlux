@@ -4,7 +4,13 @@ from dataclasses import replace
 
 from gi.repository import Gtk
 
-from .actions import ACTIONS, APPLICATION_ACTIONS, brightness_percent, signed_step
+from .actions import (
+    ACTIONS,
+    APPLICATION_ACTIONS,
+    TEXT_ACTIONS,
+    brightness_percent,
+    signed_step,
+)
 from .applications import ApplicationField, ApplicationFocusField
 from .audio_devices import AUDIO_KINDS
 from .audio_editor import AudioField
@@ -108,7 +114,7 @@ class SequenceEditor(Gtk.Dialog):
             row.append(tutorial)
             path_buttons = self.owner.path_buttons(value)
             row.append(path_buttons)
-            text = TextField(binding.value, binding.settings) if binding.kind == "paste_text" else TextField()
+            text = TextField(binding.value, binding.settings) if binding.kind in TEXT_ACTIONS else TextField()
             row.append(text)
             scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {})
             row.append(scroll)
@@ -179,14 +185,16 @@ class SequenceEditor(Gtk.Dialog):
                 caption = ACTIONS.get(kind, ("", "", "", ""))[3]
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
                 entry.set_visible(bool(caption)
-                                  and kind not in APPLICATION_ACTIONS | {"page", "paste_text", "sound", "window_layout"})
+                                  and kind not in APPLICATION_ACTIONS | TEXT_ACTIONS | {"page", "sound", "window_layout"})
                 browser_field.show_for_website(kind == "url")
                 tutorial_field.set_visible(kind == "tutorial")
                 files.set_visible(kind == "file")
                 show_original = kind in APPLICATION_ACTIONS | {"file"} and bool(source.get_text())
                 source_caption.set_visible(show_original)
                 source.set_visible(show_original)
-                text_field.set_visible(kind == "paste_text")
+                text_field.set_visible(kind in TEXT_ACTIONS)
+                if kind in TEXT_ACTIONS:
+                    text_field.show_mode(kind == "type_text")
                 scroll_field.set_visible(kind == "scroll")
                 sound_field.set_visible(kind == "sound")
                 audio_field.set_visible(kind in AUDIO_KINDS)
@@ -243,7 +251,7 @@ class SequenceEditor(Gtk.Dialog):
                 action_settings = browser.read(validate=validate)
             elif kind == "tutorial":
                 argument = tutorial.read()
-            elif kind == "paste_text":
+            elif kind in TEXT_ACTIONS:
                 argument, action_settings = text.read(validate=validate)
             elif kind == "scroll":
                 argument, action_settings = scroll.read()
