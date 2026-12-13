@@ -166,6 +166,28 @@ class ProfileFittingTest(unittest.TestCase):
         self.assertEqual([folder.dial_binding(index, "press").value for index in range(2)], ["Studio", "Extra"])
         self.assertEqual(set(studio.dials), {"4:press"})
 
+    def test_reuse_an_existing_folder_when_fitting_keys(self):
+        source = Profile("Setup")
+        home = source.page
+        studio = Page("Studio", parent=home.id, keys={"0,0": Binding("back")})
+        source.pages.insert(0, studio)
+        home.keys = {address: Binding("next") for address in key_slots(MINI)}
+        home.keys["0,0"] = Binding("page", value=studio.id)
+        home.keys["4,0"] = Binding("paste_text", value="Extra")
+        studio.keys["4,0"] = Binding("paste_text", value="Studio")
+        source.pinned_keys["1,0"] = Binding("mute")
+        workspace = Workspace(profiles=[source])
+
+        fitted, _, remaining = prepare_fitted_profile(workspace, source, MINI)
+
+        self.assertEqual(remaining, [])
+        folder, root = fitted.pages
+        self.assertEqual((root.keys["0,0"].value, folder.parent), (folder.id, root.id))
+        self.assertEqual(folder.keys["0,0"].kind, "back")
+        self.assertEqual(fitted.key_binding(folder, "1,0").kind, "mute")
+        self.assertEqual([folder.keys[key].value for key in ("2,0", "0,1")], ["Studio", "Extra"])
+        self.assertEqual(set(studio.keys), {"0,0", "4,0"})
+
     def test_chain_keeps_pins_visible_and_allows_returning_from_each_folder(self):
         source = Profile("Live")
         source.pinned_keys["0,0"] = Binding("mute", "Pinned")

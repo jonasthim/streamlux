@@ -3,7 +3,6 @@
 import re
 from collections import deque
 from copy import deepcopy
-from dataclasses import replace
 
 from .folder_exit import STAY_IN_FOLDER
 from .layouts import CUSTOM_GRID_NAME
@@ -36,10 +35,55 @@ def needs_windows_back_slot(page, geometry):
             and not any(page.keys[address].kind == "back" for address in geometry[1:] if address in page.keys))
 
 
+def key_coordinates(page):
+    return {address: tuple(map(int, address.split(","))) for address in page.keys
+            if KEY_COORDINATES.fullmatch(address)}
+
+
+def extra_key_addresses(profile, page, target, coordinates):
+    return sorted((address for address, coordinate in coordinates.items() if KEY_ADDRESS.fullmatch(address)
+                   and address not in profile.pinned_keys and page.keys[address].kind != "empty"
+                   and not target.contains_key(*coordinate)), key=lambda address: coordinates[address][::-1])
+
+
+def reachable_folders(source, pages, geometry, probe_key):
+    children = {page.id: page for page in pages
+                if page.parent == source.id and page is not source and page.folder_exit_ms is None}
+    if not children:
+        return
+    doors = geometry[1:] if probe_key is not None and source.parent else geometry
+    for address in doors:
+        link = source.keys.get(address)
+        if link is None or link.kind != "page" or link.folder_exit_ms not in (None, STAY_IN_FOLDER):
+            continue
+        folder = children.get(link.value)
+        if folder is None:
+            continue
+        if probe_key is not None:
+            if not probe_key(source, link):
+                continue
+        elif not any(slot in folder.keys and folder.keys[slot].kind == "back" for slot in geometry):
+            continue
+        del children[folder.id]
+        yield folder
+
+
+def existing_folder_key_slots(profile, page, target, geometry, probe):
+    for folder in reachable_folders(page, profile.pages, geometry, probe):
+        coordinates = key_coordinates(folder)
+        occupied = {f"{x},{y}" for x, y in coordinates.values()}
+        available = [slot for slot in (geometry[1:] if probe is not None else geometry)
+                     if slot not in occupied and slot not in profile.pinned_keys]
+        reserved = len(extra_key_addresses(profile, folder, target, coordinates))
+        if probe is not None and needs_windows_back_slot(folder, geometry):
+            reserved += 1
+        for slot in available[reserved:]:
+            yield folder, slot
+
+
 def fit_page_keys(profile, page, target, folder_budget, probe=None):
     """Place overflow keys, using an optional Windows action compatibility check."""
-    coordinates = {address: tuple(map(int, address.split(","))) for address in page.keys
-                   if KEY_COORDINATES.fullmatch(address)}
+    coordinates = key_coordinates(page)
     occupied = {f"{x},{y}" for x, y in coordinates.values()}
     if len(occupied) != len(coordinates):
         return [page], []
@@ -62,12 +106,9 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
                 and can_change_page(binding)
                 and (probe is None or probe(page, binding)))
 
-    outside = sorted((address for address, coordinate in coordinates.items() if KEY_ADDRESS.fullmatch(address)
-                      and address not in profile.pinned_keys and page.keys[address].kind != "empty"
-                      and not target.contains_key(*coordinate)), key=lambda address: coordinates[address][::-1])
     stay_on_page = []
     overflow = []
-    for address in outside:
+    for address in extra_key_addresses(profile, page, target, coordinates):
         binding = page.keys[address]
         if probe is not None and not probe(page, binding):
             continue
@@ -89,25 +130,29 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
     door = None
     folder_count = 0
     displaced = []
-    if len(overflow) + len(waiting) > len(free) and gain > 0 and folder_budget and page.folder_exit_ms is None:
-        door = free[-1] if free else next((address for address in reversed(open_slots)
-                                         if address in page.keys and movable(address)), None)
-        if door:
-            if waiting:
-                # Page-relative actions need space on this page. Shift ordinary actions into More.
-                displaced = [address for address in reversed(open_slots)
-                             if address != door and address in page.keys and movable(address)][:len(waiting)]
-            excess = len(overflow) + len(displaced) - len(free)
-            if excess > 0:
-                folder_count = min(folder_budget, (excess + gain - 1) // gain)
-            else:
-                door = None
+    existing = []
+    if len(overflow) + len(waiting) > len(free) and page.folder_exit_ms is None:
+        existing = list(existing_folder_key_slots(profile, page, target, geometry, probe))
+        movable_slots = [address for address in reversed(open_slots) if address in page.keys and movable(address)]
+        displaced = movable_slots[:min(len(waiting), len(existing))]
+        capacity = len(free) + len(existing)
+        needs_more = len(overflow) + len(displaced) > capacity or len(waiting) > len(displaced)
+        if needs_more and gain > 0 and folder_budget:
+            candidate = free[-1] if free else next(iter(movable_slots[len(displaced):]), None)
+            if candidate:
+                # Page-relative actions need space on their original page.
+                shifted = [address for address in movable_slots if address != candidate][:len(waiting)]
+                excess = len(overflow) + len(shifted) - capacity
+                if excess > 0:
+                    door, displaced = candidate, shifted
+                    folder_count = min(folder_budget, (excess + gain - 1) // gain)
 
-    selected = [*displaced, *overflow][:len(free) + folder_count * max(0, gain)]
+    selected = [*displaced, *overflow][:len(free) + len(existing) + folder_count * max(0, gain)]
     inline.extend(zip(waiting, (address for address in selected if address in displaced)))
     if not selected and not inline:
         return [page], []
-    current = replace(page, keys=page.keys.copy())
+    original_keys = page.keys.copy()
+    current = page
     for address in selected:
         del current.keys[address]
     pages = [current]
@@ -126,11 +171,15 @@ def fit_page_keys(profile, page, target, folder_budget, probe=None):
             if not moves:
                 break
             source = moves.popleft()
-            destination.keys[address] = page.keys[source]
+            destination.keys[address] = original_keys[source]
             where = f"key {address}" if destination.id == page.id else f"{destination.name} · Key {address}"
             adjustments.append(f"{page.name} · Key {source} moves to {where}.")
 
     place(current, free)
+    for folder, address in existing:
+        if not moves:
+            break
+        place(folder, (address,))
     for index in range(folder_count):
         child = Page(f"{page.name} · More {index + 1}", parent=current.id)
         if not windows:
@@ -264,25 +313,8 @@ def add_dial_folder(profile, pages, target, notes, probe_key):
 
 
 def existing_folder_dial_slots(profile, source, target, slots, all_groups, probe_key):
-    children = {pages[0].id: pages[0] for pages in all_groups
-                if pages[0].parent == source.id and pages[0] is not source and pages[0].folder_exit_ms is None}
-    if not children:
-        return
-    geometry = key_slots(target)
-    doors = geometry[1:] if probe_key is not None and source.parent else geometry
-    for address in doors:
-        link = source.keys.get(address)
-        if link is None or link.kind != "page" or link.folder_exit_ms not in (None, STAY_IN_FOLDER):
-            continue
-        folder = children.get(link.value)
-        if folder is None:
-            continue
-        if probe_key is not None:
-            if not probe_key(source, link):
-                continue
-        elif not any(address in folder.keys and folder.keys[address].kind == "back" for address in geometry):
-            continue
-        del children[folder.id]
+    original_pages = (pages[0] for pages in all_groups)
+    for folder in reachable_folders(source, original_pages, key_slots(target), probe_key):
         # Give the folder's own extra assignments first use of its free dials.
         reserved = sum(not profile.pinned.has_dial(index) for index in extra_dials(folder, target))
         available = [slot for slot in slots if not folder.has_dial(slot)]

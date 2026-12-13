@@ -938,6 +938,46 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(set(studio.dials), {"0:press", "4:press"})
             self.assertIn("4:press", home.dials)
 
+    def test_backup_key_fitting_reuses_a_folder_without_consuming_its_back_space(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home = Page("Home")
+            timed, studio, cues = [Page(name, parent=home.id) for name in ("Timed", "Studio", "Cues")]
+            timed.folder_exit_ms = 3000
+            home.keys = {f"{x},{y}": Binding("next") for y in range(2) for x in range(3)}
+            home.keys.update({
+                "0,0": Binding("page", value=timed.id),
+                "1,0": Binding("page", value=studio.id),
+                "2,1": Binding("paste_text", value="Move for shortcut"),
+                "4,0": Binding("page", value=cues.id),
+                "5,0": Binding("paste_text", value="Extra cue"),
+            })
+            studio.keys = {
+                "0,0": Binding("paste_text", value="Original top left"),
+                "1,0": Binding("paste_text", value="Existing cue"),
+                "4,0": Binding("paste_text", value="Studio overflow"),
+            }
+            profile = Profile("Stage", pages=[home, timed, studio, cues])
+            plan = prepare_elgato_backup(store, [(profile, "Stream Deck Mini")], fit_keys=True)
+            self.assertEqual(plan.omissions, [])
+            output = base / "stage.streamDeckProfilesBackup"
+            plan.save(output)
+            restored, = read_profiles(output)
+            pages = {page.name: page for page in restored.pages}
+            self.assertEqual(set(pages), {"Home", "Studio", "Timed", "Cues"})
+            self.assertEqual(pages["Home"].keys["2,1"].value, pages["Cues"].id)
+            recovered = pages["Studio"]
+            self.assertEqual(recovered.keys["0,0"].kind, "back")
+            self.assertEqual({key: recovered.keys[key].value for key in ("1,0", "2,0", "0,1", "1,1", "2,1")}, {
+                "1,0": "Existing cue", "2,0": "Original top left", "0,1": "Studio overflow",
+                "1,1": "Move for shortcut", "2,1": "Extra cue",
+            })
+            self.assertEqual(set(pages["Timed"].keys), {"0,0"})
+            self.assertEqual(pages["Timed"].folder_exit_ms, 3000)
+            self.assertEqual(home.keys["4,0"].value, cues.id)
+            self.assertEqual(set(studio.keys), {"0,0", "1,0", "4,0"})
+
     def test_profile_round_trips_neo_infobar_and_plugin_resources(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

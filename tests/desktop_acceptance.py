@@ -466,8 +466,8 @@ def main():
 
             win.choose_profile(profile)
             profile.page.keys["0,0"] = profile.page.keys.pop("4,0")
-            del profile.page.keys["4,1"]
             review, details = open_fitted_review()
+            assert "Key 4,1 moves to Utilities · Key 2,0." in details, details
             assert "Dial 4 moves to Utilities · Dial 1." in details, details
             assert "Dial 5 moves to dial 4." in details and "More" not in details, details
             review.response(Gtk.ResponseType.CANCEL)
@@ -1062,7 +1062,7 @@ def main():
                 complete.add("preview, run and export the single Nightsword action at its source address")
                 check_windows_profile_fit(win)
                 complete.add("review fitted Windows export keys and dials and open the preserved folders")
-                complete.add("review a fitted dial moving into an existing folder")
+                complete.add("review fitted keys and dials moving into an existing folder")
                 check_native_profile_fit(win)
                 complete.add("fit profile keys and dials in a Linux copy and route simulated deck input")
                 check_custom_key_grid(win)
