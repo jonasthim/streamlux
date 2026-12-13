@@ -57,6 +57,12 @@ class ProfileBundleTest(unittest.TestCase):
             self.assertTrue(any("Reassign Cameras" in note for note in prepared.notes))
             issues = list(setup_issues(copied, prepared.profiles, plugins=None))
             self.assertEqual([issue.message for issue in issues], ["Choose a local on-screen panel."])
+            self.assertEqual(list(setup_issues(copied, prepared.profiles, plugins=None, panels={identity: panel})), [])
+            settings["panel_profile"] = ""
+            issues = list(setup_issues(copied, prepared.profiles, plugins=None, panels={identity: panel}))
+            self.assertEqual([issue.message for issue in issues], [
+                "Choose a profile for this saved on-screen panel in Settings or set Profile when opening.",
+            ])
 
     def test_linked_profiles_keep_their_cycle_settings_and_media_when_added(self):
         with tempfile.TemporaryDirectory() as temporary:

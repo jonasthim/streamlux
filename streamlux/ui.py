@@ -852,7 +852,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 if config is None:
                     raise ValueError("This on-screen panel is unavailable in the current workspace.")
                 if self.profile_by_id(config.profile_id) is None:
-                    raise ValueError("Assign an available profile to this on-screen panel in Settings.")
+                    raise ValueError(f"Choose a profile for {config.name} in Settings → Saved on-screen panels.")
             panel = ControlPanel(self, self.create_deck_view(panel_id) if panel_id else None)
             if panel_id:
                 self.virtual_panels[panel_id] = panel
@@ -874,11 +874,19 @@ class MainWindow(Gtk.ApplicationWindow):
             self.hide_control_panel(panel)
             return
         if opening_profile != "":
-            if self.profile_by_id(opening_profile) is None:
+            profile = self.profile_by_id(opening_profile)
+            if profile is None:
                 raise ValueError("Choose an available profile to open on this panel.")
-            panel = self.ensure_control_panel(panel_id)
-            self.run_profile_switch(Binding("switch_profile", value=opening_profile), panel.view,
-                                    sequence_key=sequence_key)
+            saved = self.workspace.virtual_panels.get(panel_id)
+            if saved is not None and self.profile_by_id(saved.profile_id) is None:
+                updated = replace(saved, profile_id=profile.id, page_id=profile.page.id)
+                if not self.save_panel_config(panel_id, updated):
+                    raise ValueError(f"The profile for {saved.name} could not be saved.")
+                self.refresh_virtual_panel_controls()
+            else:
+                panel = self.ensure_control_panel(panel_id)
+                self.run_profile_switch(Binding("switch_profile", value=opening_profile), panel.view,
+                                        sequence_key=sequence_key)
         self.open_control_panel(startup_id=startup_id, panel_id=panel_id)
 
     def hide_control_panel(self, panel=None, *, automatic=False):
@@ -2356,13 +2364,16 @@ class MainWindow(Gtk.ApplicationWindow):
                 parent.remove(child)
         self.saved_panel_menu.set_visible(bool(self.workspace.virtual_panels))
         for identity, config in self.workspace.virtual_panels.items():
-            def toggle(_, target=identity):
-                self.saved_panel_menu.popdown()
-                self.toggle_control_panel(panel_id=target)
-
             profile = self.profile_by_id(config.profile_id)
-            choice = button(config.name, toggle, "quiet")
-            choice.set_sensitive(profile is not None)
+
+            def toggle(_, target=identity, needs_profile=profile is None):
+                self.saved_panel_menu.popdown()
+                if needs_profile:
+                    self.edit_virtual_panel(target)
+                else:
+                    self.toggle_control_panel(panel_id=target)
+
+            choice = button(config.name if profile else f"{config.name} · Choose profile…", toggle, "quiet")
             self.saved_panel_choices.append(choice)
             row = box(spacing=8)
             self.saved_panel_rows.append(row)
@@ -2380,8 +2391,11 @@ class MainWindow(Gtk.ApplicationWindow):
             if not self.app.get_flags() & Gio.ApplicationFlags.NON_UNIQUE:
                 row.append(button("Copy shortcut command", lambda _, target=identity: self.copy_panel_command(target),
                                   "quiet", "edit-copy-symbolic"))
-            row.append(button("Edit panel", lambda _, target=identity: self.edit_virtual_panel(target),
-                              "quiet", "document-edit-symbolic"))
+            def edit(_, target=identity):
+                self.edit_virtual_panel(target)
+
+            row.append(button("Edit panel", edit, "quiet", "document-edit-symbolic") if profile
+                       else button("Choose profile…", edit, "quiet"))
             row.append(button("Remove panel", lambda _, target=identity: self.confirm_remove_virtual_panel(target),
                               "quiet", "edit-delete-symbolic"))
         if self.panel_shortcut is not None:
@@ -2392,9 +2406,13 @@ class MainWindow(Gtk.ApplicationWindow):
     def edit_virtual_panel(self, identity=""):
         workspace = self.workspace
         previous = workspace.virtual_panels.get(identity)
+        if identity and previous is None:
+            return
         profiles = list(workspace.profiles)
-        profile = (self.profile_by_id(previous.profile_id) or profiles[0]) if previous else self.profile
-        dialog = Gtk.Dialog(title="Edit on-screen panel" if previous else "Add on-screen panel",
+        profile = self.profile_by_id(previous.profile_id) if previous else self.profile
+        needs_profile = profile is None
+        title = "Choose a panel profile" if needs_profile else "Edit on-screen panel" if previous else "Add on-screen panel"
+        dialog = Gtk.Dialog(title=title,
                             transient_for=self, modal=True, default_width=400, css_classes=["streamlux"])
         content = dialog.get_content_area()
         content.add_css_class("dialog-body")
@@ -2403,15 +2421,28 @@ class MainWindow(Gtk.ApplicationWindow):
         name.update_property([Gtk.AccessibleProperty.LABEL], ["Panel name"])
         content.append(name)
         content.append(label("Profile", "field-label"))
-        picker = Gtk.DropDown.new_from_strings([item.name for item in profiles])
-        picker.set_selected(profiles.index(profile))
+        choices = [item.name for item in profiles]
+        profile_ids = [item.id for item in profiles]
+        if needs_profile:
+            detail = label("This panel keeps its appearance and shortcuts when you assign another profile.", "subtle")
+            detail.set_wrap(True)
+            content.append(detail)
+            choices.insert(0, "Choose a profile")
+            profile_ids.insert(0, "")
+        picker = Gtk.DropDown.new_from_strings(choices)
+        picker.set_selected(profile_ids.index(profile.id if profile else ""))
         picker.update_property([Gtk.AccessibleProperty.LABEL], ["Profile"])
         content.append(picker)
         hint = label("", "error")
         hint.set_wrap(True)
         content.append(hint)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
-        dialog.add_button("Save panel" if previous else "Add panel", Gtk.ResponseType.OK).add_css_class("accent")
+        confirm = "Assign profile" if needs_profile else "Save panel" if previous else "Add panel"
+        dialog.add_button(confirm, Gtk.ResponseType.OK).add_css_class("accent")
+        if needs_profile:
+            dialog.set_response_sensitive(Gtk.ResponseType.OK, False)
+            picker.connect("notify::selected", lambda control, _: dialog.set_response_sensitive(
+                Gtk.ResponseType.OK, control.get_selected() not in {0, Gtk.INVALID_LIST_POSITION}))
         dialog.set_default_response(Gtk.ResponseType.OK)
 
         def finish(_, response):
@@ -2426,25 +2457,25 @@ class MainWindow(Gtk.ApplicationWindow):
                    if key != identity):
                 hint.set_text("A panel already uses that name.")
                 return
-            selected = self.profile_by_id(profiles[picker.get_selected()].id)
+            index = picker.get_selected()
+            selected = self.profile_by_id(profile_ids[index]) if index < len(profile_ids) else None
             if selected is None:
-                hint.set_text("Close this dialog and select an available profile.")
+                hint.set_text("Choose an available profile.")
                 return
             target = identity or "streamlux-panel-" + uid().replace("-", "")
-            if previous:
-                page = previous.page_id if previous.profile_id == selected.id else selected.page.id
-                workspace.virtual_panels[target] = replace(previous, name=title, profile_id=selected.id, page_id=page)
+            current = workspace.virtual_panels.get(target)
+            if current:
+                page = current.page_id if current.profile_id == selected.id else selected.page.id
+                updated = replace(current, name=title, profile_id=selected.id, page_id=page)
+            elif identity:
+                dialog.destroy()
+                return
             else:
                 occupied = {config.settings.panel_dock for config in workspace.virtual_panels.values()}
                 dock = next((position for position in ("top-left", "top-right", "bottom-left", "bottom-right",
                                                        "top-center", "bottom-center") if position not in occupied), "")
-                workspace.virtual_panels[target] = VirtualPanel(
-                    title, selected.id, selected.page.id, settings=PanelSettings(panel_dock=dock))
-            if not self.save():
-                if previous:
-                    workspace.virtual_panels[target] = previous
-                else:
-                    del workspace.virtual_panels[target]
+                updated = VirtualPanel(title, selected.id, selected.page.id, settings=PanelSettings(panel_dock=dock))
+            if not self.save_panel_config(target, updated):
                 hint.set_text("The panel could not be saved.")
                 return
             dialog.destroy()
@@ -2455,6 +2486,18 @@ class MainWindow(Gtk.ApplicationWindow):
 
         dialog.connect("response", finish)
         dialog.present()
+
+    def save_panel_config(self, identity, config):
+        panels = self.workspace.virtual_panels
+        previous = panels.get(identity)
+        panels[identity] = config
+        if self.save():
+            return True
+        if previous is None:
+            del panels[identity]
+        else:
+            panels[identity] = previous
+        return False
 
     def confirm_remove_virtual_panel(self, identity):
         workspace = self.workspace
@@ -4244,16 +4287,25 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.present()
 
     def delete_profile(self):
+        workspace = self.workspace
         profile = self.profile
 
         def remove():
-            before = self.workspace.snapshot()
-            self.workspace.profiles.remove(profile)
-            self.workspace.profile_id = self.workspace.profiles[0].id
+            if (self.workspace is not workspace or len(workspace.profiles) < 2
+                    or not any(item is profile for item in workspace.profiles)):
+                return
+            before = workspace.snapshot()
+            workspace.profiles.remove(profile)
+            workspace.profile_id = workspace.profiles[0].id
             self.commit_edit("delete profile", before)
 
-        self.confirm_delete(f"Delete {profile.name}?",
-                            "This removes all pages and bindings in this profile.", remove)
+        detail = "This removes all pages and bindings in this profile."
+        panel_count = sum(panel.profile_id == profile.id for panel in workspace.virtual_panels.values())
+        if panel_count == 1:
+            detail += "\n\nOne saved panel keeps its settings and will need a profile before it can open again."
+        elif panel_count:
+            detail += f"\n\n{panel_count} saved panels keep their settings and will need profiles before they can open again."
+        self.confirm_delete(f"Delete {profile.name}?", detail, remove)
 
     def delete_page(self):
         current = self.page

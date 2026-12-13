@@ -362,11 +362,66 @@ def check_saved_panels(editor, path, wait_until, remote_option):
     assert second_id not in Store(path).load().virtual_panels and second_id not in editor.plugins.devices
     assert live in editor.workspace.profiles and first_id in editor.workspace.virtual_panels
     remote_option("--panel", "--panel-id", first_id)
-    editor.choose_profile(original)
-    editor.workspace.profiles.remove(studio)
-    editor.refresh()
+    editor.choose_profile(studio)
+    editor.delete_profile()
+    dialog = next(window for window in Gtk.Window.list_toplevels() if isinstance(window, Gtk.MessageDialog))
+    assert "One saved panel keeps its settings" in dialog.get_property("secondary-text")
+    dialog.response(Gtk.ResponseType.OK)
     assert first_id not in editor.virtual_panels and first_id in editor.workspace.virtual_panels
+    before = Store(path).load().virtual_panels[first_id]
+    assert before.profile_id == studio.id and before.page_id == folder.id
     remote_option("--panel", "--panel-id", first_id, expected=1)
+
+    editor.change_history(True)
+    remote_option("--panel", "--panel-id", first_id)
+    restored = editor.virtual_panels[first_id]
+    wait_until(restored.get_mapped)
+    assert restored.title_text.get_label() == "Cameras · Cameras"
+    editor.change_history(False)
+    assert not restored.get_mapped() and first_id not in editor.virtual_panels
+
+    repair = find(editor.saved_panel_choices, Gtk.Button, lambda item: "Choose profile" in item.get_label())
+    repair.emit("clicked")
+    selection = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Choose a panel profile")
+    picker = find(selection, Gtk.DropDown)
+    assign = selection.get_widget_for_response(Gtk.ResponseType.OK)
+    assert picker.get_selected_item().get_string() == "Choose a profile" and not assign.get_sensitive()
+    selection.response(Gtk.ResponseType.OK)
+    assert Store(path).load().virtual_panels[first_id] == before
+    choice = 1 + next(i for i, profile in enumerate(editor.workspace.profiles) if profile.id == live.id)
+    picker.set_selected(choice)
+    assert assign.get_sensitive()
+    with patch.object(editor.store, "save", side_effect=OSError("test write failure")):
+        selection.response(Gtk.ResponseType.OK)
+    assert editor.workspace.virtual_panels[first_id] == before and selection.get_visible()
+    selection.response(Gtk.ResponseType.OK)
+    saved = Store(path).load().virtual_panels[first_id]
+    assert (saved.name, saved.profile_id, saved.page_id) == (before.name, live.id, live.page.id)
+    assert saved.settings == before.settings and saved.brightness == before.brightness
+    remote_option("--panel", "--panel-id", first_id)
+    recovered = editor.virtual_panels[first_id]
+    wait_until(recovered.get_mapped)
+    assert recovered.layout.columns == 5
+
+    editor.choose_profile(editor.profile_by_id(live.id))
+    editor.delete_profile()
+    dialog = next(window for window in Gtk.Window.list_toplevels() if isinstance(window, Gtk.MessageDialog))
+    dialog.response(Gtk.ResponseType.OK)
+    assert first_id not in editor.virtual_panels
+    action = Binding("toggle_panel", settings={"panel_target": first_id, "panel_profile": original.id})
+    editor.profile.page.keys["0,0"] = action
+    editor.refresh()
+    editor.open_control_panel()
+    wait_until(editor.panel.get_mapped)
+    with patch.object(editor.store, "save", side_effect=OSError("test write failure")):
+        editor.panel.buttons[("keys", 0)].emit("clicked")
+    assert first_id not in editor.virtual_panels and editor.workspace.virtual_panels[first_id] == saved
+    editor.panel.buttons[("keys", 0)].emit("clicked")
+    wait_until(lambda: first_id in editor.virtual_panels and editor.virtual_panels[first_id].get_mapped())
+    recovered = Store(path).load().virtual_panels[first_id]
+    assert recovered.profile_id == original.id and recovered.page_id == editor.profile.page.id
+    assert recovered.settings == before.settings and recovered.brightness == before.brightness
+    print("Recovered a saved panel after profile deletion through undo, the profile picker, and a launch action")
     print("Saved panels used independent pages, appearance, actions, SDK identities and CLI shortcuts")
 
 

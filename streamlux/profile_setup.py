@@ -85,11 +85,12 @@ def binding_setup(binding, group, profile, available, plugins, panels):
         target = panel_target(settings)
         if target is None or target not in {"", MAIN_PANEL} and target not in panels:
             return "Choose a local on-screen panel."
-        if target in panels and not any(item.id == panels[target].profile_id for item in available):
-            return "Assign a profile to this saved on-screen panel in Settings."
         destination = panel_profile(settings, available)
         if destination != "" and not any(item.id == destination for item in available):
             return "Choose an available profile to open on this panel."
+        if destination == "" and target in panels and not any(
+                item.id == panels[target].profile_id for item in available):
+            return "Choose a profile for this saved on-screen panel in Settings or set Profile when opening."
     if kind == "plugin":
         group = "keys" if group == "dials" and binding.dial_keypad else group
         if plugins.action_name(binding.value) is None:
