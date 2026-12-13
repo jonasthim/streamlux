@@ -299,14 +299,30 @@ class ControlPanel(Gtk.ApplicationWindow):
             if self.update_source is not None:
                 GLib.source_remove(self.update_source)
             self.sync()
+            if self.dock is not None and self.dock.prepare_show(self.present_controls):
+                return
+        self.present_controls()
+
+    @property
+    def opening(self):
+        return self.dock is not None and self.dock.pending_show is not None
+
+    def present_controls(self):
+        if self.x11 is not None and not self.get_visible():
+            # A prior click can leave a nonzero timestamp on the reusable surface.
+            self.get_surface().set_user_time(0)
+            self.get_display().sync()
         if self.x11 is not None or self.layered:
             self.set_visible(True)
         else:
             self.present()
         self.schedule_artwork()
+        self.owner.sync_deck_controls()
 
     def hide_controls(self, *, automatic=False):
         self.cancel_dismissal()
+        if self.dock is not None:
+            self.dock.reset_pointer()
         self.automatically_hidden = automatic
         self.cancel_inputs()
         self.stop_artwork()

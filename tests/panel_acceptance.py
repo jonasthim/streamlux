@@ -200,6 +200,8 @@ def main():
             check_auto_hide(editor, panel, path, GLib, wait_until)
             if panel.dock is not None:
                 check_docking(panel, path, wait_until, args.virtual_output_change)
+                if panel.dock.pointer_supported:
+                    check_pointer(panel, path, wait_until)
             else:
                 assert args.desktop == "wayland" and not args.layer
             panel.close()
@@ -364,6 +366,56 @@ def x11_at_dock(panel, position):
                 and abs(cy - height // 2 - top - (area.y + 24) * scale) <= 3)
     return (abs(cx + (width + 1) // 2 + right - (area.x + area.width - 24) * scale) <= 3
             and abs(cy + (height + 1) // 2 + bottom - (area.y + area.height - 24) * scale) <= 3)
+
+
+def check_pointer(panel, path, wait_until):
+    from streamlux.model import PANEL_DOCKS, Store
+    from streamlux.panel_pointer import near_pointer
+
+    editor, dock = panel.owner, panel.dock
+    dock.position_picker.set_selected(PANEL_DOCKS.index("pointer"))
+    wait_until(lambda: Store(path).load().panel_dock == "pointer")
+    editor.toggle_control_panel()
+    if dock.layer is not None:
+        editor.open_control_panel()
+        assert panel.opening and not panel.get_visible()
+        editor.toggle_control_panel()
+        assert not panel.opening and not panel.get_visible()
+        editor.open_control_panel()
+        wait_until(lambda: panel.get_mapped() and dock.pointer is not None and dock.layer_size != (0, 0))
+        output, point, bounds = dock.pointer
+        assert dock.target.get_connector() == output
+        wait_until(lambda: dock.display.get_monitor_at_surface(panel.get_surface()) == dock.target)
+        expected = near_pointer(point, bounds, dock.layer_size, 12)
+        shell = dock.layer
+        assert shell.get_margin(panel, shell.Edge.LEFT) + bounds[0] == expected[0]
+        assert shell.get_margin(panel, shell.Edge.TOP) + bounds[1] == expected[1]
+        assert shell.get_keyboard_mode(panel) == shell.KeyboardMode.NONE
+    else:
+        x11 = panel.x11
+        warp = x11.xcb.xcb_warp_pointer
+        warp.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int16, ctypes.c_int16,
+                         ctypes.c_uint16, ctypes.c_uint16, ctypes.c_int16, ctypes.c_int16]
+        for point, after in (((70, 65), True), ((1320, 860), False)):
+            warp(x11.connection, 0, x11.root, 0, 0, 0, 0, *point)
+            x11.flush()
+            editor.open_control_panel()
+            wait_until(lambda point=point: panel.get_mapped() and dock.pointer == point)
+
+            def at_pointer(point=point, after=after):
+                cx, cy = x11.window_center(panel.xid)
+                surface = panel.get_surface()
+                width, height = surface.get_width(), surface.get_height()
+                if after:
+                    return abs(cx - width // 2 - point[0] - 12) <= 4 and abs(cy - height // 2 - point[1] - 12) <= 4
+                return abs(cx + width // 2 - point[0] + 12) <= 4 and abs(cy + height // 2 - point[1] + 12) <= 4
+
+            wait_until(at_pointer)
+            assert x11.input_focus() != panel.xid
+            editor.toggle_control_panel()
+        editor.open_control_panel()
+        wait_until(panel.get_mapped)
+    print("Summoned the controls beside the live pointer without grabbing keyboard focus")
 
 
 def check_x11_focus(panel, work, wait_until):

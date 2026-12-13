@@ -265,14 +265,14 @@ def focus_x11(display, target, aliases, new_request, launch):
 
 
 class WindowRequest:
-    def __init__(self, released, *, fallback=None, available=None):
+    def __init__(self, released, *, fallback=None, available=None, timeout_ms=5000):
         self.callback = None
         self.released = released
         self.cleanup = None
         self.done = False
         self.fallback = fallback
         self.available = available
-        self.timeout = GLib.timeout_add_seconds(5, self.timed_out)
+        self.timeout = GLib.timeout_add(timeout_ms, self.timed_out)
 
     def timed_out(self):
         self.timeout = None

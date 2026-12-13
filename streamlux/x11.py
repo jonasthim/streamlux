@@ -42,6 +42,12 @@ class XcbFocusReply(ctypes.Structure):
                 ("length", ctypes.c_uint32), ("focus", ctypes.c_uint32)]
 
 
+class XcbPointerReply(ctypes.Structure):
+    _fields_ = [("response", ctypes.c_uint8), ("same_screen", ctypes.c_uint8), ("sequence", ctypes.c_uint16),
+                ("length", ctypes.c_uint32), ("root", ctypes.c_uint32), ("child", ctypes.c_uint32),
+                ("root_x", ctypes.c_int16), ("root_y", ctypes.c_int16)]
+
+
 class X11Session:
     def __init__(self, display):
         xcb = self.xcb = ctypes.CDLL("libxcb.so.1")
@@ -72,6 +78,8 @@ class X11Session:
                                             ctypes.c_uint8, integer, pointer)),
             ("get_input_focus", XcbCookie, (pointer,)),
             ("get_input_focus_reply", ctypes.POINTER(XcbFocusReply), (pointer, XcbCookie, pointer)),
+            ("query_pointer", XcbCookie, (pointer, integer)),
+            ("query_pointer_reply", ctypes.POINTER(XcbPointerReply), (pointer, XcbCookie, pointer)),
         ):
             function = getattr(xcb, "xcb_" + name)
             function.restype = result
@@ -138,6 +146,16 @@ class X11Session:
         reply = self.xcb.xcb_get_input_focus_reply(self.connection, cookie, None)
         try:
             return reply.contents.focus if reply else 0
+        finally:
+            self.free(reply)
+
+    def pointer_position(self):
+        cookie = self.xcb.xcb_query_pointer(self.connection, self.root)
+        reply = self.xcb.xcb_query_pointer_reply(self.connection, cookie, None)
+        try:
+            if reply and reply.contents.same_screen:
+                return reply.contents.root_x, reply.contents.root_y
+            return None
         finally:
             self.free(reply)
 

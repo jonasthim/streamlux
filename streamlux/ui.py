@@ -775,10 +775,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if startup_id:
             self.panel.set_startup_id(startup_id)
         self.panel.show_controls()
-        self.sync_deck_controls()
 
     def toggle_control_panel(self, *, startup_id=None):
-        if self.panel_visible:
+        if self.panel is not None and (self.panel_visible or self.panel.opening):
             self.hide_control_panel()
         else:
             self.open_control_panel(startup_id=startup_id)
