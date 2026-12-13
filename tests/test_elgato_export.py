@@ -9,6 +9,7 @@ from PIL import Image
 
 from streamlux.action_sharing import prepare_action
 from streamlux.actions import (
+    ELGATO_CLOSE,
     ELGATO_OPEN,
     ELGATO_PANEL_TOGGLE,
     focus_existing_window,
@@ -277,6 +278,72 @@ class ElgatoExportTests(unittest.TestCase):
                                                     "elgato_open_app": True})
             self.assertFalse(focus_existing_window(keys["1,0"].settings))
             self.assertEqual(keys["0,1"].settings, {"elgato_open_app": True})
+
+    def test_close_app_export_preserves_windows_paths_modes_and_unassigned_keys(self):
+        cases = {
+            "0,0": {"path": "C:/Program Files/Editor/editor.exe", "forceQuit": True},
+            "1,0": {"path": "//server/share/Editor.lnk", "forceQuit": False},
+            "2,0": {"path": "C:/Tools/editor.cmd"},
+            "0,1": {"path": "", "forceQuit": False},
+            "1,1": {"path": "", "forceQuit": True},
+            "2,1": {},
+        }
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            store = Store(base / "workspace.json")
+            source = base / "close.streamDeckProfile"
+            style = TitleStyle("top", 13, "#aabbcc")
+            artwork = BytesIO()
+            Image.new("RGB", (72, 72), "green").save(artwork, format="PNG")
+            with zipfile.ZipFile(source, "w") as archive:
+                root = "fixture.sdProfile"
+                archive.writestr(f"{root}/art.png", artwork.getvalue())
+                archive.writestr(f"{root}/manifest.json", json.dumps({
+                    "Name": "Close fixture",
+                    "Actions": {address: {"UUID": ELGATO_CLOSE, "Settings": settings, "States": [{
+                        "Title": f"Close {address}", "Image": "art.png", "ShowTitle": False,
+                        **style.elgato_fields(),
+                    }]} for address, settings in cases.items()},
+                }))
+            profile, = read_profiles(source, store.images)
+            home = profile.page
+            home.keys["0,0"].value = "org.example.LocalEditor.desktop"
+            foreign = Binding.from_data({"kind": "unavailable", "value": ELGATO_CLOSE,
+                                         "settings": {"path": "/Applications/Editor.app", "forceQuit": False}})
+            bad = Page("Review", keys={
+                "0,0": foreign,
+                "1,0": Binding("close_app", value="org.example.LocalEditor.desktop"),
+                "2,0": Binding("close_app", settings={"path": "C:/Editor.exe", "forceQuit": "yes"}),
+            })
+            profile.pages.append(bad)
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini")
+            self.assertEqual(len(plan.omissions), 3)
+            self.assertIn("invalid Force quit", plan.omissions[-1])
+            destination = base / "export.streamDeckProfile"
+            plan.save(destination, compatible_only=True)
+            with zipfile.ZipFile(destination) as archive:
+                manifest = next(name for name in archive.namelist() if f"/{plan.page_ids[home.id].upper()}/" in name
+                                and name.endswith("manifest.json"))
+                keys = json.loads(archive.read(manifest))["Controllers"][0]["Actions"]
+                self.assertEqual({address: key["Settings"] for address, key in keys.items()}, cases)
+                self.assertTrue(all(key["UUID"] == key["Plugin"]["UUID"] == ELGATO_CLOSE
+                                    and key["Name"] == "Close" for key in keys.values()))
+            recovered, = read_profiles(destination, store.images)
+            self.assertEqual(set(recovered.page.keys), set(cases))
+            for address, restored in recovered.page.keys.items():
+                with self.subTest(address=address):
+                    self.assertEqual(restored.kind, "close_app" if address.endswith(",0") else "unavailable")
+                    self.assertEqual(restored.value, "" if address.endswith(",0") else ELGATO_CLOSE)
+                    self.assertEqual((restored.title, restored.image, restored.show_title, restored.title_style),
+                                     (f"Close {address}", home.keys[address].image, False, style))
+            self.assertEqual(home.keys["0,0"].value, "org.example.LocalEditor.desktop")
+
+            share = base / "close.streamDeckAction"
+            export_elgato_action(share, store, profile, home, "keys", "0,0")
+            placement, _, _ = prepare_action(share, Page("Recipient"), "keys", "0,0")
+            copied = placement.keys["0,0"]
+            self.assertEqual((copied.kind, copied.value, copied.settings),
+                             ("close_app", "", recovered.page.keys["0,0"].settings))
 
     def test_website_export_keeps_windows_sources_and_reviews_local_browser_selection(self):
         with tempfile.TemporaryDirectory() as work:

@@ -121,7 +121,12 @@ def main():
         local_file.write_text("A file chosen for an imported Stream Deck binding.")
         from gi.repository import GLib
 
-        from streamlux.actions import ELGATO_BRIGHTNESS, ELGATO_OPEN, switch_next
+        from streamlux.actions import (
+            ELGATO_BRIGHTNESS,
+            ELGATO_CLOSE,
+            ELGATO_OPEN,
+            switch_next,
+        )
         from streamlux.applications import ApplicationChooser, ApplicationField
         from streamlux.backup import export_backup
         from streamlux.gestures import HOLD_MS
@@ -149,18 +154,23 @@ def main():
             home.keys["0,0"] = Binding("page", value=mixing.id)
             home.keys["1,0"] = Binding("command", value="notify-send x")
             home.keys["0,1"] = Binding("unavailable", "Choose a file", ELGATO_OPEN, settings={"path": ""})
+            home.keys["1,1"] = Binding("unavailable", "Choose an app to close", ELGATO_CLOSE,
+                                       settings={"path": "", "forceQuit": False})
             mixing.keys["0,0"] = Binding("page", value=home.id)
             mixing.keys["1,0"] = Binding("page", value=folder.id)
             source = directory / "plugin-peers.streamDeckProfile"
             action = {"UUID": "test.streamlux.soundboard.play"}
             owner = {"UUID": "test.streamlux.soundboard", "Name": "Soundboard", "Version": "1.2"}
+            windows_close = {"path": "C:/Program Files/Editor/editor.exe", "forceQuit": True}
             with zipfile.ZipFile(source, "w") as archive:
                 archive.writestr("source.sdProfile/manifest.json", json.dumps({"Actions": {
                     "0,1": {**action, "Settings": {"sound": "tap"}},
                     "1,1": {**action, "Plugin": owner, "Settings": {"sound": "click"}},
+                    "2,1": {"UUID": ELGATO_CLOSE, "Settings": windows_close},
                 }}))
             peer, = read_profiles(source)
             mixing.keys.update(peer.page.keys)
+            mixing.keys["2,1"].value = APP_ID
             folder.keys["0,0"] = Binding("paste_text", value="Keep this folder action")
             folder.keys["1,0"] = Binding("back")
             profile.pinned.keys["2,0"] = Binding("mute")
@@ -201,6 +211,13 @@ def main():
             assert exported.page.keys["0,1"].kind == "unavailable"
             assert exported.page.keys["0,1"].value == ELGATO_OPEN
             assert exported.page.keys["0,1"].settings == {"path": ""}
+            draft_close = exported.page.keys["1,1"]
+            assert (draft_close.kind, draft_close.value) == ("unavailable", ELGATO_CLOSE)
+            assert draft_close.settings == {"path": "", "forceQuit": False}
+            restored_close = exported.pages[1].keys["2,1"]
+            assert (restored_close.kind, restored_close.value) == ("close_app", "")
+            assert restored_close.settings == {**windows_close, "elgato_close": True, "app_name": "editor"}
+            assert mixing.keys["2,1"].value == APP_ID
             assert exported.pages[1].keys["0,1"].plugin_source == owner
             assert exported.pages[1].keys["0,1"].settings == {"sound": "tap"}
             assert exported.pages[1].keys["1,0"].value == exported.pages[2].id
@@ -710,7 +727,7 @@ def main():
                 complete.add("export, import and drop shared actions with undo")
                 check_profile_export(win)
                 complete.add("review, export and reimport a complete Elgato profile")
-                complete.add("preserve an unassigned Windows key and recover a missing plugin owner")
+                complete.add("preserve Windows Close settings, unassigned keys and missing plugin owners")
                 complete.add("match imported device previews and save profile-specific overrides")
                 check_corsair_preview(win)
                 complete.add("preview, run and export the single Nightsword action at its source address")

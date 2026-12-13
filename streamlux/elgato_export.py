@@ -13,10 +13,12 @@ from .actions import (
     ACTIONS,
     ELGATO_BRIGHTNESS,
     ELGATO_BRIGHTNESS_OPERATIONS,
+    ELGATO_CLOSE,
     ELGATO_OPEN,
     ELGATO_OPEN_APP,
     ELGATO_PANEL_TOGGLE,
     elgato_open_app,
+    elgato_path,
     focus_existing_window,
     hold_to_close,
     switch_next,
@@ -180,6 +182,9 @@ def windows_draft_name(action, settings):
             return "Text"
     if action == ELGATO_OPEN and settings == {"path": ""}:
         return "Open"
+    if (action == ELGATO_CLOSE and settings.keys() <= {"path", "forceQuit"}
+            and settings.get("path", "") == "" and isinstance(settings.get("forceQuit", False), bool)):
+        return "Close"
     return None
 
 
@@ -504,6 +509,14 @@ class ActionPackage:
                 return self.record(ELGATO_WEBSITE, binding, {"path": EDGE_LAUNCHER, "openInBrowser": True})
             if original_path := windows_open_path(binding.settings):
                 return self.record(ELGATO_OPEN, binding, {"path": original_path})
+        if kind == "close_app":
+            source = elgato_path(binding.settings)
+            if source is None or not PureWindowsPath(source[0]).is_absolute():
+                raise ValueError("Close needs a saved Windows application path")
+            settings = {field: binding.settings[field] for field in ("path", "forceQuit") if field in binding.settings}
+            if not isinstance(settings.get("forceQuit", False), bool):
+                raise ValueError("The original Close action has an invalid Force quit setting")
+            return self.record(ELGATO_CLOSE, binding, settings, name="Close")
         if kind == "hotkey" and value:
             hotkeys = [windows_hotkey(value)]
             hotkeys.extend(windows_hotkey("") for _ in range(3))
