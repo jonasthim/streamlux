@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
-def exercise(desktop, compact):
+def exercise(desktop, compact, app_id):
     from streamlux.panel_shortcut import GLOBAL, REGISTRY, SHORTCUT
     from streamlux.portal_keyboard import DESKTOP, REQUEST, SESSION
     from streamlux.ui import Application, Gio, GLib
@@ -67,7 +67,7 @@ def exercise(desktop, compact):
             clients[sender] = args[0]
             invocation.return_value(None)
             return
-        assert clients[sender] == "dev.streamlux.Streamlux"
+        assert clients[sender] == app_id
         if method == "ConfigureShortcuts":
             assert args[0] == sessions[sender]
             invocation.return_value(None)
@@ -124,7 +124,7 @@ def exercise(desktop, compact):
             reject = False
             win.panel_shortcut_enable.emit("clicked")
             wait_until(lambda: shortcut.trigger == "Ctrl+Shift+F12")
-            assert shortcut.preference.read_text().strip() == "dev.streamlux.Streamlux"
+            assert shortcut.preference.read_text().strip() == app_id
             first = shortcut.session
 
             signal("Activated", f"{DESKTOP}/session/other/session")
@@ -170,6 +170,7 @@ def main():
     parser.add_argument("--payload", type=Path, required=True)
     parser.add_argument("--desktop", choices=("x11", "wayland"), required=True)
     parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--portable", action="store_true")
     args = parser.parse_args()
     payload = args.payload.resolve()
     sys.path.insert(0, str(payload))
@@ -179,15 +180,18 @@ def main():
         apps = data / "applications"
         apps.mkdir(parents=True)
         executable = payload.parent.parent / "bin/streamlux"
-        desktop_file = "dev.streamlux.Streamlux.desktop"
+        native_id = "dev.streamlux.Streamlux"
+        app_id = f"{native_id}.Portable" if args.portable else native_id
+        desktop_file = f"{native_id}.desktop"
         entry = (payload.parent.parent / "share/applications" / desktop_file
                  if executable.is_file() else payload / "packaging" / desktop_file)
-        shutil.copyfile(entry, apps / entry.name)
+        shutil.copyfile(entry, apps / f"{app_id}.desktop")
         (work / "streamlux").symlink_to(executable if executable.is_file() else sys.executable)
         os.environ["XDG_CONFIG_HOME"] = str(work / "config")
         os.environ["XDG_DATA_HOME"] = str(data)
+        os.environ["XDG_DATA_DIRS"] = str(work / "system-data")
         os.environ["PATH"] = str(work) + os.pathsep + os.environ["PATH"]
-        exercise(args.desktop, args.compact)
+        exercise(args.desktop, args.compact, app_id)
 
 
 if __name__ == "__main__":

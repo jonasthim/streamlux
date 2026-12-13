@@ -220,7 +220,7 @@ panel_shortcut_acceptance="$repo/tests/panel_shortcut_acceptance.py"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$panel_shortcut_acceptance" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
-    "$panel_shortcut_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux"
+    "$panel_shortcut_acceptance" "$scratch/image/squashfs-root/usr/lib/streamlux" --portable
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/sound_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux"
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \

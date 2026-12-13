@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from gi.repository import Gio, GLib
 
+from .applications import desktop_application
 from .launcher import DESKTOP_NAME, PORTABLE_NAME
 from .portal_keyboard import CALL_TIMEOUT, DESKTOP, DESTINATION, REQUEST, SESSION
 from .storage import atomic_file
@@ -59,7 +60,7 @@ class PanelShortcut:
         if self.bus is not None or self.connecting is not None:
             return
         app_id = next((name for name in (DESKTOP_NAME, PORTABLE_NAME)
-                       if Gio.DesktopAppInfo.new(f"{name}.desktop") is not None), "")
+                       if desktop_application(f"{name}.desktop") is not None), "")
         if not app_id:
             self.report("Install Streamlux or register the portable desktop launcher to assign a global shortcut.")
             return
