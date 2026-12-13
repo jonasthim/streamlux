@@ -62,9 +62,11 @@ from .deck_runtime import DeckRuntime
 from .device_check import CHECK_MODELS, TEST_BRIGHTNESS, DeviceCheck
 from .elgato_export import (
     ELGATO_ACTION_EXTENSION,
+    ELGATO_BACKUP_EXTENSION,
     ELGATO_PROFILE_EXTENSION,
     EXPORT_TARGETS,
     export_elgato_action,
+    prepare_elgato_backup,
     prepare_elgato_profile,
 )
 from .folder_exit import can_exit_folder
@@ -3811,7 +3813,8 @@ class MainWindow(Gtk.ApplicationWindow):
         popover.set_child(options)
         menu.set_popover(popover)
         for title, export in (("Export Streamlux profiles", self.choose_profile_export),
-                              ("Export Elgato profile", self.export_profile)):
+                              ("Export Elgato profile", self.export_profile),
+                              ("Export Elgato backup", self.choose_elgato_backup)):
             def open_export(_, action=export):
                 popover.popdown()
                 action()
@@ -3945,6 +3948,85 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh()
         self.flash(f"Created fitted profile {profile.name}")
 
+    def elgato_export_model(self, profile):
+        layout = self.editor_layout if profile is self.profile else profile_preview(profile, self.preview)
+        source = ELGATO_LAYOUTS.get(profile.source_model.upper())
+        return profile.preview_model or (source.name if source else layout.model_name or layout.name)
+
+    def choose_elgato_backup(self):
+        dialog = Gtk.Dialog(title="Export Elgato backup", transient_for=self, modal=True, default_width=530)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(label("Profiles and target decks", "field-label"))
+        rows = box(True, 5)
+        scroll = Gtk.ScrolledWindow(child=rows, max_content_height=275, propagate_natural_height=True)
+        content.append(scroll)
+        targets = list(EXPORT_TARGETS)
+        choices = []
+        for profile in self.workspace.profiles:
+            row = box(spacing=10)
+            check = Gtk.CheckButton(label=profile.name, active=profile is self.profile, hexpand=True)
+            picker = Gtk.DropDown.new_from_strings(targets)
+            model = self.elgato_export_model(profile)
+            if model in targets:
+                picker.set_selected(targets.index(model))
+            picker.update_property([Gtk.AccessibleProperty.LABEL], [f"Target deck for {profile.name}"])
+            picker.set_sensitive(check.get_active())
+            row.append(check)
+            row.append(picker)
+            rows.append(row)
+            choices.append((profile, check, picker))
+        fit_keys = Gtk.CheckButton(label="Fit extra keys to each target deck")
+        content.append(fit_keys)
+        keep_application = Gtk.CheckButton(label="Keep original Windows application links")
+        if any(profile.windows_application for profile, _, _ in choices):
+            content.append(keep_application)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        review_button = dialog.add_button("Review backup", Gtk.ResponseType.OK)
+        review_button.add_css_class("accent")
+
+        def update_review(check, picker):
+            picker.set_sensitive(check.get_active())
+            review_button.set_sensitive(any(selected.get_active() for _, selected, _ in choices))
+
+        def review(_, response):
+            dialog.destroy()
+            if response != Gtk.ResponseType.OK:
+                return
+            selected = [(profile, targets[picker.get_selected()]) for profile, check, picker in choices
+                        if check.get_active()]
+            try:
+                archive = prepare_elgato_backup(self.store, selected, plugins=self.plugins.actions,
+                                                fit_keys=fit_keys.get_active(),
+                                                include_windows_application=keep_application.get_active())
+            except (OSError, ValueError, TypeError) as error:
+                self.flash(f"Elgato backup export failed. {error}", True)
+                return
+            profiles = "\n".join(f"{name} · {model}" for name, model in archive.profiles)
+            changes = [f"Profiles in this backup\n{profiles}", *archive.adjustments, *archive.omissions]
+            caption = "Save compatible backup" if archive.omissions else "Save backup"
+            self.review_profile_changes("Review Elgato backup",
+                                        "Restoring this backup in Elgato Stream Deck replaces its existing profiles.",
+                                        changes, caption, lambda: self.save_elgato_backup(archive))
+
+        for _, check, picker in choices:
+            check.connect("toggled", update_review, picker)
+        dialog.connect("response", review)
+        dialog.present()
+
+    def save_elgato_backup(self, archive):
+        def write(path):
+            try:
+                archive.save(path, compatible_only=True)
+            except (OSError, ValueError, TypeError) as error:
+                self.flash(f"Elgato backup export failed. {error}", True)
+            else:
+                self.flash(f"Elgato backup exported to {path}")
+
+        self.pick_file("Save Elgato backup", [f"*{ELGATO_BACKUP_EXTENSION}"], write,
+                       save_name=f"streamlux-profiles{ELGATO_BACKUP_EXTENSION}")
+
     def export_profile(self):
         profile = self.profile
         targets = list(EXPORT_TARGETS)
@@ -3955,9 +4037,7 @@ class MainWindow(Gtk.ApplicationWindow):
         content.append(label(profile.name, "section-title"))
         content.append(label("Target deck", "field-label"))
         target = Gtk.DropDown.new_from_strings(targets)
-        layout = self.editor_layout
-        source = ELGATO_LAYOUTS.get(profile.source_model.upper())
-        model = profile.preview_model or (source.name if source else layout.model_name or layout.name)
+        model = self.elgato_export_model(profile)
         if model in targets:
             target.set_selected(targets.index(model))
         content.append(target)
@@ -4171,7 +4251,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.flash(f"Workspace restored. Previous workspace saved to {recovery}", timeout=0)
 
     def import_profiles(self):
-        self.pick_file("Import profile", [f"*{PROFILE_EXTENSION}", "*.streamDeckProfile", "*.streamDeckProfilesBackup",
+        self.pick_file("Import profile", [f"*{PROFILE_EXTENSION}", "*.streamDeckProfile", f"*{ELGATO_BACKUP_EXTENSION}",
                                          "*.streamdeckprofile", "*.zip", "*.ZIP"], self.import_file)
 
     def review_profile_setup(self):

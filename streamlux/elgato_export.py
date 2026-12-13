@@ -1,10 +1,10 @@
-"""Write version 1 action and profile packages for Elgato Stream Deck on Windows."""
+"""Write action packages, profiles, and profile backups for Elgato Stream Deck."""
 
 import hashlib
 import json
 import re
 import zipfile
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .action_sharing import copy_control, copy_folders
@@ -35,6 +35,7 @@ from .importer import (
     KEY_LOGIC,
     MAX_IMAGE,
     MAX_MANIFEST,
+    MAX_PROFILE_MANIFESTS,
     MEDIA,
     MULTI,
     MULTI_RANDOM,
@@ -91,6 +92,7 @@ from .web_links import EDGE_LAUNCHER, ELGATO_WEBSITE, website_url
 
 ELGATO_ACTION_EXTENSION = ".streamDeckAction"
 ELGATO_PROFILE_EXTENSION = ".streamDeckProfile"
+ELGATO_BACKUP_EXTENSION = ".streamDeckProfilesBackup"
 STORAGE_DEVICE = "Fake/Storage"
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 PLUGIN_ROOT = "com.elgato.streamdeck."
@@ -236,24 +238,47 @@ def default_audio_settings(step="5"):
     return {"deviceId": "default", "friendlyName": "", "style": "vertical", "volume": "50", "volumeStep": step}
 
 
+def target_device_model(profile, layout):
+    source = profile.source_model.upper()
+    return source if ELGATO_LAYOUTS.get(source) == layout else DEVICE_MODELS[layout.name]
+
+
+def page_indices(pages):
+    return {page.id: index for index, page in enumerate((page for page in pages if not page.parent), 1)}
+
+
+def write_package(destination, files):
+    with atomic_file(destination, "w+b") as output, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+
+
+@dataclass(frozen=True)
+class BackupDestination:
+    profile: Profile
+    identity: str
+    model: str
+
+
 class ActionPackage:
-    def __init__(self, store, profile, plugins, target=None, *, exclude_pins=(), windows_application=""):
+    def __init__(self, store, profile, plugins, target=None, *, exclude_pins=(), windows_application="",
+                 backup_destinations=None):
         self.store = store
         self.profile = profile
         self.plugins = plugins
         self.target = target
         self.windows_application = windows_application
-        self.target_model = DEVICE_MODELS[target.name] if target is not None else STORAGE_DEVICE
-        if target is not None and ELGATO_LAYOUTS.get(profile.source_model.upper()) == target:
-            self.target_model = profile.source_model.upper()
+        self.target_model = target_device_model(profile, target) if target is not None else STORAGE_DEVICE
+        self.backup_destinations = backup_destinations
         self.pages = {page.id: page for page in profile.pages}
-        self.root = PurePosixPath("Profiles", uid().upper() + ".sdProfile")
+        identity = backup_destinations[profile.id].identity if backup_destinations is not None else uid()
+        self.root = PurePosixPath("Profiles", identity.upper() + ".sdProfile")
         self.default = profile.pinned if target is not None else Page("")
         self.page_ids = {page.id: uid() if target is not None else page.id
                          for page in (*profile.pages, self.default)}
         self.root_pages = ([page for page in profile.pages if not page.parent]
                            if target is not None else [profile.page])
-        self.page_indices = {page.id: index for index, page in enumerate(self.root_pages, 1)}
+        self.page_indices = page_indices(self.root_pages)
         self.folder_targets = []
         self.omissions = []
         self.adjustments = []
@@ -488,13 +513,7 @@ class ActionPackage:
                 return self.record(PAGE + "goto", binding, {"PageIndex": self.page_indices[value]})
             raise ValueError(f"{binding.title or 'Page jump'} has a destination outside this page or its folders")
         if kind == "switch_profile" and self.target is not None:
-            target = switch_profile_target(binding, (self.profile,))
-            if target is self.profile and switch_deck_id(binding.settings) == "":
-                destination = switch_page_id(binding, target)
-                if destination == "" or destination in self.page_indices:
-                    return self.record(ELGATO_SWITCH_PROFILE, binding, {"ProfileUUID": self.root.stem.lower(),
-                                       "DeviceUUID": "", "PageIndex": self.page_indices.get(destination, 0)})
-            raise ValueError("Reassign this profile switch to a deck and profile available on Windows")
+            return self.profile_switch(binding)
         if kind == "delay":
             return self.record(MULTI + "delay", binding, {"delay": int(value)})
         if kind == "key_gestures":
@@ -506,6 +525,26 @@ class ActionPackage:
             return self.sequence(binding, current)
         label = binding.title or ACTIONS.get(kind, (kind,))[0]
         raise ValueError(f"{label} cannot be represented in a Windows action share")
+
+    def profile_switch(self, binding):
+        destinations = self.backup_destinations
+        profiles = (entry.profile for entry in destinations.values()) if destinations is not None else (self.profile,)
+        target = switch_profile_target(binding, profiles)
+        if target is None or switch_deck_id(binding.settings) != "":
+            raise ValueError("Reassign this profile switch to a deck and profile available on Windows")
+        if target.id == self.profile.id:
+            target = self.profile
+            identity, indices = self.root.stem.lower(), self.page_indices
+        else:
+            destination = destinations[target.id]
+            if destination.model != self.target_model:
+                raise ValueError("The destination profile uses a different Windows deck model")
+            identity, indices = destination.identity, page_indices(target.pages)
+        page = switch_page_id(binding, target)
+        if page != "" and page not in indices:
+            raise ValueError("Choose a top-level page for this Windows profile switch")
+        return self.record(ELGATO_SWITCH_PROFILE, binding, {"ProfileUUID": identity, "DeviceUUID": "",
+                           "PageIndex": indices.get(page, 0)})
 
     def sequence(self, binding, current):
         if binding.kind == "random_action" and binding.settings.get("avoid_repeat") is True:
@@ -749,7 +788,7 @@ class ActionPackage:
                                   for page in self.profile.pages if page.id not in exported)
             if self.windows_application:
                 self.adjustments.append(f"Original Windows application · {self.windows_application}")
-            elif self.profile.application_id or self.profile.source_application:
+            elif self.profile.application_id or self.profile.source_application or self.profile.windows_application:
                 self.omissions.append("Linked application. Choose a Windows application after importing the profile")
             if self.profile.page.id in self.page_indices:
                 current = self.page_ids[self.profile.page.id]
@@ -775,9 +814,7 @@ class ActionPackage:
             raise ValueError(f"Use the {ELGATO_PROFILE_EXTENSION} extension for the profile")
         if self.omissions and not compatible_only:
             raise ValueError("Review the controls that require reassignment before saving a compatible profile")
-        with atomic_file(destination, "w+b") as output, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name, data in self.files.items():
-                archive.writestr(name, data)
+        write_package(path, self.files)
 
 
 def export_elgato_action(path, store, profile, page, group, address, *, plugins=None):
@@ -789,12 +826,14 @@ def export_elgato_action(path, store, profile, page, group, address, *, plugins=
     ActionPackage(store, collection, plugins or {}).prepare().save(path)
 
 
-def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_keys=False, include_windows_application=False):
+def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_keys=False,
+                           include_windows_application=False, backup_destinations=None):
     if target_name not in EXPORT_TARGETS:
         raise ValueError("Choose a supported Stream Deck model for the export")
     target = EXPORT_TARGETS[target_name]
     application = windows_profile_application(profile.windows_application) if include_windows_application else ""
-    archive = ActionPackage(store, profile, plugins or {}, target, windows_application=application)
+    options = {"windows_application": application, "backup_destinations": backup_destinations}
+    archive = ActionPackage(store, profile, plugins or {}, target, **options)
     adjustments = []
     if fit_keys and len(profile.pages) <= MAX_PROFILE_PAGES:
         pages = []
@@ -806,11 +845,70 @@ def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_key
             adjustments.extend(notes)
         if adjustments:
             profile = replace(profile, pages=pages)
-            archive = ActionPackage(store, profile, plugins or {}, target)
+            archive = ActionPackage(store, profile, plugins or {}, target, **options)
     archive.prepare()
     if archive.conflicting_pins:
         exclusions = archive.conflicting_pins
         archive = ActionPackage(store, profile, plugins or {}, target, exclude_pins=exclusions,
-                                windows_application=application).prepare()
+                                **options).prepare()
     archive.adjustments[:0] = adjustments
     return archive
+
+
+@dataclass
+class ElgatoBackup:
+    workspace_path: Path
+    files: dict[str, bytes]
+    profiles: list[tuple[str, str]]
+    adjustments: list[str]
+    omissions: list[str]
+
+    def save(self, destination, *, compatible_only=False):
+        path = Path(destination)
+        if path.resolve() == self.workspace_path.resolve():
+            raise ValueError("Choose a path outside the active workspace file")
+        if path.suffix.casefold() != ELGATO_BACKUP_EXTENSION.casefold():
+            raise ValueError(f"Use the {ELGATO_BACKUP_EXTENSION} extension for the backup")
+        if self.omissions and not compatible_only:
+            raise ValueError("Review the controls that require reassignment before saving a compatible backup")
+        write_package(path, self.files)
+
+
+def prepare_elgato_backup(store, selections, *, plugins=None, fit_keys=False, include_windows_application=False):
+    selections = list(selections)
+    if not selections:
+        raise ValueError("Select at least one profile")
+    destinations = {}
+    for profile, target_name in selections:
+        if target_name not in EXPORT_TARGETS:
+            raise ValueError(f"{profile.name} needs a supported Stream Deck model")
+        if profile.id in destinations:
+            raise ValueError("Select each profile only once")
+        destinations[profile.id] = BackupDestination(profile, uid(), target_device_model(profile, EXPORT_TARGETS[target_name]))
+
+    files, resources = {}, {}
+    adjustments, omissions = [], []
+    size, manifests = 0, 1
+    for profile, target_name in selections:
+        archive = prepare_elgato_profile(store, profile, target_name, plugins=plugins, fit_keys=fit_keys,
+                                         include_windows_application=include_windows_application,
+                                         backup_destinations=destinations)
+        adjustments.extend(f"{profile.name} · {note}" for note in archive.adjustments)
+        omissions.extend(f"{profile.name} · {note}" for note in archive.omissions)
+        resources.update(archive.resources)
+        for name, data in archive.files.items():
+            if name in {"package.json", "Resources/manifest.json"}:
+                continue
+            if name in files:
+                raise ValueError("Two selected profiles use the same archive path")
+            size += len(data)
+            manifests += name.endswith("/manifest.json")
+            if size > MAX_ARCHIVE_BYTES or len(files) >= MAX_ASSETS - 1 or manifests > MAX_PROFILE_MANIFESTS:
+                raise ValueError("The selected profiles exceed the Elgato backup size limit")
+            files[name] = data
+    catalog = json.dumps({"resources": resources or None}, ensure_ascii=False, allow_nan=False).encode()
+    if len(catalog) > MAX_MANIFEST or size + len(catalog) > MAX_ARCHIVE_BYTES:
+        raise ValueError("The selected profiles exceed the Elgato backup size limit")
+    files["Resources/manifest.json"] = catalog
+    return ElgatoBackup(store.path, files, [(profile.name, model) for profile, model in selections],
+                        adjustments, omissions)
