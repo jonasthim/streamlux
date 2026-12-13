@@ -3,7 +3,7 @@ import tempfile
 import unittest
 import zipfile
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from PIL import Image
 
@@ -41,6 +41,7 @@ from streamlux.model import (
     Store,
     Workspace,
 )
+from streamlux.panel_target import panel_profile, panel_target
 from streamlux.resource_assets import store_resource
 from streamlux.scroll import ELGATO_WHEEL
 from streamlux.shortcuts import ELGATO_HOTKEY, ELGATO_UNASSIGNED_HOTKEY, elgato_shortcut
@@ -441,8 +442,41 @@ class ElgatoExportTests(unittest.TestCase):
             for field in ("DeviceID", "ProfileID"):
                 with self.subTest(field=field):
                     foreign = Binding.from_data({**saved, "settings": {field: "foreign-target"}})
-                    self.assertEqual(foreign.kind, "unavailable")
+                    self.assertEqual(foreign.kind, "toggle_panel")
                     self.assertEqual(foreign.settings[field], "foreign-target")
+                    reader = panel_target if field == "DeviceID" else lambda settings: panel_profile(settings, ())
+                    self.assertIsNone(reader(foreign.settings))
+            original = {"DeviceID": "windows-virtual-deck", "ProfileID": "abcd1000-0000-0000-0000-000000000123"}
+            profile.page.keys["0,1"] = Binding("toggle_panel", settings={
+                **original, "panel_target": "streamlux-panel-" + "0" * 32, "panel_profile": "local-profile",
+            })
+            profile.page.keys["1,1"] = Binding("toggle_panel", settings={"panel_target": "main"})
+            plan = prepare_elgato_profile(store, profile, "Stream Deck Mini")
+            self.assertEqual(len(plan.omissions), 1)
+            self.assertIn("Streamlux panel", plan.omissions[0])
+            plan.save(output, compatible_only=True)
+            loaded, = read_profiles(output)
+            self.assertEqual(loaded.page.keys["0,1"].settings, original)
+            self.assertNotIn("1,1", loaded.page.keys)
+
+    def test_virtual_deck_toggle_can_import_its_linked_windows_profile(self):
+        shortcut = PurePosixPath("33333333-3333-4333-8333-333333333333.sdProfile/manifest.json")
+        target = "44444444-4444-4444-8444-444444444444"
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "panels.streamDeckProfilesBackup"
+            original = {"DeviceID": "windows-panel", "ProfileID": target.upper()}
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(str(shortcut), json.dumps({
+                    "Name": "Shortcuts", "Actions": {"0,0": {"UUID": ELGATO_PANEL_TOGGLE, "Settings": original}},
+                }))
+                archive.writestr(f"{target}.sdProfile/manifest.json", json.dumps({"Name": "Launch", "Actions": {}}))
+            profiles = read_profiles(path, selected_roots=[shortcut], include_linked=True)
+            source, launch = profiles
+            binding = source.page.keys["0,0"]
+            self.assertEqual(binding.kind, "toggle_panel")
+            self.assertEqual(panel_profile(binding.settings, profiles), launch.id)
+            self.assertEqual(binding.settings["ProfileID"], original["ProfileID"])
+            self.assertIsNone(panel_target(binding.settings))
 
     def test_profile_preserves_pages_folders_pins_dials_and_current_page(self):
         with tempfile.TemporaryDirectory() as temporary:

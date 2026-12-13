@@ -7,6 +7,7 @@ from pathlib import Path
 from .action_sharing import embed_audio
 from .backup import PROFILE_FORMAT, export_backup, read_backup, store_media
 from .model import Profile, Workspace, uid
+from .panel_target import MAIN_PANEL, PANEL_PROFILE, panel_profile, panel_target
 from .profile_setup import application_setup
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 
@@ -20,11 +21,11 @@ class ProfileBundle:
     notes: list[str]
 
 
-def switches(profile):
+def destination_actions(profile):
     for page in (*profile.pages, profile.pinned):
         for binding in page.bindings():
             for step in binding.walk():
-                if step.kind == "switch_profile":
+                if step.kind in {"switch_profile", "toggle_panel"}:
                     yield page, step
 
 
@@ -35,8 +36,12 @@ def selected_profiles(workspace, identities, *, include_linked=False):
     if include_linked:
         pending = [profile for profile in workspace.profiles if profile.id in selected]
         for profile in pending:
-            for _, step in switches(profile):
-                target = switch_profile_target(step, workspace.profiles)
+            for _, step in destination_actions(profile):
+                if step.kind == "switch_profile":
+                    target = switch_profile_target(step, workspace.profiles)
+                else:
+                    identity = panel_profile(step.settings, workspace.profiles)
+                    target = next((item for item in workspace.profiles if item.id == identity), None)
                 if target is not None and target.id not in selected:
                     selected.add(target.id)
                     pending.append(target)
@@ -77,7 +82,24 @@ def portable_switch(binding, source, identities, deck_names, *, adding):
     return notes
 
 
-def copy_profiles(profiles, source, identities, deck_names, *, adding=False):
+def portable_panel_toggle(binding, source, identities, panels):
+    settings = binding.settings
+    profile = panel_profile(settings, source)
+    if profile != "":
+        settings[PANEL_PROFILE] = identities.get(profile)
+    notes = []
+    if profile != "" and settings[PANEL_PROFILE] is None:
+        notes.append("Choose a profile to open on this panel.")
+    target = panel_target(settings)
+    if target in panels:
+        settings["panel_target_name"] = panels[target].name
+    elif target not in {"", MAIN_PANEL}:
+        name = settings.get("panel_target_name") or "the original panel"
+        notes.append(f"Reassign {name} to an on-screen panel in this workspace.")
+    return notes
+
+
+def copy_profiles(profiles, source, identities, deck_names, panels, *, adding=False):
     copies = deepcopy(profiles)
     notes = []
     for profile in copies:
@@ -85,10 +107,14 @@ def copy_profiles(profiles, source, identities, deck_names, *, adding=False):
         profile.source_uuid = ""
         profile.plugin_source = None
         profile.windows_application = ""
-        for page, binding in switches(profile):
-            context = f"{profile.name} · {page.name} · {binding.title or 'Switch profile'}"
-            notes.extend(f"{context}. {note}" for note in
-                         portable_switch(binding, source, identities, deck_names, adding=adding))
+        for page, binding in destination_actions(profile):
+            if binding.kind == "switch_profile":
+                caption = binding.title or "Switch profile"
+                details = portable_switch(binding, source, identities, deck_names, adding=adding)
+            else:
+                caption = binding.title or "Toggle on-screen controls"
+                details = portable_panel_toggle(binding, source, identities, panels)
+            notes.extend(f"{profile.name} · {page.name} · {caption}. {note}" for note in details)
     return copies, notes
 
 
@@ -96,7 +122,7 @@ def prepare_profile_export(workspace, identities, *, include_linked=False):
     profiles = selected_profiles(workspace, identities, include_linked=include_linked)
     identity_map = {profile.id: profile.id for profile in profiles}
     deck_names = {identity: entry.layout.name for identity, entry in workspace.deck_assignments.items()}
-    profiles, notes = copy_profiles(profiles, workspace.profiles, identity_map, deck_names)
+    profiles, notes = copy_profiles(profiles, workspace.profiles, identity_map, deck_names, workspace.virtual_panels)
     return ProfileBundle(profiles, embed_audio(*profiles), notes)
 
 
@@ -124,7 +150,8 @@ def prepare_profile_import(path, workspace):
     source, media = read_backup(path, format_name=PROFILE_FORMAT)
     identity_map = {profile.id: uid() for profile in source.profiles}
     deck_names = {identity: entry.layout.name for identity, entry in workspace.deck_assignments.items()}
-    profiles, notes = copy_profiles(source.profiles, source.profiles, identity_map, deck_names, adding=True)
+    profiles, notes = copy_profiles(source.profiles, source.profiles, identity_map, deck_names,
+                                   workspace.virtual_panels, adding=True)
     names = {profile.name for profile in workspace.profiles}
     linked_apps = {profile.application_id: profile.name for profile in workspace.profiles if profile.application_id}
     for profile in profiles:

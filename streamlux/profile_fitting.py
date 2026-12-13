@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from .layouts import CUSTOM_GRID_NAME
 from .model import DIAL_MODES, KEY_ADDRESS, Binding, Page, PreviewGrid, uid
+from .panel_target import PANEL_PROFILE, panel_profile, panel_target
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 
 KEY_COORDINATES = re.compile(r"[0-9]{1,2},[0-9]{1,2}")
@@ -274,6 +275,9 @@ def remap_fitted_pages(copy, source, profiles):
         for binding in control.walk():
             if binding.kind == "page":
                 binding.value = page_ids.get(binding.value, binding.value)
+            elif (binding.kind == "toggle_panel" and panel_target(binding.settings) == ""
+                  and panel_profile(binding.settings, profiles) == source.id):
+                binding.settings[PANEL_PROFILE] = copy.id
             elif (binding.kind == "switch_profile" and switch_deck_id(binding.settings) == ""
                   and switch_profile_target(binding, profiles) is source):
                 binding.value = copy.id

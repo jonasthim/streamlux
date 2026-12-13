@@ -12,6 +12,7 @@ from .browser_editor import BrowserField
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import KEY_GESTURES, MAX_STEPS, Binding
+from .panel_target_editor import PanelTargetField
 from .profile_switch_editor import ProfileSwitchField
 from .scroll_editor import ScrollField
 from .sequence import SEQUENCE_KINDS, delay_ms
@@ -158,6 +159,8 @@ class SequenceEditor(Gtk.Dialog):
             row.append(profile_switch)
             sleep_deck = SleepTargetField(self.owner, binding)
             row.append(sleep_deck)
+            toggle_panel = PanelTargetField(self.owner, binding)
+            row.append(toggle_panel)
             wait_label = "Wait for the program to exit" if self.choices else "Wait for the program to exit before continuing"
             wait = Gtk.CheckButton(label=wait_label,
                                    active=binding.settings.get("wait", True))
@@ -169,6 +172,7 @@ class SequenceEditor(Gtk.Dialog):
                            browser_field=browser, tutorial_field=tutorial,
                            scroll_field=scroll, sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
                            source_caption=original_caption, source=original, switch=profile_switch, sleep=sleep_deck,
+                           panel=toggle_panel,
                            plugin_box=plugin_fields, plugin_input=plugin_settings, previous=binding,
                            state_title=state_caption, state_control=state_picker):
                 kind, action, _ = available[combo.get_selected()]
@@ -196,6 +200,7 @@ class SequenceEditor(Gtk.Dialog):
                 destination.set_visible(kind == "page")
                 switch.set_visible(kind == "switch_profile")
                 sleep.set_visible(kind == "sleep_deck")
+                panel.set_visible(kind == "toggle_panel")
                 checkbox.set_visible(kind == "command" and not self.gestures)
                 plugin_box.set_visible(kind == "plugin")
                 if kind == "plugin":
@@ -210,14 +215,14 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, profile_switch, browser, tutorial, focus, sleep_deck,
+                                scroll, layout, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel,
                                 state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             profile_switch, browser, tutorial, focus, sleep_deck, state_picker, plugin_settings) in self.fields:
+             profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
@@ -265,6 +270,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument, action_settings = profile_switch.read(validate=validate)
             elif kind == "sleep_deck":
                 argument, action_settings = "", sleep_deck.read()
+            elif kind == "toggle_panel":
+                argument, action_settings = "", toggle_panel.read()
             elif validate and kind == "delay":
                 argument = str(delay_ms(argument))
             elif validate and kind == "obs_scene" and not argument.strip():

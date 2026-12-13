@@ -107,6 +107,8 @@ Open **On-screen controls** from the editor toolbar, press **Ctrl+Shift+K**, or 
 
 Use **Settings → Saved on-screen panels → Add panel** to open several panels at once. Each panel keeps its own profile, page, position and display options. The toolbar’s **Saved on-screen panels** menu can show or hide them individually. Use **Copy shortcut command** to assign a panel its own key in your desktop shortcut settings. Saved panels travel with workspace backups.
 
+Assign **Toggle on-screen controls** to a key or sequence step to open or hide a panel from another deck. Choose **This panel**, **Main controls**, or a saved panel by name. **Profile when opening** can switch the destination before it appears. Imported Elgato actions with a Windows device target can be assigned to a local panel in **Review profile setup**.
+
 Open **Display options** in the on-screen controls to hide unassigned keys and choose a small, standard, or large key size. Assigned and pinned keys keep their layout and actions. Streamlux saves these display options with the workspace, including in workspace backups.
 
 Set **Opacity** from 40% to 100% to see the desktop behind the controls. Transparency on X11 requires a compositor. Use **Frame color** to pick a color and **Reset frame color** to restore the theme’s frame.

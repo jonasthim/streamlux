@@ -14,7 +14,6 @@ from .actions import (
     SWITCH_FACE_KINDS,
     elgato_brightness_action,
     elgato_close_settings,
-    elgato_default_panel,
     elgato_open_target,
     elgato_path,
 )
@@ -187,12 +186,11 @@ class Binding:
                 binding.title = ""
         elif binding.kind in {"plugin", "unavailable"} and binding.value == ELGATO_PANEL_TOGGLE:
             binding.dial_keypad = False
-            if elgato_default_panel(binding.settings):
-                binding.kind, binding.value = "toggle_panel", ""
-                if binding.title in {"Toggle Virtual Stream Deck", ELGATO_PANEL_TOGGLE}:
-                    binding.title = ""
-            else:
-                binding.kind = "unavailable"
+            binding.kind, binding.value = "toggle_panel", ""
+            binding.plugin_alternate = None
+            binding.plugin_initial_state = 0
+            if binding.title in {"Toggle Virtual Stream Deck", ELGATO_PANEL_TOGGLE}:
+                binding.title = ""
         elif (binding.kind == "unavailable" and binding.value == ELGATO_HOTKEY
               and (shortcut := elgato_shortcut(binding.settings, "press", dial=dial))):
             binding.kind, binding.value = "hotkey", shortcut

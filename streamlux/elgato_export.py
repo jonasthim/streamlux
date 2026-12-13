@@ -61,6 +61,7 @@ from .model import (
     uid,
     windows_profile_application,
 )
+from .panel_target import windows_panel_settings
 from .profile_fitting import KEY_COORDINATES, fit_page_keys
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
@@ -101,7 +102,7 @@ MAX_PROFILE_PAGES = 509
 
 PRESET_ACTIONS = {
     "back": PROFILE + "backtoparent", "next": PAGE + "next", "previous": PAGE + "previous",
-    "stop_sound": SOUNDBOARD + "stopaudioplay", "toggle_panel": ELGATO_PANEL_TOGGLE,
+    "stop_sound": SOUNDBOARD + "stopaudioplay",
 }
 ACTION_OWNERS = {
     prefix + name: owner for prefix, owner, names in (
@@ -446,6 +447,9 @@ class ActionPackage:
             raise ValueError("Share a mute toggle for the default audio device, or a full default-device volume dial")
         if kind == "sleep_deck":
             return self.record(ELGATO_SLEEP, binding, {"DeviceUUID": windows_sleep_target(binding.settings)})
+        if kind == "toggle_panel":
+            return self.record(ELGATO_PANEL_TOGGLE, binding, windows_panel_settings(binding.settings),
+                               name="Toggle Virtual Stream Deck")
         if kind in PRESET_ACTIONS:
             return self.record(PRESET_ACTIONS[kind], binding)
         if (kind, value) in MEDIA.values():

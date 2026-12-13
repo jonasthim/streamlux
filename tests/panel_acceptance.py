@@ -226,6 +226,8 @@ def main():
 
 def check_saved_panels(editor, path, wait_until, remote_option):
     from streamlux.model import Binding, Page, PreviewGrid, Profile, Store
+    from streamlux.panel_target_editor import PanelTargetField
+    from streamlux.sequence_editor import SequenceEditor
     from streamlux.ui import Gtk
 
     original = editor.profile
@@ -242,12 +244,12 @@ def check_saved_panels(editor, path, wait_until, remote_option):
     editor.workspace.profiles.extend((studio, live))
     editor.refresh()
 
-    def find(parent, kind):
+    def find(parent, kind, match=lambda _: True):
         child = parent.get_first_child()
         while child is not None:
-            if isinstance(child, kind):
+            if isinstance(child, kind) and match(child):
                 return child
-            if found := find(child, kind):
+            if found := find(child, kind, match):
                 return found
             child = child.get_next_sibling()
         return None
@@ -318,14 +320,49 @@ def check_saved_panels(editor, path, wait_until, remote_option):
     wait_until(reopened.get_mapped)
     assert reopened is not first and reopened.title_text.get_label() == "Cameras · Cameras"
     assert abs(reopened.get_opacity() - .68) < .005
-    reopened.close()
+
+    original_target = {"DeviceID": "windows-panel", "ProfileID": "windows-profile"}
+    folder.keys["1,0"] = Binding("toggle_panel", settings=original_target.copy())
+    editor.choose_profile(studio)
+    editor.choose_page(folder)
     editor.present()
+    editor.pick("keys", "1,0")
+    field = find(editor.editor, PanelTargetField)
+    assert field.targets[field.target_picker.get_selected()] is None
+    field.target_picker.set_selected(field.targets.index(second_id))
+    field.profile_picker.set_selected(field.destinations.index(live.id))
+    find(editor.editor, Gtk.Button, lambda button: button.get_label() == "Save binding").emit("clicked")
+    assigned = Store(path).load().profile.page.keys["1,0"]
+    assert assigned.settings["DeviceID"] == "windows-panel"
+    assert assigned.settings["panel_target"] == second_id and assigned.settings["panel_profile"] == live.id
+    reopened.buttons[("keys", 1)].emit("clicked")
+    wait_until(lambda: not second.get_visible())
+    assert editor.deck_position(second.view)[0] is studio and reopened.get_mapped()
+    reopened.buttons[("keys", 1)].emit("clicked")
+    wait_until(lambda: second.get_mapped() and second.layout.columns == 5)
+    assert editor.deck_position(second.view)[0] is live
+    second.close()
+
+    sequence = SequenceEditor(editor, [Binding("toggle_panel")], lambda _: None)
+    field = find(sequence, PanelTargetField)
+    field.target_picker.set_selected(field.targets.index(second_id))
+    folder.keys["2,0"] = Binding("sequence", steps=sequence.read_steps(validate=True))
+    sequence.destroy()
+    editor.refresh()
+    wait_until(lambda: reopened.buttons[("keys", 2)].get_sensitive())
+    reopened.buttons[("keys", 2)].emit("clicked")
+    wait_until(lambda: second_id in editor.virtual_panels and editor.virtual_panels[second_id].get_mapped())
+    assert reopened.get_mapped()
+    print("A key and a sequence toggled another panel, and the launch profile changed only when opening")
+
+    reopened.close()
     editor.confirm_remove_virtual_panel(second_id)
     dialog = next(window for window in Gtk.Window.list_toplevels() if isinstance(window, Gtk.MessageDialog))
     dialog.response(Gtk.ResponseType.OK)
     assert second_id not in Store(path).load().virtual_panels and second_id not in editor.plugins.devices
     assert live in editor.workspace.profiles and first_id in editor.workspace.virtual_panels
     remote_option("--panel", "--panel-id", first_id)
+    editor.choose_profile(original)
     editor.workspace.profiles.remove(studio)
     editor.refresh()
     assert first_id not in editor.virtual_panels and first_id in editor.workspace.virtual_panels

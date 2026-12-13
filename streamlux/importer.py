@@ -20,7 +20,6 @@ from .actions import (
     ELGATO_PANEL_TOGGLE,
     elgato_brightness_action,
     elgato_close_settings,
-    elgato_default_panel,
     elgato_open_target,
 )
 from .clocks import ELGATO_CLOCK, elgato_clock
@@ -43,6 +42,7 @@ from .model import (
     source_device_model,
     windows_profile_application,
 )
+from .panel_target import PANEL_PROFILE, panel_profile
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
     source_profile_uuid,
@@ -318,11 +318,8 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.settings = {"DeviceUUID": "", **settings}
         binding.title = str(state.get("Title") or "")
     elif action == ELGATO_PANEL_TOGGLE:
-        if elgato_default_panel(settings):
-            binding.kind, binding.value = "toggle_panel", ""
-            binding.title = str(state.get("Title") or "")
-        else:
-            binding.kind = "unavailable"
+        binding.kind, binding.value = "toggle_panel", ""
+        binding.title = str(state.get("Title") or "")
     elif action == ELGATO_SWITCH_PROFILE:
         binding.kind, binding.value = "switch_profile", ""
         if binding.title == action:
@@ -788,12 +785,13 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
             profiles.append(profile)
             for binding in profile.bindings():
                 for step in binding.walk():
-                    if step.kind == "switch_profile":
-                        # A matching Windows deck ID refers to the source deck.
-                        if (source_deck and "target_deck" not in step.settings
-                                and _source_deck_id(step.settings.get("DeviceUUID")) == source_deck):
-                            step.settings["target_deck"] = ""
-                        targets = linked_roots.get(source_profile_uuid(step.settings.get("ProfileUUID")), ())
+                    # A matching Windows deck ID refers to the source deck.
+                    if (step.kind == "switch_profile" and source_deck and "target_deck" not in step.settings
+                            and _source_deck_id(step.settings.get("DeviceUUID")) == source_deck):
+                        step.settings["target_deck"] = ""
+                    if step.kind in {"switch_profile", "toggle_panel"}:
+                        field = "ProfileUUID" if step.kind == "switch_profile" else "ProfileID"
+                        targets = linked_roots.get(source_profile_uuid(step.settings.get(field)), ())
                         if len(targets) == 1 and targets[0] not in queued_roots:
                             queued_roots.add(targets[0])
                             pending.append(targets[0])
@@ -806,6 +804,8 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
     for step in steps:
         if step.kind == "switch_profile" and (target := switch_profile_target(step, profiles)):
             step.value = target.id
+        if step.kind == "toggle_panel" and (identity := panel_profile(step.settings, profiles)):
+            step.settings[PANEL_PROFILE] = identity
         if step.kind != "plugin" or step.plugin_source.get("UUID"):
             continue
         if step.value in owners:

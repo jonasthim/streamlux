@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from .actions import ACTIONS, APPLICATION_ACTIONS
 from .infobar import INFOBAR_ADDRESS
 from .model import KEY_GESTURES, Page
+from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 from .sleep_target import sleep_target
 from .web_links import browser_target, website_url
@@ -46,7 +47,7 @@ def setup_controls(page):
         yield "infobar", INFOBAR_ADDRESS, None, "infobar", "Infobar", page.infobar
 
 
-def binding_setup(binding, group, profile, available, plugins):
+def binding_setup(binding, group, profile, available, plugins, panels):
     kind, settings = binding.kind, binding.settings
     if kind == "unavailable":
         return "Choose a Linux action for this assignment."
@@ -80,6 +81,15 @@ def binding_setup(binding, group, profile, available, plugins):
             return "Choose an available destination page."
     if kind == "sleep_deck" and sleep_target(settings) is None:
         return "Choose a local deck to put to sleep."
+    if kind == "toggle_panel":
+        target = panel_target(settings)
+        if target is None or target not in {"", MAIN_PANEL} and target not in panels:
+            return "Choose a local on-screen panel."
+        if target in panels and not any(item.id == panels[target].profile_id for item in available):
+            return "Assign a profile to this saved on-screen panel in Settings."
+        destination = panel_profile(settings, available)
+        if destination != "" and not any(item.id == destination for item in available):
+            return "Choose an available profile to open on this panel."
     if kind == "plugin":
         group = "keys" if group == "dials" and binding.dial_keypad else group
         if plugins.action_name(binding.value) is None:
@@ -90,8 +100,8 @@ def binding_setup(binding, group, profile, available, plugins):
     return ""
 
 
-def setup_steps(binding, group, label, profile, available, plugins, steps=()):
-    if issue := binding_setup(binding, group, profile, available, plugins):
+def setup_steps(binding, group, label, profile, available, plugins, panels, steps=()):
+    if issue := binding_setup(binding, group, profile, available, plugins, panels):
         name = binding.title
         if not name and binding.kind in APPLICATION_ACTIONS:
             name = binding.settings.get("app_name")
@@ -104,14 +114,15 @@ def setup_steps(binding, group, label, profile, available, plugins, steps=()):
             child, slot = group, f"State {index + 1}"
         else:
             child, slot = "multi", f"Step {index + 1}"
-        yield from setup_steps(step, child, f"{label} · {slot}", profile, available, plugins, (*steps, index))
+        yield from setup_steps(step, child, f"{label} · {slot}", profile, available, plugins, panels, (*steps, index))
 
 
-def setup_issues(profile, available, plugins):
+def setup_issues(profile, available, plugins, *, panels=None):
+    panels = panels or {}
     for page in (*profile.pages, profile.pinned):
         for group, address, layer, plugin_group, control, binding in setup_controls(page):
             for steps, location, title, message in setup_steps(
-                binding, plugin_group, f"{page.name} · {control}", profile, available, plugins
+                binding, plugin_group, f"{page.name} · {control}", profile, available, plugins, panels
             ):
                 yield SetupIssue(page, group, address, layer, steps, location, title, message)
 

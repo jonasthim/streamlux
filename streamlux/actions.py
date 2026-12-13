@@ -103,10 +103,6 @@ OPEN_APPLICATION_HINTS = {
 }
 
 
-def elgato_default_panel(settings):
-    return all(settings.get(field, "") == "" for field in ("DeviceID", "ProfileID"))
-
-
 def elgato_path(settings):
     raw = settings.get("path")
     if not isinstance(raw, str) or not (target := raw.strip()) or "\x00" in target:

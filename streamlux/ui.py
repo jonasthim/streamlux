@@ -130,6 +130,8 @@ from .model import (
 )
 from .obs import OBS_ACTIONS, ObsClient, ObsSettings
 from .panel_shortcut import PanelShortcut
+from .panel_target import MAIN_PANEL, panel_profile, panel_target
+from .panel_target_editor import PanelTargetField
 from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_fitting import keys_outside, prepare_fitted_profile
@@ -840,7 +842,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.show_view("deck")
         self.present()
 
-    def open_control_panel(self, *, startup_id=None, panel_id=""):
+    def ensure_control_panel(self, panel_id):
         panel = self.virtual_panels.get(panel_id) if panel_id else self.panel
         if panel is None:
             if panel_id:
@@ -856,16 +858,26 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 self.panel = panel
             panel.report(self.status.get_text(), bool(self.app.load_error))
+        return panel
+
+    def open_control_panel(self, *, startup_id=None, panel_id=""):
+        panel = self.ensure_control_panel(panel_id)
         if startup_id:
             panel.set_startup_id(startup_id)
         panel.show_controls()
 
-    def toggle_control_panel(self, *, startup_id=None, panel_id=""):
+    def toggle_control_panel(self, *, startup_id=None, panel_id="", opening_profile="", sequence_key=None):
         panel = self.virtual_panels.get(panel_id) if panel_id else self.panel
         if panel is not None and (panel.get_visible() or panel.opening):
             self.hide_control_panel(panel)
-        else:
-            self.open_control_panel(startup_id=startup_id, panel_id=panel_id)
+            return
+        if opening_profile != "":
+            if self.profile_by_id(opening_profile) is None:
+                raise ValueError("Choose an available profile to open on this panel.")
+            panel = self.ensure_control_panel(panel_id)
+            self.run_profile_switch(Binding("switch_profile", value=opening_profile), panel.view,
+                                    sequence_key=sequence_key)
+        self.open_control_panel(startup_id=startup_id, panel_id=panel_id)
 
     def hide_control_panel(self, panel=None, *, automatic=False):
         panel = panel or self.panel
@@ -3302,6 +3314,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(profile_switch)
         sleep_deck = SleepTargetField(self, binding)
         self.editor.append(sleep_deck)
+        toggle_panel = PanelTargetField(self, binding)
+        self.editor.append(toggle_panel)
         folder_exit_caption = label("Folder exit", "field-label")
         folder_exit_field = FolderExitField(binding.folder_exit_ms, action=True)
         self.editor.append(folder_exit_caption)
@@ -3537,6 +3551,7 @@ class MainWindow(Gtk.ApplicationWindow):
             target.set_visible(kind == "page")
             profile_switch.set_visible(kind == "switch_profile")
             sleep_deck.set_visible(kind == "sleep_deck")
+            toggle_panel.set_visible(kind == "toggle_panel")
             show_folder_exit = self.page.parent and can_exit_folder(kind)
             folder_exit_caption.set_visible(bool(show_folder_exit))
             folder_exit_field.set_visible(bool(show_folder_exit))
@@ -3646,6 +3661,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
             elif kind == "sleep_deck":
                 argument, action_settings = "", sleep_deck.read()
+            elif kind == "toggle_panel":
+                argument, action_settings = "", toggle_panel.read()
             elif kind == "tutorial":
                 argument = tutorial.read()
                 if not display_title or display_title == TUTORIALS.get(binding.value, ("", ""))[0]:
@@ -4783,7 +4800,7 @@ class MainWindow(Gtk.ApplicationWindow):
             choose.set_halign(Gtk.Align.START)
             choose.set_sensitive(not profile.readonly)
             content.append(choose)
-        issues = list(setup_issues(profile, self.workspace.profiles, self.plugins))
+        issues = list(setup_issues(profile, self.workspace.profiles, self.plugins, panels=self.workspace.virtual_panels))
         if issues:
             scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
             rows = box(True, 6)
@@ -6118,7 +6135,12 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_application_mixer(True, device=view)
             return None
         if binding.kind == "toggle_panel":
-            self.toggle_control_panel(panel_id=view.panel_id)
+            target = panel_target(binding.settings)
+            if target is None:
+                raise ValueError("Choose a local panel for this action.")
+            panel_id = "" if target == MAIN_PANEL else target or view.panel_id
+            profile = panel_profile(binding.settings, self.workspace.profiles)
+            self.toggle_control_panel(panel_id=panel_id, opening_profile=profile, sequence_key=sequence_key)
             return None
         if binding.kind == "switch_profile":
             self.run_profile_switch(binding, view, sequence_key=sequence_key)

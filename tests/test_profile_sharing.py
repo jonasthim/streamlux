@@ -14,9 +14,11 @@ from streamlux.model import (
     PreviewGrid,
     Profile,
     Store,
+    VirtualPanel,
     Workspace,
     uid,
 )
+from streamlux.profile_setup import setup_issues
 from streamlux.profile_sharing import (
     add_profile_bundle,
     prepare_profile_export,
@@ -28,6 +30,34 @@ from streamlux.resource_assets import store_resource
 
 
 class ProfileBundleTest(unittest.TestCase):
+    def test_panel_action_carries_its_launch_profile_and_reports_a_missing_panel(self):
+        source, launch = Profile("Shortcuts"), Profile("Launch")
+        identity = "streamlux-panel-" + "0" * 32
+        panel = VirtualPanel("Cameras", launch.id, launch.page.id)
+        source.page.keys["0,0"] = Binding("toggle_panel", settings={
+            "panel_target": identity, "panel_profile": launch.id,
+        })
+        workspace = Workspace(profiles=[source, launch], virtual_panels={identity: panel})
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = Store(root / "workspace.json")
+            output = root / "panels.streamlux-profiles"
+            subset = prepare_profile_export(workspace, [source.id])
+            self.assertTrue(any("Choose a profile to open" in note for note in subset.notes))
+            bundle = prepare_profile_export(workspace, [source.id], include_linked=True)
+            self.assertEqual(bundle.notes, [])
+            self.assertEqual([profile.id for profile in bundle.profiles], [source.id, launch.id])
+            save_profile_bundle(output, store, bundle)
+            prepared = prepare_profile_import(output, Workspace())
+            copied, copied_launch = prepared.profiles
+            settings = copied.page.keys["0,0"].settings
+            self.assertEqual(settings["panel_profile"], copied_launch.id)
+            self.assertNotEqual(copied_launch.id, launch.id)
+            self.assertEqual((settings["panel_target"], settings["panel_target_name"]), (identity, "Cameras"))
+            self.assertTrue(any("Reassign Cameras" in note for note in prepared.notes))
+            issues = list(setup_issues(copied, prepared.profiles, plugins=None))
+            self.assertEqual([issue.message for issue in issues], ["Choose a local on-screen panel."])
+
     def test_linked_profiles_keep_their_cycle_settings_and_media_when_added(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

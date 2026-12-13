@@ -100,5 +100,5 @@ def prepare_elgato_import(path, staging, workspace, plugins, *, entries=None, se
         if message := application_setup(profile):
             notes.append(f"{profile.name} · {message}")
         notes.extend(f"{profile.name} · {issue.location} · {issue.title}. {issue.message}"
-                     for issue in setup_issues(profile, available, plugins))
+                     for issue in setup_issues(profile, available, plugins, panels=workspace.virtual_panels))
     return profiles, contents, notes
