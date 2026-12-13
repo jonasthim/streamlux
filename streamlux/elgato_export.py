@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import zipfile
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -68,6 +69,9 @@ from .profile_fitting import (
     fit_page_keys,
     fit_pinned_keys,
     fit_profile_dials,
+    key_slots,
+    keys_outside,
+    needs_windows_back_slot,
     portable_dial,
 )
 from .profile_switch import (
@@ -290,6 +294,7 @@ class ActionPackage:
         self.page_indices = page_indices(self.root_pages)
         self.folder_targets = []
         self.omissions = []
+        self.omitted_actions = Counter()
         self.adjustments = []
         self.exclude_pins = exclude_pins
         self.conflicting_pins = set()
@@ -645,11 +650,15 @@ class ActionPackage:
                            {"CurrentIdx": stack.selected, "ShowStackIcon": stack.show_indicator,
                             "InvertRotation": stack.inverted}, children=children)
 
+    def omit(self, page, message):
+        self.omitted_actions[page.id if page is not None else None, message] += 1
+        self.omissions.append(f"{page.name or 'Page'} · {message}" if page is not None else message)
+
     def profile_control(self, page, location, build, *args, pin=None):
         if self.target is None:
             return build(*args)
         if page is self.default and pin in self.exclude_pins:
-            self.omissions.append(f"{page.name} · {location}. The pinned action was omitted because a local override could not be exported")
+            self.omit(page, f"{location}. The pinned action was omitted because a local override could not be exported")
             return None
         files, resources, folders, size = len(self.files), len(self.resources), len(self.folder_targets), self.size
         plugins = self.required_plugins.copy()
@@ -663,7 +672,7 @@ class ActionPackage:
             del self.folder_targets[folders:]
             self.size = size
             self.required_plugins = plugins
-            self.omissions.append(f"{page.name or 'Page'} · {location}. {error}")
+            self.omit(page, f"{location}. {error}")
             if page is not self.default and pin is not None:
                 self.conflicting_pins.add(pin)
             return None
@@ -749,7 +758,7 @@ class ActionPackage:
                 keys[destination] = top
                 self.adjustments.append(f"{page.name} · The action at key {first} moves to key {destination}.")
             else:
-                self.omissions.append(f"{page.name} · Key {first}. The folder has no free key for this action after adding Back.")
+                self.omit(page, f"Key {first}. The folder has no free key for this action after adding Back.")
         elif top is None and self.profile.inherited_key(page, first) is not None and ("key", first) not in self.exclude_pins:
             self.adjustments.append(f"{page.name} · Back covers the pinned action at key {first} in this folder.")
         if original_back and original_back not in keys and self.profile.inherited_key(page, original_back) is not None:
@@ -817,12 +826,13 @@ class ActionPackage:
                 if identity not in exported:
                     exported.add(identity)
                     self.write_page(self.pages[identity])
-            self.omissions.extend(f"{page.name} · Folder. No exported action opens this folder"
-                                  for page in self.profile.pages if page.id not in exported)
+            for page in self.profile.pages:
+                if page.id not in exported:
+                    self.omit(page, "Folder. No exported action opens this folder")
             if self.windows_application:
                 self.adjustments.append(f"Original Windows application · {self.windows_application}")
             elif self.profile.application_id or self.profile.source_application or self.profile.windows_application:
-                self.omissions.append("Linked application. Choose a Windows application after importing the profile")
+                self.omit(None, "Linked application. Choose a Windows application after importing the profile")
             if self.profile.page.id in self.page_indices:
                 current = self.page_ids[self.profile.page.id]
         manifest = {"Name": self.profile.name, "Version": "3.0",
@@ -859,19 +869,15 @@ def export_elgato_action(path, store, profile, page, group, address, *, plugins=
     ActionPackage(store, collection, plugins or {}).prepare().save(path)
 
 
-def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_keys=False, fit_dials=False,
-                           include_windows_application=False, backup_destinations=None):
-    if target_name not in EXPORT_TARGETS:
-        raise ValueError("Choose a supported Stream Deck model for the export")
-    target = EXPORT_TARGETS[target_name]
-    application = windows_profile_application(profile.windows_application) if include_windows_application else ""
-    fit_keys = fit_keys and len(profile.pages) <= MAX_PROFILE_PAGES
-    fit_dials = fit_dials and target.dials > 0 and len(profile.pages) <= MAX_PROFILE_PAGES
-    options = {"windows_application": application, "backup_destinations": backup_destinations, "fit_dials": fit_dials}
+def build_profile_export(store, profile, target, plugins, options, *, fit_keys, fit_dials, pins_first=False):
     if fit_keys or fit_dials:
         profile = deepcopy(profile)
-    archive = ActionPackage(store, profile, plugins or {}, target, **options)
+    archive = ActionPackage(store, profile, plugins, target, **options)
     adjustments = []
+    if pins_first:
+        adjustments.extend(fit_pinned_keys(profile, target, archive.probe_key))
+        if not adjustments:
+            return None
     if fit_keys or fit_dials:
         groups = []
         budget = MAX_PROFILE_PAGES - len(profile.pages)
@@ -885,20 +891,46 @@ def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_key
             groups.append(fitted)
         if fit_keys:
             profile.pages = [page for pages in groups for page in pages]
-            adjustments.extend(fit_pinned_keys(profile, target, archive.probe_key))
+            if not pins_first:
+                adjustments.extend(fit_pinned_keys(profile, target, archive.probe_key))
         if fit_dials:
             groups, notes = fit_profile_dials(profile, groups, target, probe_dial=archive.probe_dial,
                                               probe_key=archive.probe_key, max_pages=MAX_PROFILE_PAGES)
             adjustments.extend(notes)
             profile.pages = [page for pages in groups for page in pages]
         if adjustments:
-            archive = ActionPackage(store, profile, plugins or {}, target, **options)
+            archive = ActionPackage(store, profile, plugins, target, **options)
     archive.prepare()
     if archive.conflicting_pins:
         exclusions = archive.conflicting_pins
-        archive = ActionPackage(store, profile, plugins or {}, target, exclude_pins=exclusions,
+        archive = ActionPackage(store, profile, plugins, target, exclude_pins=exclusions,
                                 **options).prepare()
     archive.adjustments[:0] = adjustments
+    return archive
+
+
+def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_keys=False, fit_dials=False,
+                           include_windows_application=False, backup_destinations=None):
+    if target_name not in EXPORT_TARGETS:
+        raise ValueError("Choose a supported Stream Deck model for the export")
+    target = EXPORT_TARGETS[target_name]
+    application = windows_profile_application(profile.windows_application) if include_windows_application else ""
+    fit_keys = fit_keys and len(profile.pages) <= MAX_PROFILE_PAGES
+    fit_dials = fit_dials and target.dials > 0 and len(profile.pages) <= MAX_PROFILE_PAGES
+    options = {"windows_application": application, "backup_destinations": backup_destinations, "fit_dials": fit_dials}
+    archive = build_profile_export(store, profile, target, plugins or {}, options, fit_keys=fit_keys, fit_dials=fit_dials)
+    if (fit_keys and archive.omissions
+            and any(page is archive.profile.pinned for page, _ in keys_outside(archive.profile, target))
+            and any(needs_windows_back_slot(page, key_slots(target)) for page in profile.pages)):
+        # A folder may have used its last shared position for the action displaced by Back.
+        # Reserve pins first only if fitting the other controls can recover them safely.
+        try:
+            candidate = build_profile_export(store, profile, target, plugins or {}, options,
+                                             fit_keys=fit_keys, fit_dials=fit_dials, pins_first=True)
+        except (OSError, TypeError, ValueError):
+            return archive
+        if candidate is not None and candidate.omitted_actions < archive.omitted_actions:
+            return candidate
     return archive
 
 

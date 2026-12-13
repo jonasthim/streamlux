@@ -475,12 +475,16 @@ def main():
             del profile.page.dials["4:press"]
             del profile.page.dials["5:press"]
             del profile.page.keys["4,1"]
+            del profile.page.keys["3,1"]
             dial_folder.parent = folder.id
             folder.keys = {f"{x},{y}": Binding("set_brightness", value="50")
                            for y in range(2) for x in range(4) if (x, y) != (3, 1)}
             folder.keys["0,0"] = Binding("page", "Dial cues", dial_folder.id)
-            profile.pinned.keys["3,1"] = Binding("set_brightness", value="25")
+            folder.keys["4,2"] = Binding("set_brightness", value="75")
+            profile.pinned.keys["4,2"] = Binding("set_brightness", value="25")
             review, details = open_fitted_review()
+            assert "Pinned controls · Key 4,2 moves to key 3,1." in details, details
+            assert "The override at key 4,2 moves to key 3,1." in details, details
             assert "Utilities · Key 0,0 moves to key 1,1." in details, details
             assert "Utilities · Key 2,1 opens Utilities · More 1." in details, details
             assert "Save profile" in [button.get_label() for button in descendants(review, Gtk.Button)]
@@ -1077,7 +1081,7 @@ def main():
                 check_windows_profile_fit(win)
                 complete.add("review fitted Windows export keys and dials and open the preserved folders")
                 complete.add("review fitted keys and dials moving into an existing folder")
-                complete.add("preserve a nested folder when Windows Back replaces its opener")
+                complete.add("preserve a relocated pin and a nested folder when Windows Back replaces its opener")
                 check_native_profile_fit(win)
                 complete.add("fit profile keys and dials in a Linux copy and route simulated deck input")
                 check_custom_key_grid(win)

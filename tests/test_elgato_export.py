@@ -1014,6 +1014,50 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertCountEqual(values, [f"Utility {key}" for key in ordinary])
             self.assertEqual(utilities.keys["0,0"].value, cues.id)
 
+    def test_backup_key_fitting_relocates_a_pin_without_losing_a_folder_opener(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            home = Page("Home")
+            studio = Page("Studio", parent=home.id)
+            cues = Page("Cue bank", parent=studio.id, keys={"1,0": Binding("paste_text", value="Run cue")})
+            ordinary = ("1,0", "2,0", "0,1", "1,1")
+            home.keys = {key: Binding("next") for key in ordinary}
+            home.keys["0,0"] = Binding("page", value=studio.id)
+            home.keys["1,0"] = Binding("command", "Linux cue", "true")
+            studio.keys = {key: Binding("paste_text", value=f"Studio {key}") for key in ordinary}
+            studio.keys["0,0"] = Binding("page", value=cues.id)
+            studio.keys["4,0"] = Binding("paste_text", value="Local cue")
+            profile = Profile("Stage", pages=[home, studio, cues])
+            profile.pinned.keys["4,0"] = Binding("paste_text", value="Global cue")
+            output = base / "stage.streamDeckProfilesBackup"
+            command_omission = "Stage · Home · Key 1,0. Linux cue cannot be represented in a Windows action share"
+
+            plan = prepare_elgato_backup(store, [(profile, "Stream Deck Mini")], fit_keys=True)
+            self.assertEqual(plan.omissions, [command_omission])
+            plan.save(output, compatible_only=True)
+            restored, = read_profiles(output)
+            pages = {page.name: page for page in restored.pages}
+            self.assertEqual(restored.key_binding(pages["Home"], "2,1").value, "Global cue")
+            self.assertEqual(restored.key_binding(pages["Studio"], "2,1").value, "Local cue")
+            self.assertEqual(pages["Studio"].keys["0,1"].value, pages["Cue bank"].id)
+            self.assertEqual(pages["Studio · More 1"].parent, pages["Studio"].id)
+            self.assertEqual(pages["Studio"].keys["0,0"].kind, "back")
+            self.assertEqual(profile.pinned.keys["4,0"].value, "Global cue")
+            self.assertEqual(studio.keys["4,0"].value, "Local cue")
+
+            studio.folder_exit_ms = 3000
+            timed = prepare_elgato_backup(store, [(profile, "Stream Deck Mini")], fit_keys=True)
+            self.assertEqual(len(timed.omissions), 3)
+            self.assertIn(command_omission, timed.omissions)
+            self.assertTrue(all("Key 4,0" in note for note in timed.omissions if note != command_omission))
+            timed.save(output, compatible_only=True)
+            restored, = read_profiles(output)
+            pages = {page.name: page for page in restored.pages}
+            self.assertEqual(set(pages), {"Home", "Studio", "Cue bank"})
+            self.assertEqual(pages["Studio"].keys["2,1"].value, pages["Cue bank"].id)
+            self.assertEqual(pages["Studio"].folder_exit_ms, 3000)
+
     def test_profile_round_trips_neo_infobar_and_plugin_resources(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
