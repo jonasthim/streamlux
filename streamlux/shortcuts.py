@@ -6,6 +6,10 @@ ELGATO_UNASSIGNED_HOTKEY = {
     "KeyCmd": False, "KeyCtrl": False, "KeyModifiers": 0, "KeyOption": False,
     "KeyShift": False, "NativeCode": 146, "QTKeyCode": 0x1FFFFFF, "VKeyCode": -1,
 }
+ELGATO_SIDED_MODIFIERS = 0x10000
+ELGATO_LEGACY_MODIFIERS = (
+    (1, "KeyShift", "Shift"), (2, "KeyCtrl", "Ctrl"), (4, "KeyOption", "Alt"), (8, "KeyCmd", "Super"),
+)
 MODIFIERS = {
     "Ctrl": "Control_L", "Shift": "Shift_L", "Alt": "Alt_L", "Super": "Super_L",
     "LeftCtrl": "Control_L", "LeftShift": "Shift_L", "LeftAlt": "Alt_L", "LeftSuper": "Super_L",
@@ -102,11 +106,22 @@ def elgato_shortcut(settings, mode, *, dial=False):
     flags = slot.get("KeyModifiers", 0)
     if type(code) is not int or type(flags) is not int:
         return ""
-    if flags & ~0x400f:
+    sided = bool(flags & ELGATO_SIDED_MODIFIERS)
+    modifier_mask = 0xfff | ELGATO_SIDED_MODIFIERS if sided else 0xf
+    key_flags = flags & ~modifier_mask
+    if key_flags not in {0, 0x4000}:
         native = slot.get("NativeCode")
         if (type(native) is not int or slot.get("VKeyCode") != -1
-                or (code, native, flags & ~0xf) not in LEGACY_WINDOWS_PUNCTUATION):
+                or (code, native, key_flags) not in LEGACY_WINDOWS_PUNCTUATION):
             return ""
+    if sided:
+        modifiers = [side + label for side, shift in (("Left", 4), ("Right", 8))
+                     for bit, _, label in ELGATO_LEGACY_MODIFIERS if flags & (bit << shift)]
+    else:
+        modifiers = [label for bit, field, label in ELGATO_LEGACY_MODIFIERS
+                     if flags & bit or slot.get(field) is True]
+    if code == ELGATO_UNASSIGNED_HOTKEY["QTKeyCode"] and slot.get("VKeyCode", -1) == -1:
+        return "+".join(modifiers)
     key = QT_NAMES.get(code)
     if 0x01000030 <= code <= 0x01000047:
         key = f"F{code - 0x0100002f}"
@@ -116,9 +131,6 @@ def elgato_shortcut(settings, mode, *, dial=False):
             key = f"KP_{character}" if character.isdigit() else KEYPAD_NAMES.get(character)
         else:
             key = PUNCTUATION.get(character, character.lower())
-    modifiers = [label for bit, field, label in ((1, "KeyShift", "Shift"), (2, "KeyCtrl", "Ctrl"),
-                                                  (4, "KeyOption", "Alt"), (8, "KeyCmd", "Super"))
-                 if flags & bit or slot.get(field) is True]
     return "+".join((*modifiers, key)) if key else ""
 
 

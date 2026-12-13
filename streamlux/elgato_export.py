@@ -62,6 +62,8 @@ from .scroll import ELGATO_WHEEL, ELGATO_WHEEL_TURNS, wheel_steps
 from .shortcuts import (
     ELGATO_HOTKEY,
     ELGATO_HOTKEY_SWITCH,
+    ELGATO_LEGACY_MODIFIERS,
+    ELGATO_SIDED_MODIFIERS,
     ELGATO_UNASSIGNED_HOTKEY,
     KEY_NAMES,
     QT_NAMES,
@@ -107,7 +109,8 @@ ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROO
 PLUGIN_METADATA = {WINDOW_MOVER: ("Window Mover", "1.1.1.80"), CLOCKS: ("Clocks", "1.2.0.44"),
                    ELGATO_OPEN_APP: ("Open Application", "1.0"),
                    VOLUME_PLUGIN: ("Volume Controller", "2.0.3.187")}
-WINDOWS_MODIFIERS = {"shift": (1, "Shift"), "ctrl": (2, "Ctrl"), "alt": (4, "Option"), "super": (8, "Cmd")}
+WINDOWS_MODIFIERS = {side + label.lower(): (bit, shift) for bit, _, label in ELGATO_LEGACY_MODIFIERS
+                     for side, shift in (("", 0), ("left", 4), ("right", 8))}
 WINDOWS_SPECIAL_KEYS = dict(zip(
     ("BackSpace", "Tab", "Return", "Pause", "Escape", "Page_Up", "Page_Down", "End", "Home",
      "Left", "Up", "Right", "Down", "Print", "Insert", "Delete", "Menu"),
@@ -131,12 +134,25 @@ CONTAINER_NAMES = {ADAPTOR: "Action Trigger", DIAL_STACK: "Dial Stack", ACTION_W
 def windows_hotkey(shortcut):
     if not shortcut:
         return ELGATO_UNASSIGNED_HOTKEY.copy()
-    *modifiers, key = [part.strip() for part in shortcut.split("+")]
-    if (len(set(map(str.casefold, modifiers))) != len(modifiers)
-            or any(mod.casefold() not in WINDOWS_MODIFIERS for mod in modifiers)):
+    parts = [part.strip().casefold() for part in shortcut.split("+")]
+    modifier_only = parts[-1] in WINDOWS_MODIFIERS
+    modifiers = parts if modifier_only else parts[:-1]
+    if any(modifier not in WINDOWS_MODIFIERS for modifier in modifiers):
         raise ValueError(f"{shortcut} uses modifiers that this Windows format cannot represent")
-    flags = sum(WINDOWS_MODIFIERS[mod.casefold()][0] for mod in modifiers)
-    key = KEY_NAMES.get(key.casefold(), key)
+    bits = [WINDOWS_MODIFIERS[modifier] for modifier in modifiers]
+    flags = sum({bit for bit, _ in bits})
+    sided = any(shift for _, shift in bits)
+    pressed = [bit << ((shift or 4) if sided else 0) for bit, shift in bits]
+    if len(set(pressed)) != len(pressed):
+        raise ValueError(f"{shortcut} repeats a modifier")
+    if sided:
+        flags |= ELGATO_SIDED_MODIFIERS | sum(pressed)
+    fields = ELGATO_UNASSIGNED_HOTKEY.copy()
+    fields.update({field: bool(flags & bit) for bit, field, _ in ELGATO_LEGACY_MODIFIERS})
+    if modifier_only:
+        return {**fields, "KeyModifiers": flags}
+
+    key = KEY_NAMES.get(parts[-1], parts[-1])
     specials = {name.casefold(): code for name, code in WINDOWS_SPECIAL_KEYS.items()}
     keypad = {name.casefold(): code for name, code in WINDOWS_KEYPAD.items()}
     oem = WINDOWS_OEM_KEYS | {glyph: (glyph, vk) for glyph, vk in WINDOWS_OEM_KEYS.values()}
@@ -160,9 +176,17 @@ def windows_hotkey(shortcut):
         flags |= 0x24000 if name == "kp_divide" else 0x4000
     else:
         raise ValueError(f"{shortcut} uses a key that this Windows format cannot represent")
-    return {"KeyCmd": bool(flags & 8), "KeyCtrl": bool(flags & 2), "KeyModifiers": flags,
-            "KeyOption": bool(flags & 4), "KeyShift": bool(flags & 1), "NativeCode": vk, "QTKeyCode": qt_key,
+    return {**fields, "KeyModifiers": flags, "NativeCode": vk, "QTKeyCode": qt_key,
             "VKeyCode": -1 if flags & 0x4000 else vk}
+
+
+def windows_hotkey_slots(values):
+    slots = [windows_hotkey(value) for value in values]
+    return slots + [windows_hotkey("") for _ in range(4 - len(slots))]
+
+
+def hotkey_coalesces(binding):
+    return binding.settings.get("Coalesce", True) is not False
 
 
 def windows_draft_name(action, settings):
@@ -518,13 +542,11 @@ class ActionPackage:
                 raise ValueError("The original Close action has an invalid Force quit setting")
             return self.record(ELGATO_CLOSE, binding, settings, name="Close")
         if kind == "hotkey" and value:
-            hotkeys = [windows_hotkey(value)]
-            hotkeys.extend(windows_hotkey("") for _ in range(3))
-            return self.record(ELGATO_HOTKEY, binding, {"Coalesce": True, "Hotkeys": hotkeys})
+            settings = {"Coalesce": hotkey_coalesces(binding), "Hotkeys": windows_hotkey_slots([value])}
+            return self.record(ELGATO_HOTKEY, binding, settings)
         if kind == "hotkey_switch":
             states = [self.state(face) for face in binding.steps]
-            hotkeys = [windows_hotkey(face.value) for face in binding.steps]
-            hotkeys.extend(windows_hotkey("") for _ in range(2))
+            hotkeys = windows_hotkey_slots(face.value for face in binding.steps)
             return self.record(ELGATO_HOTKEY_SWITCH, binding, {"Hotkeys": hotkeys}, states=states)
         if kind == "countdown" and alarm_mode(binding.settings) != "custom":
             sound = "none" if alarm_mode(binding.settings) == "none" else "find"
@@ -576,6 +598,14 @@ class ActionPackage:
         press = bindings.get("press")
         if len(bindings) == 1 and press and press.kind == "plugin" and not press.dial_keypad:
             return self.action(press, current, controller="Encoder")
+        if all(binding.kind == "hotkey" and binding.value for binding in bindings.values()):
+            face = press or next(iter(bindings.values()))
+            appearance = face.title, face.show_title, face.image, face.folder_exit_ms, face.title_style
+            coalesce = hotkey_coalesces(face)
+            if all((binding.title, binding.show_title, binding.image, binding.folder_exit_ms, binding.title_style)
+                   == appearance and hotkey_coalesces(binding) == coalesce for binding in bindings.values()):
+                values = (bindings[mode].value if mode in bindings else "" for mode in ("ccw", "cw", "press"))
+                return self.record(ELGATO_HOTKEY, face, {"Coalesce": coalesce, "Hotkeys": windows_hotkey_slots(values)})
         if bindings.keys() == {"cw", "ccw"}:
             clockwise = bindings["cw"]
             if (clockwise == bindings["ccw"] and (clockwise.kind, clockwise.value) == ("brightness", "5")

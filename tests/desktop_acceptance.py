@@ -156,6 +156,7 @@ def main():
             home.keys["0,1"] = Binding("unavailable", "Choose a file", ELGATO_OPEN, settings={"path": ""})
             home.keys["1,1"] = Binding("unavailable", "Choose an app to close", ELGATO_CLOSE,
                                        settings={"path": "", "forceQuit": False})
+            home.keys["2,1"] = Binding("hotkey", "Right Ctrl", "RightCtrl")
             mixing.keys["0,0"] = Binding("page", value=home.id)
             mixing.keys["1,0"] = Binding("page", value=folder.id)
             source = directory / "plugin-peers.streamDeckProfile"
@@ -214,6 +215,10 @@ def main():
             draft_close = exported.page.keys["1,1"]
             assert (draft_close.kind, draft_close.value) == ("unavailable", ELGATO_CLOSE)
             assert draft_close.settings == {"path": "", "forceQuit": False}
+            restored_hotkey = exported.page.keys["2,1"]
+            assert (restored_hotkey.kind, restored_hotkey.value) == ("hotkey", "RightCtrl")
+            hotkey = restored_hotkey.settings["Hotkeys"][0]
+            assert hotkey["KeyModifiers"] == 0x10202 and hotkey["VKeyCode"] == -1
             restored_close = exported.pages[1].keys["2,1"]
             assert (restored_close.kind, restored_close.value) == ("close_app", "")
             assert restored_close.settings == {**windows_close, "elgato_close": True, "app_name": "editor"}
@@ -727,7 +732,7 @@ def main():
                 complete.add("export, import and drop shared actions with undo")
                 check_profile_export(win)
                 complete.add("review, export and reimport a complete Elgato profile")
-                complete.add("preserve Windows Close settings, unassigned keys and missing plugin owners")
+                complete.add("preserve Windows Close settings, modifier-only hotkeys, unassigned keys and missing plugin owners")
                 complete.add("match imported device previews and save profile-specific overrides")
                 check_corsair_preview(win)
                 complete.add("preview, run and export the single Nightsword action at its source address")

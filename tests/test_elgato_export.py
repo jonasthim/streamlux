@@ -43,7 +43,7 @@ from streamlux.model import (
 )
 from streamlux.resource_assets import store_resource
 from streamlux.scroll import ELGATO_WHEEL
-from streamlux.shortcuts import ELGATO_HOTKEY, elgato_shortcut
+from streamlux.shortcuts import ELGATO_HOTKEY, ELGATO_UNASSIGNED_HOTKEY, elgato_shortcut
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP
 from streamlux.title_style import TitleStyle
 from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
@@ -913,11 +913,66 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"existing share")
 
     def test_legacy_windows_keyboard_fields(self):
-        shortcuts = {"Ctrl+F": "Ctrl+f", "Ctrl+Shift+PageUp": "Shift+Ctrl+Page_Up", "Alt+KP_Divide": "Alt+KP_Divide"}
+        shortcuts = {
+            "Ctrl+F": "Ctrl+f", "Ctrl+Shift+PageUp": "Shift+Ctrl+Page_Up", "Alt+KP_Divide": "Alt+KP_Divide",
+            "RightCtrl+F": "RightCtrl+f", "LeftShift+RightAlt+KP_Divide": "LeftShift+RightAlt+KP_Divide",
+            "Ctrl+RightShift": "LeftCtrl+RightShift", "RightCtrl": "RightCtrl", "Alt+Shift": "Shift+Alt",
+        }
         for shortcut, expected in shortcuts.items():
             with self.subTest(shortcut=shortcut):
                 self.assertEqual(elgato_shortcut({"Hotkeys": [windows_hotkey(shortcut)]}, "press"), expected)
         self.assertEqual(windows_hotkey("Ctrl+F")["VKeyCode"], 0x46)
         self.assertEqual(windows_hotkey("KP_Divide")["KeyModifiers"], 0x24000)
+        self.assertEqual(windows_hotkey("RightCtrl+F")["KeyModifiers"], 0x10202)
+        self.assertEqual(windows_hotkey("LeftCtrl+RightShift")["KeyModifiers"], 0x10123)
+        self.assertEqual(windows_hotkey("RightCtrl"), {**ELGATO_UNASSIGNED_HOTKEY, "KeyCtrl": True,
+                                                       "KeyModifiers": 0x10202})
+        self.assertEqual(elgato_shortcut({"Hotkeys": [ELGATO_UNASSIGNED_HOTKEY]}, "press"), "")
         with self.assertRaisesRegex(ValueError, "cannot represent"):
-            windows_hotkey("RightCtrl+F")
+            windows_hotkey("CapsLock+F")
+        with self.assertRaisesRegex(ValueError, "repeats a modifier"):
+            windows_hotkey("Ctrl+LeftCtrl+F")
+
+    def test_hotkey_dial_export_preserves_native_slots_and_distinct_faces(self):
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            store = Store(base / "workspace.json")
+            profile = Profile("Keyboard cues")
+            press = Binding("hotkey", "Cut", "RightCtrl", settings={"Coalesce": False})
+            profile.page.dials.update({
+                "0:press": press,
+                "0:ccw": Binding("hotkey", "Cut", "LeftCtrl+F", settings={"Coalesce": False}),
+                "0:cw": Binding("hotkey", "Cut", "RightCtrl+F", settings={"Coalesce": False}),
+                "1:cw": Binding("hotkey", "Turn only", "LeftSuper+KP_Divide"),
+                "2:cw": Binding("hotkey", "Next", "F2"),
+                "2:ccw": Binding("hotkey", "Previous", "F1"),
+            })
+            profile.page.keys["0,0"] = Binding("hotkey_switch", steps=[
+                Binding("hotkey", "Idle", "RightCtrl"), Binding("hotkey", "Live", "LeftShift+F2"),
+            ])
+            path = base / "keyboard.streamDeckProfile"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertFalse(plan.omissions)
+            plan.save(path)
+            with zipfile.ZipFile(path) as archive:
+                manifests = [json.loads(archive.read(name)) for name in archive.namelist()
+                             if "/Profiles/" in name and name.endswith("manifest.json")]
+                encoder = next(controller["Actions"] for page in manifests for controller in page["Controllers"]
+                               if controller["Type"] == "Encoder" and controller.get("Actions"))
+            native = encoder["0,0"]
+            self.assertEqual(native["UUID"], ELGATO_HOTKEY)
+            self.assertEqual(native["Settings"], {"Coalesce": False, "Hotkeys": [
+                windows_hotkey("LeftCtrl+F"), windows_hotkey("RightCtrl+F"), windows_hotkey("RightCtrl"),
+                ELGATO_UNASSIGNED_HOTKEY,
+            ]})
+            self.assertEqual(encoder["1,0"]["UUID"], ELGATO_HOTKEY)
+            self.assertEqual(encoder["2,0"]["UUID"], ADAPTOR)
+            restored, = read_profiles(path)
+            self.assertEqual({key: value.value for key, value in restored.page.dials.items()}, {
+                "0:press": "RightCtrl", "0:ccw": "LeftCtrl+f", "0:cw": "RightCtrl+f",
+                "1:cw": "LeftSuper+KP_Divide", "2:ccw": "F1", "2:cw": "F2",
+            })
+            self.assertFalse(restored.page.dials["0:press"].settings["Coalesce"])
+            self.assertEqual(restored.page.dials["2:ccw"].title, "Previous")
+            self.assertEqual(restored.page.dials["2:cw"].title, "Next")
+            self.assertEqual([state.value for state in restored.page.keys["0,0"].steps], ["RightCtrl", "LeftShift+F2"])
