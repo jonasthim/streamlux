@@ -147,7 +147,7 @@ def exercise(desktop, compact):
             updates.clear()
             assert call(bus, MENU, MENU_INTERFACE, "AboutToShow", GLib.Variant("(i)", (0,))) == (False,)
             assert ("LayoutUpdated", (revision, submenu)) in updates
-            assert call(bus, MENU, MENU_INTERFACE, "AboutToShow", GLib.Variant("(i)", (submenu,))) == (True,)
+            assert call(bus, MENU, MENU_INTERFACE, "AboutToShow", GLib.Variant("(i)", (submenu,))) == (False,)
             assert layout(bus, submenu, 1)[1][2] == children
             activate_menu(bus, missing_item)
             assert missing not in win.virtual_panels

@@ -267,11 +267,10 @@ class Tray:
             if item == 0 and self.panel_items:
                 # Plasma may only fetch the first level before trying to open a submenu.
                 self.publish_layout(SAVED_PANELS, sender)
-            value = GLib.Variant("(b)", (item == SAVED_PANELS and bool(self.panel_items),))
+            value = GLib.Variant("(b)", (False,))
         else:
             errors = [item for item in args[0] if item not in self.menu]
-            updated = [SAVED_PANELS] if self.panel_items and SAVED_PANELS in args[0] else []
             if self.panel_items and 0 in args[0]:
                 self.publish_layout(SAVED_PANELS, sender)
-            value = GLib.Variant("(aiai)", (updated, errors))
+            value = GLib.Variant("(aiai)", ([], errors))
         invocation.return_value(value)
