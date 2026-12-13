@@ -1,15 +1,18 @@
 """Send shortcuts and mouse wheel events through the desktop input session."""
 
 import ctypes
+import os
 from contextlib import contextmanager
 
 import gi
 
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk
+from gi.repository import Gdk, GLib
 
+from .foreground import KWinFocus
 from .portal_keyboard import PortalKeyboard
 from .shortcuts import KEY_NAMES, MODIFIERS, PUNCTUATION
+from .x11 import X11Session
 
 MODIFIER_NAMES = {name.casefold(): name for name in MODIFIERS}
 CAPTURE_MODIFIERS = {Gdk.keyval_from_name(symbol): name for name, symbol in MODIFIERS.items()
@@ -210,7 +213,27 @@ class Keyboard:
     def __init__(self, display, status):
         self.display = display
         self.wayland = "wayland" in type(display).__name__.casefold()
-        self.portal = PortalKeyboard(status) if self.wayland else None
+        self.status = status
+        self.portal = PortalKeyboard(self.portal_status) if self.wayland else None
+        self.focus_session = None
+        self.kwin_focus = None
+        self.focused_window = None
+
+    def portal_status(self, message):
+        self.status(message)
+        kde = "kde" in os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":")
+        if self.portal.enabled and kde and self.kwin_focus is None:
+            try:
+                self.kwin_focus = KWinFocus(self.kwin_focus_changed)
+            except (OSError, GLib.Error):
+                self.focused_window = None
+        elif not self.portal.enabled and self.kwin_focus is not None:
+            self.kwin_focus.close()
+            self.kwin_focus = None
+            self.focused_window = None
+
+    def kwin_focus_changed(self, identity, _error):
+        self.focused_window = identity.window_id if identity is not None else None
 
     def send(self, value, direction):
         symbols = parse(value)
@@ -225,13 +248,28 @@ class Keyboard:
     def close(self):
         if self.portal is not None:
             self.portal.disable()
+        if self.focus_session is not None:
+            self.focus_session.close()
+            self.focus_session = None
+
+    def text_target(self):
+        if self.portal is not None:
+            window = self.focused_window
+            return (lambda: self.focused_window == window) if window else None
+        if self.focus_session is None:
+            self.focus_session = X11Session(self.display.get_name())
+        session = self.focus_session
+        window = session.input_focus()
+        if window in {0, 1, session.root}:
+            raise ValueError("Focus the destination window before pasting text")
+        return lambda: self.focus_session is session and session.input_focus() == window
 
     def type_text(self, text, send_enter=False, *, available=None):
         symbols = typing_symbols(text, send_enter)
         if available is not None and not available():
             raise ValueError("The source control is no longer available for typing")
         if self.portal is not None:
-            return self.portal.type_text(symbols, available=available)
+            return self.portal.type_text(symbols, available=available, target_focused=self.text_target())
         if "x11" not in type(self.display).__name__.casefold():
             raise ValueError("Typing requires an X11 or Wayland display")
         type_x11(self.display, symbols)

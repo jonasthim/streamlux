@@ -8,6 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ORIGINAL = "Clipboard sentinel · åäö"
 HTML = b"<strong>Existing rich text</strong>"
@@ -242,6 +243,66 @@ def main():
                 wait_until(lambda: bool(current))
                 assert current == [new], current
                 print(f"{args.desktop}: typed with Shift and symbols, sent Enter, advanced the sequence, and kept the clipboard")
+                kde = args.desktop == "wayland" and win.keyboard.kwin_focus is not None
+                if args.desktop == "x11" or kde:
+                    def focus(window, widget):
+                        previous = win.keyboard.focused_window if kde else None
+                        window.present()
+                        widget.grab_focus()
+                        wait_until(window.get_mapped)
+                        if args.desktop == "x11":
+                            x11_focus(window)
+                        wait_until(window.is_active)
+                        if kde:
+                            wait_until(lambda: win.keyboard.focused_window not in {None, "", previous})
+
+                    other = Gtk.Window(application=app, title="Other paste window")
+                    other_view = Gtk.TextView()
+                    other.set_child(other_view)
+                    focus(other, other_view)
+                    other_buffer = other_view.get_buffer()
+                    buffer.set_text("")
+                    focus(target, view)
+                    early = []
+                    if kde:
+                        backend = win.keyboard.portal.clipboard
+                        snapshot = backend.snapshot
+                        saved = []
+
+                        def hold_snapshot(cancel, done):
+                            snapshot(cancel, lambda value, error: saved.append((done, value, error)))
+
+                        with patch.object(backend, "snapshot", side_effect=hold_snapshot):
+                            win.text_paste.start(CONTENT, send_enter=True).callback = early.append
+                            wait_until(lambda: bool(saved))
+                        focus(other, other_view)
+                        done, value, error = saved[0]
+                        assert error is None
+                        done(value, error)
+                    else:
+                        win.text_paste.start(CONTENT, send_enter=True).callback = early.append
+                        x11_focus(other)
+                    wait_until(lambda: bool(early))
+                    assert not other_buffer.get_char_count(), "Paste reached the new window after focus moved"
+                    assert not buffer.get_char_count()
+                    assert early == ["Text delivery canceled because the focused window changed"]
+
+                    focus(target, view)
+                    late = []
+                    win.text_paste.start(CONTENT, send_enter=True).callback = late.append
+                    wait_until(lambda: buffer.get_char_count() == len(CONTENT))
+                    focus(other, other_view)
+                    wait_until(lambda: bool(late))
+                    assert not other_buffer.get_char_count(), "Enter reached the new window after focus moved"
+                    assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == CONTENT
+                    assert late == early
+                    current.clear()
+                    clipboard.read_text_async(None, lambda selection, result: current.append(
+                        selection.read_text_finish(result)))
+                    wait_until(lambda: bool(current))
+                    assert current == [new], current
+                    other.destroy()
+                    print(f"{args.desktop}: skipped paste and Enter after focus moved, and preserved the clipboard")
                 target.destroy()
                 app.close_application()
             finally:

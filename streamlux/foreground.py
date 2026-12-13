@@ -3,7 +3,7 @@
 import json
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
@@ -25,7 +25,8 @@ let active = null;
 let sequence = 0;
 function report() {
     const observation = JSON.stringify([++sequence, active ? String(active.desktopFileName || "") : "",
-                                        active ? String(active.resourceClass) : ""]);
+                                        active ? String(active.resourceClass) : "",
+                                        active ? String(active.internalId || "") : ""]);
     callDBus("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
         "NameHasOwner", @OWNER@, (present) => {
             if (present) {
@@ -60,6 +61,7 @@ def desktop_key(value):
 class Identity:
     desktop: str = ""
     window_class: str = ""
+    window_id: str = field(default="", compare=False)
 
 
 def match_profile(profiles, identity):
@@ -175,8 +177,8 @@ class KWinFocus:
             invocation.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "Only KWin can report focus")
             return
         try:
-            sequence, desktop, window_class = json.loads(parameters.unpack()[0])
-            if type(sequence) is not int or not isinstance(desktop, str) or not isinstance(window_class, str):
+            sequence, desktop, window_class, window_id = json.loads(parameters.unpack()[0])
+            if type(sequence) is not int or not all(isinstance(value, str) for value in (desktop, window_class, window_id)):
                 raise ValueError("Invalid focus observation")
         except (TypeError, ValueError):
             invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "Invalid focus observation")
@@ -184,7 +186,7 @@ class KWinFocus:
         invocation.return_value(None)
         if sequence > self.sequence:
             self.sequence = sequence
-            self.changed(Identity(desktop, window_class), "")
+            self.changed(Identity(desktop, window_class, window_id), "")
 
     def close(self):
         Gio.bus_unwatch_name(self.watch)

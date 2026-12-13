@@ -6157,7 +6157,8 @@ class MainWindow(Gtk.ApplicationWindow):
         elif kind == "sound":
             self.flash(error or "Sound started", error is not None)
         else:
-            self.flash(error or "Text pasted", error is not None)
+            message = "Text typed" if kind == "type_text" else "Text pasted"
+            self.flash(error or message, error is not None)
         if error is None:
             complete()
 

@@ -179,6 +179,13 @@ class KeyboardTest(unittest.TestCase):
         self.assertEqual(events, [(session, {}, Gdk.KEY_a, 1), (session, {}, Gdk.KEY_a, 0)])
 
         offset = len(received)
+        portal.type_text(typing_symbols("abc"), target_focused=lambda: len(received) == offset).callback = errors.append
+        wait_until(lambda: len(errors) == 6)
+        self.assertIn("focused window changed", errors[-1])
+        events = [args for name, args in received[offset:] if name == "NotifyKeyboardKeysym"]
+        self.assertEqual(events, [(session, {}, Gdk.KEY_a, 1), (session, {}, Gdk.KEY_a, 0)])
+
+        offset = len(received)
         delivery = portal.type_text(typing_symbols("abc"))
         cancel_on_key.append(delivery.cancel)
         wait_until(lambda: not portal.deliveries)

@@ -42,9 +42,17 @@ class InputDelivery:
 @dataclass
 class TextDelivery(InputDelivery):
     available: Callable[[], bool] | None = None
+    target_focused: Callable[[], bool] | None = None
 
     def cancel(self):
         self.release_only()
+
+    def destination_error(self):
+        if self.available is not None and not self.available():
+            return "The source control is no longer available for typing"
+        if self.target_focused is not None and not self.target_focused():
+            return "Text delivery canceled because the focused window changed"
+        return None
 
 
 class PortalKeyboard:
@@ -212,13 +220,13 @@ class PortalKeyboard:
         events = ([(key, 1) for key in keys] + [(key, 0) for key in reversed(keys)]) * repeat
         return self._deliver(InputDelivery(deque(events)))
 
-    def type_text(self, symbols, *, available=None):
+    def type_text(self, symbols, *, available=None, target_focused=None):
         if not self.enabled:
             raise ValueError("Allow keyboard control in Streamlux Settings before typing text")
         if any(isinstance(pending, TextDelivery) for pending in self.deliveries):
             raise ValueError("Wait for the current text action to finish")
         events = deque((key, state) for key in symbols for state in (1, 0))
-        return self._deliver(TextDelivery(events, available=available))
+        return self._deliver(TextDelivery(events, available=available, target_focused=target_focused))
 
     def scroll(self, axis, steps):
         if not self.pointer_enabled:
@@ -251,9 +259,8 @@ class PortalKeyboard:
             return
         session = self.session
         delivery = self.deliveries[0]
-        if (isinstance(delivery, TextDelivery) and not delivery.pressed
-                and delivery.available is not None and not delivery.available()):
-            self._finish_delivery(delivery, "The source control is no longer available for typing")
+        if (isinstance(delivery, TextDelivery) and not delivery.pressed and (error := delivery.destination_error())):
+            self._finish_delivery(delivery, error)
             return
         delivery.started = True
         first, second = delivery.events.popleft()
