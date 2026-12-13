@@ -50,6 +50,31 @@ from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_windows_profile_application_is_included_only_in_the_reviewed_opt_in_export(self):
+        executable = r"C:\Apps\Studio.exe"
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            store = Store(root / "workspace.json")
+            profile = Profile("Studio", source_application="Studio.exe", windows_application=executable)
+            profile.application_id = "linux-studio.desktop"
+            backup = root / "workspace.streamlux"
+            export_backup(backup, Workspace(profiles=[profile]), store.images)
+            restored, _ = read_backup(backup)
+            self.assertEqual(restored.profile.windows_application, executable)
+            for include in (False, True):
+                output = root / "studio.streamDeckProfile"
+                archive = prepare_elgato_profile(store, restored.profile, "Stream Deck MK.2",
+                                                 include_windows_application=include)
+                self.assertEqual(bool(archive.omissions), not include)
+                self.assertEqual(archive.adjustments, [f"Original Windows application · {executable}"] if include else [])
+                archive.save(output, compatible_only=not include)
+                with zipfile.ZipFile(output) as package:
+                    manifest = json.loads(package.read(str(archive.root / "manifest.json")))
+                self.assertEqual(manifest.get("AppIdentifier"), executable if include else None)
+                recovered, = read_profiles(output)
+                self.assertEqual(recovered.windows_application, executable if include else "")
+                self.assertFalse(recovered.application_id)
+
     def test_corsair_export_targets_preserve_the_device_addresses_and_model(self):
         cases = (
             ("Vanguard 96", "CORSAIR_NORD_KBD", 0, 6),

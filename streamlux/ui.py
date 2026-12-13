@@ -3963,6 +3963,10 @@ class MainWindow(Gtk.ApplicationWindow):
         fit_keys = Gtk.CheckButton(label="Fit extra keys to the target deck")
         fit_keys.set_tooltip_text("Move extra keys into unused positions or put them in More folders.")
         content.append(fit_keys)
+        keep_application = Gtk.CheckButton(label="Keep original Windows application")
+        keep_application.set_tooltip_text("Include the original executable path in the Windows export.")
+        if profile.windows_application:
+            content.append(keep_application)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
         dialog.add_button("Review export", Gtk.ResponseType.OK).add_css_class("accent")
 
@@ -3972,7 +3976,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             try:
                 archive = prepare_elgato_profile(self.store, profile, targets[target.get_selected()],
-                                                 plugins=self.plugins.actions, fit_keys=fit_keys.get_active())
+                                                 plugins=self.plugins.actions, fit_keys=fit_keys.get_active(),
+                                                 include_windows_application=keep_application.get_active())
             except (OSError, ValueError, TypeError) as error:
                 self.flash(f"Profile export failed. {error}", True)
                 return

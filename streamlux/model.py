@@ -2,7 +2,7 @@ import json
 import os
 import re
 from dataclasses import asdict, dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
 from .actions import (
@@ -325,6 +325,7 @@ class Profile:
     source_model: str = ""
     preview_model: str = ""
     source_application: str = ""
+    windows_application: str = ""
 
     @property
     def page(self):
@@ -458,6 +459,17 @@ def source_application_name(value):
     return ""
 
 
+def windows_profile_application(value):
+    if not isinstance(value, str) or not value.isprintable():
+        return ""
+    path = PureWindowsPath(value)
+    if (not path.is_absolute() or not re.fullmatch(r"[A-Za-z]:", path.drive)
+            or path.suffix.casefold() != ".exe"
+            or any(part == ".." or re.search(r'[:*?"<>|]', part) for part in path.parts[1:])):
+        return ""
+    return str(path)
+
+
 def read_profiles(data, *, strict=False):
     if not isinstance(data, list):
         raise TypeError("Invalid profile list")
@@ -478,7 +490,8 @@ def read_profiles(data, *, strict=False):
                          profile["page_id"], application_id, source, source_profile_uuid(profile.get("source_uuid")),
                          source_model=source_device_model(profile.get("source_model")),
                          preview_model=source_device_model(profile.get("preview_model")),
-                         source_application=source_application_name(profile.get("source_application")))
+                         source_application=source_application_name(profile.get("source_application")),
+                         windows_application=windows_profile_application(profile.get("windows_application")))
         if "pinned" in profile:
             parsed.pinned = read_page(profile["pinned"])
             if (parsed.pinned.id != PINNED_PARENT or parsed.pinned.parent or parsed.pinned.folder_exit_ms is not None

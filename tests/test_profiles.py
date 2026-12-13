@@ -44,23 +44,27 @@ class ProfilesTest(unittest.TestCase):
     def test_import_keeps_the_foreground_application_name_for_local_setup(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "Linked.streamDeckProfilesBackup"
+            original = r"C:\Users\OtherUser\Private\notepad.exe"
             records = [
-                (r"C:\Users\OtherUser\Private\notepad.exe", "notepad.exe"),
-                ("/Applications/OBS.app/Contents/MacOS/OBS", "OBS.app"),
-                ("*", ""),
-                ({"unexpected": "test.exe"}, ""),
+                (original, "notepad.exe", original),
+                ("/Applications/OBS.app/Contents/MacOS/OBS", "OBS.app", ""),
+                (r"\\server\share\tool.exe", "tool.exe", ""),
+                ("portable.exe", "portable.exe", ""),
+                ("*", "", ""),
+                ({"unexpected": "test.exe"}, "", ""),
             ]
             with zipfile.ZipFile(path, "w") as archive:
-                for index, (application, _) in enumerate(records):
+                for index, (application, _, _) in enumerate(records):
                     archive.writestr(f"Profiles/{index}.sdProfile/manifest.json", json.dumps({
                         "Name": f"Profile {index}", "AppIdentifier": application, "Actions": {},
                     }))
             imported = read_profiles(path)
         workspace = Workspace.from_data(Workspace(profiles=imported).to_data())
         self.assertEqual([profile.source_application for profile in workspace.profiles],
-                         [name for _, name in records])
+                         [name for _, name, _ in records])
+        self.assertEqual([profile.windows_application for profile in workspace.profiles],
+                         [windows_path for _, _, windows_path in records])
         self.assertTrue(all(not profile.application_id for profile in workspace.profiles))
-        self.assertNotIn("OtherUser", json.dumps(workspace.to_data()))
 
     def test_source_device_model_uses_root_then_single_archive_metadata(self):
         with tempfile.TemporaryDirectory() as temp:

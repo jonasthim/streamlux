@@ -41,6 +41,7 @@ class ProfileBundleTest(unittest.TestCase):
             studio.plugin_source = PluginProfileSource("test.plugin", "Studio", 7, True)
             studio.application_id = "fixture.desktop"
             studio.source_application = "Studio.exe"
+            studio.windows_application = r"C:\Private\Studio.exe"
             backstage = Page("Backstage")
             live.pages.append(backstage)
             studio.page.keys["0,0"] = Binding("sequence", steps=[
@@ -67,6 +68,8 @@ class ProfileBundleTest(unittest.TestCase):
             preview = prepare_profile_export(source, [studio.id], include_linked=True)
             self.assertEqual([profile.id for profile in preview.profiles], [studio.id, live.id])
             self.assertEqual(preview.notes, [])
+            self.assertEqual(preview.profiles[0].windows_application, "")
+            self.assertEqual(studio.windows_application, r"C:\Private\Studio.exe")
             save_profile_bundle(output, origin, preview)
             prepared = prepare_profile_import(output, workspace)
             added_studio, added_live = prepared.profiles
@@ -97,6 +100,7 @@ class ProfileBundleTest(unittest.TestCase):
 
             reloaded = destination.load()
             self.assertEqual(reloaded.profiles[-2].source_application, "Studio.exe")
+            self.assertEqual(reloaded.profiles[-2].windows_application, "")
             self.assertEqual(reloaded.move_history(revert=True), "import profile bundle")
             self.assertEqual([profile.name for profile in reloaded.profiles], ["Studio"])
             self.assertEqual(reloaded.move_history(revert=False), "import profile bundle")

@@ -84,6 +84,7 @@ def copy_profiles(profiles, source, identities, deck_names, *, adding=False):
         profile.id = identities[profile.id]
         profile.source_uuid = ""
         profile.plugin_source = None
+        profile.windows_application = ""
         for page, binding in switches(profile):
             context = f"{profile.name} · {page.name} · {binding.title or 'Switch profile'}"
             notes.extend(f"{context}. {note}" for note in

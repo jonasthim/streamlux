@@ -39,6 +39,7 @@ from .model import (
     Profile,
     source_application_name,
     source_device_model,
+    windows_profile_application,
 )
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
@@ -719,7 +720,8 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None):
                 page.name = page.name or f"Page {index}"
             profile = Profile(manifest.get("Name") or Path(path).stem, source_uuid=source_profile_uuid(root.stem),
                               source_model=source_model,
-                              source_application=source_application_name(manifest.get("AppIdentifier")))
+                              source_application=source_application_name(manifest.get("AppIdentifier")),
+                              windows_application=windows_profile_application(manifest.get("AppIdentifier")))
             if pinned is not None:
                 pinned.id, pinned.name = PINNED_PARENT, profile.pinned.name
                 profile.pinned = pinned

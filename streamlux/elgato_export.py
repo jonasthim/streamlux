@@ -49,7 +49,15 @@ from .importer import (
 )
 from .infobar import INFOBAR_ADDRESS, NEO_CLOCK, NEO_PAGINATION
 from .layouts import DEVICE_MODELS, ELGATO_LAYOUTS, GALLEON_100_MODEL, PREVIEWS
-from .model import DIAL_MODES, IMAGE_ID, Binding, Page, Profile, uid
+from .model import (
+    DIAL_MODES,
+    IMAGE_ID,
+    Binding,
+    Page,
+    Profile,
+    uid,
+    windows_profile_application,
+)
 from .profile_fitting import KEY_COORDINATES, fit_page_keys
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
@@ -227,11 +235,12 @@ def default_audio_settings(step="5"):
 
 
 class ActionPackage:
-    def __init__(self, store, profile, plugins, target=None, *, exclude_pins=()):
+    def __init__(self, store, profile, plugins, target=None, *, exclude_pins=(), windows_application=""):
         self.store = store
         self.profile = profile
         self.plugins = plugins
         self.target = target
+        self.windows_application = windows_application
         self.target_model = DEVICE_MODELS[target.name] if target is not None else STORAGE_DEVICE
         if target is not None and ELGATO_LAYOUTS.get(profile.source_model.upper()) == target:
             self.target_model = profile.source_model.upper()
@@ -730,14 +739,19 @@ class ActionPackage:
                     self.write_page(self.pages[identity])
             self.omissions.extend(f"{page.name} · Folder. No exported action opens this folder"
                                   for page in self.profile.pages if page.id not in exported)
-            if self.profile.application_id or self.profile.source_application:
+            if self.windows_application:
+                self.adjustments.append(f"Original Windows application · {self.windows_application}")
+            elif self.profile.application_id or self.profile.source_application:
                 self.omissions.append("Linked application. Choose a Windows application after importing the profile")
             if self.profile.page.id in self.page_indices:
                 current = self.page_ids[self.profile.page.id]
-        self.add_json(self.root / "manifest.json", {"Name": self.profile.name, "Version": "3.0",
-                      "Device": {"Model": self.target_model, "UUID": uid()},
-                      "Pages": {"Current": current, "Default": self.page_ids[self.default.id],
-                                "Pages": [self.page_ids[page.id] for page in self.root_pages]}})
+        manifest = {"Name": self.profile.name, "Version": "3.0",
+                    "Device": {"Model": self.target_model, "UUID": uid()},
+                    "Pages": {"Current": current, "Default": self.page_ids[self.default.id],
+                              "Pages": [self.page_ids[page.id] for page in self.root_pages]}}
+        if self.windows_application:
+            manifest["AppIdentifier"] = self.windows_application
+        self.add_json(self.root / "manifest.json", manifest)
         self.add_json("package.json", {"FormatVersion": 1, "AppVersion": "8.0.0.24582", "DeviceModel": self.target_model,
                       "DeviceSettings": None, "OSType": "Windows", "OSVersion": "",
                       "RequiredPlugins": sorted(self.required_plugins)})
@@ -767,11 +781,12 @@ def export_elgato_action(path, store, profile, page, group, address, *, plugins=
     ActionPackage(store, collection, plugins or {}).prepare().save(path)
 
 
-def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_keys=False):
+def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_keys=False, include_windows_application=False):
     if target_name not in EXPORT_TARGETS:
         raise ValueError("Choose a supported Stream Deck model for the export")
     target = EXPORT_TARGETS[target_name]
-    archive = ActionPackage(store, profile, plugins or {}, target)
+    application = windows_profile_application(profile.windows_application) if include_windows_application else ""
+    archive = ActionPackage(store, profile, plugins or {}, target, windows_application=application)
     adjustments = []
     if fit_keys and len(profile.pages) <= MAX_PROFILE_PAGES:
         pages = []
@@ -787,6 +802,7 @@ def prepare_elgato_profile(store, profile, target_name, *, plugins=None, fit_key
     archive.prepare()
     if archive.conflicting_pins:
         exclusions = archive.conflicting_pins
-        archive = ActionPackage(store, profile, plugins or {}, target, exclude_pins=exclusions).prepare()
+        archive = ActionPackage(store, profile, plugins or {}, target, exclude_pins=exclusions,
+                                windows_application=application).prepare()
     archive.adjustments[:0] = adjustments
     return archive
