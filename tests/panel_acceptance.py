@@ -210,12 +210,12 @@ def main():
             if panel.dock is not None:
                 check_docking(panel, path, wait_until, args.virtual_output_change)
                 if panel.dock.pointer_supported:
-                    check_pointer(panel, path, wait_until)
+                    check_pointer(panel, path, wait_until, args.virtual_output_change)
             else:
                 assert args.desktop == "wayland" and not args.layer
             panel.close()
             assert editor.panel is None and not editor.sequences.active and editor.get_visible()
-            check_saved_panels(editor, path, wait_until, remote_option)
+            check_saved_panels(editor, path, wait_until, remote_option, args.virtual_output_change)
             print(f"{args.desktop}: fitted all pages to the Plus XL layout without USB, ran keys and dials, "
                   "hid empty keys, resized visible keys, kept pinned keys and positions across page changes, "
                   "checked shortcut focus, toggled the same panel using an action and the CLI, "
@@ -224,7 +224,7 @@ def main():
             app.close_application()
 
 
-def check_saved_panels(editor, path, wait_until, remote_option):
+def check_saved_panels(editor, path, wait_until, remote_option, output_change=False):
     from streamlux.model import Binding, Page, PreviewGrid, Profile, Store
     from streamlux.panel_target_editor import PanelTargetField
     from streamlux.sequence_editor import SequenceEditor
@@ -273,6 +273,8 @@ def check_saved_panels(editor, path, wait_until, remote_option):
     assert first.settings.panel_dock == "top-left" and second.settings.panel_dock == "top-right"
     assert {first_id, second_id} <= set(editor.plugins.devices)
     assert (editor.plugins.devices[first_id].name, editor.plugins.devices[second_id].name) == ("Cameras", "Live")
+    if output_change:
+        check_saved_panel_displays(first, second, path, wait_until)
     copied = []
     editor.copy_panel_command(first_id)
     editor.get_clipboard().read_text_async(None, lambda clipboard, result: copied.append(clipboard.read_text_finish(result)))
@@ -423,6 +425,33 @@ def check_saved_panels(editor, path, wait_until, remote_option):
     assert recovered.settings == before.settings and recovered.brightness == before.brightness
     print("Recovered a saved panel after profile deletion through undo, the profile picker, and a launch action")
     print("Saved panels used independent pages, appearance, actions, SDK identities and CLI shortcuts")
+
+
+def check_saved_panel_displays(first, second, path, wait_until):
+    from streamlux.model import Store
+
+    def on_display(panel, output):
+        display = panel.dock.display
+        monitor = display.get_monitor_at_surface(panel.get_surface())
+        return panel.get_mapped() and monitor is not None and monitor.get_connector() == output
+
+    first_output, second_output = (monitor.get_connector() for monitor in first.dock.monitors)
+    assert first_output.startswith("Virtual-") and second_output.startswith("Virtual-")
+    for panel, output in ((first, first_output), (second, second_output)):
+        selection = next(i for i, (connector, _, _) in enumerate(panel.dock.choices) if connector == output)
+        panel.dock.monitor_picker.set_selected(selection)
+        wait_until(lambda panel=panel, output=output: on_display(panel, output))
+    environment = dict(os.environ, QT_QPA_PLATFORM="wayland")
+    try:
+        subprocess.run(["kscreen-doctor", f"output.{first_output}.disable"], env=environment, check=True)
+        wait_until(lambda: on_display(first, second_output) and on_display(second, second_output))
+        saved = Store(path).load().virtual_panels
+        assert saved[first.view.panel_id].settings.panel_display == first_output
+        assert saved[second.view.panel_id].settings.panel_display == second_output
+    finally:
+        subprocess.run(["kscreen-doctor", f"output.{first_output}.enable"], env=environment, check=True)
+    wait_until(lambda: on_display(first, first_output) and on_display(second, second_output))
+    print("Two saved panels kept their own display assignments through a disconnect and reconnect")
 
 
 def check_appearance(editor, panel, path, wait_until):
@@ -694,7 +723,7 @@ def x11_at_dock(panel, position):
             and abs(cy + (height + 1) // 2 + bottom - (area.y + area.height - 24) * scale) <= 3)
 
 
-def check_pointer(panel, path, wait_until):
+def check_pointer(panel, path, wait_until, output_change=False):
     from streamlux.model import PANEL_DOCKS, Store
     from streamlux.panel_pointer import near_pointer
 
@@ -717,6 +746,8 @@ def check_pointer(panel, path, wait_until):
         assert shell.get_margin(panel, shell.Edge.LEFT) + bounds[0] == expected[0]
         assert shell.get_margin(panel, shell.Edge.TOP) + bounds[1] == expected[1]
         assert shell.get_keyboard_mode(panel) == shell.KeyboardMode.NONE
+        if output_change:
+            check_pointer_output_change(panel, wait_until)
     else:
         x11 = panel.x11
         for point, after in (((70, 65), True), ((1320, 860), False)):
@@ -738,6 +769,49 @@ def check_pointer(panel, path, wait_until):
         editor.open_control_panel()
         wait_until(panel.get_mapped)
     print("Summoned the controls beside the live pointer without grabbing keyboard focus")
+
+
+def check_pointer_output_change(panel, wait_until):
+    dock = panel.dock
+    old_output = dock.target.get_connector()
+    remaining = next(monitor.get_connector() for monitor in dock.monitors if monitor != dock.target)
+    assert old_output.startswith("Virtual-") and remaining.startswith("Virtual-")
+    environment = dict(os.environ, QT_QPA_PLATFORM="wayland")
+    panel.hide_on_leave.set_active(True)
+    panel.pointer_visited = True
+    try:
+        subprocess.run(["kscreen-doctor", f"output.{old_output}.disable"], env=environment, check=True)
+        wait_until(lambda: len(dock.monitors) == 1)
+        wait_until(lambda: panel.get_mapped() and dock.target is not None
+                   and dock.target.get_connector() == remaining and dock.pointer is not None
+                   and dock.pointer[0] == remaining)
+        assert dock.display.get_monitor_at_surface(panel.get_surface()) == dock.target
+    finally:
+        subprocess.run(["kscreen-doctor", f"output.{old_output}.enable"], env=environment, check=True)
+        panel.hide_on_leave.set_active(False)
+    wait_until(lambda: len(dock.monitors) == 2)
+    wait_until(lambda: panel.get_mapped() and dock.target is not None
+               and dock.target.get_connector() == remaining)
+    print("Near-pointer controls sampled the surviving output and kept their position after reconnection")
+
+    before_scale = dock.pointer
+    before_width = dock.target.get_geometry().width
+
+    def positioned_after_scale():
+        target = dock.target
+        point = dock.pointer
+        return (panel.get_mapped() and target is not None and point is not None and point != before_scale
+                and point[0] == target.get_connector() and point[2][2] <= target.get_geometry().width
+                and dock.display.get_monitor_at_surface(panel.get_surface()) == target)
+
+    try:
+        subprocess.run(["kscreen-doctor", f"output.{remaining}.scale.1.5"], env=environment, check=True)
+        wait_until(lambda: dock.monitor_by_connector(remaining).get_geometry().width < before_width)
+        wait_until(positioned_after_scale)
+    finally:
+        subprocess.run(["kscreen-doctor", f"output.{remaining}.scale.1"], env=environment, check=True)
+    wait_until(lambda: panel.get_mapped() and dock.monitor_by_connector(remaining).get_geometry().width == before_width)
+    print("Near-pointer controls stayed reachable after changing display scale")
 
 
 def check_x11_focus(panel, work, wait_until):

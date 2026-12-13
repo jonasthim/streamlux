@@ -12,6 +12,7 @@ from .panel_pointer import near_pointer, read_pointer
 
 MARGIN = 24
 POINTER_GAP = 12
+OUTPUT_PROPERTIES = frozenset({"connector", "geometry", "scale", "scale-factor", "workarea"})
 
 
 def dock_origin(position, bounds, size, inset):
@@ -28,6 +29,11 @@ def dock_origin(position, bounds, size, inset):
     return x, y
 
 
+def output_position(monitor):
+    area = monitor.get_geometry()
+    return monitor.get_connector(), area.x, area.y, area.width, area.height, monitor.get_scale_factor()
+
+
 class PanelDock:
     def __init__(self, panel, layer):
         self.panel = panel
@@ -35,12 +41,11 @@ class PanelDock:
         self.display = panel.get_display()
         self.monitors = self.display.get_monitors()
         self.monitor_handler = self.monitors.connect("items-changed", self.refresh_monitors)
-        self.connector_handlers = {}
+        self.output_handlers = {}
+        self.output_revision = 0
         self.bindings = []
         self.source = None
         self.last_origin = None
-        self.observed_monitor = None
-        self.geometry_handler = None
         self.position = ""
         self.target = None
         self.layer_state = None
@@ -48,6 +53,7 @@ class PanelDock:
         self.layer_surface = None
         self.layer_handler = None
         self.pointer = None
+        self.pointer_output = None
         self.pointer_request = None
         self.pending_show = None
         self.choices = ()
@@ -77,11 +83,27 @@ class PanelDock:
 
     def refresh_monitors(self, *_):
         monitors = set(self.monitors)
-        for monitor in self.connector_handlers.keys() - monitors:
-            monitor.disconnect(self.connector_handlers.pop(monitor))
-        for monitor in monitors - self.connector_handlers.keys():
-            self.connector_handlers[monitor] = monitor.connect("notify::connector", lambda *_: self.sync())
+        for monitor in self.output_handlers.keys() - monitors:
+            monitor.disconnect(self.output_handlers.pop(monitor))
+        for monitor in monitors - self.output_handlers.keys():
+            self.output_handlers[monitor] = monitor.connect("notify", self.output_changed)
+        self.refresh_output_placement()
+
+    def output_changed(self, _monitor, prop):
+        if prop.name in OUTPUT_PROPERTIES:
+            self.refresh_output_placement()
+
+    def refresh_output_placement(self):
+        self.output_revision += 1
         self.sync()
+        if self.position == "pointer" and self.panel.get_visible() and self.pointer_request is None:
+            monitor, geometry = self.pointer_output or (None, None)
+            if monitor is None or monitor not in self.monitors or output_position(monitor) != geometry:
+                self.panel.reset_pointer_leave()
+                self.sample_pointer()
+        if self.layer is None:
+            self.last_origin = None
+            self.queue_x11_move()
 
     def refresh_choices(self):
         saved = self.panel.settings.panel_display
@@ -167,12 +189,15 @@ class PanelDock:
     def sample_pointer(self, show=None):
         if self.layer is None:
             self.pointer = self.panel.x11.pointer_position() if self.panel.x11 is not None else None
+            self.remember_pointer_output(self.monitor_at_pointer(self.pointer) if self.pointer is not None else None)
             return False
-        self.reset_pointer()
+        if self.pointer_request is not None:
+            self.pointer_request.cancel()
         self.pending_show = show
-        self.pointer_request = read_pointer(self.display, self.pointer_received)
+        revision = self.output_revision
+        self.pointer_request = read_pointer(self.display, lambda point: self.pointer_received(point, revision))
         if self.pointer_request is None:
-            self.pending_show = None
+            self.reset_pointer()
             self.place_layer(None)
             return False
         return True
@@ -183,27 +208,43 @@ class PanelDock:
             self.pointer_request = None
         pending, self.pending_show = self.pending_show, None
         self.pointer = None
+        self.pointer_output = None
         return pending
 
-    def pointer_received(self, pointer):
+    def pointer_received(self, pointer, revision):
         self.pointer_request = None
-        self.pointer = pointer
         pending, self.pending_show = self.pending_show, None
+        if revision != self.output_revision:
+            if self.sample_pointer(pending):
+                return
+            pointer = None
+        self.pointer = pointer
+        monitor = self.monitor_by_connector(pointer[0]) if pointer is not None else None
+        self.remember_pointer_output(monitor)
         self.place_layer(None)
         if pending is not None:
             pending()
 
+    def remember_pointer_output(self, monitor):
+        self.pointer_output = (monitor, output_position(monitor)) if monitor is not None else None
+
+    def monitor_by_connector(self, connector):
+        return next((monitor for monitor in self.monitors if monitor.get_connector() == connector), None)
+
     def place_layer(self, monitor):
         if self.position == "pointer" and self.pointer is not None:
             output, point, bounds = self.pointer
-            cursor_monitor = next((item for item in self.monitors if item.get_connector() == output), None)
+            cursor_monitor = self.monitor_by_connector(output)
             if cursor_monitor is not None:
                 size = self.layer_size
                 if size == (0, 0):
                     body, title = self.panel.get_child(), self.panel.get_titlebar()
                     horizontal, vertical = Gtk.Orientation.HORIZONTAL, Gtk.Orientation.VERTICAL
-                    width = max(body.measure(horizontal, -1)[1], title.measure(horizontal, -1)[1])
-                    size = (width, body.measure(vertical, width)[1] + title.measure(vertical, width)[1])
+                    width = body.measure(horizontal, -1)[1]
+                    if title is not None:
+                        width = max(width, title.measure(horizontal, -1)[1])
+                    title_height = title.measure(vertical, width)[1] if title is not None else 0
+                    size = width, body.measure(vertical, width)[1] + title_height
                 x, y = near_pointer(point, bounds, size, POINTER_GAP)
                 self.apply_layer_dock("top-left", cursor_monitor, {"LEFT": x - bounds[0], "TOP": y - bounds[1]})
                 return
@@ -221,6 +262,7 @@ class PanelDock:
                 shell.set_margin(self.panel, edge, margin)
             self.layer_state = state
         if self.target != monitor:
+            self.panel.reset_pointer_leave()
             shell.set_monitor(self.panel, monitor)
             self.target = monitor
 
@@ -241,11 +283,11 @@ class PanelDock:
         surface = panel.get_surface()
         pointer = self.pointer if position == "pointer" else None
         monitor = (self.monitor_at_pointer(pointer) if pointer is not None else self.target)
-        monitor = monitor or self.display.get_monitor_at_surface(surface) or self.monitors.get_item(0)
+        if monitor is None or monitor not in self.monitors:
+            current = self.display.get_monitor_at_surface(surface)
+            monitor = current if current is not None and current in self.monitors else self.monitors.get_item(0)
         if monitor is None:
             return GLib.SOURCE_REMOVE
-        if self.observed_monitor != monitor:
-            self.observe_geometry(monitor)
         scale = monitor.get_scale_factor()
         area = monitor.get_workarea()
         bounds = tuple(value * scale for value in (area.x, area.y, area.width, area.height))
@@ -260,6 +302,7 @@ class PanelDock:
             else:
                 origin = dock_origin("bottom-center" if position == "pointer" else position, bounds, size, MARGIN * scale)
             if origin != self.last_origin:
+                panel.reset_pointer_leave()
                 panel.x11.move_window(panel.xid, *origin)
                 self.last_origin = origin
         except OSError:
@@ -274,13 +317,6 @@ class PanelDock:
                 return monitor
         return None
 
-    def observe_geometry(self, monitor):
-        if self.observed_monitor is not None:
-            self.observed_monitor.disconnect(self.geometry_handler)
-        self.observed_monitor = monitor
-        self.geometry_handler = (monitor.connect("notify::geometry", lambda *_: self.queue_x11_move()) if monitor
-                                 else None)
-
     def close(self):
         self.reset_pointer()
         if self.layer_surface is not None:
@@ -289,9 +325,8 @@ class PanelDock:
             GLib.source_remove(self.source)
             self.source = None
         self.monitors.disconnect(self.monitor_handler)
-        for monitor, handler in self.connector_handlers.items():
+        for monitor, handler in self.output_handlers.items():
             monitor.disconnect(handler)
-        self.connector_handlers.clear()
-        self.observe_geometry(None)
+        self.output_handlers.clear()
         for obj, handler in self.bindings:
             obj.disconnect(handler)

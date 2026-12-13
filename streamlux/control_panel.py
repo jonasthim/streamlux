@@ -431,6 +431,9 @@ class ControlPanel(Gtk.ApplicationWindow):
 
     def cancel_dismissal(self):
         self.cancel_action_dismissal()
+        self.reset_pointer_leave()
+
+    def reset_pointer_leave(self):
         self.cancel_pointer_leave()
         self.pointer_visited = False
 
