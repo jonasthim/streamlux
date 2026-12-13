@@ -139,6 +139,6 @@ def verify_exports(target, standard, fitted):
     for path, is_fitted in ((standard, False), (fitted, True)):
         try:
             results.append(verify(path, target, fitted=is_fitted))
-        except (BadZipFile, OSError, ValueError) as error:
+        except (BadZipFile, OSError, TypeError, ValueError) as error:
             raise ValueError(f"{path.name} · {error}") from error
     return results

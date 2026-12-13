@@ -2,11 +2,13 @@
 
 import argparse
 import io
+import json
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from PIL import Image
 
@@ -177,6 +179,17 @@ def check_selective_import(config, archive, desktop, compact, excluded_icon):
     try:
         if compact:
             window.set_default_size(960, 660)
+        invalid = config.with_name("Damaged profile.streamDeckProfile")
+        root = "Profiles/Example.sdProfile"
+        with ZipFile(invalid, "w") as damaged:
+            damaged.writestr(f"{root}/manifest.json", json.dumps({"Name": "Damaged", "Pages": {"Pages": ["HOME"]}}))
+            damaged.writestr(f"{root}/Profiles/HOME/manifest.json", json.dumps({"Controllers": ["Keypad"]}))
+        with patch.object(window, "flash") as flash:
+            window.import_file(invalid)
+        message, failure = flash.call_args.args
+        assert failure and "Profile import failed" in message and "Profiles/HOME/manifest.json" in message
+        assert config.read_bytes() == before and not list(store.images.glob("*.png"))
+        print(f"{desktop}: identified an invalid Elgato page without adding profiles or staged media")
         open_review(include_linked=False).response(Gtk.ResponseType.CANCEL)
         assert config.read_bytes() == before and not list(store.images.glob("*.png"))
         open_review(include_linked=True).response(Gtk.ResponseType.OK)

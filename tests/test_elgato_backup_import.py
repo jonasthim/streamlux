@@ -88,3 +88,54 @@ class ElgatoBackupSelectionTests(unittest.TestCase):
             read_profiles(corrupt)
         with self.assertRaisesRegex(ValueError, "current archive"):
             read_profiles(self.path, selected_roots=[PurePosixPath("Profiles/Other.sdProfile/manifest.json")])
+
+
+class ElgatoProfileManifestTests(unittest.TestCase):
+    root = "Profiles/Example.sdProfile"
+
+    def profile(self, page, *, page_order=None):
+        work = Path(self.enterContext(TemporaryDirectory()))
+        path = work / "Example.streamDeckProfile"
+        with ZipFile(path, "w") as archive:
+            archive.writestr(f"{self.root}/manifest.json", json.dumps({
+                "Name": "Example", "Pages": {"Pages": ["HOME"] if page_order is None else page_order,
+                                             "Default": "PINNED"},
+            }))
+            archive.writestr(f"{self.root}/Profiles/HOME/manifest.json", json.dumps(page))
+            archive.writestr(f"{self.root}/Profiles/PINNED/manifest.json", json.dumps({"Actions": {
+                "0,0": {"UUID": "com.elgato.streamdeck.system.text", "Settings": {"text": "Pinned"}},
+            }}))
+        return path
+
+    def test_blank_key_entries_allow_pins_and_preserve_neighboring_actions(self):
+        for controller_field in ("Controllers", "Actions"):
+            with self.subTest(controller_field=controller_field):
+                actions = {"0,0": None, "1,0": {"UUID": "com.elgato.streamdeck.system.text",
+                                                "Settings": {"text": "Local"}}}
+                if controller_field == "Controllers":
+                    page = {"Controllers": [None, {"Type": "Keypad", "Actions": actions}]}
+                else:
+                    page = {"Actions": actions}
+                profile, = read_profiles(self.profile(page))
+                self.assertNotIn("0,0", profile.page.keys)
+                self.assertEqual(profile.key_binding(profile.page, "0,0").value, "Pinned")
+                self.assertEqual(profile.page.keys["1,0"].value, "Local")
+
+    def test_invalid_collections_identify_the_manifest(self):
+        for page, field in (
+            ({"Controllers": {"Type": "Keypad"}}, "Controllers must be a list"),
+            ({"Controllers": ["Keypad"]}, "Expected a controller object"),
+            ({"Actions": [{"UUID": "com.elgato.streamdeck.system.text"}]}, "Keypad actions must be an object"),
+            ({"Actions": {"0,0": "unassigned"}}, "Keypad action 0,0 must be an object"),
+            ({"Controllers": [{"Type": "Encoder", "Routers": [1]}]}, "Encoder routes must be an object"),
+            ({"Actions": {"0,0": {"UUID": "com.elgato.streamdeck.system.text", "Settings": ["Label"]}}},
+             "Settings for com.elgato.streamdeck.system.text must be an object"),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises(TypeError) as error:
+                    read_profiles(self.profile(page))
+                self.assertIn(field, str(error.exception))
+                self.assertIn("Profiles/HOME", str(error.exception))
+
+        with self.assertRaisesRegex(TypeError, "Page order must be a list.*Example.sdProfile/manifest.json"):
+            read_profiles(self.profile({}, page_order=[None]))

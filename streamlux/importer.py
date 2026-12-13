@@ -187,6 +187,14 @@ def _manifest(archive, member):
     return value
 
 
+def _optional_object(value, field, location):
+    if not value:
+        return {}
+    if not isinstance(value, dict):
+        raise TypeError(f"{field} must be an object in {location}")
+    return value
+
+
 def _archive_image(image, parent, root, archive, image_dir, images, *, allow_svg=False):
     if not isinstance(image, str) or not image or image_dir is None:
         return ""
@@ -229,8 +237,10 @@ def _sequence_groups(raw, count):
 
 
 def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False, resources=None):
+    if not isinstance(raw, dict):
+        raise TypeError(f"Expected an action object in {parent}")
     action = str(raw.get("UUID", ""))
-    settings = raw.get("Settings") or {}
+    settings = _optional_object(raw.get("Settings"), f"Settings for {action or 'the action'}", parent)
     states = raw.get("States") or []
     states = states if isinstance(states, list) else []
     index = raw.get("State", 0)
@@ -337,7 +347,10 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.kind, binding.value = (MEDIA.get(operation, ("unavailable", action))
                                        if type(operation) is int else ("unavailable", action))
     elif action == KEY_LOGIC and keypad:
-        children = (raw.get("Actions") or [])[:len(KEY_GESTURES)]
+        children = raw.get("Actions") or []
+        if not isinstance(children, list):
+            raise TypeError(f"Key Logic actions must be a list in {parent}")
+        children = children[:len(KEY_GESTURES)]
         if any(isinstance(item, dict) and item.get("UUID") for item in children):
             binding.kind, binding.value = "key_gestures", ""
             for index in range(len(KEY_GESTURES)):
@@ -406,8 +419,15 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
 
 def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
     if raw.get("UUID") == ADAPTOR:
-        for mode, action in zip(("ccw", "press", "cw"), raw.get("Actions") or []):
-            if not action or not action.get("UUID"):
+        children = raw.get("Actions") or []
+        if not isinstance(children, list):
+            raise TypeError(f"Action Trigger actions must be a list in {parent}")
+        for mode, action in zip(("ccw", "press", "cw"), children):
+            if not action:
+                continue
+            if not isinstance(action, dict):
+                raise TypeError(f"Expected an Action Trigger action object in {parent}")
+            if not action.get("UUID"):
                 continue
             binding = _action(action, parent, root, archive, image_dir, images, resources=resources)
             if binding.kind == "plugin":
@@ -683,7 +703,10 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
             root_member = pending.popleft()
             root = root_member.parent
             manifest = _manifest(archive, root_member)
-            metadata = manifest.get("Pages") or {}
+            metadata = _optional_object(manifest.get("Pages"), "Page metadata", root_member)
+            page_order = metadata.get("Pages") or []
+            if not isinstance(page_order, list) or not all(isinstance(item, str) for item in page_order):
+                raise TypeError(f"Page order must be a list of page identifiers in {root_member}")
             source_model, source_deck = _profile_device(manifest, fallback)
             source_layout = ELGATO_LAYOUTS.get(source_model.upper())
             neo = source_layout is not None and source_layout.infobar
@@ -695,17 +718,28 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
                     page_id, content = profile_folder(member.parent.name), _manifest(archive, member)
                 else:
                     continue
-                page = Page(content.get("Name") or "", id=page_id)
+                name = content.get("Name")
+                page = Page(name if isinstance(name, str) else "", id=page_id)
                 page.icon = _archive_image(content.get("Icon"), member.parent, root, archive, image_dir, images,
                                            allow_svg=True)
                 controllers = content.get("Controllers") or [
                     {"Type": "Keypad", "Actions": content.get("Actions", {})}
                 ]
+                if not isinstance(controllers, list):
+                    raise TypeError(f"Controllers must be a list in {member}")
                 for controller in controllers:
+                    if controller is None:
+                        continue
+                    if not isinstance(controller, dict):
+                        raise TypeError(f"Expected a controller object in {member}")
                     kind = controller.get("Type")
-                    actions = controller.get("Actions") or {}
+                    if not isinstance(kind, str):
+                        continue
+                    if kind not in {"Encoder", "Keypad", "Neo", "Infobar"} and not (neo and kind == "{Invalid}"):
+                        continue
+                    actions = _optional_object(controller.get("Actions"), f"{kind} actions", member)
                     if kind == "Encoder":
-                        routes = controller.get("Routers") or {}
+                        routes = _optional_object(controller.get("Routers"), "Encoder routes", member)
                         routed_dials = set()
                         if source_model.upper() == GALLEON_100_MODEL:
                             for dial in range(source_layout.dials):
@@ -715,8 +749,10 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
                                     page.dial_stacks[str(dial)] = stack
                                     routed_dials.add(dial)
                         for dial, action in _encoder_slots(actions, routes):
-                            if dial in routed_dials or not isinstance(action, dict):
+                            if dial in routed_dials or action is None:
                                 continue
+                            if not isinstance(action, dict):
+                                raise TypeError(f"Encoder action {dial + 1} must be an object in {member}")
                             if action.get("UUID") in {DIAL_STACK, ACTION_WHEEL}:
                                 stack = _dial_stack(action, member.parent, root, archive, image_dir, images, resources)
                                 if stack is not None:
@@ -727,16 +763,19 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
                                 page.dials[f"{dial}:{mode}"] = binding
                     elif kind == "Keypad":
                         for coordinate, action in actions.items():
-                            if re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
-                                x, y = map(int, coordinate.split(","))
-                                page.keys[f"{x},{y}"] = _action(action, member.parent, root, archive, image_dir,
-                                                                images, keypad=True, resources=resources)
+                            if action is None or not re.fullmatch(r"[0-9]{1,2},[0-9]{1,2}", coordinate):
+                                continue
+                            if not isinstance(action, dict):
+                                raise TypeError(f"Keypad action {coordinate} must be an object in {member}")
+                            x, y = map(int, coordinate.split(","))
+                            page.keys[f"{x},{y}"] = _action(action, member.parent, root, archive, image_dir,
+                                                            images, keypad=True, resources=resources)
                     elif ((kind in {"Neo", "Infobar"} or (neo and kind == "{Invalid}" and page.infobar is None))
                           and (infobar := import_infobar(actions, legacy=kind == "{Invalid}", resources=resources))):
                         page.infobar = infobar
                 pages[page_id] = page
 
-            order = [profile_folder(i) for i in metadata.get("Pages", [])]
+            order = [profile_folder(i) for i in page_order]
             root_pages = [pages[i] for i in dict.fromkeys(order) if i in pages]
             default = metadata.get("Default")
             pinned = None
@@ -770,7 +809,9 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
             all_pages = root_pages + folders
             for index, page in enumerate(all_pages, 1):
                 page.name = page.name or f"Page {index}"
-            profile = Profile(manifest.get("Name") or source_name, source_uuid=source_profile_uuid(root.stem),
+            name = manifest.get("Name")
+            profile = Profile(name if isinstance(name, str) and name else source_name,
+                              source_uuid=source_profile_uuid(root.stem),
                               source_model=source_model,
                               source_application=source_application_name(manifest.get("AppIdentifier")),
                               windows_application=windows_profile_application(manifest.get("AppIdentifier")))
@@ -780,7 +821,8 @@ def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, so
             if all_pages:
                 profile.pages = all_pages
                 current = metadata.get("Current")
-                if current and (selected := pages.get(profile_folder(current))) is not None and selected is not pinned:
+                if (isinstance(current, str) and current and (selected := pages.get(profile_folder(current)))
+                        is not None and selected is not pinned):
                     profile.page_id = selected.id
             profiles.append(profile)
             for binding in profile.bindings():

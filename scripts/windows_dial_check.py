@@ -46,7 +46,7 @@ def main():
             create(args.profile, args.target, fitted=args.fitted)
         else:
             print(verify(args.profile, args.target, fitted=args.fitted))
-    except (BadZipFile, OSError, ValueError) as error:
+    except (BadZipFile, OSError, TypeError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 
 
