@@ -238,6 +238,24 @@ class ClassicLayoutTests(unittest.TestCase):
             self.assertEqual(simple.title, "Only face")
             self.assertIsNone(simple.plugin_alternate)
 
+    def test_original_game_capture_output_appearances_wait_for_reassignment(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source = root / "Game Capture.iic"
+            entries = {}
+            for index, suffix in enumerate(("RECORDING", "STREAMING")):
+                record = key(index, f"KAT_GAME_CAPTURE_TOGGLE_{suffix}", face={"text": "Idle"})
+                record["keyRenderMap_0"] = {"text": suffix.title()}
+                entries[f"keyMap_{index}"] = record
+            source.write_bytes(layout_file(entries, key_count=2))
+            profile, = read_profiles(source, root / "images")
+            restored = Workspace.from_data(Workspace(profiles=[profile]).to_data()).profile
+            for index, suffix in enumerate(("RECORDING", "STREAMING")):
+                binding = restored.page.keys[f"{index},0"]
+                self.assertEqual((binding.kind, binding.value), ("unavailable", f"KAT_GAME_CAPTURE_TOGGLE_{suffix}"))
+                self.assertEqual(binding.plugin_initial_state, 1)
+                self.assertEqual([binding.plugin_face(state).title for state in (0, 1)], [suffix.title(), "Idle"])
+
     def test_rejects_bad_checksum_invalid_version_duplicate_keys_and_invalid_image(self):
         keys = {"keyMap_0": key(0, "KAT_OBS_SECLECT_SCENE")}
         valid = layout_file(keys)

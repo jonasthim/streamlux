@@ -5,27 +5,58 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from .action_status import ObsStatus
-from .obs import CONFIG_EVENTS, REQUEST_TIMEOUT, Gio, GLib, ObsClient, ObsSource, Soup, obs_identity, obs_session
-from .obs_compat import OBS_KEY_STATES, OBS_TARGET_COLLECTION, obs_state_appearances
+from .obs import (
+    CONFIG_EVENTS,
+    OUTPUT_EVENTS,
+    REQUEST_TIMEOUT,
+    Gio,
+    GLib,
+    ObsClient,
+    ObsSource,
+    Soup,
+    obs_identity,
+    obs_session,
+)
+from .obs_compat import OBS_KEY_OUTPUTS, OBS_KEY_STATES, OBS_TARGET_COLLECTION, obs_state_appearances
 
-FEEDBACK_EVENTS = CONFIG_EVENTS | (1 << 2) | (1 << 3) | (1 << 7)
+FEEDBACK_EVENTS = CONFIG_EVENTS | OUTPUT_EVENTS | (1 << 2) | (1 << 3) | (1 << 7)
 SCENES = ("GetSceneList", "")
 COLLECTION = ("GetSceneCollectionList", "")
 SCENE_EVENTS = {"CurrentProgramSceneChanged", "SceneListChanged", "SceneNameChanged", "SceneCreated", "SceneRemoved"}
 INPUT_EVENTS = {"InputMuteStateChanged", "InputNameChanged", "InputCreated", "InputRemoved"}
 ITEM_EVENTS = {"SceneItemEnableStateChanged", "SceneItemCreated", "SceneItemRemoved"}
+OUTPUT_FEEDBACK = {
+    "record": ("GetRecordStatus", ObsStatus.RECORDING, ObsStatus.RECORDING_STOPPED),
+    "stream": ("GetStreamStatus", ObsStatus.STREAMING, ObsStatus.STREAM_STOPPED),
+    "replay": ("GetReplayBufferStatus", ObsStatus.REPLAY_ACTIVE, ObsStatus.REPLAY_STOPPED),
+}
+OUTPUT_FEEDBACK_EVENTS = {
+    "RecordStateChanged": "record",
+    "StreamStateChanged": "stream",
+    "ReplayBufferStateChanged": "replay",
+}
+OUTPUT_TRANSITIONS = {
+    "OBS_WEBSOCKET_OUTPUT_STARTING": ObsStatus.OUTPUT_STARTING,
+    "OBS_WEBSOCKET_OUTPUT_STOPPING": ObsStatus.OUTPUT_STOPPING,
+    "OBS_WEBSOCKET_OUTPUT_PAUSED": ObsStatus.RECORDING_PAUSED,
+    "OBS_WEBSOCKET_OUTPUT_RECONNECTING": ObsStatus.STREAM_RECONNECTING,
+}
 
 
 @dataclass(frozen=True)
 class ObsFeedbackTarget:
     kind: str
-    name: str
+    name: str = ""
     collection: str = ""
     source: ObsSource | None = None
 
     @classmethod
     def from_binding(cls, binding):
-        if binding is None or binding.kind not in OBS_KEY_STATES or not binding.value.strip():
+        if binding is None or binding.kind not in OBS_KEY_STATES:
+            return None
+        if output := OBS_KEY_OUTPUTS.get(binding.kind):
+            return cls(output)
+        if not binding.value.strip():
             return None
         if binding.kind == "obs_source":
             try:
@@ -38,12 +69,20 @@ class ObsFeedbackTarget:
             return cls(binding.kind, binding.value, collection)
 
     @property
+    def output(self):
+        return self.kind in OUTPUT_FEEDBACK
+
+    @property
     def request(self):
+        if self.output:
+            return OUTPUT_FEEDBACK[self.kind][0], ""
         if self.source:
             return self.source.list_request, self.source.container
         return SCENES if self.kind == "obs_scene" else ("GetInputMute", self.name)
 
     def reading(self, collection, data):
+        if self.output:
+            return self.output_reading(data)
         if not collection or self.collection and self.collection != collection:
             return ObsStatus.UNAVAILABLE
         if self.source:
@@ -62,13 +101,36 @@ class ObsFeedbackTarget:
             return ObsStatus.MUTED if data["inputMuted"] else ObsStatus.LIVE
         return ObsStatus.UNAVAILABLE
 
+    def output_reading(self, data):
+        active = data.get("outputActive")
+        if type(active) is not bool:
+            return ObsStatus.UNAVAILABLE
+        if self.kind == "record" and active and data.get("outputPaused") is True:
+            return ObsStatus.RECORDING_PAUSED
+        if self.kind == "stream" and data.get("outputReconnecting") is True:
+            return ObsStatus.STREAM_RECONNECTING
+        _, running, stopped = OUTPUT_FEEDBACK[self.kind]
+        return running if active else stopped
+
+    def output_event(self, data):
+        state = data.get("outputState")
+        if state in OUTPUT_TRANSITIONS:
+            return OUTPUT_TRANSITIONS[state]
+        _, running, stopped = OUTPUT_FEEDBACK[self.kind]
+        if state in {"OBS_WEBSOCKET_OUTPUT_STARTED", "OBS_WEBSOCKET_OUTPUT_RESUMED", "OBS_WEBSOCKET_OUTPUT_RECONNECTED"}:
+            return running
+        if state == "OBS_WEBSOCKET_OUTPUT_STOPPED":
+            return stopped
+        return ObsStatus.UNAVAILABLE
+
     def affected_by(self, event, details):
         if self.source:
             return (event in {"InputNameChanged", "SceneNameChanged", "SceneRemoved"}
                     or event in ITEM_EVENTS and self.source.container == details.get("sceneName"))
         if self.kind == "obs_scene":
             return event in SCENE_EVENTS
-        return event in INPUT_EVENTS and self.name in (details.get("inputName"), details.get("oldInputName"))
+        return (self.kind == "obs_mute" and event in INPUT_EVENTS
+                and self.name in (details.get("inputName"), details.get("oldInputName")))
 
 
 class ObsMonitor:
@@ -121,8 +183,9 @@ class ObsMonitor:
             self.readings = readings
             self.changed()
 
-    def unavailable(self):
-        self.publish(dict.fromkeys(self.targets, ObsStatus.UNAVAILABLE))
+    def unavailable(self, *, collection_only=False):
+        self.publish({target: self.readings.get(target, ObsStatus.UNAVAILABLE) if collection_only and target.output
+                      else ObsStatus.UNAVAILABLE for target in self.targets})
 
     def connect(self):
         self.retry_source = None
@@ -173,14 +236,21 @@ class ObsMonitor:
     def event(self, data):
         event = data.get("eventType")
         details = data.get("eventData", {})
-        if event == "CurrentSceneCollectionChanging":
+        if output := OUTPUT_FEEDBACK_EVENTS.get(event):
+            target = ObsFeedbackTarget(output)
+            if target in self.targets:
+                reading = target.output_event(details)
+                self.publish({**self.readings, target: reading})
+                if reading is ObsStatus.UNAVAILABLE:
+                    self.queue_refresh()
+        elif event == "CurrentSceneCollectionChanging":
             self.changing_collection = True
             self.remove_source("timeout")
             self.pending = None
-            self.unavailable()
+            self.unavailable(collection_only=True)
         elif event == "CurrentSceneCollectionChanged":
             self.changing_collection = False
-            self.unavailable()
+            self.unavailable(collection_only=True)
             self.queue_refresh()
         elif any(target.affected_by(event, details) for target in self.targets):
             self.queue_refresh()
@@ -194,12 +264,17 @@ class ObsMonitor:
         self.refresh_source = None
         if self.changing_collection:
             return GLib.SOURCE_REMOVE
-        requests = [COLLECTION, *sorted({target.request for target in self.targets})]
+        requests = sorted({target.request for target in self.targets
+                           if not target.output or not self.known_output(target)})
+        if any(not target.output for target in self.targets):
+            requests.insert(0, COLLECTION)
+        self.dirty = False
+        if not requests:
+            return GLib.SOURCE_REMOVE
         frames = [{"requestType": kind, "requestData": {"inputName" if kind == "GetInputMute" else "sceneName": name}
                    if name else {}} for kind, name in requests]
         identifier = uuid4().hex
         self.pending = identifier, requests
-        self.dirty = False
         self.timeout = GLib.timeout_add_seconds(REQUEST_TIMEOUT, self.timed_out)
         ObsClient.send(self.socket, 8, {"requestId": identifier, "requests": frames})
         return GLib.SOURCE_REMOVE
@@ -221,7 +296,14 @@ class ObsMonitor:
             if result.get("requestStatus", {}).get("result") is True:
                 responses[request] = result.get("responseData", {})
         collection = responses.get(COLLECTION, {}).get("currentSceneCollectionName")
-        self.publish({target: target.reading(collection, responses.get(target.request, {})) for target in self.targets})
+        self.publish({target: self.known_output(target) or target.reading(collection, responses.get(target.request, {}))
+                      for target in self.targets})
+
+    def known_output(self, target):
+        if target.output:
+            reading = self.readings.get(target)
+            if reading is not ObsStatus.UNAVAILABLE:
+                return reading
 
     def closed(self, socket):
         if socket is self.socket:

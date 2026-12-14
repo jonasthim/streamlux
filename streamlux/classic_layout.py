@@ -10,7 +10,7 @@ from pathlib import Path
 from .actions import PASTE_LIMIT, elgato_open_target
 from .image_animation import MAX_IMAGE
 from .model import Binding, KeyAppearance, Page, Profile
-from .obs_compat import classic_obs_settings
+from .obs_compat import CLASSIC_OUTPUT_ACTIONS, CLASSIC_RECORD, CLASSIC_STREAM, classic_obs_settings
 from .shortcuts import classic_shortcut
 from .system_monitor import SYSTEM_MONITORS
 from .title_style import TitleStyle
@@ -21,8 +21,6 @@ CLASSIC_FLASHBACK = "KAT_GAME_CAPTURE_SAVE_FLASHBACK_RECORDING"
 CLASSIC_FLASHBACK_LENGTHS = (15, 30, 45, 60, 120, 300, 600, 1200, 1800)
 CLASSIC_SCREENSHOT = "KAT_GAME_CAPTURE_TAKE_SCREENSHOT"
 CLASSIC_SCENE = "KAT_GAME_CAPTURE_SECLECT_SCENE"
-CLASSIC_RECORD = "KAT_GAME_CAPTURE_TOGGLE_RECORDING"
-CLASSIC_STREAM = "KAT_GAME_CAPTURE_TOGGLE_STREAMING"
 CLASSIC_COMMENTARY = "KAT_GAME_CAPTURE_TOGGLE_LIVE_COMMENTARY"
 CLASSIC_TIPEEE_ELEMENT = "KAT_TIPEEE_STREAM_TOGGLE_SCENE_ELEMENT"
 CLASSIC_MONITOR = "KAT_MONITOR"
@@ -242,16 +240,22 @@ def classic_hotkey_switch(record, state, store_image):
     return Binding("hotkey_switch", settings={"shortcut_next": state}, steps=steps)
 
 
-def classic_obs_key(record, kind, state, store_image):
+def classic_obs_key(record, action, state, store_image):
     face, config = classic_state(record, state)
     title, image, style = classic_appearance(face, store_image)
-    binding = Binding(kind, title, image=image, settings=classic_obs_settings(config), title_style=style)
+    kind = OBS_ACTIONS.get(action)
+    default_title = "" if kind is not None else CLASSIC_REPLACEMENTS[action][0]
+    if kind is not None:
+        binding = Binding(kind, title, image=image, settings=classic_obs_settings(config), title_style=style)
+    else:
+        binding = Binding("unavailable", title or default_title, action, image, title_style=style)
     if f"keyRenderMap_{1 - state}" in record:
         face, _ = classic_state(record, 1 - state)
         other_title, other_image, other_style = classic_appearance(face, store_image)
-        alternate = KeyAppearance(other_title, other_image, title_style=other_style)
-        if alternate != KeyAppearance(title, image, title_style=style):
-            binding.settings.setdefault("classic_obs", {})
+        alternate = KeyAppearance(other_title or default_title, other_image, title_style=other_style)
+        if alternate != KeyAppearance(binding.title, image, title_style=style):
+            if kind is not None:
+                binding.settings.setdefault("classic_obs", {})
             binding.plugin_alternate = alternate
             binding.plugin_initial_state = state
     return binding
@@ -275,8 +279,8 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
         if action == "KAT_HOTKEY_TOGGLE":
             page.keys[address] = classic_hotkey_switch(record, state, store_image)
             continue
-        if action in OBS_ACTIONS:
-            page.keys[address] = classic_obs_key(record, OBS_ACTIONS[action], state, store_image)
+        if action in OBS_ACTIONS or action in CLASSIC_OUTPUT_ACTIONS:
+            page.keys[address] = classic_obs_key(record, action, state, store_image)
             continue
         face, config = classic_state(record, state)
         title, image, style = classic_appearance(face, store_image)

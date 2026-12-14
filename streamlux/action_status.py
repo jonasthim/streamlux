@@ -18,12 +18,25 @@ class ObsStatus(Enum):
     LIVE = "OBS input unmuted"
     SHOWN = "OBS source visible"
     HIDDEN = "OBS source hidden"
+    RECORDING = "OBS recording"
+    RECORDING_STOPPED = "OBS recording stopped"
+    RECORDING_PAUSED = "OBS recording paused"
+    STREAMING = "OBS streaming"
+    STREAM_STOPPED = "OBS stream stopped"
+    STREAM_RECONNECTING = "OBS stream reconnecting"
+    REPLAY_ACTIVE = "OBS replay buffer active"
+    REPLAY_STOPPED = "OBS replay buffer stopped"
+    OUTPUT_STARTING = "OBS output starting"
+    OUTPUT_STOPPING = "OBS output stopping"
     UNAVAILABLE = "OBS status unavailable"
 
     @property
     def active(self):
         if self is not ObsStatus.UNAVAILABLE:
-            return self in (ObsStatus.ON_AIR, ObsStatus.LIVE, ObsStatus.SHOWN)
+            return self in (ObsStatus.ON_AIR, ObsStatus.LIVE, ObsStatus.SHOWN,
+                            ObsStatus.RECORDING, ObsStatus.RECORDING_PAUSED,
+                            ObsStatus.STREAMING, ObsStatus.STREAM_RECONNECTING,
+                            ObsStatus.REPLAY_ACTIVE, ObsStatus.OUTPUT_STOPPING)
 
 
 @lru_cache(maxsize=32)
@@ -31,9 +44,19 @@ def status_badge(status, size):
     image = Image.new("RGBA", (64, 64))
     draw = ImageDraw.Draw(image)
     active = status.active if isinstance(status, ObsStatus) else None
-    color = "#82e1be" if active or status is ActionStatus.OK else "#c2c6cd" if active is False else "#ffc465"
+    transitional = status in (ObsStatus.OUTPUT_STARTING, ObsStatus.OUTPUT_STOPPING, ObsStatus.STREAM_RECONNECTING)
+    if transitional or status is ObsStatus.RECORDING_PAUSED:
+        color = "#ffc465"
+    else:
+        color = "#82e1be" if active or status is ActionStatus.OK else "#c2c6cd" if active is False else "#ffc465"
     draw.rounded_rectangle((1, 1, 62, 62), radius=16, fill="#131619", outline=color, width=4)
-    if active is not None:
+    if status is ObsStatus.RECORDING_PAUSED:
+        for x in (21, 35):
+            draw.rounded_rectangle((x, 18, x + 7, 45), radius=2, fill=color)
+    elif transitional:
+        for x in (15, 27, 39):
+            draw.ellipse((x, 28, x + 8, 36), fill=color)
+    elif active is not None:
         draw.ellipse((18, 18, 45, 45), fill=color if active else None, outline=color, width=5)
     elif status is ActionStatus.OK:
         draw.line(((17, 33), (27, 43), (46, 22)), fill=color, width=7, joint="curve")

@@ -39,6 +39,56 @@ class ObsMonitorTests(unittest.TestCase):
         settings[OBS_STATE_APPEARANCES] = True
         self.assertEqual(monitor.alternate_face(binding), binding.plugin_alternate)
 
+    def test_output_events_keep_paused_recording_and_survive_a_collection_change(self):
+        monitor = ObsMonitor(lambda: None)
+        self.addCleanup(monitor.close)
+        record = Binding("obs_record", "Recording", settings={OBS_STATE_APPEARANCES: True},
+                         plugin_alternate=KeyAppearance("Stopped"))
+        scene = Binding("obs_scene", "Studio", "Studio", settings={OBS_TARGET_COLLECTION: "Live"})
+        recording_target = ObsFeedbackTarget.from_binding(record)
+        scene_target = ObsFeedbackTarget.from_binding(scene)
+        monitor.targets = {recording_target, scene_target}
+        request = recording_target.request
+        monitor.pending = "older-state", [request]
+        monitor.event({"eventType": "RecordStateChanged", "eventData": {
+            "outputState": "OBS_WEBSOCKET_OUTPUT_PAUSED", "outputActive": False,
+        }})
+        monitor.snapshot_received({"requestId": "older-state", "results": [{
+            "requestType": request[0], "requestStatus": {"result": True},
+            "responseData": {"outputActive": True, "outputPaused": False},
+        }]})
+        self.assertIs(monitor.status(record), ObsStatus.RECORDING_PAUSED)
+        self.assertIsNone(monitor.alternate_face(record))
+        monitor.event({"eventType": "CurrentSceneCollectionChanging"})
+        self.assertIs(monitor.status(scene), ObsStatus.UNAVAILABLE)
+        self.assertIs(monitor.status(record), ObsStatus.RECORDING_PAUSED)
+        monitor.event({"eventType": "CurrentSceneCollectionChanged"})
+        self.assertIs(monitor.status(record), ObsStatus.RECORDING_PAUSED)
+        monitor.event({"eventType": "RecordStateChanged", "eventData": {
+            "outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED", "outputActive": False,
+        }})
+        self.assertIs(monitor.status(record), ObsStatus.RECORDING_STOPPED)
+        self.assertEqual(monitor.alternate_face(record), record.plugin_alternate)
+
+    def test_output_actions_share_their_status_and_ignore_the_scene_collection(self):
+        for kinds, request, on, off in (
+            (("obs_record",), "GetRecordStatus", ObsStatus.RECORDING, ObsStatus.RECORDING_STOPPED),
+            (("obs_stream", "obs_stream_start", "obs_stream_stop"), "GetStreamStatus", ObsStatus.STREAMING,
+             ObsStatus.STREAM_STOPPED),
+            (("obs_replay_start", "obs_replay_stop", "obs_replay_save"), "GetReplayBufferStatus", ObsStatus.REPLAY_ACTIVE,
+             ObsStatus.REPLAY_STOPPED),
+        ):
+            targets = {ObsFeedbackTarget.from_binding(Binding(kind)) for kind in kinds}
+            target, = targets
+            self.assertEqual(target.request, (request, ""))
+            self.assertIs(target.reading(None, {"outputActive": True}), on)
+            self.assertIs(target.reading(None, {"outputActive": False}), off)
+        record = ObsFeedbackTarget.from_binding(Binding("obs_record"))
+        self.assertIs(record.reading(None, {"outputActive": True, "outputPaused": True}), ObsStatus.RECORDING_PAUSED)
+        stream = ObsFeedbackTarget.from_binding(Binding("obs_stream"))
+        self.assertIs(stream.reading(None, {"outputActive": True, "outputReconnecting": True}),
+                      ObsStatus.STREAM_RECONNECTING)
+
     def wait_until(self, condition):
         context = GLib.MainContext.default()
         deadline = time.monotonic() + 3

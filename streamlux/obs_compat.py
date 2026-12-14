@@ -13,17 +13,35 @@ ELGATO_OBS_ACTIONS = {
 }
 TARGET_FIELDS = {"sceneCollection", "sceneId", "sceneItemId", "sourceId"}
 CLASSIC_OBS_FIELDS = ("sceneCollectionName", "sceneName", "sourceName", "sourceIdStr")
+CLASSIC_RECORD = "KAT_GAME_CAPTURE_TOGGLE_RECORDING"
+CLASSIC_STREAM = "KAT_GAME_CAPTURE_TOGGLE_STREAMING"
+CLASSIC_OUTPUT_ACTIONS = {CLASSIC_RECORD: "obs_record", CLASSIC_STREAM: "obs_stream"}
 OBS_TARGET_COLLECTION = "obs_target_collection"
 OBS_STATE_APPEARANCES = "obs_state_appearances"
+OBS_KEY_OUTPUTS = {
+    "obs_record": "record",
+    "obs_stream": "stream",
+    "obs_stream_start": "stream",
+    "obs_stream_stop": "stream",
+    "obs_replay_start": "replay",
+    "obs_replay_stop": "replay",
+    "obs_replay_save": "replay",
+}
+OUTPUT_KEY_STATES = {
+    "record": ("Recording", "Stopped"),
+    "stream": ("Streaming", "Stopped"),
+    "replay": ("Buffering", "Stopped"),
+}
 OBS_KEY_STATES = {
     "obs_scene": ("On air", "Off air"),
     "obs_mute": ("Unmuted", "Muted"),
     "obs_source": ("Visible", "Hidden"),
+    **{kind: OUTPUT_KEY_STATES[output] for kind, output in OBS_KEY_OUTPUTS.items()},
 }
 
 
 def classic_obs(kind, settings):
-    return kind in OBS_KEY_STATES and isinstance(settings.get("classic_obs"), dict)
+    return kind in {"obs_scene", "obs_mute", "obs_source"} and isinstance(settings.get("classic_obs"), dict)
 
 
 def obs_state_appearances(kind, settings):

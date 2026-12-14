@@ -229,7 +229,9 @@ Use **Choose OBS scene source** to select a scene or group and the specific sour
 
 Scene, input mute, and source visibility keys show live OBS status in the editor, floating controls, and on the deck. A filled badge means the scene is on air, the input is unmuted, or the source is visible. An outline shows the opposite state. An amber badge means Streamlux cannot confirm the state. Hover over the key on screen to read its status.
 
-Enable **Use separate OBS appearances** to give each state its own title, image, and title style. The editor starts both states from the key’s current appearance. Choose which state to show when OBS is unavailable. Turning off separate appearances keeps that fallback as the shared appearance.
+Recording, streaming, and replay keys also show live output status. A filled badge means the output is running, and an outline means it has stopped. Amber dots show a transition. A pause symbol shows that a recording is paused. Hover over an on-screen key to read the state.
+
+Enable **Use separate OBS appearances** to give active and inactive states their own titles, images, and title styles. The editor starts both states from the key’s current appearance. Choose which state to show when OBS is unavailable. Turning off separate appearances keeps that fallback as the shared appearance.
 
 Profiles from Elgato Stream Deck 5.2 can bring their standalone OBS keys into the native integration. Use **Review profile setup** to select local scenes, audio inputs, and scene sources. Recording and streaming use the outputs configured in your local OBS. A Windows profile export keeps the original Elgato OBS action and settings. Reimport the Elgato archive to convert OBS keys imported by an older Streamlux release.
 
@@ -238,6 +240,8 @@ For the original Elgato Stream Deck 1.0.0.708 app, export the layout from **Pref
 If the original layout includes a saved OBS Scene, Mixer Audio, or Source target, open its scene collection in OBS and use **Match saved OBS target** in the binding editor. Review the match and save the binding to use it. If the names have changed or multiple source instances share a name, choose the local target manually. Reimport an older layout to recover the original OBS names.
 
 When an original OBS key has two appearances, Streamlux keeps both titles, images, and title styles. Choose the appearance for each state in the binding editor. **Appearance when OBS is unavailable** sets what the key shows until its live state is confirmed. Reimport an earlier layout to recover its second appearance.
+
+Original Game Capture Record and Stream keys also keep both appearances. Confirm their OBS replacements under **Review profile setup** to use them on Linux.
 
 For a **TipeeeStream scene element**, enter your account API key under **Settings → TipeeeStream**, test the connection, and save. Choose a scene and an element with a trigger configured in TipeeeStream. Assign it to a key, dial, or sequence step. Streamlux reports when it has sent the trigger. TipeeeStream controls the effect on the scene. The API key stays in local settings outside workspace backups and shared profiles. For an imported Scene Element key, use **Review profile setup** to find and reassign it. [TipeeeStream remote actions](https://api.tipeeestream.com/api-doc/remote)
 

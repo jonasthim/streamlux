@@ -154,6 +154,7 @@ from .obs import (
     default_screenshot_folder,
 )
 from .obs_compat import (
+    CLASSIC_OUTPUT_ACTIONS,
     OBS_KEY_STATES,
     OBS_STATE_APPEARANCES,
     OBS_TARGET_COLLECTION,
@@ -3909,6 +3910,7 @@ class MainWindow(Gtk.ApplicationWindow):
         obs_faces = Gtk.Stack(vhomogeneous=False)
         self.editor.append(obs_faces)
         obs_face_drafts = {}
+        classic_output = CLASSIC_OUTPUT_ACTIONS.get(binding.value) if binding.kind == "unavailable" else None
 
         def shared_obs_face():
             return KeyAppearance(title.get_text(), draft_image[0], show_title.get_active(), title_appearance.read())
@@ -3928,7 +3930,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if visible:
                 if kind not in obs_face_drafts:
                     primary = shared_obs_face()
-                    saved_alternate = binding.plugin_alternate if kind == binding.kind else None
+                    saved_alternate = binding.plugin_alternate if kind in (binding.kind, classic_output) else None
                     initial = binding.plugin_initial_state if saved_alternate is not None else 0
                     alternate = saved_alternate or primary
                     set_obs_faces(kind, initial, (alternate, primary) if initial else (primary, alternate))
@@ -4472,7 +4474,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 if kind == "plugin" and not self.plugins.user_title_enabled(argument):
                     appearance = (KeyAppearance(binding.title, draft_image[0], binding.show_title, binding.title_style)
                                   if same_action else KeyAppearance(image=draft_image[0]))
-                keep_obs_faces = imported_obs or (saved_obs_faces and not separate_obs_faces.get_visible())
+                keep_obs_faces = (imported_obs or (saved_obs_faces and not separate_obs_faces.get_visible())
+                                  or (same_action and classic_output is not None))
                 initial = binding.plugin_initial_state if keep_obs_faces else 0
                 alternate = binding.plugin_alternate if keep_obs_faces else None
                 if obs_faces.get_visible():
@@ -4513,7 +4516,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 for state, text_changed in changed_titles.items():
                     self.plugins.notify_title_changed(updated, text_changed=text_changed, state=state)
 
-        kind_picker.connect("notify::selected", visibility)
+        def action_visibility(*_):
+            kind = actions[kind_picker.get_selected()][0]
+            if (kind == classic_output and binding.plugin_alternate is not None and kind not in obs_face_drafts
+                    and not separate_obs_faces.get_active() and (group == "keys" or wheel)):
+                separate_obs_faces.set_active(True)
+            else:
+                visibility()
+
+        kind_picker.connect("notify::selected", action_visibility)
         separate_obs_faces.connect("toggled", toggle_obs_faces)
         def update_draft(*_):
             kind, action, _, _ = actions[kind_picker.get_selected()]
