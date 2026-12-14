@@ -71,7 +71,15 @@ from .model import (
     uid,
     windows_profile_application,
 )
-from .obs_compat import ELGATO_OBS_ACTIONS, ELGATO_OBS_OWNER, original_obs
+from .obs_compat import (
+    ELGATO_OBS_ACTIONS,
+    ELGATO_OBS_OWNER,
+    OBS_STUDIO_MODE_ACTION,
+    OBS_STUDIO_MODES,
+    OBS_STUDIO_OWNER,
+    OBS_STUDIO_STATES,
+    original_obs,
+)
 from .panel_target import windows_panel_settings
 from .profile_fitting import (
     KEY_COORDINATES,
@@ -449,6 +457,15 @@ class ActionPackage:
             return None
         if kind == "plugin":
             return self.plugin_record(binding, controller, multi=multi)
+        if kind in OBS_STUDIO_MODES:
+            if controller != "Keypad" or multi != (kind in OBS_STUDIO_STATES):
+                raise ValueError("Windows OBS Studio Mode uses a toggle on keys and Enable or Disable inside Multi Actions")
+            states = [self.state(binding.plugin_face(index), include_style_defaults=False) for index in (0, 1)]
+            owner = binding.plugin_source if binding.plugin_source.get("UUID") == OBS_STUDIO_OWNER["UUID"] else None
+            record = self.record(OBS_STUDIO_MODE_ACTION, binding, name="Studio Mode",
+                                 plugin=owner or OBS_STUDIO_OWNER, states=states)
+            record["State"] = OBS_STUDIO_STATES.index(kind) if multi else binding.plugin_initial_state
+            return record
         if original := original_obs(kind, binding.settings):
             action, settings = original
             name = ELGATO_OBS_ACTIONS[action][1]

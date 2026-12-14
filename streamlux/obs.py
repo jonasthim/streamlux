@@ -15,6 +15,7 @@ gi.require_version("Soup", "3.0")
 from gi.repository import Gio, GLib, Soup
 
 from .model import atomic_file
+from .obs_compat import OBS_STUDIO_MODES
 
 OBS_TARGETS = {"obs_scene": "scene", "obs_mute": "input"}
 OBS_OUTPUT_ACTIONS = {
@@ -26,13 +27,16 @@ OBS_OUTPUT_ACTIONS = {
     "obs_replay_stop": "StopReplayBuffer",
     "obs_replay_save": "SaveReplayBuffer",
 }
-OBS_ACTIONS = (*OBS_TARGETS, "obs_source", "obs_screenshot", *OBS_OUTPUT_ACTIONS)
+OBS_ACTIONS = (*OBS_TARGETS, "obs_source", "obs_screenshot", *OBS_OUTPUT_ACTIONS, *OBS_STUDIO_MODES)
 VISIBILITY_MODES = ("Toggle", "Show", "Hide")
 REQUEST_TIMEOUT = 8
 REPLAY_SAVE_TIMEOUT = 30
 CONFIG_EVENTS = 1 << 1
 COLLECTION_EVENTS = {"CurrentSceneCollectionChanging", "CurrentSceneCollectionChanged"}
 OUTPUT_EVENTS = 1 << 6
+UI_EVENTS = 1 << 10
+GET_STUDIO_MODE = "GetStudioModeEnabled"
+SET_STUDIO_MODE = "SetStudioModeEnabled"
 OUTPUT_STATES = {"OBS_WEBSOCKET_OUTPUT_STARTED": True, "OBS_WEBSOCKET_OUTPUT_STOPPED": False}
 OUTPUT_NOTIFICATIONS = {
     "ToggleRecord": "RecordStateChanged",
@@ -158,6 +162,12 @@ def program_scene(response):
 
 
 @dataclass
+class StudioModeChange:
+    desired: bool | None
+    target: bool | None = None
+
+
+@dataclass
 class ObsRequest:
     client: "ObsClient"
     config: ObsSettings
@@ -178,6 +188,7 @@ class ObsRequest:
     visibility: str = "Toggle"
     screenshot: bool = False
     scene_pair: tuple[str, str] | None = None
+    studio_mode: StudioModeChange | None = None
     collection: str = ""
     next_operation: tuple[str, dict] | None = None
 
@@ -199,6 +210,9 @@ class ObsClient:
 
     def save_program_screenshot(self, config, callback=None):
         return self.request(config, "GetCurrentProgramScene", callback=callback, screenshot=True)
+
+    def set_studio_mode(self, config, desired, callback=None):
+        return self.request(config, GET_STUDIO_MODE, callback=callback, studio_mode=StudioModeChange(desired))
 
     def switch_program_scene(self, config, scene, return_scene, callback=None, *, collection=""):
         return self.request(config, "GetCurrentProgramScene", callback=callback, scene_pair=(scene, return_scene),
@@ -243,7 +257,7 @@ class ObsClient:
         return self.request(config, operation, arguments, matched, collection=target.collection)
 
     def request(self, config, name, arguments=None, callback=None, *,
-                source=None, visibility="Toggle", screenshot=False, scene_pair=None, collection=""):
+                source=None, visibility="Toggle", screenshot=False, scene_pair=None, studio_mode=None, collection=""):
         if self.active:
             raise ValueError("An OBS request is already in progress")
         if not isinstance(collection, str) or "\0" in collection:
@@ -257,7 +271,7 @@ class ObsClient:
             operation, arguments = "GetSceneCollectionList", {}
         request = ObsRequest(self, config, operation, arguments, callback,
                              source=source, visibility=visibility, output_command=output_command,
-                             screenshot=screenshot, scene_pair=scene_pair, collection=collection,
+                             screenshot=screenshot, scene_pair=scene_pair, studio_mode=studio_mode, collection=collection,
                              next_operation=next_operation)
         self.active = request
         message = Soup.Message.new("GET", f"ws://127.0.0.1:{config.port}")
@@ -348,6 +362,8 @@ class ObsClient:
                     self.screenshot_reply(request, response)
                 elif request.scene_pair is not None:
                     self.scene_switch_reply(request, response)
+                elif request.studio_mode is not None:
+                    self.studio_mode_reply(request, response)
                 elif output:
                     self.output_reply(request, response)
                 else:
@@ -356,6 +372,29 @@ class ObsClient:
                     self.finish(request, data=response)
         except (KeyError, TypeError, ValueError):
             self.finish(request, error="Received an invalid OBS WebSocket response")
+
+    def studio_mode_reply(self, request, response):
+        change = request.studio_mode
+        if request.name == SET_STUDIO_MODE:
+            request.name, request.arguments = GET_STUDIO_MODE, {}
+            self.send_request(request)
+            return
+        enabled = response.get("studioModeEnabled")
+        if type(enabled) is not bool:
+            raise ValueError("Invalid OBS Studio Mode state")
+        if change.target is not None:
+            if enabled is change.target:
+                self.finish(request, data=response)
+            else:
+                self.finish(request, error="OBS Studio Mode did not switch to the requested state")
+            return
+        target = not enabled if change.desired is None else change.desired
+        if enabled is target:
+            self.finish(request, data=response)
+            return
+        change.target = target
+        request.name, request.arguments = SET_STUDIO_MODE, {"studioModeEnabled": target}
+        self.send_request(request)
 
     def scene_switch_reply(self, request, response):
         if request.name == "SetCurrentProgramScene":

@@ -51,6 +51,7 @@ SYMBOLS = {
     "obs_stream": "↔", "obs_stream_start": "▶", "obs_stream_stop": "■",
     "obs_replay_start": "▶", "obs_replay_stop": "■", "obs_replay_save": "↶",
     "obs_screenshot": "▣",
+    "obs_studio_mode": "◫", "obs_studio_enable": "◫", "obs_studio_disable": "◫",
     "tipeee_trigger": "▣",
     "twitch_viewers": "●",
     "twitch_message": "▤",

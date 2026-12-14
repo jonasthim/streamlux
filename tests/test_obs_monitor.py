@@ -11,6 +11,29 @@ from streamlux.obs_monitor import FEEDBACK_EVENTS, ObsFeedbackTarget, ObsMonitor
 
 
 class ObsMonitorTests(unittest.TestCase):
+    def test_studio_mode_variants_share_feedback_without_a_scene_collection(self):
+        monitor = ObsMonitor(lambda: None)
+        self.addCleanup(monitor.close)
+        binding = Binding("obs_studio_mode", "Studio on", settings={OBS_STATE_APPEARANCES: True},
+                          plugin_alternate=KeyAppearance("Studio off"))
+        target = ObsFeedbackTarget.from_binding(binding)
+        for kind in ("obs_studio_enable", "obs_studio_disable"):
+            self.assertEqual(ObsFeedbackTarget.from_binding(Binding(kind)), target)
+        monitor.targets = {target}
+        self.assertEqual(target.request, ("GetStudioModeEnabled", ""))
+        self.assertFalse(target.collection_bound)
+        self.assertIs(target.reading(None, {"studioModeEnabled": 1}), ObsStatus.UNAVAILABLE)
+        monitor.readings[target] = target.reading(None, {"studioModeEnabled": False})
+        self.assertIs(monitor.status(binding), ObsStatus.STUDIO_MODE_OFF)
+        self.assertEqual(monitor.alternate_face(binding), binding.plugin_alternate)
+        monitor.event({"eventType": "CurrentSceneCollectionChanging"})
+        self.assertIs(monitor.status(binding), ObsStatus.STUDIO_MODE_OFF)
+        monitor.event({"eventType": "StudioModeStateChanged"})
+        self.assertTrue(monitor.dirty)
+        monitor.readings[target] = target.reading(None, {"studioModeEnabled": True})
+        self.assertIs(monitor.status(binding), ObsStatus.STUDIO_MODE_ON)
+        self.assertIsNone(monitor.alternate_face(binding))
+
     def test_authored_obs_faces_round_trip_and_keep_the_fallback_until_status_arrives(self):
         binding = Binding("obs_mute", "Mic muted", "Mic", settings={OBS_STATE_APPEARANCES: True},
                           plugin_alternate=KeyAppearance("Mic live"), plugin_initial_state=1)

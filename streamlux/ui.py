@@ -161,6 +161,7 @@ from .obs import (
 from .obs_compat import (
     OBS_KEY_STATES,
     OBS_STATE_APPEARANCES,
+    OBS_STUDIO_MODES,
     OBS_TARGET_COLLECTION,
     classic_obs,
     obs_state_appearances,
@@ -7253,6 +7254,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash(f"OBS saved replay to {data['savedReplayPath']}")
             elif kind == "obs_screenshot":
                 self.flash(f"OBS saved screenshot to {data['savedScreenshotPath']}")
+            elif kind in OBS_STUDIO_MODES:
+                state = "enabled" if data["studioModeEnabled"] else "disabled"
+                self.flash(f"OBS Studio Mode {state}")
             else:
                 state = "active" if data["outputActive"] else "stopped"
                 self.flash(f"OBS streaming is {state}")
@@ -7272,6 +7276,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                                   binding.settings.get("obs_visibility", "Toggle"), done)
         if kind == "obs_screenshot":
             return self.obs.save_program_screenshot(self.checked_obs_settings(), done)
+        if kind in OBS_STUDIO_MODES:
+            return self.obs.set_studio_mode(self.checked_obs_settings(), OBS_STUDIO_MODES[kind], done)
         return self.request_obs(OBS_OUTPUT_ACTIONS[kind], callback=done)
 
     def report_playback(self, binding, error):

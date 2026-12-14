@@ -7,8 +7,10 @@ from uuid import uuid4
 from .action_status import ObsStatus
 from .obs import (
     CONFIG_EVENTS,
+    GET_STUDIO_MODE,
     OUTPUT_EVENTS,
     REQUEST_TIMEOUT,
+    UI_EVENTS,
     Gio,
     GLib,
     ObsClient,
@@ -17,11 +19,12 @@ from .obs import (
     obs_identity,
     obs_session,
 )
-from .obs_compat import OBS_KEY_OUTPUTS, OBS_KEY_STATES, OBS_TARGET_COLLECTION, obs_state_appearances
+from .obs_compat import OBS_KEY_OUTPUTS, OBS_KEY_STATES, OBS_STUDIO_MODES, OBS_TARGET_COLLECTION, obs_state_appearances
 
-FEEDBACK_EVENTS = CONFIG_EVENTS | OUTPUT_EVENTS | (1 << 2) | (1 << 3) | (1 << 7)
+FEEDBACK_EVENTS = CONFIG_EVENTS | OUTPUT_EVENTS | UI_EVENTS | (1 << 2) | (1 << 3) | (1 << 7)
 SCENES = ("GetSceneList", "")
 COLLECTION = ("GetSceneCollectionList", "")
+STUDIO_MODE = "studio_mode"
 SCENE_EVENTS = {"CurrentProgramSceneChanged", "SceneListChanged", "SceneNameChanged", "SceneCreated", "SceneRemoved"}
 INPUT_EVENTS = {"InputMuteStateChanged", "InputNameChanged", "InputCreated", "InputRemoved"}
 ITEM_EVENTS = {"SceneItemEnableStateChanged", "SceneItemCreated", "SceneItemRemoved"}
@@ -56,6 +59,8 @@ class ObsFeedbackTarget:
             return None
         if output := OBS_KEY_OUTPUTS.get(binding.kind):
             return cls(output)
+        if binding.kind in OBS_STUDIO_MODES:
+            return cls(STUDIO_MODE)
         if not binding.value.strip():
             return None
         if binding.kind == "obs_source":
@@ -73,9 +78,15 @@ class ObsFeedbackTarget:
         return self.kind in OUTPUT_FEEDBACK
 
     @property
+    def collection_bound(self):
+        return not self.output and self.kind != STUDIO_MODE
+
+    @property
     def request(self):
         if self.output:
             return OUTPUT_FEEDBACK[self.kind][0], ""
+        if self.kind == STUDIO_MODE:
+            return GET_STUDIO_MODE, ""
         if self.source:
             return self.source.list_request, self.source.container
         return SCENES if self.kind == "obs_scene" else ("GetInputMute", self.name)
@@ -83,6 +94,11 @@ class ObsFeedbackTarget:
     def reading(self, collection, data):
         if self.output:
             return self.output_reading(data)
+        if self.kind == STUDIO_MODE:
+            enabled = data.get("studioModeEnabled")
+            if type(enabled) is bool:
+                return ObsStatus.STUDIO_MODE_ON if enabled else ObsStatus.STUDIO_MODE_OFF
+            return ObsStatus.UNAVAILABLE
         if not collection or self.collection and self.collection != collection:
             return ObsStatus.UNAVAILABLE
         if self.source:
@@ -124,6 +140,8 @@ class ObsFeedbackTarget:
         return ObsStatus.UNAVAILABLE
 
     def affected_by(self, event, details):
+        if self.kind == STUDIO_MODE:
+            return event == "StudioModeStateChanged"
         if self.source:
             return (event in {"InputNameChanged", "SceneNameChanged", "SceneRemoved"}
                     or event in ITEM_EVENTS and self.source.container == details.get("sceneName"))
@@ -184,8 +202,9 @@ class ObsMonitor:
             self.changed()
 
     def unavailable(self, *, collection_only=False):
-        self.publish({target: self.readings.get(target, ObsStatus.UNAVAILABLE) if collection_only and target.output
-                      else ObsStatus.UNAVAILABLE for target in self.targets})
+        self.publish({target: self.readings.get(target, ObsStatus.UNAVAILABLE)
+                      if collection_only and not target.collection_bound else ObsStatus.UNAVAILABLE
+                      for target in self.targets})
 
     def connect(self):
         self.retry_source = None
@@ -266,7 +285,7 @@ class ObsMonitor:
             return GLib.SOURCE_REMOVE
         requests = sorted({target.request for target in self.targets
                            if not target.output or not self.known_output(target)})
-        if any(not target.output for target in self.targets):
+        if any(target.collection_bound for target in self.targets):
             requests.insert(0, COLLECTION)
         self.dirty = False
         if not requests:

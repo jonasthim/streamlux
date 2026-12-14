@@ -42,6 +42,7 @@ from streamlux.model import (
     Store,
     Workspace,
 )
+from streamlux.obs_compat import OBS_STATE_APPEARANCES
 from streamlux.profile_setup import setup_issues
 from streamlux.panel_target import panel_profile, panel_target
 from streamlux.resource_assets import store_resource
@@ -53,6 +54,62 @@ from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_modern_obs_studio_mode_preserves_windows_toggle_and_explicit_multi_states(self):
+        studio_mode = "com.elgato.obsstudio.studiomode"
+        studio = {"UUID": studio_mode, "Settings": {}, "OverrideState": -1,
+                  "States": [{"Title": "Preview on"}, {"Title": "Preview off", "ShowTitle": False}]}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source = root / "obs.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("obs.sdProfile/manifest.json", json.dumps({"Name": "OBS Studio Mode", "Actions": {
+                    "0,0": {**studio, "State": 1},
+                    "1,0": {"UUID": "com.elgato.streamdeck.multiactions.routine", "Actions": [{"Actions": [
+                        {**studio, "State": 0}, {**studio, "State": 1}, {**studio, "State": 2},
+                    ]}]},
+                    "2,0": {**studio, "Settings": {"futureOption": True}},
+                    "3,0": {**studio, "OverrideState": 1},
+                }}))
+            profile, = read_profiles(source)
+            store = Store(root / "workspace.json")
+            backup = root / "workspace.streamlux"
+            export_backup(backup, Workspace(profiles=[profile]), store.images)
+            restored, _ = read_backup(backup)
+            profile = restored.profile
+            keys = profile.pages[0].keys
+            standalone = keys["0,0"]
+            enable, disable, unknown = keys["1,0"].steps
+            self.assertEqual((standalone.kind, enable.kind, disable.kind),
+                             ("obs_studio_mode", "obs_studio_enable", "obs_studio_disable"))
+            self.assertEqual((standalone.title, standalone.show_title), ("Preview off", False))
+            for binding in (standalone, enable, disable):
+                self.assertIs(binding.settings[OBS_STATE_APPEARANCES], True)
+                self.assertEqual([binding.plugin_face(i).title for i in (0, 1)], ["Preview on", "Preview off"])
+            for binding in (unknown, keys["2,0"], keys["3,0"]):
+                self.assertEqual((binding.kind, binding.value), ("plugin", studio_mode))
+
+            keys["1,0"].steps = [enable, disable, Binding("obs_studio_disable")]
+            del keys["2,0"], keys["3,0"]
+            output = root / "windows.streamDeckProfile"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck MK.2")
+            self.assertEqual(plan.omissions, [])
+            plan.save(output)
+            with zipfile.ZipFile(output) as archive:
+                actions = {address: record for path in archive.namelist() if path.endswith("/manifest.json")
+                           for controller in json.loads(archive.read(path)).get("Controllers", [])
+                           if controller["Type"] == "Keypad" for address, record in (controller["Actions"] or {}).items()}
+            children = actions["1,0"]["Actions"][0]["Actions"]
+            records = [actions["0,0"], *children]
+            self.assertEqual([record["State"] for record in records], [1, 0, 1, 1])
+            for record in records:
+                self.assertEqual((record["UUID"], record["Settings"]), (studio_mode, {}))
+                self.assertEqual(record["Plugin"]["UUID"], "com.elgato.obsstudio")
+                self.assertEqual(len(record["States"]), 2)
+            self.assertEqual([state["Title"] for state in records[2]["States"]], ["Preview on", "Preview off"])
+            windows_profile, = read_profiles(output)
+            self.assertEqual([step.kind for step in windows_profile.pages[0].keys["1,0"].steps],
+                             ["obs_studio_enable", "obs_studio_disable", "obs_studio_disable"])
+
     def test_legacy_obs_keys_import_natively_and_keep_the_original_windows_assignments(self):
         prefix = "com.elgato.streamdeck.obs"
         defaults = dict.fromkeys(("sceneCollection", "sceneId", "sceneItemId", "sourceId"), "")

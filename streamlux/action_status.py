@@ -26,6 +26,8 @@ class ObsStatus(Enum):
     STREAM_RECONNECTING = "OBS stream reconnecting"
     REPLAY_ACTIVE = "OBS replay buffer active"
     REPLAY_STOPPED = "OBS replay buffer stopped"
+    STUDIO_MODE_ON = "OBS Studio Mode on"
+    STUDIO_MODE_OFF = "OBS Studio Mode off"
     OUTPUT_STARTING = "OBS output starting"
     OUTPUT_STOPPING = "OBS output stopping"
     UNAVAILABLE = "OBS status unavailable"
@@ -36,7 +38,7 @@ class ObsStatus(Enum):
             return self in (ObsStatus.ON_AIR, ObsStatus.LIVE, ObsStatus.SHOWN,
                             ObsStatus.RECORDING, ObsStatus.RECORDING_PAUSED,
                             ObsStatus.STREAMING, ObsStatus.STREAM_RECONNECTING,
-                            ObsStatus.REPLAY_ACTIVE, ObsStatus.OUTPUT_STOPPING)
+                            ObsStatus.REPLAY_ACTIVE, ObsStatus.STUDIO_MODE_ON, ObsStatus.OUTPUT_STOPPING)
 
 
 class TwitchStatus(Enum):

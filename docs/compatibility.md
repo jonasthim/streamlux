@@ -68,7 +68,13 @@ Stream Deck 5.2.1 build 15025 bundled OBS integration 1.0. Assigning its five OB
 | `Stream_Deck_5.2.1.15025.msi` | `52fc0361df919a7889639418d6bcf0e68d7cd2e93fd3214ec7b35072b223b417` |
 | `StreamDeck.exe` | `238860a4e0ecdff204b646273eb02bb31b6555c9cca41d0d1ea7f5ffcdf12fe1` |
 
-Streamlux translates standalone Scene, Mixer Audio, Source, Record, and Stream keys with supported settings. Choose scene, input, and source targets in OBS on Linux. Record and Stream run as toggles. Windows profile exports retain the original binding settings and state appearances. Multi Actions and the separate OBS Studio Marketplace plugin continue through the SDK compatibility path. [Elgato 5.3 release notes](https://help.elgato.com/hc/en-us/articles/7268079716493-Elgato-Stream-Deck-5-3-Release-Notes)
+Streamlux translates standalone Scene, Mixer Audio, Source, Record, and Stream keys with supported settings. Choose scene, input, and source targets in OBS on Linux. Record and Stream run as toggles. Windows profile exports retain the original binding settings and state appearances. Legacy OBS Multi Actions continue through the SDK compatibility path. [Elgato 5.3 release notes](https://help.elgato.com/hc/en-us/articles/7268079716493-Elgato-Stream-Deck-5-3-Release-Notes)
+
+## OBS Studio Mode
+
+The OBS Studio Marketplace plugin 3.0.2.30 ships the `com.elgato.obsstudio.studiomode` action. Its standalone key toggles Studio Mode. Inside a Multi Action, state 0 enables Studio Mode and state 1 disables it. Streamlux imports these assignments with their separate key appearances and exports the same action and states for Windows. Other Marketplace OBS assignments continue through SDK compatibility. [Elgato OBS Studio integration](https://help.elgato.com/hc/en-us/articles/360028239431-Elgato-Stream-Deck-OBS-Studio-Integration) · [Elgato SDK key states](https://docs.elgato.com/streamdeck/sdk/guides/keys/)
+
+Native actions use `GetStudioModeEnabled` and `SetStudioModeEnabled`, and the displays refresh on `StudioModeStateChanged`. An explicit Enable or Disable finishes immediately if OBS is already in that state. Streamlux confirms changes over obs-websocket before advancing a sequence. [OBS WebSocket 5.3.4 protocol](https://github.com/obsproject/obs-websocket/blob/5.3.4/docs/generated/protocol.md)
 
 ## Stream Deck 8.0 release
 

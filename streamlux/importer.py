@@ -46,7 +46,15 @@ from .model import (
     source_device_model,
     windows_profile_application,
 )
-from .obs_compat import ELGATO_OBS_ACTIONS, ELGATO_OBS_OWNER, elgato_obs_kind
+from .obs_compat import (
+    ELGATO_OBS_ACTIONS,
+    ELGATO_OBS_OWNER,
+    OBS_STATE_APPEARANCES,
+    OBS_STUDIO_MODE_ACTION,
+    OBS_STUDIO_OWNER,
+    OBS_STUDIO_STATES,
+    elgato_obs_kind,
+)
 from .panel_target import PANEL_PROFILE, panel_profile
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
@@ -241,7 +249,7 @@ def _sequence_groups(raw, count):
     return (steps + [[] for _ in range(count - len(steps))])[:count]
 
 
-def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False, resources=None):
+def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False, multi=False, resources=None):
     if not isinstance(raw, dict):
         raise TypeError(f"Expected an action object in {parent}")
     action = str(raw.get("UUID", ""))
@@ -255,9 +263,16 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                       show_title=state.get("ShowTitle") is not False,
                       folder_exit_ms=elgato_exit_delay(raw.get("AutoExit")), title_style=TitleStyle.from_elgato(state))
     target = settings.get("ProfileUUID")
-    obs_kind = (elgato_obs_kind(action, settings)
-                if keypad and not child and not raw.get("Resources") and raw.get("OverrideState") in (None, -1)
-                else None)
+    obs_kind = None
+    if not raw.get("Resources") and raw.get("OverrideState") in (None, -1):
+        if keypad and not child:
+            obs_kind = elgato_obs_kind(action, settings)
+        if (action == OBS_STUDIO_MODE_ACTION and not settings and type(index) is int and index in (0, 1)
+                and len(states) <= 2):
+            if multi:
+                obs_kind = OBS_STUDIO_STATES[index]
+            elif keypad and not child:
+                obs_kind = "obs_studio_mode"
     if action == ELGATO_WEBSITE and (website := elgato_website(settings)):
         binding.kind, binding.value, binding.settings = website
         if binding.kind == "app":
@@ -377,7 +392,8 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             for group in groups:
                 steps = []
                 for item in group:
-                    step = _action(item, parent, root, archive, image_dir, images, child=True, resources=resources)
+                    step = _action(item, parent, root, archive, image_dir, images,
+                                   child=True, multi=True, resources=resources)
                     if step.kind == "plugin":
                         desired = item.get("State")
                         step.multi_state = int(type(desired) is int and desired == 1)
@@ -397,12 +413,15 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.steps = branches[0]
     elif action == MULTI + "delay" and child and type(settings.get("delay")) is int:
         binding.kind, binding.value = "delay", str(settings["delay"])
-    elif action in ELGATO_OBS_ACTIONS:
-        binding.plugin_source = ELGATO_OBS_OWNER.copy()
+    elif action in ELGATO_OBS_ACTIONS or action == OBS_STUDIO_MODE_ACTION:
+        studio_mode = action == OBS_STUDIO_MODE_ACTION
+        binding.plugin_source = (OBS_STUDIO_OWNER if studio_mode else ELGATO_OBS_OWNER).copy()
         if obs_kind:
             binding.kind, binding.value = obs_kind, ""
             binding.settings = {"elgato_obs": {"action": action, "settings": settings}}
             binding.title = str(state.get("Title") or "")
+            if studio_mode:
+                binding.settings[OBS_STATE_APPEARANCES] = True
     elif action.startswith("com.elgato.streamdeck."):
         binding.kind = "unavailable"
     if binding.kind == "plugin" and resources is not None:
