@@ -22,6 +22,7 @@ ACTIONS = {
     "stop_sound": ("Stop soundboard", "media-playback-stop-symbolic", "iris", ""),
     "obs_scene": ("OBS switch scene", "view-grid-symbolic", "iris", "OBS scene name"),
     "obs_mute": ("OBS toggle input mute", "audio-volume-muted-symbolic", "mint", "OBS input name"),
+    "obs_source": ("OBS source visibility", "view-reveal-symbolic", "iris", ""),
     "obs_record": ("OBS toggle recording", "media-record-symbolic", "amber", ""),
     "file": ("Open file", "folder-open-symbolic", "amber", "File or folder path"),
     "play": ("Play / pause", "media-playback-start-symbolic", "iris", ""),

@@ -1,0 +1,167 @@
+"""Choose an OBS scene item and its visibility action."""
+
+from collections import Counter
+
+from gi.repository import Gtk
+
+from .obs import VISIBILITY_MODES, ObsSource, scene_items
+
+
+class ObsSourceField(Gtk.Box):
+    def __init__(self, owner, binding):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.owner = owner
+        try:
+            self.source = ObsSource.from_binding(binding) if binding.kind == "obs_source" else None
+        except ValueError:
+            self.source = None
+        self.caption = Gtk.Label(xalign=0, wrap=True, css_classes=["muted"])
+        self.choose = Gtk.Button(label="Choose OBS scene source", css_classes=["quiet"])
+        self.choose.connect("clicked", self.open_picker)
+        self.mode = Gtk.DropDown.new_from_strings(VISIBILITY_MODES)
+        self.mode.update_property([Gtk.AccessibleProperty.LABEL], ["OBS source visibility"])
+        saved = binding.settings.get("obs_visibility") if binding.kind == "obs_source" else None
+        self.mode.set_selected(VISIBILITY_MODES.index(saved) if saved in VISIBILITY_MODES else 0)
+        for control in (self.caption, self.choose, self.mode):
+            self.append(control)
+        self.show_target()
+
+    def show_target(self):
+        source = self.source
+        self.caption.set_text(f"{source.collection} · {source.container} · {source.name}" if source
+                              else "No OBS scene source selected")
+
+    def open_picker(self, _button):
+        def selected(source):
+            self.source = source
+            self.show_target()
+
+        picker = ObsSourceChooser(self.get_root(), self.owner.request_obs, self.source, selected)
+        picker.present()
+        picker.fetch("GetSceneCollectionList", picker.collection_received)
+
+    def read(self, *, validate=False):
+        if self.source is None:
+            if validate:
+                raise ValueError("Choose an OBS scene source")
+            return "", {}
+        return self.source.name, {**self.source.settings, "obs_visibility": VISIBILITY_MODES[self.mode.get_selected()]}
+
+
+class ObsSourceChooser(Gtk.Dialog):
+    def __init__(self, parent, request, previous, selected):
+        super().__init__(title="Choose OBS scene source", transient_for=parent, modal=True, default_width=420)
+        self.add_css_class("streamlux")
+        self.request = request
+        self.previous = previous
+        self.selected = selected
+        self.pending = None
+        self.collection = ""
+        self.containers = []
+        self.items = []
+        self.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        self.use_source = self.add_button("Use source", Gtk.ResponseType.OK)
+        self.use_source.add_css_class("accent")
+        self.use_source.set_sensitive(False)
+        self.container_picker = Gtk.DropDown(enable_search=True, sensitive=False)
+        self.item_picker = Gtk.DropDown(enable_search=True, sensitive=False)
+        self.status = Gtk.Label(label="Reading the current OBS scene collection…", xalign=0, wrap=True)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["dialog-body"])
+        for label, picker in (("Scene or group", self.container_picker), ("Source", self.item_picker)):
+            content.append(Gtk.Label(label=label, xalign=0))
+            picker.update_property([Gtk.AccessibleProperty.LABEL], [label])
+            content.append(picker)
+        content.append(self.status)
+        self.get_content_area().append(content)
+        self.container_picker.connect("notify::selected", self.container_changed)
+        self.connect("response", self.respond)
+
+    def fetch(self, operation, next_step, parameters=None):
+        def received(data, error):
+            self.pending = None
+            if not self.get_visible():
+                return
+            self.container_picker.set_sensitive(self.container_picker.get_model() is not None)
+            if error:
+                self.status.set_text(error)
+                return
+            try:
+                next_step(data)
+            except (TypeError, ValueError) as exc:
+                self.status.set_text(str(exc))
+
+        try:
+            self.pending = self.request(operation, parameters, received)
+        except ValueError as exc:
+            self.container_picker.set_sensitive(self.container_picker.get_model() is not None)
+            self.status.set_text(str(exc))
+
+    def collection_received(self, data):
+        collection = data.get("currentSceneCollectionName")
+        if not isinstance(collection, str) or not collection:
+            raise ValueError("OBS returned an invalid scene collection")
+        self.collection = collection
+        self.fetch("GetSceneList", self.scenes_received)
+
+    def scenes_received(self, data):
+        scenes = data.get("scenes")
+        if not isinstance(scenes, list):
+            raise TypeError("OBS returned an invalid scene list")
+        self.containers = [(scene["sceneName"], False) for scene in reversed(scenes)
+                           if isinstance(scene, dict) and isinstance(scene.get("sceneName"), str)]
+        self.fetch("GetGroupList", self.groups_received)
+
+    def groups_received(self, data):
+        groups = data.get("groups")
+        if not isinstance(groups, list):
+            raise TypeError("OBS returned an invalid group list")
+        self.containers.extend((group, True) for group in groups if isinstance(group, str))
+        if not self.containers:
+            raise ValueError("The current OBS collection has no scenes or groups")
+        previous = self.previous
+        match = (previous.container, previous.group) if previous and previous.collection == self.collection else None
+        self.container_picker.handler_block_by_func(self.container_changed)
+        self.container_picker.set_model(Gtk.StringList.new(
+            [f"{name} (group)" if group else name for name, group in self.containers]))
+        self.container_picker.set_selected(self.containers.index(match) if match in self.containers else 0)
+        self.container_picker.handler_unblock_by_func(self.container_changed)
+        self.container_changed()
+
+    def container_changed(self, *_):
+        name, group = self.containers[self.container_picker.get_selected()]
+        self.items = []
+        self.container_picker.set_sensitive(False)
+        self.item_picker.set_model(None)
+        self.item_picker.set_sensitive(False)
+        self.use_source.set_sensitive(False)
+        self.status.set_text("Reading OBS sources…")
+        self.fetch("GetGroupSceneItemList" if group else "GetSceneItemList",
+                   self.items_received, {"sceneName": name})
+
+    def items_received(self, data):
+        self.items = scene_items(data)
+        names = Counter(item["sourceName"] for item in self.items)
+        self.item_picker.set_model(Gtk.StringList.new(
+            [f"{item['sourceName']} (item {item['sceneItemId']})" if names[item["sourceName"]] > 1
+             else item["sourceName"] for item in self.items]))
+        if self.previous:
+            for index in range(len(self.items)):
+                if self.source_at(index) == self.previous:
+                    self.item_picker.set_selected(index)
+                    break
+        self.status.set_text(self.collection if self.items else "This scene or group has no sources")
+        self.container_picker.set_sensitive(True)
+        self.item_picker.set_sensitive(bool(self.items))
+        self.use_source.set_sensitive(bool(self.items))
+
+    def source_at(self, index):
+        name, group = self.containers[self.container_picker.get_selected()]
+        item = self.items[index]
+        return ObsSource(self.collection, name, item["sourceName"], item["sceneItemId"], group)
+
+    def respond(self, _dialog, response):
+        if self.pending is not None:
+            self.pending.cancel()
+        elif response == Gtk.ResponseType.OK and self.items:
+            self.selected(self.source_at(self.item_picker.get_selected()))
+        self.destroy()

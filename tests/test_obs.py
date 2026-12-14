@@ -3,7 +3,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from streamlux.obs import OUTPUT_EVENTS, GLib, ObsClient, ObsSettings, Soup
+from streamlux.obs import (
+    CONFIG_EVENTS,
+    OUTPUT_EVENTS,
+    GLib,
+    ObsClient,
+    ObsSettings,
+    ObsSource,
+    Soup,
+)
 
 
 class ObsTests(unittest.TestCase):
@@ -102,3 +110,66 @@ class ObsTests(unittest.TestCase):
             self.assertEqual(results[-1], expected)
             self.assertEqual(frames[-1]["d"]["requestData"], {"inputName": "Mic/Aux"})
             self.assertIsNone(client.active)
+
+    def test_source_visibility_targets_instance_and_stops_on_collection_change(self):
+        server = Soup.Server()
+        client = ObsClient()
+        self.addCleanup(server.disconnect)
+        self.addCleanup(client.close)
+        configurations = iter(["ok", "different", "replaced", "changing"])
+        requests, subscriptions, completed, sockets = [], [], [], []
+        loop = GLib.MainLoop()
+
+        def accepted(_server, _message, _path, socket):
+            sockets.append(socket)
+            scenario = next(configurations)
+
+            def receive(conn, _encoding, data):
+                frame = json.loads(bytes(data.get_data()))
+                arguments = frame["d"]
+                if frame["op"] == 1:
+                    subscriptions.append(arguments["eventSubscriptions"])
+                    conn.send_text(json.dumps({"op": 2, "d": {"negotiatedRpcVersion": 1}}))
+                    return
+                operation = arguments["requestType"]
+                requests.append((operation, arguments["requestData"]))
+                if operation == "GetSceneCollectionList":
+                    response = {"currentSceneCollectionName": "Other" if scenario == "different" else "Live"}
+                elif operation == "GetGroupSceneItemList":
+                    if scenario == "changing":
+                        conn.send_text(json.dumps({"op": 5, "d": {"eventType": "CurrentSceneCollectionChanging"}}))
+                    response = {"sceneItems": [
+                        {"sourceName": "Image", "sceneItemId": 2, "sceneItemEnabled": False},
+                        {"sourceName": "New image" if scenario == "replaced" else "Image", "sceneItemId": 3,
+                         "sceneItemEnabled": True},
+                    ]}
+                else:
+                    response = {}
+                conn.send_text(json.dumps({"op": 7, "d": {
+                    "requestType": operation, "requestId": arguments["requestId"],
+                    "requestStatus": {"code": 100, "result": True}, "responseData": response,
+                }}))
+
+            socket.connect("message", receive)
+            socket.send_text(json.dumps({"op": 0, "d": {"rpcVersion": 1}}))
+
+        def done(data, error):
+            completed.append((data, error))
+            loop.quit()
+
+        server.add_websocket_handler("/", None, ["obswebsocket.json"], accepted)
+        server.listen_local(0, Soup.ServerListenOptions.IPV4_ONLY)
+        config = ObsSettings(server.get_uris()[0].get_port())
+        target = ObsSource("Live", "Overlays", "Image", item_id=3, group=True)
+        for expected in [({"sceneItemEnabled": False}, None),
+                         (None, "Open the Live scene collection in OBS"),
+                         (None, "Image could not be found in Overlays. Choose the source again."),
+                         (None, "OBS changed scene collections during the visibility action")]:
+            client.set_source_visibility(config, target, "Toggle", done)
+            loop.run()
+            self.assertEqual(completed[-1], expected)
+            self.assertIsNone(client.active)
+        self.assertEqual(subscriptions, [CONFIG_EVENTS] * 4)
+        self.assertEqual([data for operation, data in requests if operation == "SetSceneItemEnabled"], [
+            {"sceneName": "Overlays", "sceneItemId": 3, "sceneItemEnabled": False},
+        ])

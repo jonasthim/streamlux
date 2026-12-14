@@ -19,6 +19,7 @@ from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .obs import OBS_TARGETS
+from .obs_editor import ObsSourceField
 from .panel_target_editor import PanelTargetField
 from .profile_switch_editor import ProfileSwitchField
 from .scroll_editor import ScrollField
@@ -127,6 +128,8 @@ class SequenceEditor(Gtk.Dialog):
             row.append(audio)
             layout = WindowLayoutPicker(binding.value)
             row.append(layout)
+            obs_source = ObsSourceField(self.owner, binding)
+            row.append(obs_source)
             obs = Gtk.Button()
             obs.add_css_class("quiet")
             obs.connect("clicked", lambda _, entry=value, combo=pick, available=actions:
@@ -174,7 +177,7 @@ class SequenceEditor(Gtk.Dialog):
                                    active=binding.settings.get("wait", True))
             row.append(wait)
 
-            def visibility(*_, combo=pick, entry=value, obs_picker=obs, recorder=record,
+            def visibility(*_, combo=pick, entry=value, obs_picker=obs, source_picker=obs_source, recorder=record,
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
                            text_field=text,
                            browser_field=browser, tutorial_field=tutorial,
@@ -203,6 +206,7 @@ class SequenceEditor(Gtk.Dialog):
                 if kind in AUDIO_KINDS:
                     audio_field.set_application(kind == "audio_app")
                 layout_field.set_visible(kind == "window_layout")
+                source_picker.set_visible(kind == "obs_source")
                 obs_picker.set_visible(kind in OBS_TARGETS)
                 if kind in OBS_TARGETS:
                     obs_picker.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
@@ -227,14 +231,15 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel,
+                                scroll, layout, obs_source, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel,
                                 state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker, plugin_settings) in self.fields:
+             obs_source, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker,
+             plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
@@ -265,6 +270,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument, action_settings = audio.read(validate=validate)
             elif kind == "window_layout":
                 argument = layout.read(validate=validate)
+            elif kind == "obs_source":
+                argument, action_settings = obs_source.read(validate=validate)
             elif kind in APPLICATION_ACTIONS:
                 argument = application.application_id
                 if validate and not argument:
@@ -312,6 +319,8 @@ class SequenceEditor(Gtk.Dialog):
                     title = application.application_name
                 if not title and kind == "audio_app":
                     title = action_settings["audio_label"]
+                if not title and kind == "obs_source":
+                    title = argument
                 if kind == "tutorial" and (not title or title == TUTORIALS.get(base.value, ("", ""))[0]):
                     title = TUTORIALS[argument][0]
                 steps.append(replace(base, title=title, value=argument, settings=settings))

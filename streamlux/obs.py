@@ -16,8 +16,10 @@ from gi.repository import Gio, GLib, Soup
 from .model import atomic_file
 
 OBS_TARGETS = {"obs_scene": "scene", "obs_mute": "input"}
-OBS_ACTIONS = (*OBS_TARGETS, "obs_record")
+OBS_ACTIONS = (*OBS_TARGETS, "obs_source", "obs_record")
+VISIBILITY_MODES = ("Toggle", "Show", "Hide")
 REQUEST_TIMEOUT = 8
+CONFIG_EVENTS = 1 << 1
 OUTPUT_EVENTS = 1 << 6
 RECORDING_STATES = {"OBS_WEBSOCKET_OUTPUT_STARTED": True, "OBS_WEBSOCKET_OUTPUT_STOPPED": False}
 
@@ -51,6 +53,44 @@ def authenticate(password, salt, challenge):
     return encoded(encoded(password + salt) + challenge)
 
 
+@dataclass(frozen=True)
+class ObsSource:
+    collection: str
+    container: str
+    name: str
+    item_id: int
+    group: bool = False
+
+    @classmethod
+    def from_binding(cls, binding):
+        settings = binding.settings
+        collection, container = settings.get("obs_collection"), settings.get("obs_container")
+        item_id, group = settings.get("obs_item_id"), settings.get("obs_group", False)
+        if (not all(isinstance(name, str) and name.strip() for name in (collection, container, binding.value))
+                or type(item_id) is not int or item_id < 0 or type(group) is not bool):
+            raise ValueError("Choose an OBS scene source")
+        return cls(collection, container, binding.value, item_id, group)
+
+    @property
+    def settings(self):
+        return {"obs_collection": self.collection, "obs_container": self.container,
+                "obs_item_id": self.item_id, "obs_group": self.group}
+
+    @property
+    def list_request(self):
+        return "GetGroupSceneItemList" if self.group else "GetSceneItemList"
+
+
+def scene_items(data):
+    items = data.get("sceneItems")
+    if not isinstance(items, list):
+        raise TypeError("OBS returned an invalid source list")
+    return [item for item in items if isinstance(item, dict)
+            and isinstance(item.get("sourceName"), str) and item["sourceName"].strip()
+            and type(item.get("sceneItemId")) is int and item["sceneItemId"] >= 0
+            and type(item.get("sceneItemEnabled")) is bool]
+
+
 @dataclass
 class ObsRequest:
     client: "ObsClient"
@@ -65,6 +105,8 @@ class ObsRequest:
     expected: int = 0
     requested_recording: bool | None = None
     observed_recording: bool | None = None
+    source: ObsSource | None = None
+    visibility: str = "Toggle"
 
     def cancel(self):
         self.callback = None
@@ -77,10 +119,16 @@ class ObsClient:
         self.session.set_proxy_resolver(Gio.SimpleProxyResolver.new(None, None))
         self.active = None
 
-    def request(self, config, name, arguments=None, callback=None):
+    def set_source_visibility(self, config, source, visibility, callback=None):
+        if visibility not in VISIBILITY_MODES:
+            raise ValueError("Choose Toggle, Show, or Hide for the OBS source")
+        return self.request(config, "GetSceneCollectionList", callback=callback, source=source,
+                            visibility=visibility)
+
+    def request(self, config, name, arguments=None, callback=None, *, source=None, visibility="Toggle"):
         if self.active:
             raise ValueError("An OBS request is already in progress")
-        request = ObsRequest(self, config, name, arguments or {}, callback)
+        request = ObsRequest(self, config, name, arguments or {}, callback, source=source, visibility=visibility)
         self.active = request
         message = Soup.Message.new("GET", f"ws://127.0.0.1:{config.port}")
         request.timer = GLib.timeout_add_seconds(REQUEST_TIMEOUT, self.timed_out, request)
@@ -106,6 +154,11 @@ class ObsClient:
     def send(socket, opcode, data):
         socket.send_text(json.dumps({"op": opcode, "d": data}))
 
+    def send_request(self, request):
+        request.identifier = uuid4().hex
+        self.send(request.socket, 6, {"requestType": request.name, "requestId": request.identifier,
+                                      "requestData": request.arguments})
+
     def receive(self, socket, data_type, message, request):
         if self.active is not request or data_type != Soup.WebsocketDataType.TEXT:
             return
@@ -114,16 +167,22 @@ class ObsClient:
             opcode, data = frame["op"], frame["d"]
             if not isinstance(data, dict):
                 raise TypeError("Invalid OBS message data")
-            if opcode == 5 and request.name == "ToggleRecord" and request.expected == 7:
-                self.recording_changed(request, data)
+            if opcode == 5 and request.expected == 7 and (request.source is not None or request.name == "ToggleRecord"):
+                if request.name == "ToggleRecord":
+                    self.recording_changed(request, data)
+                elif request.source is not None and data.get("eventType") in {
+                    "CurrentSceneCollectionChanging", "CurrentSceneCollectionChanged",
+                }:
+                    self.finish(request, error="OBS changed scene collections during the visibility action")
                 return
             if opcode != request.expected:
                 raise ValueError("Unexpected OBS WebSocket message")
             if opcode == 0:
                 if data.get("rpcVersion", 0) < 1:
                     raise ValueError("OBS WebSocket 5 or later is required")
-                identity = {"rpcVersion": 1, "eventSubscriptions": OUTPUT_EVENTS if request.name == "ToggleRecord"
-                            else 0}
+                events = CONFIG_EVENTS if request.source is not None else (
+                    OUTPUT_EVENTS if request.name == "ToggleRecord" else 0)
+                identity = {"rpcVersion": 1, "eventSubscriptions": events}
                 if auth := data.get("authentication"):
                     if not request.config.password:
                         self.finish(request, error="OBS requires a WebSocket password")
@@ -133,8 +192,7 @@ class ObsClient:
                 self.send(socket, 1, identity)
             elif opcode == 2:
                 request.expected = 7
-                self.send(socket, 6, {"requestType": request.name, "requestId": request.identifier,
-                                      "requestData": request.arguments})
+                self.send_request(request)
             else:
                 if data.get("requestId") != request.identifier or data.get("requestType") != request.name:
                     raise ValueError("Unexpected OBS response")
@@ -146,7 +204,9 @@ class ObsClient:
                 response = data.get("responseData", {})
                 if not isinstance(response, dict):
                     raise ValueError("Invalid OBS response data")
-                if request.name == "ToggleRecord":
+                if request.source is not None:
+                    self.source_reply(request, response)
+                elif request.name == "ToggleRecord":
                     desired = response["outputActive"]
                     if type(desired) is not bool:
                         raise ValueError("Invalid OBS recording state")
@@ -158,6 +218,28 @@ class ObsClient:
                     self.finish(request, data=response)
         except (KeyError, TypeError, ValueError):
             self.finish(request, error="Received an invalid OBS WebSocket response")
+
+    def source_reply(self, request, response):
+        source = request.source
+        if request.name == "GetSceneCollectionList":
+            if response.get("currentSceneCollectionName") != source.collection:
+                self.finish(request, error=f"Open the {source.collection} scene collection in OBS")
+                return
+            request.name = source.list_request
+            request.arguments = {"sceneName": source.container}
+        elif request.name == source.list_request:
+            item = next((item for item in scene_items(response)
+                         if item["sceneItemId"] == source.item_id and item["sourceName"] == source.name), None)
+            if item is None:
+                self.finish(request, error=f"{source.name} could not be found in {source.container}. Choose the source again.")
+                return
+            enabled = not item["sceneItemEnabled"] if request.visibility == "Toggle" else request.visibility == "Show"
+            request.name = "SetSceneItemEnabled"
+            request.arguments = {"sceneName": source.container, "sceneItemId": source.item_id, "sceneItemEnabled": enabled}
+        else:
+            self.finish(request, data={"sceneItemEnabled": request.arguments["sceneItemEnabled"]})
+            return
+        self.send_request(request)
 
     def recording_changed(self, request, data):
         if data.get("eventType") != "RecordStateChanged":

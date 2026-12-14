@@ -135,7 +135,8 @@ from .model import (
     Workspace,
     uid,
 )
-from .obs import OBS_ACTIONS, OBS_TARGETS, ObsClient, ObsSettings
+from .obs import OBS_ACTIONS, OBS_TARGETS, ObsClient, ObsSettings, ObsSource
+from .obs_editor import ObsSourceField
 from .panel_shortcut import SHORTCUT, PanelShortcut
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .panel_target_editor import PanelTargetField
@@ -1790,10 +1791,13 @@ class MainWindow(Gtk.ApplicationWindow):
         controls.append(button("Save OBS settings", save_settings, "quiet"))
         return card
 
-    def request_obs(self, name, arguments=None, callback=None):
+    def checked_obs_settings(self):
         if self.obs_config_error:
             raise ValueError(f"{self.obs_config_error}. Save the connection details in Settings.")
-        return self.obs.request(self.obs_settings, name, arguments, callback)
+        return self.obs_settings
+
+    def request_obs(self, name, arguments=None, callback=None):
+        return self.obs.request(self.checked_obs_settings(), name, arguments, callback)
 
     def choose_obs_target(self, entry, target):
         scene = target == "scene"
@@ -3479,6 +3483,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(audio)
         layout_picker = WindowLayoutPicker(binding.value)
         self.editor.append(layout_picker)
+        obs_source = ObsSourceField(self, binding)
+        self.editor.append(obs_source)
         choose_obs = button("", lambda _: self.choose_obs_target(
             value, OBS_TARGETS[actions[kind_picker.get_selected()][0]]), "quiet")
         self.editor.append(choose_obs)
@@ -3724,6 +3730,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if kind in AUDIO_KINDS:
                 audio.set_application(kind == "audio_app")
             layout_picker.set_visible(kind == "window_layout")
+            obs_source.set_visible(kind == "obs_source")
             value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "hotkey_switch": "Ctrl+Shift+S",
                                         "clock": "Local, Europe/Stockholm",
                                         "file": "Choose a local file or folder"}.get(kind))
@@ -3851,6 +3858,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
+            elif kind == "obs_source":
+                try:
+                    argument, action_settings = obs_source.read(validate=True)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+                display_title = display_title or argument
             elif kind in APPLICATION_ACTIONS:
                 argument = application.application_id
                 if not argument:
@@ -6530,12 +6544,6 @@ class MainWindow(Gtk.ApplicationWindow):
         kind, name = binding.kind, binding.value
         if kind in OBS_TARGETS and not name.strip():
             raise ValueError(f"Enter or choose an OBS {OBS_TARGETS[kind]}")
-        if kind == "obs_scene":
-            operation, arguments = "SetCurrentProgramScene", {"sceneName": name}
-        elif kind == "obs_mute":
-            operation, arguments = "ToggleInputMute", {"inputName": name}
-        else:
-            operation, arguments = "ToggleRecord", {}
 
         def done(data, error):
             if error:
@@ -6545,6 +6553,9 @@ class MainWindow(Gtk.ApplicationWindow):
             elif kind == "obs_mute":
                 state = "muted" if data["inputMuted"] else "unmuted"
                 self.flash(f"OBS {state} {name}")
+            elif kind == "obs_source":
+                state = "showing" if data["sceneItemEnabled"] else "hiding"
+                self.flash(f"OBS is {state} {name}")
             elif data.get("outputActive") is True:
                 self.flash("OBS recording started")
             elif data.get("outputActive") is False:
@@ -6552,7 +6563,15 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 self.flash("OBS acknowledged the recording toggle")
 
-        return self.request_obs(operation, arguments, done)
+        if kind == "obs_scene":
+            return self.request_obs("SetCurrentProgramScene", {"sceneName": name}, done)
+        if kind == "obs_mute":
+            return self.request_obs("ToggleInputMute", {"inputName": name}, done)
+        if kind == "obs_source":
+            source = ObsSource.from_binding(binding)
+            return self.obs.set_source_visibility(self.checked_obs_settings(), source,
+                                                  binding.settings.get("obs_visibility", "Toggle"), done)
+        return self.request_obs("ToggleRecord", callback=done)
 
     def action_finished(self, process, result, name):
         process.wait_finish(result)
