@@ -173,6 +173,8 @@ Windows shortcut export keeps keypad Enter and keypad Clear distinct from the ma
 
 Streamlux waits for a clipboard transfer before restoring the previous selection and sending the optional Enter. If nothing reads the temporary selection within 2.5 seconds, Streamlux restores the clipboard and skips Enter.
 
+An original Elgato 1.0.0.708 **Paste String** key imports as **Paste text**, preserving Unicode, line breaks, and spaces. Enable **Press Enter after pasting** in the editor when you want to send Enter after delivery.
+
 **Type text** sends keystrokes to the focused app and leaves the clipboard intact. Assign up to 4,096 characters and optionally send Enter at the end. On X11 the characters must be available in the active keyboard layout. On Wayland allow keyboard control in **Settings → Desktop input**. Supported characters depend on the desktop's Remote Desktop portal. Elgato profiles set to **Simulate typing** import as **Type text** and retain that mode on Windows export.
 
 On X11 and when focus integration is available on Wayland, a paste checks that the original window still has focus before sending the paste shortcut and again before sending Enter. If Streamlux detects a focus change, it restores the clipboard and skips any remaining keystrokes. On KDE Plasma and GNOME Shell 46 or 50 Wayland, the same check stops queued typing after the current keystroke is released. On GNOME, update the optional extension in **Settings → Application profiles → Install GNOME integration**, then sign out and back in to load it.

@@ -13,6 +13,7 @@ from unittest.mock import patch
 ORIGINAL = "Clipboard sentinel · åäö"
 HTML = b"<strong>Existing rich text</strong>"
 CONTENT = "Line one · åäö\nLine two · 漢"
+LEGACY_CONTENT = "  Original · åäö\nSecond line · 漢字 🎛️  "
 
 
 def x11_focus(window):
@@ -64,6 +65,9 @@ def main():
         own_selection(args.clipboard_owner, Gtk, Gdk, GLib)
         return
 
+    sys.path.append(str(Path(__file__).resolve().parent))
+    from test_classic_layout import key, layout_file
+
     context = GLib.MainContext.default()
     win = None
 
@@ -97,6 +101,18 @@ def main():
                 win = app.window
                 wait_until(win.get_mapped)
                 assert args.desktop in type(win.get_display()).__name__.casefold()
+                original_layout = Path(directory) / "Original Paste String.iic"
+                original_layout.write_bytes(layout_file({
+                    "keyMap_0": key(2, "KAT_PAST_STRING", {"msg": LEGACY_CONTENT}, face={"text": "Greeting"}),
+                }))
+                win.import_file(original_layout)
+                review = next(dialog for dialog in Gtk.Window.list_toplevels()
+                              if dialog.get_title() == "Review Elgato import")
+                review.get_widget_for_response(Gtk.ResponseType.OK).emit("clicked")
+                imported = win.page.keys["2,0"]
+                assert (imported.kind, imported.value, imported.title) == ("paste_text", LEGACY_CONTENT, "Greeting")
+                assert not imported.settings.get("send_enter")
+
                 win.pick("keys", "0,0")
                 child = win.editor.get_first_child()
                 while not isinstance(child, Gtk.DropDown):
@@ -167,6 +183,18 @@ def main():
                     assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == "@{‰?x"
                     buffer.set_text("")
                     print("X11 delivered plain keys, Shift, AltGr, and Shift+AltGr using the active Swedish layout")
+                clipboard = win.get_display().get_clipboard()
+                win.trigger(win.page.keys["2,0"], 1)
+                wait_until(lambda: buffer.get_char_count() == len(LEGACY_CONTENT) and win.text_paste.active is None)
+                assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == LEGACY_CONTENT
+                restored = []
+                clipboard.read_text_async(None, lambda selection, result: restored.append(
+                    selection.read_text_finish(result)))
+                wait_until(lambda: bool(restored))
+                assert restored == [ORIGINAL], restored
+                print(f"{args.desktop}: imported the original Paste String key, delivered exact text and restored the clipboard")
+                buffer.set_text("")
+
                 sequence = Binding("sequence", "Paste acceptance", steps=[win.page.keys["0,0"],
                                                                           Binding("brightness", value="-5")])
                 win.trigger(sequence, 1)
@@ -175,8 +203,7 @@ def main():
                 assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == CONTENT + "\n"
                 assert win.workspace.brightness == 65
 
-                clipboard = win.get_display().get_clipboard()
-                restored = []
+                restored.clear()
                 clipboard.read_text_async(None, lambda selection, result: restored.append(
                     selection.read_text_finish(result)))
                 wait_until(lambda: bool(restored))

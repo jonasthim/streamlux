@@ -74,6 +74,7 @@ ACTIONS = {
 SWITCH_FACE_KINDS = {"hotkey_switch": "hotkey", "sequence_switch": "sequence"}
 APPLICATION_ACTIONS = {"app", "close_app"}
 TEXT_ACTIONS = {"paste_text", "type_text"}
+PASTE_LIMIT = 256 * 1024
 OBS_RETURN_SCENE = "obs_return_scene"
 
 

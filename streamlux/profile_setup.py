@@ -8,6 +8,7 @@ from .classic_layout import (
     CLASSIC_FLASHBACK,
     CLASSIC_FLASHBACK_LENGTHS,
     CLASSIC_MONITOR,
+    CLASSIC_PASTE,
     CLASSIC_RECORD,
     CLASSIC_SCENE,
     CLASSIC_SCREENSHOT,
@@ -25,6 +26,7 @@ from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 from .sleep_target import sleep_target
 from .system_monitor import SYSTEM_NETWORK, interface_name
+from .text_paste import DEFAULT_PASTE, validate_text
 from .twitch import channel_login
 from .twitch_chat import TWITCH_CHAT_ACTIONS, chat_settings
 from .web_links import browser_target, website_url
@@ -82,6 +84,8 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return "Choose Compose post on X to open the saved draft in a browser."
         if binding.value == CLASSIC_MONITOR:
             return "Choose CPU usage, Memory usage, Network traffic, or World clock for the original Monitor key."
+        if binding.value == CLASSIC_PASTE:
+            return "Choose Paste text and enter the text for this key."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."
@@ -93,6 +97,11 @@ def binding_setup(binding, group, profile, available, plugins, panels):
         return "Choose a Linux audio device."
     if kind == "hotkey" and not binding.value:
         return "Choose a keyboard shortcut."
+    if kind == "paste_text":
+        try:
+            validate_text(binding.value, settings.get("paste_shortcut", DEFAULT_PASTE))
+        except ValueError as error:
+            return f"{str(error).rstrip('.')}."
     if kind == "window_layout" and not binding.value:
         return "Choose a window layout."
     if kind in {"obs_scene", "obs_mute", "obs_source"} and not binding.value:

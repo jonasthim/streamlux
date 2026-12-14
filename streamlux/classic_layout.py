@@ -7,7 +7,7 @@ from itertools import chain
 from operator import xor
 from pathlib import Path
 
-from .actions import elgato_open_target
+from .actions import PASTE_LIMIT, elgato_open_target
 from .image_animation import MAX_IMAGE
 from .model import Binding, Page, Profile
 from .shortcuts import classic_shortcut
@@ -26,6 +26,7 @@ CLASSIC_COMMENTARY = "KAT_GAME_CAPTURE_TOGGLE_LIVE_COMMENTARY"
 CLASSIC_TIPEEE_ELEMENT = "KAT_TIPEEE_STREAM_TOGGLE_SCENE_ELEMENT"
 CLASSIC_MONITOR = "KAT_MONITOR"
 CLASSIC_MONITOR_KINDS = (*SYSTEM_MONITORS, "clock")
+CLASSIC_PASTE = "KAT_PAST_STRING"
 CLASSIC_X_POST = "KAT_POST_TWEET"
 CLASSIC_TWITCH_VIEWERS = "KAT_TWITCH_SHOW_VIEWER"
 CLASSIC_TWITCH_MESSAGE = "KAT_TWITCH_POST_CHAT_MSG"
@@ -40,6 +41,7 @@ CLASSIC_REPLACEMENTS = {
     CLASSIC_COMMENTARY: ("Live Commentary", "obs_mute"),
     CLASSIC_TIPEEE_ELEMENT: ("Scene Element", "tipeee_trigger"),
     CLASSIC_MONITOR: ("System Monitor", "system_cpu"),
+    CLASSIC_PASTE: ("Paste String", "paste_text"),
     CLASSIC_X_POST: ("Tweet", "x_compose"),
     CLASSIC_TWITCH_VIEWERS: ("Viewers", "twitch_viewers"),
     CLASSIC_TWITCH_MESSAGE: ("Chat Message", "twitch_message"),
@@ -49,6 +51,9 @@ CLASSIC_REPLACEMENTS = {
 CLASSIC_SCENE_NUMBER = "classic_scene_number"
 CLASSIC_SCENE_COUNT = 10
 MAX_LAYOUT_BYTES = 16 * 1024 * 1024
+MAX_STRING_BYTES = 65_536
+# ASCII text in a Qt QString takes twice as many bytes as it does in the clipboard.
+MAX_MESSAGE_BYTES = 2 * PASTE_LIMIT
 MAX_VARIANTS = 65_536
 MAX_NESTING = 48
 KEY_COUNT = 15
@@ -94,11 +99,11 @@ class LayoutStream:
             raise ValueError("The original Stream Deck layout has too many settings in one group")
         return count
 
-    def string(self):
+    def string(self, limit=MAX_STRING_BYTES):
         size = self.uint()
         if size == 0xffffffff:
             return ""
-        if size > 65_536 or size % 2:
+        if size > limit or size % 2:
             raise ValueError("The original Stream Deck layout has an invalid text field")
         return bytes(self.take(size)).decode("utf-16-be")
 
@@ -108,10 +113,10 @@ class LayoutStream:
             key = self.string()
             if key in settings:
                 raise ValueError("The original Stream Deck layout has a duplicate setting")
-            settings[key] = self.variant(depth)
+            settings[key] = self.variant(depth, text_limit=MAX_MESSAGE_BYTES if key == "msg" else MAX_STRING_BYTES)
         return settings
 
-    def variant(self, depth):
+    def variant(self, depth, *, text_limit=MAX_STRING_BYTES):
         self.variants += 1
         if depth > MAX_NESTING or self.variants > MAX_VARIANTS:
             raise ValueError("The original Stream Deck layout is too complex")
@@ -131,7 +136,7 @@ class LayoutStream:
         if kind in (8, 28):
             return self.mapping(depth + 1)
         if kind == 10:
-            return self.string()
+            return self.string(text_limit)
         if kind == 64:
             return self.font()
         if kind == 65:
@@ -267,6 +272,12 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             kind, value = OBS_ACTIONS[action], ""
         elif action == "KAT_HOTKEY":
             kind, value = "hotkey", classic_shortcut(config)
+        elif action == CLASSIC_PASTE:
+            message = config.get("msg", "")
+            if isinstance(message, str) and "\x00" not in message:
+                kind, value = "paste_text", message
+            else:
+                title = title or CLASSIC_REPLACEMENTS[action][0]
         elif action == CLASSIC_MONITOR:
             option = config.get("actionIdx", 0)
             if type(option) is int and 0 <= option < len(CLASSIC_MONITOR_KINDS):

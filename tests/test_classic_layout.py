@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from streamlux.actions import switch_next
+from streamlux.actions import PASTE_LIMIT, switch_next
 from streamlux.clocks import clock_reading
 from streamlux.elgato_export import prepare_elgato_profile
 from streamlux.importer import read_profiles
@@ -279,3 +279,53 @@ class ClassicLayoutTests(unittest.TestCase):
             self.assertEqual(keys["1,1"].kind, "system_cpu")
             time = datetime(2026, 12, 14, 11, 6, 8, tzinfo=UTC)
             self.assertEqual(clock_reading(keys["3,0"], time).text, time.astimezone().strftime("%H:%M:%S"))
+
+    def test_imports_exact_paste_text_and_exports_a_modern_windows_text_key(self):
+        message = "  Live now · åäö\nSecond line · 漢字 🎛️  "
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Paste String.iic"
+            source.write_bytes(layout_file({
+                "keyMap_0": key(7, "KAT_PAST_STRING", {"msg": message}, face={"text": "Status template"}),
+            }))
+            store = Store(root / "workspace.json")
+            profile, = read_profiles(source, store.images)
+            expected = ("paste_text", message, "Status template")
+            paste = profile.page.keys["2,1"]
+            self.assertEqual((paste.kind, paste.value, paste.title), expected)
+            self.assertFalse(paste.settings.get("send_enter"))
+            self.assertFalse(list(setup_issues(profile, [profile], None)))
+
+            exported = root / "Windows.streamDeckProfile"
+            prepare_elgato_profile(store, profile, "Stream Deck (2017)").save(exported)
+            windows, = read_profiles(exported, store.images)
+            text = windows.page.keys["2,1"]
+            self.assertEqual((text.kind, text.value, text.title), expected)
+            self.assertFalse(text.settings["send_enter"])
+
+    def test_imported_paste_setup_reports_empty_oversize_or_invalid_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Paste setup.iic"
+            long_message = "Å" * (PASTE_LIMIT // 2 + 1)
+            maximum = "a" * PASTE_LIMIT
+            source.write_bytes(layout_file({
+                "keyMap_0": key(0, "KAT_PAST_STRING"),
+                "keyMap_1": key(1, "KAT_PAST_STRING", {"msg": "Broken\x00text"}),
+                "keyMap_2": key(2, "KAT_PAST_STRING", {"msg": 9}),
+                "keyMap_3": key(3, "KAT_PAST_STRING", {"msg": long_message}),
+                "keyMap_4": key(4, "KAT_PAST_STRING", {"msg": maximum}),
+            }))
+            profile, = read_profiles(source, root / "images")
+            keys = profile.page.keys
+            self.assertEqual((keys["0,0"].kind, keys["0,0"].value), ("paste_text", ""))
+            self.assertEqual([keys[f"{index},0"].kind for index in (1, 2)], ["unavailable", "unavailable"])
+            self.assertEqual(keys["3,0"].value, long_message)
+            self.assertEqual(keys["4,0"].value, maximum)
+            issues = {issue.address: issue.message for issue in setup_issues(profile, [profile], None)}
+            self.assertEqual(issues, {
+                "0,0": "Enter text to paste.",
+                "1,0": "Choose Paste text and enter the text for this key.",
+                "2,0": "Choose Paste text and enter the text for this key.",
+                "3,0": "Text to paste is limited to 256 KiB.",
+            })

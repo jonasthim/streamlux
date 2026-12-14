@@ -2,10 +2,10 @@
 
 from gi.repository import Gio, GLib
 
+from .actions import PASTE_LIMIT
 from .keyboard import parse
 from .text_clipboard import X11Clipboard
 
-PASTE_LIMIT = 256 * 1024
 PASTE_DELAY_MS = 400
 SNAPSHOT_TIMEOUT_MS = 2500
 TRANSFER_TIMEOUT_MS = 2500
