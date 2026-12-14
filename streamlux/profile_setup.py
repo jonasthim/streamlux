@@ -38,6 +38,9 @@ def binding_setup(binding, group, profile, available, plugins, panels):
         return "Choose a keyboard shortcut."
     if kind == "window_layout" and not binding.value:
         return "Choose a window layout."
+    if kind in {"obs_scene", "obs_mute", "obs_source"} and not binding.value:
+        target = {"obs_scene": "scene", "obs_mute": "audio input", "obs_source": "scene source"}[kind]
+        return f"Choose a local OBS {target}."
     if kind == "url":
         try:
             website_url(binding.value, scheme="http")

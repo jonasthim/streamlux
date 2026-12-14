@@ -44,6 +44,7 @@ from .model import (
     source_device_model,
     windows_profile_application,
 )
+from .obs_compat import ELGATO_OBS_ACTIONS, ELGATO_OBS_OWNER, elgato_obs_kind
 from .panel_target import PANEL_PROFILE, panel_profile
 from .profile_switch import (
     ELGATO_SWITCH_PROFILE,
@@ -252,6 +253,9 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                       show_title=state.get("ShowTitle") is not False,
                       folder_exit_ms=elgato_exit_delay(raw.get("AutoExit")), title_style=TitleStyle.from_elgato(state))
     target = settings.get("ProfileUUID")
+    obs_kind = (elgato_obs_kind(action, settings)
+                if keypad and not child and not raw.get("Resources") and raw.get("OverrideState") in (None, -1)
+                else None)
     if action == ELGATO_WEBSITE and (website := elgato_website(settings)):
         binding.kind, binding.value, binding.settings = website
         if binding.kind == "app":
@@ -391,12 +395,18 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.steps = branches[0]
     elif action == MULTI + "delay" and child and type(settings.get("delay")) is int:
         binding.kind, binding.value = "delay", str(settings["delay"])
+    elif action in ELGATO_OBS_ACTIONS:
+        binding.plugin_source = ELGATO_OBS_OWNER.copy()
+        if obs_kind:
+            binding.kind, binding.value = obs_kind, ""
+            binding.settings = {"elgato_obs": {"action": action, "settings": settings}}
+            binding.title = str(state.get("Title") or "")
     elif action.startswith("com.elgato.streamdeck."):
         binding.kind = "unavailable"
     if binding.kind == "plugin" and resources is not None:
         binding.resources = resources(raw.get("Resources"))
-    if binding.kind == "plugin":
-        binding.plugin_source = Binding.plugin_owner(raw.get("Plugin"))
+    if binding.kind == "plugin" or obs_kind:
+        binding.plugin_source = Binding.plugin_owner(raw.get("Plugin")) or binding.plugin_source
         if len(states) == 2 and all(isinstance(item, dict) for item in states):
             binding.plugin_initial_state = int(type(index) is int and index == 1)
             state = states[binding.plugin_initial_state]

@@ -71,6 +71,7 @@ from .model import (
     uid,
     windows_profile_application,
 )
+from .obs_compat import ELGATO_OBS_ACTIONS, ELGATO_OBS_OWNER, original_obs
 from .panel_target import windows_panel_settings
 from .profile_fitting import (
     KEY_COORDINATES,
@@ -448,6 +449,17 @@ class ActionPackage:
             return None
         if kind == "plugin":
             return self.plugin_record(binding, controller, multi=multi)
+        if original := original_obs(kind, binding.settings):
+            action, settings = original
+            name = ELGATO_OBS_ACTIONS[action][1]
+            if controller != "Keypad" or multi:
+                raise ValueError(f"{name} can be shared as a standalone Windows OBS key")
+            states = [self.state(binding.plugin_face(index), include_style_defaults=False)
+                      for index in (0, 1)] if binding.plugin_alternate is not None else None
+            record = self.record(action, binding, settings, name=name,
+                                 plugin=binding.plugin_source or ELGATO_OBS_OWNER, states=states)
+            record["State"] = binding.plugin_initial_state
+            return record
         if kind == "unavailable" and (name := windows_draft_name(value, binding.settings)):
             return self.record(value, binding, binding.settings, name=name)
         if kind == "tutorial":

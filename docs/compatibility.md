@@ -15,6 +15,17 @@ REA decompiled the original source request builder at `0x14010a080`. It serializ
 
 REA found the original Game Capture streaming toggle identifier at `0x1401880b0`. The Game Capture dispatcher at `0x14009bc90` calls the toggle routine at `0x14010cc80`, which references `GameCaptureSync::toggleStreaming`. The local REA evidence IDs are `ev_419fc445dd439148afb92a224db5efd3c11e7731a9f7237a3427fdb3762d48a9`, `ev_9b6d86a9e975f0e89f9132efaec9d21d5f08159d2f4b420ea9be85e8316be466`, and `ev_0d07a6e9afe1612413d3dfe064f3bd972546c80e3bd0ba70bd9c4860db2dc001`. Streamlux provides Toggle, Start, and Stop actions for the stream configured in OBS Studio on Linux. It confirms the stream's output state before continuing a sequence. [OBS streaming requests](https://github.com/obsproject/obs-websocket/blob/5.3.4/docs/generated/protocol.md#togglestream)
 
+## Legacy OBS profile import
+
+Stream Deck 5.2.1 build 15025 bundled OBS integration 1.0. Assigning its five OBS actions in the Windows app saved the `com.elgato.streamdeck.obs` IDs with `sceneCollection`, `sceneId`, `sceneItemId`, and `sourceId`. REA found the IDs at `0x1402bac60` through `0x1402bacf8` and decompiled the target handling. The local REA evidence IDs are `ev_d4b187a5fb825916d5704a5b98d8aa960a0deadb0d465308cff89643adef018e` and `ev_e2905eb00d357a6defad59c38170deb3f7865485c3827f4cb36d9107f477184b`. [Elgato 5.2.1 release notes](https://help.elgato.com/hc/es/articles/5162700980237-Notas-de-la-versi%C3%B3n-de-Elgato-Stream-Deck-5-2-1) · [Windows installer](https://edge.elgato.com/egc/windows/sd/Stream_Deck_5.2.1.15025.msi)
+
+| File | SHA-256 |
+| --- | --- |
+| `Stream_Deck_5.2.1.15025.msi` | `52fc0361df919a7889639418d6bcf0e68d7cd2e93fd3214ec7b35072b223b417` |
+| `StreamDeck.exe` | `238860a4e0ecdff204b646273eb02bb31b6555c9cca41d0d1ea7f5ffcdf12fe1` |
+
+Streamlux translates standalone Scene, Mixer Audio, Source, Record, and Stream keys with supported settings. Choose scene, input, and source targets in OBS on Linux. Record and Stream run as toggles. Windows profile exports retain the original binding settings and state appearances. Multi Actions and the separate OBS Studio Marketplace plugin continue through the SDK compatibility path. [Elgato 5.3 release notes](https://help.elgato.com/hc/en-us/articles/7268079716493-Elgato-Stream-Deck-5-3-Release-Notes)
+
 ## Stream Deck 8.0 release
 
 The current profile and SDK work uses Stream Deck for Windows 8.0.0.24582, published by Elgato on December 8, 2026. The extracted `StreamDeck.exe` is an x86-64 PE executable. Its imports include Qt 6 Widgets, WebSockets, and WebEngine, as well as Windows HID, libusb, and Win32 libraries. [Elgato release notes](https://help.elgato.com/hc/en-us/articles/53867545882385-Elgato-Stream-Deck-8-0-Release-Notes)

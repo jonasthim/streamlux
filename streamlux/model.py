@@ -22,6 +22,7 @@ from .actions import (
 from .clocks import elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 from .folder_exit import valid_exit_delay
+from .obs_compat import original_obs
 from .profile_switch import ELGATO_SWITCH_PROFILE, source_profile_uuid
 from .resource_assets import RESOURCE_DIRECTORY, resource_map, valid_reference
 from .screensaver import SCREENSAVER_DIRECTORY, Screensaver
@@ -141,6 +142,7 @@ class Binding:
                 or type(binding.plugin_initial_state) is not int or binding.plugin_initial_state not in (0, 1)
                 or binding.plugin_initial_state and binding.plugin_alternate is None
                 or binding.plugin_alternate is not None and binding.kind != "plugin"
+                and not original_obs(binding.kind, binding.settings)
                 or not isinstance(binding.plugin_source, dict)
                 or any(key not in {"UUID", "Name", "Version"} or not isinstance(value, str)
                        for key, value in binding.plugin_source.items())

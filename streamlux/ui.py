@@ -143,6 +143,7 @@ from .obs import (
     ObsSettings,
     ObsSource,
 )
+from .obs_compat import original_obs
 from .obs_editor import ObsSourceField
 from .panel_shortcut import SHORTCUT, PanelShortcut
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
@@ -4011,13 +4012,14 @@ class MainWindow(Gtk.ApplicationWindow):
                          "random_action": draft_choices[0]}.get(kind, [])
                 same_action = (kind, argument) == (binding.kind, binding.value)
                 resources = dict(binding.resources) if same_action else {}
-                origin = dict(binding.plugin_source) if same_action else {}
+                imported_obs = kind == binding.kind and original_obs(kind, settings)
+                origin = dict(binding.plugin_source) if same_action or imported_obs else {}
                 appearance = KeyAppearance(display_title, draft_image[0], show_title.get_active(), title_appearance.read())
                 if kind == "plugin" and not self.plugins.user_title_enabled(argument):
                     appearance = (KeyAppearance(binding.title, draft_image[0], binding.show_title, binding.title_style)
                                   if same_action else KeyAppearance(image=draft_image[0]))
-                initial = 0
-                alternate = None
+                initial = binding.plugin_initial_state if imported_obs else 0
+                alternate = binding.plugin_alternate if imported_obs else None
                 if plugin_faces.get_visible():
                     initial, appearances = plugin_face_drafts[action]()
                     appearance, alternate = appearances[initial], appearances[1 - initial]

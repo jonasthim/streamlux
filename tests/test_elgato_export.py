@@ -42,6 +42,7 @@ from streamlux.model import (
     Store,
     Workspace,
 )
+from streamlux.profile_setup import setup_issues
 from streamlux.panel_target import panel_profile, panel_target
 from streamlux.resource_assets import store_resource
 from streamlux.scroll import ELGATO_WHEEL
@@ -52,6 +53,76 @@ from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_legacy_obs_keys_import_natively_and_keep_the_original_windows_assignments(self):
+        prefix = "com.elgato.streamdeck.obs"
+        defaults = dict.fromkeys(("sceneCollection", "sceneId", "sceneItemId", "sourceId"), "")
+        kinds = {"scene": "obs_scene", "mixeraudio": "obs_mute", "source": "obs_source",
+                 "record": "obs_record", "stream": "obs_stream"}
+        originals = {}
+        for index, suffix in enumerate(kinds):
+            settings = ({"sceneCollection": "Studio", "sceneId": "legacy-scene", "sceneItemId": 2,
+                         "sourceId": "legacy-input"} if suffix in {"scene", "mixeraudio", "source"} else defaults)
+            originals[f"{index},0"] = {"UUID": f"{prefix}.{suffix}", "Name": suffix, "Settings": settings,
+                                       "State": 1, "States": [{"Title": "First"}, {"Title": "Second"}]}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source = root / "legacy.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("legacy.sdProfile/manifest.json", json.dumps({
+                    "Name": "Legacy OBS", "Version": "1.0", "Actions": originals,
+                }))
+            profile, = read_profiles(source)
+            profile = Workspace.from_data(Workspace(profiles=[profile]).to_data()).profile
+            keys = profile.pages[0].keys
+            self.assertEqual([keys[address].kind for address in originals], list(kinds.values()))
+            self.assertTrue(all(not keys[address].value for address in originals))
+            self.assertEqual([item.message for item in setup_issues(profile, [profile], None)], [
+                "Choose a local OBS scene.", "Choose a local OBS audio input.", "Choose a local OBS scene source.",
+            ])
+            for address, target in zip(originals, ("Linux scene", "Linux input", "Linux source")):
+                keys[address].value = target
+            keys["2,0"].settings.update(obs_collection="Linux", obs_container="Linux scene", obs_item_id=10)
+            self.assertEqual(list(setup_issues(profile, [profile], None)), [])
+            store = Store(root / "workspace.json")
+            output = root / "windows.streamDeckProfile"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck MK.2")
+            self.assertEqual(plan.omissions, [])
+            plan.save(output)
+            with zipfile.ZipFile(output) as archive:
+                actions = {address: record for path in archive.namelist() if path.endswith("/manifest.json")
+                           for controller in json.loads(archive.read(path)).get("Controllers", [])
+                           if controller["Type"] == "Keypad"
+                           for address, record in (controller["Actions"] or {}).items()}
+            for address, original in originals.items():
+                with self.subTest(address=address):
+                    restored = actions[address]
+                    self.assertEqual(restored["UUID"], original["UUID"])
+                    self.assertEqual(restored["Settings"], original["Settings"])
+                    self.assertEqual(restored["State"], 1)
+                    self.assertEqual(restored["Plugin"]["UUID"], prefix)
+                    self.assertEqual([state["Title"] for state in restored["States"]], ["First", "Second"])
+
+    def test_unverified_obs_action_modes_keep_their_plugin_bindings(self):
+        legacy = "com.elgato.streamdeck.obs.record"
+        modern = "com.elgato.obsstudio.record"
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "obs.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("obs.sdProfile/manifest.json", json.dumps({"Name": "OBS", "Actions": {
+                    "0,0": {"UUID": legacy, "Settings": {"longPress": True}},
+                    "1,0": {"UUID": legacy, "OverrideState": 1},
+                    "2,0": {"UUID": modern, "Settings": {"longPress": True}},
+                    "3,0": {"UUID": "com.elgato.streamdeck.multiactions.routine",
+                            "Actions": [{"Actions": [{"UUID": legacy, "State": 1}]}]},
+                }}))
+            profile, = read_profiles(source)
+            keys = profile.pages[0].keys
+            expected = (("0,0", legacy), ("1,0", legacy), ("2,0", modern))
+            for address, action in expected:
+                self.assertEqual((keys[address].kind, keys[address].value), ("plugin", action))
+            step, = keys["3,0"].steps
+            self.assertEqual((step.kind, step.value, step.multi_state), ("plugin", legacy, 1))
+
     def test_windows_profile_application_is_included_only_in_the_reviewed_opt_in_export(self):
         executable = r"C:\Apps\Studio.exe"
         with tempfile.TemporaryDirectory() as work:
