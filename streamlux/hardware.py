@@ -54,6 +54,8 @@ SYMBOLS = {
     "twitch_message": "▤",
     "twitch_slow": "◷",
     "twitch_subscribers": "★",
+    "x_compose": "✎",
+    "x_publish": "↗",
     "close_app": "×", "tutorial": "?",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "type_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",

@@ -16,6 +16,7 @@ from .classic_layout import (
     CLASSIC_TWITCH_SLOW,
     CLASSIC_TWITCH_SUBSCRIBERS,
     CLASSIC_TWITCH_VIEWERS,
+    CLASSIC_X_POST,
     classic_scene_number,
 )
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
@@ -25,6 +26,7 @@ from .sleep_target import sleep_target
 from .twitch import channel_login
 from .twitch_chat import TWITCH_CHAT_ACTIONS, chat_settings
 from .web_links import browser_target, website_url
+from .x_post import X_ACCOUNT, X_COMPOSE, X_PUBLISH, compose_url, post_text, valid_account_id
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,8 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return "Choose Twitch slow chat and enable chat moderation in Twitch settings."
         if binding.value == CLASSIC_TWITCH_SUBSCRIBERS:
             return "Choose Twitch subscriber-only chat and enable chat moderation in Twitch settings."
+        if binding.value == CLASSIC_X_POST:
+            return "Choose Compose post on X to open the saved draft in a browser."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."
@@ -103,6 +107,17 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             chat_settings(kind, settings)
         except ValueError as error:
             return f"{error}."
+    if kind in {X_COMPOSE, X_PUBLISH}:
+        try:
+            if kind == X_COMPOSE:
+                compose_url(binding.value)
+                browser_target(settings)
+            else:
+                post_text(binding.value)
+                if not valid_account_id(settings.get(X_ACCOUNT)):
+                    return "Choose the X account for this action."
+        except ValueError as error:
+            return f"{str(error).rstrip('.')}."
     if kind == "url":
         try:
             website_url(binding.value, scheme="http")

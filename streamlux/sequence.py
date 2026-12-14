@@ -17,6 +17,7 @@ from .text_paste import PasteDelivery
 from .tipeee import TIPEEE_TRIGGER, TipeeeRequest
 from .twitch_chat import TWITCH_CHAT_ACTIONS, TwitchChatRequest
 from .window_layout import WindowRequest
+from .x_post import X_POST_ACTIONS, X_PUBLISH, XPostRequest
 
 STEP_LIMIT_MS = 30_000
 PLUGIN_CONNECT_TIMEOUT = 5
@@ -28,7 +29,7 @@ SEQUENCE_KINDS = ("app", "close_app", "window_layout", "command", "hotkey", "pas
                   "media_stop", "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
                   "sleep_deck", "toggle_panel",
                   "page", "next", "previous", "back", "switch_profile",
-                  *OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS)
+                  *OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, *X_POST_ACTIONS)
 
 
 def delay_ms(value):
@@ -59,7 +60,7 @@ class Run:
     position: int = 0
     source: int | None = None
     process: Gio.Subprocess | None = None
-    pending: (ObsRequest | TipeeeRequest | TwitchChatRequest | InputDelivery | PasteDelivery
+    pending: (ObsRequest | TipeeeRequest | TwitchChatRequest | XPostRequest | InputDelivery | PasteDelivery
               | SoundDelivery | AudioRequest | WindowRequest | None) = None
 
 
@@ -111,7 +112,7 @@ class Sequences:
                 self.deliver_plugin(key, run, binding, monotonic() + PLUGIN_CONNECT_TIMEOUT)
             elif binding.kind in SEQUENCE_KINDS:
                 wait = (binding.kind in MIXER_ACTIONS
-                        or binding.kind in (*OBS_ACTIONS, *TEXT_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS,
+                        or binding.kind in (*OBS_ACTIONS, *TEXT_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, X_PUBLISH,
                                             "hotkey", "sound", "window_layout", "close_app")
                         or binding.kind == "app" and focus_existing_window(binding.settings)
                         or binding.settings.get("wait", binding.kind not in {"app", "url", "file"}))
@@ -129,9 +130,9 @@ class Sequences:
                 elif isinstance(result, TipeeeRequest):
                     run.pending = result
                     result.callback = lambda target, error: self.tipeee_done(key, run, target, error)
-                elif isinstance(result, TwitchChatRequest):
+                elif isinstance(result, (TwitchChatRequest, XPostRequest)):
                     run.pending = result
-                    result.callback = lambda message, error: self.twitch_done(key, run, message, error)
+                    result.callback = lambda message, error: self.service_done(key, run, message, error)
                 elif isinstance(result, (InputDelivery, PasteDelivery, SoundDelivery, AudioRequest, WindowRequest)):
                     run.pending = result
                     result.callback = lambda error: self.action_done(key, run, error)
@@ -180,7 +181,7 @@ class Sequences:
             self.report(f"TipeeeStream trigger sent for {target.name}", False)
         self.action_done(key, run, error)
 
-    def twitch_done(self, key, run, message, error):
+    def service_done(self, key, run, message, error):
         if self.active.get(key) is run and not error:
             self.report(message, False)
         self.action_done(key, run, error)

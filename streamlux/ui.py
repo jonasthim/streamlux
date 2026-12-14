@@ -213,6 +213,8 @@ from .tutorial_editor import TutorialField
 from .tutorials import ELGATO_GUIDES, TUTORIALS
 from .web_links import browser_target, website_url
 from .window_layout import WindowActions
+from .x_post import X_COMPOSE, X_POST_ACTIONS, X_PUBLISH, XAccount, compose_url
+from .x_post_editor import XPostField, XSettingsCard
 from .workspace_search import WorkspaceSearch, workspace_results
 
 
@@ -514,6 +516,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.twitch_login = None
         self.twitch = TwitchMonitor(self.store.path.with_suffix(".twitch.json"), self.refresh_twitch_feedback)
         self.twitch_chat = TwitchChat(self.twitch)
+        self.x_account = XAccount(self.store.path.with_suffix(".x.json"))
         self.window_actions = WindowActions(self.get_display())
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
@@ -1111,6 +1114,8 @@ class MainWindow(Gtk.ApplicationWindow):
         content.append(self.obs_settings_card())
         content.append(self.tipeee_settings_card())
         content.append(self.twitch_settings_card())
+        self.x_settings = XSettingsCard(self.x_account)
+        content.append(self.x_settings)
         if self.keyboard.portal is not None:
             content.append(self.keyboard_settings_card())
 
@@ -3669,7 +3674,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(value_caption)
         value = Gtk.Entry(text=first_face.value, activates_default=False)
         self.editor.append(value)
-        browser = BrowserField(binding.settings if binding.kind == "url" else {})
+        browser = BrowserField(binding.settings if binding.kind in {"url", X_COMPOSE} else {})
         self.editor.append(browser)
         tutorial = TutorialField(binding.value)
         self.editor.append(tutorial)
@@ -3719,6 +3724,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(tipeee)
         twitch = TwitchChatField(binding)
         self.editor.append(twitch)
+        x_post = XPostField(self.x_account, binding)
+        self.editor.append(x_post)
         if binding.kind == "unavailable" and (replacement := CLASSIC_REPLACEMENTS.get(binding.value)):
             replacement_kind = replacement[1]
             replacement_index = [item[0] for item in actions].index(replacement_kind)
@@ -3961,7 +3968,7 @@ class MainWindow(Gtk.ApplicationWindow):
             value_caption.set_visible(bool(value_label))
             value.set_visible(bool(value_label)
                               and kind not in APPLICATION_ACTIONS | TEXT_ACTIONS | {"page", "sound", "window_layout"})
-            browser.show_for_website(kind == "url")
+            browser.show_for_website(kind in {"url", X_COMPOSE})
             tutorial.set_visible(kind == "tutorial")
             text.set_visible(kind in TEXT_ACTIONS)
             if kind in TEXT_ACTIONS:
@@ -3992,6 +3999,7 @@ class MainWindow(Gtk.ApplicationWindow):
             scene_return.set_visible(kind == "obs_scene")
             tipeee.set_visible(kind == TIPEEE_TRIGGER)
             twitch.show_kind(kind)
+            x_post.show_kind(kind)
             if use_replacement is not None:
                 use_replacement.set_visible(kind == "unavailable")
             record_shortcut.set_visible(kind in {"hotkey", "hotkey_switch"})
@@ -4075,6 +4083,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 try:
                     argument = website_url(argument)
                     action_settings = browser.read(validate=True)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+            elif kind in X_POST_ACTIONS:
+                try:
+                    argument, action_settings = x_post.read(kind, validate=True)
+                    if kind == X_COMPOSE:
+                        action_settings.update(browser.read(validate=True))
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
@@ -6415,7 +6431,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 binding.kind in TEXT_ACTIONS | {"hotkey", "window_layout", "scroll", "close_app"}
                 or binding.kind == "app" and focus_existing_window(binding.settings)))
                 or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS, TIPEEE_TRIGGER,
-                                                             *TWITCH_CHAT_ACTIONS,
+                                                             *TWITCH_CHAT_ACTIONS, X_PUBLISH,
                                                              "play", "next_track", "prev_track", "media_stop", "sound")))
             delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
                                             wait=wait, after_shortcut=completion, wait_for_sound_end=False)
@@ -6425,7 +6441,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if completion is None or binding.kind == "hotkey_switch":
             return
         if wait and delivery is not None:
-            if binding.kind in (*OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS):
+            if binding.kind in (*OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, X_PUBLISH):
                 report = delivery.callback
 
                 def delivered(data, error):
@@ -6705,6 +6721,18 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind in TWITCH_CHAT_ACTIONS:
             request = self.twitch_chat.run(binding, lambda message, error: self.flash(error or message, bool(error)))
             return request if wait else None
+        if binding.kind == X_PUBLISH:
+            request = self.x_account.publish(binding, lambda message, error: self.flash(error or message, bool(error)))
+            return request if wait else None
+        if binding.kind == X_COMPOSE:
+            url = compose_url(binding.value)
+            if browser_id := browser_target(binding.settings):
+                self.open_in_browser(browser_id, url, "X composer")
+            elif not Gio.AppInfo.launch_default_for_uri(url, self.get_display().get_app_launch_context()):
+                raise ValueError("Could not open the X composer")
+            else:
+                self.flash("Opened the X composer")
+            return None
         if binding.kind == "hotkey_switch":
             self.run_shortcut_switch(binding, deck=deck, panel=panel, device=view, completed=after_shortcut)
             return None
@@ -6806,12 +6834,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 report(None)
             return None
         if binding.kind == "url" and (browser_id := browser_target(binding.settings)):
-            browser = desktop_application(browser_id)
-            if browser is None or not browser.supports_uris():
-                raise ValueError("The chosen browser is unavailable. Edit the binding to select a browser.")
-            if not browser.launch_uris([website_url(binding.value)], self.get_display().get_app_launch_context()):
-                raise ValueError(f"Could not open the website in {browser.get_display_name()}")
-            self.flash(f"Website requested in {browser.get_display_name()}")
+            self.open_in_browser(browser_id, website_url(binding.value), "Website")
             return None
         if binding.kind in {"unavailable", "plugin", "key_gestures"}:
             raise ValueError(f"Action unavailable on Linux · {binding.value}")
@@ -6825,6 +6848,15 @@ class MainWindow(Gtk.ApplicationWindow):
         name = binding.title or ACTIONS[binding.kind][0]
         process.wait_async(None, self.action_finished, name)
         return None
+
+    def open_in_browser(self, browser_id, url, target):
+        browser = desktop_application(browser_id)
+        if browser is None or not browser.supports_uris():
+            raise ValueError("The chosen browser is unavailable. Edit the binding to select a browser.")
+        name = browser.get_display_name()
+        if not browser.launch_uris([url], self.get_display().get_app_launch_context()):
+            raise ValueError(f"Could not open the {target.lower()} in {name}")
+        self.flash(f"{target} requested in {name}")
 
     def scroll_finished(self, error):
         if error is not None:
@@ -7139,6 +7171,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.twitch_login.close()
         self.twitch_chat.close()
         self.twitch.close()
+        self.x_settings.close_login()
+        self.x_account.close()
         self.deck_view.key_gestures.cancel()
         self.deck_view.folder_return.cancel()
         self.plugins.close()

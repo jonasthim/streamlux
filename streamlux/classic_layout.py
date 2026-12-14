@@ -23,6 +23,7 @@ CLASSIC_RECORD = "KAT_GAME_CAPTURE_TOGGLE_RECORDING"
 CLASSIC_STREAM = "KAT_GAME_CAPTURE_TOGGLE_STREAMING"
 CLASSIC_COMMENTARY = "KAT_GAME_CAPTURE_TOGGLE_LIVE_COMMENTARY"
 CLASSIC_TIPEEE_ELEMENT = "KAT_TIPEEE_STREAM_TOGGLE_SCENE_ELEMENT"
+CLASSIC_X_POST = "KAT_POST_TWEET"
 CLASSIC_TWITCH_VIEWERS = "KAT_TWITCH_SHOW_VIEWER"
 CLASSIC_TWITCH_MESSAGE = "KAT_TWITCH_POST_CHAT_MSG"
 CLASSIC_TWITCH_SLOW = "KAT_TWITCH_SLOW_CHAT"
@@ -35,6 +36,7 @@ CLASSIC_REPLACEMENTS = {
     CLASSIC_STREAM: ("Stream", "obs_stream"),
     CLASSIC_COMMENTARY: ("Live Commentary", "obs_mute"),
     CLASSIC_TIPEEE_ELEMENT: ("Scene Element", "tipeee_trigger"),
+    CLASSIC_X_POST: ("Tweet", "x_compose"),
     CLASSIC_TWITCH_VIEWERS: ("Viewers", "twitch_viewers"),
     CLASSIC_TWITCH_MESSAGE: ("Chat Message", "twitch_message"),
     CLASSIC_TWITCH_SLOW: ("Slow Chat", "twitch_slow"),
@@ -274,7 +276,7 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             elif action == CLASSIC_SCENE and type(option) is int and 0 <= option < CLASSIC_SCENE_COUNT:
                 settings = {CLASSIC_SCENE_NUMBER: option + 1}
                 title = title or f"Scene {option + 1}"
-            elif action == CLASSIC_TWITCH_MESSAGE and isinstance(config.get("msg"), str):
+            elif action in {CLASSIC_TWITCH_MESSAGE, CLASSIC_X_POST} and isinstance(config.get("msg"), str):
                 settings = {"msg": config["msg"]}
             elif action == CLASSIC_TWITCH_SLOW:
                 # The "off" face stores zero. Preserve the configured delay from the "on" face.

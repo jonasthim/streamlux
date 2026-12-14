@@ -4,6 +4,7 @@ import re
 
 from gi.repository import Gtk
 
+from .classic_layout import CLASSIC_TWITCH_MESSAGE
 from .twitch import channel_login
 from .twitch_chat import (
     MESSAGE_SETTING,
@@ -21,7 +22,9 @@ class TwitchChatField(Gtk.Box):
         settings = binding.settings
         self.channel = self.add_entry("Twitch channel", "My Twitch channel",
                                       binding.value if binding.kind in TWITCH_CHAT_ACTIONS else "")
-        message = settings.get(MESSAGE_SETTING, settings.get("msg", ""))
+        message = settings.get(MESSAGE_SETTING, "")
+        if binding.kind == "unavailable" and binding.value == CLASSIC_TWITCH_MESSAGE:
+            message = settings.get("msg", "")
         self.message = self.add_entry("Twitch chat message", "Message to send",
                                       message if isinstance(message, str) else "")
         original = settings.get("slowSec")

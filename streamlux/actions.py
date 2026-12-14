@@ -36,6 +36,8 @@ ACTIONS = {
     "twitch_message": ("Twitch chat message", "mail-send-symbolic", "iris", ""),
     "twitch_slow": ("Twitch slow chat", "alarm-symbolic", "iris", ""),
     "twitch_subscribers": ("Twitch subscriber-only chat", "changes-prevent-symbolic", "iris", ""),
+    "x_compose": ("Compose post on X", "document-edit-symbolic", "iris", ""),
+    "x_publish": ("Publish post to X", "mail-send-symbolic", "iris", ""),
     "file": ("Open file", "folder-open-symbolic", "amber", "File or folder path"),
     "play": ("Play / pause", "media-playback-start-symbolic", "iris", ""),
     "next_track": ("Next track", "media-skip-forward-symbolic", "iris", ""),

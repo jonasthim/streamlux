@@ -34,6 +34,8 @@ from .twitch_chat_editor import TwitchChatField
 from .tutorial_editor import TutorialField
 from .tutorials import TUTORIALS
 from .web_links import website_url
+from .x_post import X_COMPOSE, X_POST_ACTIONS
+from .x_post_editor import XPostField
 
 
 class SequenceEditor(Gtk.Dialog):
@@ -114,7 +116,7 @@ class SequenceEditor(Gtk.Dialog):
                     control.connect("clicked", lambda _, i=index, amount=offset: self.reorder(i, amount))
             value = Gtk.Entry(text=binding.value, hexpand=True)
             row.append(value)
-            browser = BrowserField(binding.settings if binding.kind == "url" else {})
+            browser = BrowserField(binding.settings if binding.kind in {"url", X_COMPOSE} else {})
             row.append(browser)
             tutorial = TutorialField(binding.value)
             row.append(tutorial)
@@ -145,6 +147,8 @@ class SequenceEditor(Gtk.Dialog):
             row.append(tipeee)
             twitch = TwitchChatField(binding)
             row.append(twitch)
+            x_post = XPostField(self.owner.x_account, binding)
+            row.append(x_post)
             record = Gtk.Button(label="Record shortcut")
             record.add_css_class("quiet")
             record.connect("clicked", lambda _, entry=value: self.owner.record_shortcut(entry))
@@ -188,7 +192,7 @@ class SequenceEditor(Gtk.Dialog):
             row.append(wait)
 
             def visibility(*_, combo=pick, entry=value, obs_picker=obs, source_picker=obs_source, return_picker=scene_return,
-                           recorder=record, tipeee_field=tipeee, twitch_field=twitch,
+                           recorder=record, tipeee_field=tipeee, twitch_field=twitch, post_field=x_post,
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
                            text_field=text,
                            browser_field=browser, tutorial_field=tutorial,
@@ -202,7 +206,7 @@ class SequenceEditor(Gtk.Dialog):
                 entry.set_placeholder_text("Ctrl+Shift+S" if kind == "hotkey" else caption)
                 entry.set_visible(bool(caption)
                                   and kind not in APPLICATION_ACTIONS | TEXT_ACTIONS | {"page", "sound", "window_layout"})
-                browser_field.show_for_website(kind == "url")
+                browser_field.show_for_website(kind in {"url", X_COMPOSE})
                 tutorial_field.set_visible(kind == "tutorial")
                 files.set_visible(kind == "file")
                 show_original = kind in APPLICATION_ACTIONS | {"file"} and bool(source.get_text())
@@ -224,6 +228,7 @@ class SequenceEditor(Gtk.Dialog):
                 return_picker.set_visible(kind == "obs_scene")
                 tipeee_field.set_visible(kind == TIPEEE_TRIGGER)
                 twitch_field.show_kind(kind)
+                post_field.show_kind(kind)
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind in APPLICATION_ACTIONS)
                 focus_field.set_visible(kind == "app")
@@ -245,15 +250,15 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, obs_source, scene_return, tipeee, twitch, profile_switch, browser, tutorial, focus,
+                                scroll, layout, obs_source, scene_return, tipeee, twitch, x_post, profile_switch, browser, tutorial, focus,
                                 sleep_deck, toggle_panel, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             obs_source, scene_return, tipeee, twitch, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker,
-             plugin_settings) in self.fields:
+             obs_source, scene_return, tipeee, twitch, x_post, profile_switch, browser, tutorial, focus, sleep_deck,
+             toggle_panel, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
@@ -272,6 +277,10 @@ class SequenceEditor(Gtk.Dialog):
                 if validate:
                     argument = website_url(argument)
                 action_settings = browser.read(validate=validate)
+            elif kind in X_POST_ACTIONS:
+                argument, action_settings = x_post.read(kind, validate=validate)
+                if kind == X_COMPOSE:
+                    action_settings.update(browser.read(validate=validate))
             elif kind == "tutorial":
                 argument = tutorial.read()
             elif kind in TEXT_ACTIONS:

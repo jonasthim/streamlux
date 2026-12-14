@@ -13,6 +13,7 @@ gi.require_version("Soup", "3.0")
 from gi.repository import Gio, GLib, Soup
 
 from .model import atomic_file
+from .oauth_loopback import valid_token
 
 TWITCH_VIEWERS = "twitch_viewers"
 AUTH_ORIGIN = "https://id.twitch.tv"
@@ -39,10 +40,6 @@ def viewer_channel(binding):
 
 def valid_client_id(value):
     return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9]{1,128}", value) is not None
-
-
-def valid_token(value):
-    return isinstance(value, str) and 1 <= len(value) <= 4096 and all(33 <= ord(char) <= 126 for char in value)
 
 
 @dataclass(frozen=True)

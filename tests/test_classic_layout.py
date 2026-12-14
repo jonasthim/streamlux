@@ -244,3 +244,19 @@ class ClassicLayoutTests(unittest.TestCase):
             self.assertEqual(keys["1,0"].settings, {"slowSec": 12})
             self.assertEqual(keys["2,0"].settings, {})
             self.assertEqual(len(list(setup_issues(profile, [profile], None))), 3)
+
+    def test_imports_the_tweet_draft_for_reassignment_without_the_original_account(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "Twitter.iic"
+            message = "  Live now! å\nhttps://example.test/?q=deck&show=1  "
+            path.write_bytes(layout_file({
+                "keyMap_0": key(5, "KAT_POST_TWEET", {"msg": message, "accountId": "foreign-account"},
+                                face={"text": "Going live"}),
+            }))
+            profile, = read_profiles(path, root / "images")
+            tweet = profile.page.keys["0,1"]
+            self.assertEqual((tweet.kind, tweet.value, tweet.title), ("unavailable", "KAT_POST_TWEET", "Going live"))
+            self.assertEqual(tweet.settings, {"msg": message})
+            issue, = setup_issues(profile, [profile], None)
+            self.assertIn("Compose post on X", issue.message)
