@@ -26,6 +26,62 @@ class ObsTests(unittest.TestCase):
             self.assertEqual(ObsSettings.load(path), config)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_scene_return_uses_current_program_scene_and_refuses_invalid_targets(self):
+        server = Soup.Server()
+        client = ObsClient()
+        self.addCleanup(server.disconnect)
+        self.addCleanup(client.close)
+        loop = GLib.MainLoop()
+        scenes = iter(("Show", "Other scene", None, "Show"))
+        results, applied, sockets = [], [], []
+
+        def accepted(_server, _message, _path, socket):
+            sockets.append(socket)
+            current = next(scenes)
+
+            def receive(conn, _encoding, message):
+                frame = json.loads(bytes(message.get_data()))
+                data = frame["d"]
+                if frame["op"] == 1:
+                    conn.send_text(json.dumps({"op": 2, "d": {"negotiatedRpcVersion": 1}}))
+                    return
+                name = data["requestType"]
+                status = {"code": 100, "result": True}
+                if name == "GetCurrentProgramScene":
+                    reply = {"currentProgramSceneName": current}
+                else:
+                    reply = {}
+                    target = data["requestData"]["sceneName"]
+                    if target == "Deleted scene":
+                        status = {"code": 600, "result": False, "comment": "No scene named Deleted scene"}
+                    else:
+                        applied.append(target)
+                conn.send_text(json.dumps({"op": 7, "d": {
+                    "requestType": name, "requestId": data["requestId"],
+                    "requestStatus": status, "responseData": reply,
+                }}))
+
+            socket.connect("message", receive)
+            socket.send_text(json.dumps({"op": 0, "d": {"rpcVersion": 1}}))
+
+        def done(data, error):
+            results.append((data, error, applied.copy()))
+            loop.quit()
+
+        server.add_websocket_handler("/", None, ["obswebsocket.json"], accepted)
+        server.listen_local(0, Soup.ServerListenOptions.IPV4_ONLY)
+        config = ObsSettings(server.get_uris()[0].get_port())
+        for return_scene in ("Capture", "Capture", "Capture", "Deleted scene"):
+            client.switch_program_scene(config, "Show", return_scene, done)
+            loop.run()
+            self.assertIsNone(client.active)
+        self.assertEqual(results, [
+            ({"sceneName": "Capture"}, None, ["Capture"]),
+            ({"sceneName": "Show"}, None, ["Capture", "Show"]),
+            (None, "Received an invalid OBS WebSocket response", ["Capture", "Show"]),
+            (None, "OBS refused SetCurrentProgramScene. No scene named Deleted scene", ["Capture", "Show"]),
+        ])
+
     def test_screenshot_uses_program_scene_and_returns_only_a_written_file(self):
         server = Soup.Server()
         client = ObsClient()

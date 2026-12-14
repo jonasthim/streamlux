@@ -19,7 +19,7 @@ from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .obs import OBS_TARGETS
-from .obs_editor import ObsSourceField
+from .obs_editor import ObsSceneReturnField, ObsSourceField
 from .panel_target_editor import PanelTargetField
 from .profile_switch_editor import ProfileSwitchField
 from .scroll_editor import ScrollField
@@ -135,6 +135,8 @@ class SequenceEditor(Gtk.Dialog):
             obs.connect("clicked", lambda _, entry=value, combo=pick, available=actions:
                         self.owner.choose_obs_target(entry, OBS_TARGETS[available[combo.get_selected()][0]]))
             row.append(obs)
+            scene_return = ObsSceneReturnField(self.owner, binding)
+            row.append(scene_return)
             record = Gtk.Button(label="Record shortcut")
             record.add_css_class("quiet")
             record.connect("clicked", lambda _, entry=value: self.owner.record_shortcut(entry))
@@ -177,7 +179,8 @@ class SequenceEditor(Gtk.Dialog):
                                    active=binding.settings.get("wait", True))
             row.append(wait)
 
-            def visibility(*_, combo=pick, entry=value, obs_picker=obs, source_picker=obs_source, recorder=record,
+            def visibility(*_, combo=pick, entry=value, obs_picker=obs, source_picker=obs_source, return_picker=scene_return,
+                           recorder=record,
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
                            text_field=text,
                            browser_field=browser, tutorial_field=tutorial,
@@ -210,6 +213,7 @@ class SequenceEditor(Gtk.Dialog):
                 obs_picker.set_visible(kind in OBS_TARGETS)
                 if kind in OBS_TARGETS:
                     obs_picker.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
+                return_picker.set_visible(kind == "obs_scene")
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind in APPLICATION_ACTIONS)
                 focus_field.set_visible(kind == "app")
@@ -231,14 +235,14 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, obs_source, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel,
-                                state_picker, plugin_settings))
+                                scroll, layout, obs_source, scene_return, profile_switch, browser, tutorial, focus,
+                                sleep_deck, toggle_panel, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             obs_source, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker,
+             obs_source, scene_return, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker,
              plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
@@ -308,6 +312,8 @@ class SequenceEditor(Gtk.Dialog):
             else:
                 base = binding if kind == binding.kind else Binding(kind)
                 settings = {**base.settings, **action_settings}
+                if kind == "obs_scene":
+                    settings = scene_return.read(argument, settings, validate=validate)
                 if kind in {"file", "app"} and binding.settings.get("elgato_open") is True:
                     settings = {**binding.settings, **settings}
                 if kind == "close_app" and binding.settings.get("elgato_close") is True:

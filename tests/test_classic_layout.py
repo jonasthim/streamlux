@@ -138,6 +138,11 @@ class ClassicLayoutTests(unittest.TestCase):
                 "keyMap_3": key(4, "KAT_TWITCH_POST_CHAT_MSG", {"accountId": "foreign-account"}),
                 "keyMap_4": key(12, "KAT_GAME_CAPTURE_SAVE_FLASHBACK_RECORDING", {"actionIdx": 5}),
                 "keyMap_5": key(9, "KAT_GAME_CAPTURE_TAKE_SCREENSHOT", {"actionIdx": 0}),
+                "keyMap_6": key(0, "KAT_GAME_CAPTURE_SECLECT_SCENE", {"actionIdx": 9}),
+                "keyMap_7": key(8, "KAT_GAME_CAPTURE_TOGGLE_RECORDING", {"actionIdx": 0}),
+                "keyMap_8": key(10, "KAT_GAME_CAPTURE_TOGGLE_STREAMING", {"actionIdx": 0}),
+                "keyMap_9": key(11, "KAT_GAME_CAPTURE_TOGGLE_LIVE_COMMENTARY", {"actionIdx": 0}),
+                "keyMap_10": key(3, "KAT_GAME_CAPTURE_SECLECT_SCENE", {"actionIdx": True}, face={"text": "Custom"}),
             }))
             images = root / "images"
             profile, = read_profiles(path, images)
@@ -160,11 +165,21 @@ class ClassicLayoutTests(unittest.TestCase):
             screenshot = home.keys["4,1"]
             self.assertEqual((screenshot.kind, screenshot.value, screenshot.title),
                              ("unavailable", "KAT_GAME_CAPTURE_TAKE_SCREENSHOT", "Screenshot"))
+            scene = home.keys["0,0"]
+            self.assertEqual((scene.kind, scene.title, scene.settings),
+                             ("unavailable", "Scene 10", {"classic_scene_number": 10}))
+            self.assertEqual((home.keys["3,0"].title, home.keys["3,0"].settings), ("Custom", {}))
+            for position, title in (("3,1", "Record"), ("0,2", "Stream"), ("1,2", "Live Commentary")):
+                self.assertEqual((home.keys[position].kind, home.keys[position].title), ("unavailable", title))
             issues = [issue.message for issue in setup_issues(profile, [profile], None)]
             self.assertIn("Choose a local OBS scene source.", issues)
             self.assertIn("Original clip length was 5 minutes. Choose OBS save replay and set the duration in OBS.",
                           issues)
             self.assertIn("Choose OBS save scene screenshot to capture the active OBS program scene.", issues)
+            self.assertIn("Original Game Capture scene 10. Choose a local OBS scene and an optional return scene.", issues)
+            self.assertIn("Choose OBS toggle recording to use the recording output configured in OBS.", issues)
+            self.assertIn("Choose OBS toggle streaming to use the stream destination configured in OBS.", issues)
+            self.assertIn("Choose OBS toggle input mute and select your commentary microphone.", issues)
 
     def test_rejects_bad_checksum_invalid_version_duplicate_keys_and_invalid_image(self):
         keys = {"keyMap_0": key(0, "KAT_OBS_SECLECT_SCENE")}

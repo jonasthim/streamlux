@@ -1,10 +1,35 @@
-"""Choose an OBS scene item and its visibility action."""
+"""Edit OBS scenes and scene item visibility."""
 
 from collections import Counter
 
 from gi.repository import Gtk
 
+from .actions import OBS_RETURN_SCENE, return_scene_target
 from .obs import VISIBILITY_MODES, ObsSource, scene_items
+
+
+class ObsSceneReturnField(Gtk.Box):
+    def __init__(self, owner, binding):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        stored = binding.settings.get(OBS_RETURN_SCENE) if binding.kind == "obs_scene" else ""
+        self.entry = Gtk.Entry(text=stored if isinstance(stored, str) else "", placeholder_text="Optional")
+        self.entry.update_property([Gtk.AccessibleProperty.LABEL], ["OBS return scene"])
+        self.append(Gtk.Label(label="Return scene when already active", xalign=0, css_classes=["field-label"]))
+        self.append(self.entry)
+        choose = Gtk.Button(label="Choose return scene", css_classes=["quiet"])
+        choose.connect("clicked", lambda _: owner.choose_obs_target(self.entry, "scene"))
+        self.append(choose)
+
+    def read(self, scene, settings, *, validate=False):
+        target = self.entry.get_text()
+        updated = settings.copy()
+        if target.strip():
+            updated[OBS_RETURN_SCENE] = target
+        else:
+            updated.pop(OBS_RETURN_SCENE, None)
+        if validate:
+            return_scene_target(scene, updated)
+        return updated
 
 
 class ObsSourceField(Gtk.Box):

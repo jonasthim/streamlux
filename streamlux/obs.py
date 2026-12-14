@@ -132,6 +132,13 @@ def scene_items(data):
             and type(item.get("sceneItemEnabled")) is bool]
 
 
+def program_scene(response):
+    scene = response.get("currentProgramSceneName")
+    if not isinstance(scene, str) or not scene.strip():
+        raise ValueError("Invalid OBS program scene")
+    return scene
+
+
 @dataclass
 class ObsRequest:
     client: "ObsClient"
@@ -152,6 +159,7 @@ class ObsRequest:
     source: ObsSource | None = None
     visibility: str = "Toggle"
     screenshot: bool = False
+    scene_pair: tuple[str, str] | None = None
 
     def cancel(self):
         self.callback = None
@@ -173,13 +181,18 @@ class ObsClient:
     def save_program_screenshot(self, config, callback=None):
         return self.request(config, "GetCurrentProgramScene", callback=callback, screenshot=True)
 
-    def request(self, config, name, arguments=None, callback=None, *, source=None, visibility="Toggle", screenshot=False):
+    def switch_program_scene(self, config, scene, return_scene, callback=None):
+        return self.request(config, "GetCurrentProgramScene", callback=callback, scene_pair=(scene, return_scene))
+
+    def request(self, config, name, arguments=None, callback=None, *,
+                source=None, visibility="Toggle", screenshot=False, scene_pair=None):
         if self.active:
             raise ValueError("An OBS request is already in progress")
         output_command = name if name in OUTPUT_COMMANDS else None
         operation = OUTPUT_COMMANDS[output_command][0] if output_command else name
         request = ObsRequest(self, config, operation, arguments or {}, callback,
-                             source=source, visibility=visibility, output_command=output_command, screenshot=screenshot)
+                             source=source, visibility=visibility, output_command=output_command,
+                             screenshot=screenshot, scene_pair=scene_pair)
         self.active = request
         message = Soup.Message.new("GET", f"ws://127.0.0.1:{config.port}")
         timeout = REPLAY_SAVE_TIMEOUT if name == "SaveReplayBuffer" else REQUEST_TIMEOUT
@@ -263,6 +276,8 @@ class ObsClient:
                     self.source_reply(request, response)
                 elif request.screenshot:
                     self.screenshot_reply(request, response)
+                elif request.scene_pair is not None:
+                    self.scene_switch_reply(request, response)
                 elif output:
                     self.output_reply(request, response)
                 else:
@@ -271,6 +286,16 @@ class ObsClient:
                     self.finish(request, data=response)
         except (KeyError, TypeError, ValueError):
             self.finish(request, error="Received an invalid OBS WebSocket response")
+
+    def scene_switch_reply(self, request, response):
+        if request.name == "SetCurrentProgramScene":
+            self.finish(request, data=request.arguments)
+            return
+        scene, return_scene = request.scene_pair
+        target = return_scene if program_scene(response) == scene else scene
+        request.name = "SetCurrentProgramScene"
+        request.arguments = {"sceneName": target}
+        self.send_request(request)
 
     def screenshot_reply(self, request, response):
         if request.name == "SaveSourceScreenshot":
@@ -284,9 +309,7 @@ class ObsClient:
                 return
             self.finish(request, data={"savedScreenshotPath": path})
             return
-        scene = response.get("currentProgramSceneName")
-        if not isinstance(scene, str) or not scene.strip():
-            raise ValueError("Invalid OBS program scene")
+        scene = program_scene(response)
         folder = request.config.screenshot_folder
         directory = Path(folder) if folder else default_screenshot_folder()
         try:

@@ -64,6 +64,16 @@ ACTIONS = {
 SWITCH_FACE_KINDS = {"hotkey_switch": "hotkey", "sequence_switch": "sequence"}
 APPLICATION_ACTIONS = {"app", "close_app"}
 TEXT_ACTIONS = {"paste_text", "type_text"}
+OBS_RETURN_SCENE = "obs_return_scene"
+
+
+def return_scene_target(scene, settings):
+    target = settings.get(OBS_RETURN_SCENE, "")
+    if not isinstance(target, str) or (target and not target.strip()):
+        raise ValueError("Choose a valid OBS return scene")
+    if target and target == scene:
+        raise ValueError("Choose a different scene to return to")
+    return target
 
 
 def switch_next(binding):

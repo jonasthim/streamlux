@@ -39,6 +39,7 @@ from .actions import (
     elgato_open_app,
     focus_existing_window,
     hold_to_close,
+    return_scene_target,
     signed_step,
     switch_face_title,
     switch_next,
@@ -54,7 +55,13 @@ from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
-from .classic_layout import CLASSIC_LAYOUT_EXTENSION
+from .classic_layout import (
+    CLASSIC_CAPTURE_REPLACEMENTS,
+    CLASSIC_LAYOUT_EXTENSION,
+    CLASSIC_SCENE,
+    CLASSIC_SCENE_NUMBER,
+    classic_scene_number,
+)
 from .backup import (
     export_backup,
     restore_backup,
@@ -146,7 +153,7 @@ from .obs import (
     default_screenshot_folder,
 )
 from .obs_compat import original_obs
-from .obs_editor import ObsSourceField
+from .obs_editor import ObsSceneReturnField, ObsSourceField
 from .panel_shortcut import SHORTCUT, PanelShortcut
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .panel_target_editor import PanelTargetField
@@ -155,7 +162,7 @@ from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_controls import control_editor_page
 from .profile_fitting import keys_outside, prepare_fitted_profile
 from .profile_import import elgato_pack_entries, prepare_elgato_import
-from .profile_setup import application_setup, setup_issues
+from .profile_setup import application_setup, binding_setup, setup_issues
 from .profile_sharing import (
     PROFILE_EXTENSION,
     add_profile_bundle,
@@ -1845,6 +1852,7 @@ class MainWindow(Gtk.ApplicationWindow):
             dialog.add_button(f"Use {target}", Gtk.ResponseType.OK).add_css_class("accent")
             content = box(True, css="dialog-body")
             picker = Gtk.DropDown.new_from_strings(names)
+            picker.set_enable_search(True)
             if entry.get_text() in names:
                 picker.set_selected(names.index(entry.get_text()))
             content.append(picker)
@@ -3506,6 +3514,19 @@ class MainWindow(Gtk.ApplicationWindow):
         choose_obs = button("", lambda _: self.choose_obs_target(
             value, OBS_TARGETS[actions[kind_picker.get_selected()][0]]), "quiet")
         self.editor.append(choose_obs)
+        scene_return = ObsSceneReturnField(self, binding)
+        self.editor.append(scene_return)
+        if binding.kind == "unavailable" and (replacement := CLASSIC_CAPTURE_REPLACEMENTS.get(binding.value)):
+            replacement_kind = replacement[1]
+            replacement_index = [item[0] for item in actions].index(replacement_kind)
+            use_replacement = button(
+                f"Use {ACTIONS[replacement_kind][0]}",
+                lambda _: kind_picker.set_selected(replacement_index), "quiet")
+            self.editor.append(use_replacement)
+            replacement_hint = binding_setup(binding, group, self.profile, self.workspace.profiles,
+                                             self.plugins, self.workspace.virtual_panels)
+        else:
+            use_replacement = None
         record_shortcut = button("Record shortcut", lambda _: self.record_shortcut(value), "quiet")
         self.editor.append(record_shortcut)
         application = ApplicationField(self, binding.value if binding.kind in APPLICATION_ACTIONS else "",
@@ -3764,6 +3785,9 @@ class MainWindow(Gtk.ApplicationWindow):
             choose_obs.set_visible(kind in OBS_TARGETS)
             if kind in OBS_TARGETS:
                 choose_obs.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
+            scene_return.set_visible(kind == "obs_scene")
+            if use_replacement is not None:
+                use_replacement.set_visible(kind == "unavailable")
             record_shortcut.set_visible(kind in {"hotkey", "hotkey_switch"})
             record_shortcut.set_label("Record first shortcut" if shortcut_switch else "Record shortcut")
             switch_fields.set_visible(switch)
@@ -3814,7 +3838,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
                                and (binding.kind not in APPLICATION_ACTIONS | {"file"} or bool(binding.value)))
             if kind in {"plugin", "unavailable"}:
-                value_caption.set_text(action)
+                value_caption.set_text(replacement_hint if use_replacement is not None else action)
                 value_caption.set_wrap(True)
                 value_caption.set_visible(True)
 
@@ -3968,6 +3992,17 @@ class MainWindow(Gtk.ApplicationWindow):
                 argument = ""
             imported_obs = kind == binding.kind and original_obs(kind, binding.settings)
             settings = binding.settings if (kind, argument) == (binding.kind, binding.value) or imported_obs else {}
+            if kind == "obs_scene":
+                scene_settings = binding.settings if binding.kind == kind else settings
+                try:
+                    settings = scene_return.read(argument, scene_settings, validate=True)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+                if binding.kind == "unavailable" and binding.value == CLASSIC_SCENE:
+                    number = classic_scene_number(binding.settings)
+                    if number is not None:
+                        settings[CLASSIC_SCENE_NUMBER] = number
             if kind in {"file", "app"} and binding.settings.get("elgato_open") is True:
                 settings = binding.settings.copy()
             if kind == "app" and imported_app is not None:
@@ -6573,7 +6608,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if error:
                 self.flash(error, True)
             elif kind == "obs_scene":
-                self.flash(f"OBS switched to {name}")
+                self.flash(f"OBS switched to {data.get('sceneName', name)}")
             elif kind == "obs_mute":
                 state = "muted" if data["inputMuted"] else "unmuted"
                 self.flash(f"OBS {state} {name}")
@@ -6595,6 +6630,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash(f"OBS streaming is {state}")
 
         if kind == "obs_scene":
+            if target := return_scene_target(name, binding.settings):
+                return self.obs.switch_program_scene(self.checked_obs_settings(), name, target, done)
             return self.request_obs("SetCurrentProgramScene", {"sceneName": name}, done)
         if kind == "obs_mute":
             return self.request_obs("ToggleInputMute", {"inputName": name}, done)

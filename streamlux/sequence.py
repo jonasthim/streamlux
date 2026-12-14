@@ -161,6 +161,8 @@ class Sequences:
                 self.report(f"OBS saved replay to {path}", False)
             elif path := data.get("savedScreenshotPath"):
                 self.report(f"OBS saved screenshot to {path}", False)
+            elif scene := data.get("sceneName"):
+                self.report(f"OBS switched to {scene}", False)
         self.action_done(key, run, error)
 
     def action_done(self, key, run, error):

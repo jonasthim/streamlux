@@ -2,8 +2,17 @@
 
 from dataclasses import dataclass
 
-from .actions import ACTIONS, APPLICATION_ACTIONS
-from .classic_layout import CLASSIC_FLASHBACK, CLASSIC_FLASHBACK_LENGTHS, CLASSIC_SCREENSHOT
+from .actions import ACTIONS, APPLICATION_ACTIONS, return_scene_target
+from .classic_layout import (
+    CLASSIC_COMMENTARY,
+    CLASSIC_FLASHBACK,
+    CLASSIC_FLASHBACK_LENGTHS,
+    CLASSIC_RECORD,
+    CLASSIC_SCENE,
+    CLASSIC_SCREENSHOT,
+    CLASSIC_STREAM,
+    classic_scene_number,
+)
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
@@ -35,6 +44,16 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return f"Original clip length was {length}. Choose OBS save replay and set the duration in OBS."
         if binding.value == CLASSIC_SCREENSHOT:
             return "Choose OBS save scene screenshot to capture the active OBS program scene."
+        if binding.value == CLASSIC_SCENE:
+            number = classic_scene_number(settings)
+            source = f"Original Game Capture scene {number}. " if number else ""
+            return f"{source}Choose a local OBS scene and an optional return scene."
+        if binding.value == CLASSIC_COMMENTARY:
+            return "Choose OBS toggle input mute and select your commentary microphone."
+        if binding.value == CLASSIC_RECORD:
+            return "Choose OBS toggle recording to use the recording output configured in OBS."
+        if binding.value == CLASSIC_STREAM:
+            return "Choose OBS toggle streaming to use the stream destination configured in OBS."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."
@@ -51,6 +70,11 @@ def binding_setup(binding, group, profile, available, plugins, panels):
     if kind in {"obs_scene", "obs_mute", "obs_source"} and not binding.value:
         target = {"obs_scene": "scene", "obs_mute": "audio input", "obs_source": "scene source"}[kind]
         return f"Choose a local OBS {target}."
+    if kind == "obs_scene":
+        try:
+            return_scene_target(binding.value, settings)
+        except ValueError as error:
+            return f"{error}."
     if kind == "url":
         try:
             website_url(binding.value, scheme="http")
