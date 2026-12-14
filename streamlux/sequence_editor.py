@@ -29,6 +29,8 @@ from .sound_editor import SoundField
 from .text_editor import TextField
 from .tipeee import TIPEEE_TRIGGER
 from .tipeee_editor import TipeeeElementField
+from .twitch_chat import TWITCH_CHAT_ACTIONS
+from .twitch_chat_editor import TwitchChatField
 from .tutorial_editor import TutorialField
 from .tutorials import TUTORIALS
 from .web_links import website_url
@@ -141,6 +143,8 @@ class SequenceEditor(Gtk.Dialog):
             row.append(scene_return)
             tipeee = TipeeeElementField(self.owner, binding)
             row.append(tipeee)
+            twitch = TwitchChatField(binding)
+            row.append(twitch)
             record = Gtk.Button(label="Record shortcut")
             record.add_css_class("quiet")
             record.connect("clicked", lambda _, entry=value: self.owner.record_shortcut(entry))
@@ -184,7 +188,7 @@ class SequenceEditor(Gtk.Dialog):
             row.append(wait)
 
             def visibility(*_, combo=pick, entry=value, obs_picker=obs, source_picker=obs_source, return_picker=scene_return,
-                           recorder=record, tipeee_field=tipeee,
+                           recorder=record, tipeee_field=tipeee, twitch_field=twitch,
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
                            text_field=text,
                            browser_field=browser, tutorial_field=tutorial,
@@ -219,6 +223,7 @@ class SequenceEditor(Gtk.Dialog):
                     obs_picker.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
                 return_picker.set_visible(kind == "obs_scene")
                 tipeee_field.set_visible(kind == TIPEEE_TRIGGER)
+                twitch_field.show_kind(kind)
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind in APPLICATION_ACTIONS)
                 focus_field.set_visible(kind == "app")
@@ -240,14 +245,14 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, obs_source, scene_return, tipeee, profile_switch, browser, tutorial, focus,
+                                scroll, layout, obs_source, scene_return, tipeee, twitch, profile_switch, browser, tutorial, focus,
                                 sleep_deck, toggle_panel, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             obs_source, scene_return, tipeee, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker,
+             obs_source, scene_return, tipeee, twitch, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker,
              plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
@@ -283,6 +288,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument, action_settings = obs_source.read(validate=validate)
             elif kind == TIPEEE_TRIGGER:
                 argument, action_settings = tipeee.read(validate=validate)
+            elif kind in TWITCH_CHAT_ACTIONS:
+                argument, action_settings = twitch.read(kind, validate=validate)
             elif kind in APPLICATION_ACTIONS:
                 argument = application.application_id
                 if validate and not argument:

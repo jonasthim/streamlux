@@ -1,4 +1,4 @@
-"""Read live viewer counts through Twitch Helix."""
+"""Connect to Twitch Helix and monitor live viewer counts."""
 
 import json
 import re
@@ -53,13 +53,18 @@ class TwitchSession:
     account_id: str
     login: str
     expires_at: int
+    scopes: tuple[str, ...] = ()
 
     def __post_init__(self):
         if (not valid_client_id(self.client_id) or not valid_token(self.access_token)
                 or not valid_token(self.refresh_token) or not isinstance(self.account_id, str)
                 or not re.fullmatch(r"[0-9]{1,32}", self.account_id) or not isinstance(self.login, str) or not self.login
-                or self.login != channel_login(self.login) or type(self.expires_at) is not int):
+                or self.login != channel_login(self.login) or type(self.expires_at) is not int
+                or not isinstance(self.scopes, (tuple, list))
+                or any(not isinstance(scope, str) or not re.fullmatch(r"[a-z0-9_:]+", scope)
+                       for scope in self.scopes)):
             raise ValueError("Invalid Twitch account settings")
+        object.__setattr__(self, "scopes", tuple(self.scopes))
 
     @classmethod
     def load(cls, path):
@@ -106,11 +111,16 @@ class TwitchClient:
         self.request(msg, cancellable, done)
 
     def streams(self, session, logins, cancellable, done):
-        query = urlencode([("user_login", login) for login in logins])
-        msg = Soup.Message.new("GET", f"{API_ORIGIN}/helix/streams?{query}")
+        self.helix(session, "streams", cancellable, done, params=[("user_login", login) for login in logins])
+
+    def helix(self, session, path, cancellable, done, *, params=(), method="GET", body=None):
+        query = f"?{urlencode(params)}" if params else ""
+        msg = Soup.Message.new(method, f"{API_ORIGIN}/helix/{path}{query}")
         headers = msg.get_request_headers()
         headers.append("Client-Id", session.client_id)
         headers.append("Authorization", f"Bearer {session.access_token}")
+        if body is not None:
+            msg.set_request_body_from_bytes("application/json", GLib.Bytes.new(json.dumps(body).encode()))
         self.request(msg, cancellable, done)
 
     def request(self, msg, cancellable, done):
@@ -144,7 +154,7 @@ def validated_session(client_id, access_token, refresh_token, data):
     if data.get("client_id") != client_id or type(expires) is not int or expires <= 0:
         raise ValueError("Twitch could not validate the current account")
     return TwitchSession(client_id, access_token, refresh_token, data.get("user_id"), data.get("login"),
-                         int(time()) + expires)
+                         int(time()) + expires, data.get("scopes") or ())
 
 
 @dataclass(frozen=True)
@@ -171,6 +181,7 @@ class TwitchMonitor:
         self.pending = None
         self.source = None
         self.validated_at = None
+        self.account_revision = 0
         self.requested = set()
         self.last_request = 0
 
@@ -192,6 +203,7 @@ class TwitchMonitor:
         TwitchSession.save(self.path, session)
         self.cancel()
         self.session = session
+        self.account_revision += 1
         self.settings_error = ""
         self.validated_at = monotonic() if session else None
         self.error = ""
@@ -236,6 +248,10 @@ class TwitchMonitor:
             raise ValueError("Connect your Twitch account in Settings")
         if monotonic() - self.last_request >= 2:
             self.refresh()
+
+    def recheck(self):
+        self.validated_at = None
+        self.refresh()
 
     def refresh_token(self):
         params = {"grant_type": "refresh_token", "refresh_token": self.session.refresh_token}
@@ -316,6 +332,7 @@ class TwitchMonitor:
         except OSError:
             self.cancel()
             self.session = None
+            self.account_revision += 1
             self.counts = {}
             self.settings_error = "Could not clear the local Twitch account settings"
             self.changed()

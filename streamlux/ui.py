@@ -203,6 +203,8 @@ from .text_editor import TextField
 from .tipeee import TIPEEE_TRIGGER, TipeeeClient, TipeeeSettings, TipeeeTarget
 from .tipeee_editor import TipeeeElementField
 from .twitch import TWITCH_VIEWERS, TwitchMonitor, channel_login, viewer_channel
+from .twitch_chat import CHAT_PERMISSIONS, TWITCH_CHAT_ACTIONS, TwitchChat
+from .twitch_chat_editor import TwitchChatField
 from .twitch_login import CALLBACK_PATH, CALLBACK_PORT, TwitchLogin
 from .text_paste import DEFAULT_PASTE, TextPaste
 from .title_style_editor import TitleStyleField, style_preview_title
@@ -511,6 +513,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.twitch_disconnect = None
         self.twitch_login = None
         self.twitch = TwitchMonitor(self.store.path.with_suffix(".twitch.json"), self.refresh_twitch_feedback)
+        self.twitch_chat = TwitchChat(self.twitch)
         self.window_actions = WindowActions(self.get_display())
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
@@ -1927,11 +1930,17 @@ class MainWindow(Gtk.ApplicationWindow):
         client_id = Gtk.Entry(text=self.twitch.session.client_id if self.twitch.session else "")
         client_id.update_property([Gtk.AccessibleProperty.LABEL], ["Twitch client ID"])
         card.append(client_id)
+        account = self.twitch.session
+        card.append(label("Optional permissions for chat keys", "field-label"))
+        permissions = {}
+        for scope, title in CHAT_PERMISSIONS.items():
+            control = Gtk.CheckButton(label=title, active=bool(account and scope in account.scopes))
+            card.append(control)
+            permissions[scope] = control
         controls = box(spacing=8)
         card.append(controls)
         link = Gtk.LinkButton(label="Open Twitch sign-in", visible=False)
         card.append(link)
-        account = self.twitch.session
         status = label(self.twitch.settings_error or (f"Connected as {account.login}" if account else ""), "subtle")
         status.set_wrap(True)
         self.twitch_status = status
@@ -1941,6 +1950,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.twitch_login = None
             sign_in.set_sensitive(True)
             client_id.set_sensitive(True)
+            for control in permissions.values():
+                control.set_sensitive(True)
             disconnect.set_sensitive(self.twitch.session is not None)
             cancel.set_visible(False)
             link.set_visible(False)
@@ -1952,17 +1963,23 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.twitch.install(session)
                 except OSError:
                     error = "Could not save your Twitch account"
+                else:
+                    for scope, control in permissions.items():
+                        control.set_active(scope in session.scopes)
             reset()
             status.set_text(error or f"Connected as {session.login}")
 
         def connect(_):
+            scopes = tuple(scope for scope, control in permissions.items() if control.get_active())
             try:
-                self.twitch_login = TwitchLogin(self.twitch.client, client_id.get_text().strip(), done)
+                self.twitch_login = TwitchLogin(self.twitch.client, client_id.get_text().strip(), done, scopes=scopes)
             except ValueError as error:
                 status.set_text(str(error))
                 return
             sign_in.set_sensitive(False)
             client_id.set_sensitive(False)
+            for control in permissions.values():
+                control.set_sensitive(False)
             disconnect.set_sensitive(False)
             cancel.set_visible(True)
             link.set_uri(self.twitch_login.url)
@@ -3700,6 +3717,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(scene_return)
         tipeee = TipeeeElementField(self, binding)
         self.editor.append(tipeee)
+        twitch = TwitchChatField(binding)
+        self.editor.append(twitch)
         if binding.kind == "unavailable" and (replacement := CLASSIC_REPLACEMENTS.get(binding.value)):
             replacement_kind = replacement[1]
             replacement_index = [item[0] for item in actions].index(replacement_kind)
@@ -3972,6 +3991,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 choose_obs.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
             scene_return.set_visible(kind == "obs_scene")
             tipeee.set_visible(kind == TIPEEE_TRIGGER)
+            twitch.show_kind(kind)
             if use_replacement is not None:
                 use_replacement.set_visible(kind == "unavailable")
             record_shortcut.set_visible(kind in {"hotkey", "hotkey_switch"})
@@ -4103,6 +4123,12 @@ class MainWindow(Gtk.ApplicationWindow):
             elif kind == TWITCH_VIEWERS:
                 try:
                     argument = channel_login(argument)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+            elif kind in TWITCH_CHAT_ACTIONS:
+                try:
+                    argument, action_settings = twitch.read(kind, validate=True)
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
@@ -6389,6 +6415,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 binding.kind in TEXT_ACTIONS | {"hotkey", "window_layout", "scroll", "close_app"}
                 or binding.kind == "app" and focus_existing_window(binding.settings)))
                 or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS, TIPEEE_TRIGGER,
+                                                             *TWITCH_CHAT_ACTIONS,
                                                              "play", "next_track", "prev_track", "media_stop", "sound")))
             delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
                                             wait=wait, after_shortcut=completion, wait_for_sound_end=False)
@@ -6398,7 +6425,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if completion is None or binding.kind == "hotkey_switch":
             return
         if wait and delivery is not None:
-            if binding.kind in (*OBS_ACTIONS, TIPEEE_TRIGGER):
+            if binding.kind in (*OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS):
                 report = delivery.callback
 
                 def delivered(data, error):
@@ -6675,6 +6702,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == TWITCH_VIEWERS:
             self.twitch.manual_refresh()
             return None
+        if binding.kind in TWITCH_CHAT_ACTIONS:
+            request = self.twitch_chat.run(binding, lambda message, error: self.flash(error or message, bool(error)))
+            return request if wait else None
         if binding.kind == "hotkey_switch":
             self.run_shortcut_switch(binding, deck=deck, panel=panel, device=view, completed=after_shortcut)
             return None
@@ -7107,6 +7137,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.tipeee.close()
         if self.twitch_login is not None:
             self.twitch_login.close()
+        self.twitch_chat.close()
         self.twitch.close()
         self.deck_view.key_gestures.cancel()
         self.deck_view.folder_return.cancel()

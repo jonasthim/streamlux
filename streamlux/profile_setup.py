@@ -12,6 +12,9 @@ from .classic_layout import (
     CLASSIC_SCREENSHOT,
     CLASSIC_STREAM,
     CLASSIC_TIPEEE_ELEMENT,
+    CLASSIC_TWITCH_MESSAGE,
+    CLASSIC_TWITCH_SLOW,
+    CLASSIC_TWITCH_SUBSCRIBERS,
     CLASSIC_TWITCH_VIEWERS,
     classic_scene_number,
 )
@@ -19,6 +22,8 @@ from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 from .sleep_target import sleep_target
+from .twitch import channel_login
+from .twitch_chat import TWITCH_CHAT_ACTIONS, chat_settings
 from .web_links import browser_target, website_url
 
 
@@ -63,6 +68,12 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return f"{source}Assign a scene element from your TipeeeStream account."
         if binding.value == CLASSIC_TWITCH_VIEWERS:
             return "Choose Twitch viewers and connect your Twitch account in Settings."
+        if binding.value == CLASSIC_TWITCH_MESSAGE:
+            return "Choose Twitch chat message and enable sending chat messages in Twitch settings."
+        if binding.value == CLASSIC_TWITCH_SLOW:
+            return "Choose Twitch slow chat and enable chat moderation in Twitch settings."
+        if binding.value == CLASSIC_TWITCH_SUBSCRIBERS:
+            return "Choose Twitch subscriber-only chat and enable chat moderation in Twitch settings."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."
@@ -86,6 +97,12 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return f"{error}."
     if kind == "tipeee_trigger" and not binding.value:
         return "Choose a TipeeeStream scene element."
+    if kind in TWITCH_CHAT_ACTIONS:
+        try:
+            channel_login(binding.value)
+            chat_settings(kind, settings)
+        except ValueError as error:
+            return f"{error}."
     if kind == "url":
         try:
             website_url(binding.value, scheme="http")

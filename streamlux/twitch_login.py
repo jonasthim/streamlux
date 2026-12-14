@@ -12,7 +12,7 @@ CALLBACK_PATH = "/twitch/callback"
 
 
 class TwitchLogin:
-    def __init__(self, client, client_id, done):
+    def __init__(self, client, client_id, done, *, scopes=()):
         if not valid_client_id(client_id):
             raise ValueError("Enter your Twitch public client ID")
         self.client = client
@@ -24,7 +24,7 @@ class TwitchLogin:
         self.verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).decode().rstrip("=")
         self.url = f"{AUTH_ORIGIN}/oauth2/authorize?" + urlencode({
-            "response_type": "code", "client_id": client_id, "redirect_uri": self.redirect_uri, "scope": "",
+            "response_type": "code", "client_id": client_id, "redirect_uri": self.redirect_uri, "scope": " ".join(scopes),
             "state": self.state, "code_challenge": challenge, "code_challenge_method": "S256",
         })
         self.server = Soup.Server()

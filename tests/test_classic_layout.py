@@ -224,3 +224,23 @@ class ClassicLayoutTests(unittest.TestCase):
             issues = [issue.message for issue in setup_issues(profile, [profile], None)]
             self.assertIn("Original TipeeeStream scene 34, element 4294967295. "
                           "Assign a scene element from your TipeeeStream account.", issues)
+
+    def test_imports_twitch_message_and_positive_slow_face_without_arming_keys(self):
+        slow = key(1, "KAT_TWITCH_SLOW_CHAT", {"slowSec": 0, "accountId": "foreign-account"})
+        slow["keyActionMap_0"] = {"slowSec": 12, "accountId": "foreign-account"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "Twitch chat.iic"
+            path.write_bytes(layout_file({
+                "keyMap_0": key(0, "KAT_TWITCH_POST_CHAT_MSG", {"msg": "  A configured message å  ",
+                                                             "accountId": "foreign-account"}),
+                "keyMap_1": slow,
+                "keyMap_2": key(2, "KAT_TWITCH_CTRL_SUBSCRIBER_MODE", {"turnOnSubscriberMode": False}),
+            }))
+            profile, = read_profiles(path, root / "images")
+            keys = profile.page.keys
+            self.assertEqual([keys[f"{index},0"].kind for index in range(3)], ["unavailable"] * 3)
+            self.assertEqual(keys["0,0"].settings, {"msg": "  A configured message å  "})
+            self.assertEqual(keys["1,0"].settings, {"slowSec": 12})
+            self.assertEqual(keys["2,0"].settings, {})
+            self.assertEqual(len(list(setup_issues(profile, [profile], None))), 3)
