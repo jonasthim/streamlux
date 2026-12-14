@@ -6821,6 +6821,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                  panel=panel, device=view)
             return
         completion = after_action if return_to_parent or dismiss else None
+        turn_group = (key if deck and completion is None and location and location[0] == "dials"
+                      and location[1].endswith((":cw", ":ccw")) else None)
         try:
             wait = ((completion is not None and (
                 binding.kind in TEXT_ACTIONS | {"hotkey", KEY_MACRO, "window_layout", "scroll", "close_app", *PLAYBACK_ACTIONS}
@@ -6828,7 +6830,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS, TIPEEE_TRIGGER,
                                                              *TWITCH_CHAT_ACTIONS, X_PUBLISH, "sound")))
             delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
-                                            wait=wait, after_shortcut=completion, wait_for_sound_end=False)
+                                            wait=wait, after_shortcut=completion, wait_for_sound_end=False,
+                                            turn_group=turn_group)
         except (OSError, ValueError, GLib.Error) as error:
             self.flash(str(error), True)
             return
@@ -7051,7 +7054,7 @@ class MainWindow(Gtk.ApplicationWindow):
         send_next()
 
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None, device=None,
-                        sequence_key=None, after_shortcut=None, wait_for_sound_end=True):
+                        sequence_key=None, after_shortcut=None, wait_for_sound_end=True, turn_group=None):
         view = device or self.deck_view
         if panel is not None and binding.kind in TEXT_ACTIONS | {"hotkey", "hotkey_switch", KEY_MACRO, "window_layout"}:
             panel.require_target()
@@ -7217,7 +7220,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 report(None)
             return None
         if binding.kind in MIXER_ACTIONS:
-            request = self.audio_devices.control(binding, direction)
+            request = self.audio_devices.control(binding, direction, turn_group=turn_group if not wait else None)
             if wait:
                 return request
             name = binding.title or ACTIONS[binding.kind][0]

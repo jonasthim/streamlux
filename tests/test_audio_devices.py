@@ -3,7 +3,14 @@ import unittest
 from unittest.mock import patch
 
 from streamlux.actions import command
-from streamlux.audio_devices import PlaybackStream, pipewire_graph, playback_applications, read_device_volume, volume_dial_bindings
+from streamlux.audio_devices import (
+    AudioDevices,
+    PlaybackStream,
+    pipewire_graph,
+    playback_applications,
+    read_device_volume,
+    volume_dial_bindings,
+)
 from streamlux.audio_monitor import (
     CHECKING,
     CHOOSE_DEVICE,
@@ -151,3 +158,46 @@ class PlaybackApplicationsTest(unittest.TestCase):
                 read_device_volume("14", lambda *result: results.append(result))
                 self.assertEqual(call.call_args[0][0], ["wpctl", "get-volume", "14"])
                 self.assertEqual(results, [expected])
+
+    @patch("streamlux.audio_devices.GLib.idle_add", return_value=7)
+    def test_adjacent_turns_batch_without_crossing_mute_reversal_or_action_boundaries(self, schedule):
+        controls = AudioDevices()
+        dial = ("deck", "profile", "0:cw")
+        volume = Binding("volume", value="1")
+        first = controls.control(volume, 1, turn_group=dial)
+        for _ in range(63):
+            self.assertIs(controls.control(volume, 1, turn_group=dial), first)
+        mute = controls.control(Binding("mute"), 1)
+        increase = controls.control(volume, 1, turn_group=dial)
+        decrease = controls.control(volume, -1, turn_group=dial)
+        other_dial = controls.control(volume, -1, turn_group=("deck", "profile", "1:ccw"))
+        sequence_step = controls.control(volume, -1)
+        named = Binding("audio_device", value="1", settings={"audio_kind": "output", "audio_target": "speaker",
+                                                             "audio_operation": "adjust"})
+        first_target = controls.control(named, 1, turn_group=dial)
+        named.settings["audio_target"] = "headphones"
+        second_target = controls.control(named, 1, turn_group=dial)
+        self.assertEqual(list(controls.queue),
+                         [first, mute, increase, decrease, other_dial, sequence_step, first_target, second_target])
+        self.assertEqual((first_target.target, second_target.target), ("speaker", "headphones"))
+        self.assertEqual(first.commands_for("output")[0][-1], "64%+")
+        self.assertEqual([mute.commands_for("output")[0][1], decrease.commands_for("output")[0][-1]],
+                         ["set-mute", "1%-"])
+        schedule.assert_called_once()
+
+    @patch("streamlux.audio_devices.GLib.idle_add", return_value=7)
+    def test_batched_device_and_application_decreases_preserve_the_first_limit(self, _schedule):
+        for kind, target in (("audio_device", "sink"), ("audio_app", "id:desktop.player")):
+            with self.subTest(kind=kind):
+                controls = AudioDevices()
+                volume = Binding(kind, value="2", settings={"audio_kind": "output", "audio_target": target,
+                                                            "audio_operation": "adjust"})
+                group = ("deck", "profile", "0:ccw")
+                request = controls.control(volume, -1, turn_group=group)
+                for _ in range(59):
+                    controls.control(volume, -1, turn_group=group)
+                self.assertEqual(list(controls.queue), [request])
+                self.assertEqual(request.commands_for("14"),
+                                 [["wpctl", "set-volume", "--limit", "1.0", "14", "2%-"],
+                                  ["wpctl", "set-volume", "--limit", "1.0", "14", "100%-"]])
+                self.assertEqual(request.commands_for("15")[1][4], "15")

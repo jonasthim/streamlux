@@ -9,7 +9,7 @@ from math import cbrt, isfinite
 
 from gi.repository import Gio, GLib
 
-from .actions import command
+from .actions import command, signed_step
 
 MEDIA_CLASSES = {"output": {"Audio/Sink"}, "input": {"Audio/Source", "Audio/Source/Virtual"}}
 DEFAULT = {"output": "@DEFAULT_AUDIO_SINK@", "input": "@DEFAULT_AUDIO_SOURCE@"}
@@ -206,9 +206,12 @@ def audio_adjustment(operation, value, ticks):
     if operation == "set" and 0 <= amount <= 100:
         return f"{amount}%"
     if operation == "adjust" and 0 < abs(amount) <= 100 and ticks != 0:
-        delta = amount * ticks
-        return f"{min(abs(delta), 100)}%{'+' if delta > 0 else '-'}"
+        return relative_volume_argument(max(-100, min(100, amount * ticks)))
     raise ValueError("Set a volume from 0 to 100 or a nonzero step from -100 to 100")
+
+
+def relative_volume_argument(delta):
+    return f"{abs(delta)}%{'+' if delta > 0 else '-'}"
 
 
 def volume_dial_bindings(binding):
@@ -232,10 +235,23 @@ class AudioRequest:
     group_toggle: bool = False
     callback: Callable[[str | None], None] | None = None
     canceled: bool = False
+    turn_group: tuple | None = None
+    adjustment: int = 0
+    additional: int = 0
 
     def cancel(self):
         self.callback = None
         self.canceled = True
+
+    def commands_for(self, identity):
+        first = self.args(identity)
+        if not self.additional:
+            return [first]
+        if self.adjustment > 0:
+            amount = min(self.adjustment + self.additional, 100)
+            return [first[:-1] + [relative_volume_argument(amount)]]
+        # A first decrease can clamp externally amplified volume before the remaining decreases.
+        return [first, first[:-1] + [relative_volume_argument(self.additional)]]
 
 
 class AudioDevices:
@@ -248,10 +264,11 @@ class AudioDevices:
         self.command_count = 0
         self.errors = []
 
-    def control(self, binding, ticks):
+    def control(self, binding, ticks, *, turn_group=None):
         if binding.kind in {"mute", "volume"}:
             args = command(binding, ticks)
-            return self.submit("output", "", lambda _: args)
+            adjustment = signed_step(binding.value) * ticks if turn_group is not None and binding.kind == "volume" else 0
+            return self.submit("output", "", lambda _: args, turn_group=turn_group, adjustment=adjustment)
         settings = binding.settings
         application = binding.kind == "audio_app"
         kind = "application" if application else settings.get("audio_kind")
@@ -273,13 +290,23 @@ class AudioDevices:
             def args(identity):
                 return ["wpctl", "set-volume", "--limit", "1.0", identity, amount]
         label = settings.get("audio_label")
+        adjustment = 0
+        if turn_group is not None and operation == "adjust":
+            adjustment = max(-100, min(100, int(binding.value) * ticks))
         return self.submit(kind, target, args, label=label if isinstance(label, str) else "",
-                           group_toggle=application and operation == "toggle")
+                           group_toggle=application and operation == "toggle", turn_group=turn_group,
+                           adjustment=adjustment)
 
-    def submit(self, kind, target, args, *, label="", group_toggle=False):
+    def submit(self, kind, target, args, *, label="", group_toggle=False, turn_group=None, adjustment=0):
+        group = (turn_group, kind, target, adjustment > 0) if turn_group is not None and adjustment else None
+        if group is not None and self.queue:
+            previous = self.queue[-1]
+            if not previous.canceled and previous.turn_group == group:
+                previous.additional = max(-100, min(100, previous.additional + adjustment))
+                return previous
         if len(self.queue) >= 32:
             raise ValueError("Too many pending audio controls")
-        request = AudioRequest(kind, target, args, label, group_toggle)
+        request = AudioRequest(kind, target, args, label, group_toggle, turn_group=group, adjustment=adjustment)
         self.queue.append(request)
         self.schedule()
         return request
@@ -299,7 +326,7 @@ class AudioDevices:
                 elif request.target:
                     self.process = list_devices(request.kind, self.resolved)
                 else:
-                    self.run([request.args(DEFAULT[request.kind])])
+                    self.run(request.commands_for(DEFAULT[request.kind]))
                 break
         return GLib.SOURCE_REMOVE
 
@@ -308,7 +335,7 @@ class AudioDevices:
         if request.canceled:
             self.finished(None)
         elif not error and request.target in nodes:
-            self.run([request.args(str(nodes[request.target].id))])
+            self.run(request.commands_for(str(nodes[request.target].id)))
         else:
             self.finished(error or f"Audio device {request.target} is unavailable")
 
@@ -329,7 +356,7 @@ class AudioDevices:
             mute = "0" if all(stream.muted for stream in app.streams) else "1"
             self.run([["wpctl", "set-mute", str(stream.id), mute] for stream in app.streams])
         else:
-            self.run([request.args(str(stream.id)) for stream in app.streams])
+            self.run([command for stream in app.streams for command in request.commands_for(str(stream.id))])
 
     def run(self, commands):
         self.commands.extend(commands)
@@ -343,7 +370,10 @@ class AudioDevices:
             result = self.errors[0] if self.errors else None
             if result and self.command_count > 1:
                 applied = self.command_count - len(self.errors)
-                result = f"Changed {applied} of {self.command_count} playback streams. {result}"
+                if self.active.additional:
+                    result = f"Applied {applied} of {self.command_count} volume updates. {result}"
+                else:
+                    result = f"Changed {applied} of {self.command_count} playback streams. {result}"
             self.finished(result)
             return
         try:

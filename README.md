@@ -195,6 +195,8 @@ To set up a volume dial, select it, choose **Adjust volume** or an audio-device 
 
 A volume dial shows its current level and mute state in the editor, on-screen controls, and the Stream Deck + strip. A default-device dial follows the current Linux input or output. A dial assigned to a named device follows that device when it returns after disconnecting. When the actions address different audio targets, each turn shows its own target and state in the on-screen tooltip.
 
+Rapid turns on the same volume control can combine pending steps in the same direction. Changing direction or toggling mute keeps those actions in the order you entered them.
+
 **Control audio device** adjusts volume, sets a percentage, or changes mute for a playback output or recording input. Choose a named device to keep controlling it when the system default changes. If a named device is offline, Streamlux reports it in Activity. Audio device controls use WirePlumber.
 
 **Control application audio** adjusts or mutes a selected app’s playback streams. Start playback in the app, select it in the binding editor, and choose a volume step, fixed percentage, or mute operation. You can use the action on keys, dials, or in sequences. The saved target works again after the app restarts and resumes playback. With multiple streams, **Toggle mute** mutes them together if any is unmuted and unmutes them together when all are muted.
