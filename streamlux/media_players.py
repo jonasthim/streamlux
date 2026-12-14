@@ -33,7 +33,7 @@ def player_preference(settings):
 
 
 def family(bus_name):
-    return re.sub(r"\.instance[0-9]+$", "", bus_name.removeprefix(PREFIX))
+    return re.sub(r"\.instance_?[0-9]+(?:_[0-9]+)*$", "", bus_name.removeprefix(PREFIX))
 
 
 def property_value(proxy, name):

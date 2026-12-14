@@ -150,7 +150,7 @@ class MediaPlayerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "beta is unavailable"):
             self.media.run(play)
 
-        replacement = self.player("beta.instance91", "Paused")
+        replacement = self.player("beta.instance_2_91", "Paused")
         wait_until(lambda: self.media.status(play) is PlaybackStatus.PAUSED)
         self.assertEqual(replacement.methods, [])
         self.run_action("play", selected="beta")
