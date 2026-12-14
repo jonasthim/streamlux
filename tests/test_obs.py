@@ -25,6 +25,7 @@ class ObsTests(unittest.TestCase):
         results = []
         sockets = []
         recorded = []
+        input_states = iter([True, False, "invalid"])
         loop = GLib.MainLoop()
 
         def accepted(_server, _message, _path, socket):
@@ -37,10 +38,13 @@ class ObsTests(unittest.TestCase):
                 else:
                     request = frame["d"]
                     toggle = request["requestType"] == "ToggleRecord"
+                    response = {"outputActive": True} if toggle else {}
+                    if request["requestType"] == "ToggleInputMute":
+                        response = {"inputMuted": next(input_states)}
                     conn.send_text(json.dumps({"op": 7, "d": {
                         "requestId": request["requestId"], "requestType": request["requestType"],
                         "requestStatus": {"code": 100, "result": True},
-                        "responseData": {"outputActive": True} if toggle else {},
+                        "responseData": response,
                     }}))
                     if toggle:
                         def confirm():
@@ -89,3 +93,12 @@ class ObsTests(unittest.TestCase):
         self.assertEqual(frames[0]["d"]["eventSubscriptions"], OUTPUT_EVENTS)
         self.assertEqual(recorded, ["started"])
         self.assertEqual(results, [({"outputActive": True}, None)])
+        frames.clear()
+        results.clear()
+        for expected in [({"inputMuted": True}, None), ({"inputMuted": False}, None),
+                         (None, "Received an invalid OBS WebSocket response")]:
+            client.request(config, "ToggleInputMute", {"inputName": "Mic/Aux"}, completed)
+            loop.run()
+            self.assertEqual(results[-1], expected)
+            self.assertEqual(frames[-1]["d"]["requestData"], {"inputName": "Mic/Aux"})
+            self.assertIsNone(client.active)

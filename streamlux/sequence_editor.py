@@ -18,6 +18,7 @@ from .browser_editor import BrowserField
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import KEY_GESTURES, MAX_STEPS, Binding
+from .obs import OBS_TARGETS
 from .panel_target_editor import PanelTargetField
 from .profile_switch_editor import ProfileSwitchField
 from .scroll_editor import ScrollField
@@ -126,10 +127,11 @@ class SequenceEditor(Gtk.Dialog):
             row.append(audio)
             layout = WindowLayoutPicker(binding.value)
             row.append(layout)
-            scene = Gtk.Button(label="Choose OBS scene")
-            scene.add_css_class("quiet")
-            scene.connect("clicked", lambda _, entry=value: self.owner.choose_obs_scene(entry))
-            row.append(scene)
+            obs = Gtk.Button()
+            obs.add_css_class("quiet")
+            obs.connect("clicked", lambda _, entry=value, combo=pick, available=actions:
+                        self.owner.choose_obs_target(entry, OBS_TARGETS[available[combo.get_selected()][0]]))
+            row.append(obs)
             record = Gtk.Button(label="Record shortcut")
             record.add_css_class("quiet")
             record.connect("clicked", lambda _, entry=value: self.owner.record_shortcut(entry))
@@ -172,7 +174,7 @@ class SequenceEditor(Gtk.Dialog):
                                    active=binding.settings.get("wait", True))
             row.append(wait)
 
-            def visibility(*_, combo=pick, entry=value, scene_picker=scene, recorder=record,
+            def visibility(*_, combo=pick, entry=value, obs_picker=obs, recorder=record,
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
                            text_field=text,
                            browser_field=browser, tutorial_field=tutorial,
@@ -201,7 +203,9 @@ class SequenceEditor(Gtk.Dialog):
                 if kind in AUDIO_KINDS:
                     audio_field.set_application(kind == "audio_app")
                 layout_field.set_visible(kind == "window_layout")
-                scene_picker.set_visible(kind == "obs_scene")
+                obs_picker.set_visible(kind in OBS_TARGETS)
+                if kind in OBS_TARGETS:
+                    obs_picker.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind in APPLICATION_ACTIONS)
                 focus_field.set_visible(kind == "app")
@@ -282,8 +286,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument, action_settings = "", toggle_panel.read()
             elif validate and kind == "delay":
                 argument = str(delay_ms(argument))
-            elif validate and kind == "obs_scene" and not argument.strip():
-                raise ValueError("Enter or choose an OBS scene")
+            elif validate and kind in OBS_TARGETS and not argument.strip():
+                raise ValueError(f"Enter or choose an OBS {OBS_TARGETS[kind]}")
             elif validate and kind == "hotkey":
                 parse_shortcut(argument)
             elif validate and kind in {"brightness", "volume"}:

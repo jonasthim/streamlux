@@ -15,7 +15,8 @@ from gi.repository import Gio, GLib, Soup
 
 from .model import atomic_file
 
-OBS_ACTIONS = ("obs_scene", "obs_record")
+OBS_TARGETS = {"obs_scene": "scene", "obs_mute": "input"}
+OBS_ACTIONS = (*OBS_TARGETS, "obs_record")
 REQUEST_TIMEOUT = 8
 OUTPUT_EVENTS = 1 << 6
 RECORDING_STATES = {"OBS_WEBSOCKET_OUTPUT_STARTED": True, "OBS_WEBSOCKET_OUTPUT_STOPPED": False}
@@ -152,6 +153,8 @@ class ObsClient:
                     request.requested_recording = desired
                     self.confirm_recording(request)
                 else:
+                    if request.name == "ToggleInputMute" and type(response.get("inputMuted")) is not bool:
+                        raise ValueError("Invalid OBS input mute state")
                     self.finish(request, data=response)
         except (KeyError, TypeError, ValueError):
             self.finish(request, error="Received an invalid OBS WebSocket response")

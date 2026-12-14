@@ -18,6 +18,10 @@ FOCUS = "dev.streamlux.QaFocusApp"
 def register_fixtures(data_home, launch_marker):
     applications = data_home / "applications"
     applications.mkdir(parents=True, exist_ok=True)
+    # Give the editor and panel their own desktop entry before GNOME can
+    # associate their windows with another fixture from the same process.
+    (applications / "dev.streamlux.Streamlux.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Streamlux\nExec=/usr/bin/true\nStartupWMClass=dev.streamlux.Streamlux\n")
     for identity, title in ((TARGET, "Close fixture"), (OTHER, "Keep fixture"), (ABSENT, "Absent fixture"),
                             (FOCUS, "Focus fixture")):
         command = f'/usr/bin/touch "{launch_marker}"' if identity != OTHER else "/usr/bin/true"

@@ -135,7 +135,7 @@ from .model import (
     Workspace,
     uid,
 )
-from .obs import OBS_ACTIONS, ObsClient, ObsSettings
+from .obs import OBS_ACTIONS, OBS_TARGETS, ObsClient, ObsSettings
 from .panel_shortcut import SHORTCUT, PanelShortcut
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .panel_target_editor import PanelTargetField
@@ -1795,7 +1795,9 @@ class MainWindow(Gtk.ApplicationWindow):
             raise ValueError(f"{self.obs_config_error}. Save the connection details in Settings.")
         return self.obs.request(self.obs_settings, name, arguments, callback)
 
-    def choose_obs_scene(self, entry):
+    def choose_obs_target(self, entry, target):
+        scene = target == "scene"
+
         def selected(data, error):
             owner = entry.get_root()
             if owner is None:
@@ -1803,19 +1805,22 @@ class MainWindow(Gtk.ApplicationWindow):
             if error:
                 self.flash(error, True)
                 return
-            scenes = data.get("scenes", [])
-            if not isinstance(scenes, list):
-                self.flash("OBS returned an invalid scene list", True)
+            items = data.get("scenes" if scene else "inputs", [])
+            if not isinstance(items, list):
+                self.flash(f"OBS returned an invalid {target} list", True)
                 return
-            names = [item["sceneName"] for item in reversed(scenes) if isinstance(item, dict)
-                     and isinstance(item.get("sceneName"), str)]
+            field = "sceneName" if scene else "inputName"
+            names = [item[field] for item in (reversed(items) if scene else items) if isinstance(item, dict)
+                     and isinstance(item.get(field), str) and item[field].strip()]
+            if not scene:
+                names.sort(key=str.casefold)
             if not names:
-                self.flash("OBS has no scenes in the current collection", True)
+                self.flash(f"OBS has no {target}s in the current collection", True)
                 return
-            dialog = Gtk.Dialog(title="Choose OBS scene", modal=True, transient_for=owner, default_width=390)
+            dialog = Gtk.Dialog(title=f"Choose OBS {target}", modal=True, transient_for=owner, default_width=390)
             dialog.add_css_class("streamlux")
             dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
-            dialog.add_button("Use scene", Gtk.ResponseType.OK).add_css_class("accent")
+            dialog.add_button(f"Use {target}", Gtk.ResponseType.OK).add_css_class("accent")
             content = box(True, css="dialog-body")
             picker = Gtk.DropDown.new_from_strings(names)
             if entry.get_text() in names:
@@ -1823,16 +1828,16 @@ class MainWindow(Gtk.ApplicationWindow):
             content.append(picker)
             dialog.get_content_area().append(content)
 
-            def use_scene(_, response):
+            def use_target(_, response):
                 if response == Gtk.ResponseType.OK:
                     entry.set_text(names[picker.get_selected()])
                 dialog.destroy()
 
-            dialog.connect("response", use_scene)
+            dialog.connect("response", use_target)
             dialog.present()
 
         try:
-            self.request_obs("GetSceneList", callback=selected)
+            self.request_obs("GetSceneList" if scene else "GetInputList", callback=selected)
         except ValueError as error:
             self.flash(str(error), True)
 
@@ -3474,8 +3479,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(audio)
         layout_picker = WindowLayoutPicker(binding.value)
         self.editor.append(layout_picker)
-        choose_scene = button("Choose OBS scene", lambda _: self.choose_obs_scene(value), "quiet")
-        self.editor.append(choose_scene)
+        choose_obs = button("", lambda _: self.choose_obs_target(
+            value, OBS_TARGETS[actions[kind_picker.get_selected()][0]]), "quiet")
+        self.editor.append(choose_obs)
         record_shortcut = button("Record shortcut", lambda _: self.record_shortcut(value), "quiet")
         self.editor.append(record_shortcut)
         application = ApplicationField(self, binding.value if binding.kind in APPLICATION_ACTIONS else "",
@@ -3730,7 +3736,9 @@ class MainWindow(Gtk.ApplicationWindow):
             timer_file.set_visible(custom_alarm)
             timer_choose.set_visible(custom_alarm)
             timer_reset.set_visible(kind == "countdown" and binding.kind == "countdown")
-            choose_scene.set_visible(kind == "obs_scene")
+            choose_obs.set_visible(kind in OBS_TARGETS)
+            if kind in OBS_TARGETS:
+                choose_obs.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
             record_shortcut.set_visible(kind in {"hotkey", "hotkey_switch"})
             record_shortcut.set_label("Record first shortcut" if shortcut_switch else "Record shortcut")
             switch_fields.set_visible(switch)
@@ -3804,8 +3812,8 @@ class MainWindow(Gtk.ApplicationWindow):
             if kind == "key_gestures" and all(slot.kind == "empty" for slot in draft_gestures[0]):
                 self.flash("Assign at least one gesture before saving", True)
                 return
-            if kind == "obs_scene" and not argument.strip():
-                self.flash("Enter or choose an OBS scene", True)
+            if kind in OBS_TARGETS and not argument.strip():
+                self.flash(f"Enter or choose an OBS {OBS_TARGETS[kind]}", True)
                 return
             action_settings = None
             if kind == "url":
@@ -6519,17 +6527,24 @@ class MainWindow(Gtk.ApplicationWindow):
         self.flash(error or "Window close requested", error is not None)
 
     def run_obs(self, binding):
-        scene = binding.value
-        if binding.kind == "obs_scene" and not scene.strip():
-            raise ValueError("Enter or choose an OBS scene")
-        operation = "SetCurrentProgramScene" if binding.kind == "obs_scene" else "ToggleRecord"
-        arguments = {"sceneName": scene} if binding.kind == "obs_scene" else {}
+        kind, name = binding.kind, binding.value
+        if kind in OBS_TARGETS and not name.strip():
+            raise ValueError(f"Enter or choose an OBS {OBS_TARGETS[kind]}")
+        if kind == "obs_scene":
+            operation, arguments = "SetCurrentProgramScene", {"sceneName": name}
+        elif kind == "obs_mute":
+            operation, arguments = "ToggleInputMute", {"inputName": name}
+        else:
+            operation, arguments = "ToggleRecord", {}
 
         def done(data, error):
             if error:
                 self.flash(error, True)
-            elif binding.kind == "obs_scene":
-                self.flash(f"OBS switched to {scene}")
+            elif kind == "obs_scene":
+                self.flash(f"OBS switched to {name}")
+            elif kind == "obs_mute":
+                state = "muted" if data["inputMuted"] else "unmuted"
+                self.flash(f"OBS {state} {name}")
             elif data.get("outputActive") is True:
                 self.flash("OBS recording started")
             elif data.get("outputActive") is False:
