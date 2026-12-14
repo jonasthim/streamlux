@@ -6574,6 +6574,11 @@ class MainWindow(Gtk.ApplicationWindow):
             elif kind == "obs_record":
                 state = "started" if data["outputActive"] else "stopped"
                 self.flash(f"OBS recording {state}")
+            elif kind in {"obs_replay_start", "obs_replay_stop"}:
+                state = "started" if data["outputActive"] else "stopped"
+                self.flash(f"OBS replay buffer {state}")
+            elif kind == "obs_replay_save":
+                self.flash(f"OBS saved replay to {data['savedReplayPath']}")
             else:
                 state = "active" if data["outputActive"] else "stopped"
                 self.flash(f"OBS streaming is {state}")

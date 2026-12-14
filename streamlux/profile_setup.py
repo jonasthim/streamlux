@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from .actions import ACTIONS, APPLICATION_ACTIONS
+from .classic_layout import CLASSIC_FLASHBACK, CLASSIC_FLASHBACK_LENGTHS
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
@@ -25,6 +26,13 @@ def application_setup(profile):
 def binding_setup(binding, group, profile, available, plugins, panels):
     kind, settings = binding.kind, binding.settings
     if kind == "unavailable":
+        if binding.value == CLASSIC_FLASHBACK:
+            seconds = settings.get("classic_flashback_seconds")
+            if type(seconds) is not int or seconds not in CLASSIC_FLASHBACK_LENGTHS:
+                return "Choose OBS save replay and set the duration in OBS."
+            minutes = seconds // 60
+            length = f"{seconds} seconds" if not minutes else f"{minutes} minute" + ("s" if minutes > 1 else "")
+            return f"Original clip length was {length}. Choose OBS save replay and set the duration in OBS."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."

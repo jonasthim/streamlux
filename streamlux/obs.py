@@ -21,10 +21,14 @@ OBS_OUTPUT_ACTIONS = {
     "obs_stream": "ToggleStream",
     "obs_stream_start": "StartStream",
     "obs_stream_stop": "StopStream",
+    "obs_replay_start": "StartReplayBuffer",
+    "obs_replay_stop": "StopReplayBuffer",
+    "obs_replay_save": "SaveReplayBuffer",
 }
 OBS_ACTIONS = (*OBS_TARGETS, "obs_source", *OBS_OUTPUT_ACTIONS)
 VISIBILITY_MODES = ("Toggle", "Show", "Hide")
 REQUEST_TIMEOUT = 8
+REPLAY_SAVE_TIMEOUT = 30
 CONFIG_EVENTS = 1 << 1
 OUTPUT_EVENTS = 1 << 6
 OUTPUT_STATES = {"OBS_WEBSOCKET_OUTPUT_STARTED": True, "OBS_WEBSOCKET_OUTPUT_STOPPED": False}
@@ -33,8 +37,21 @@ OUTPUT_NOTIFICATIONS = {
     "ToggleStream": "StreamStateChanged",
     "StartStream": "StreamStateChanged",
     "StopStream": "StreamStateChanged",
+    "StartReplayBuffer": "ReplayBufferStateChanged",
+    "StopReplayBuffer": "ReplayBufferStateChanged",
+    "SaveReplayBuffer": "ReplayBufferSaved",
 }
-STREAM_STATES = {"StartStream": True, "StopStream": False}
+OUTPUT_COMMANDS = {
+    "StartStream": ("GetStreamStatus", True),
+    "StopStream": ("GetStreamStatus", False),
+    "StartReplayBuffer": ("GetReplayBufferStatus", True),
+    "StopReplayBuffer": ("GetReplayBufferStatus", False),
+}
+OUTPUT_NAMES = {
+    "RecordStateChanged": "recording",
+    "StreamStateChanged": "stream",
+    "ReplayBufferStateChanged": "replay buffer",
+}
 
 
 @dataclass(frozen=True)
@@ -118,7 +135,9 @@ class ObsRequest:
     expected: int = 0
     requested_output: bool | None = None
     observed_output: bool | None = None
-    stream_command: str | None = None
+    output_command: str | None = None
+    replay_acknowledged: bool = False
+    replay_path: str | None = None
     source: ObsSource | None = None
     visibility: str = "Toggle"
 
@@ -142,12 +161,14 @@ class ObsClient:
     def request(self, config, name, arguments=None, callback=None, *, source=None, visibility="Toggle"):
         if self.active:
             raise ValueError("An OBS request is already in progress")
-        stream_command = name if name in STREAM_STATES else None
-        request = ObsRequest(self, config, "GetStreamStatus" if stream_command else name, arguments or {}, callback,
-                             source=source, visibility=visibility, stream_command=stream_command)
+        output_command = name if name in OUTPUT_COMMANDS else None
+        operation = OUTPUT_COMMANDS[output_command][0] if output_command else name
+        request = ObsRequest(self, config, operation, arguments or {}, callback,
+                             source=source, visibility=visibility, output_command=output_command)
         self.active = request
         message = Soup.Message.new("GET", f"ws://127.0.0.1:{config.port}")
-        request.timer = GLib.timeout_add_seconds(REQUEST_TIMEOUT, self.timed_out, request)
+        timeout = REPLAY_SAVE_TIMEOUT if name == "SaveReplayBuffer" else REQUEST_TIMEOUT
+        request.timer = GLib.timeout_add_seconds(timeout, self.timed_out, request)
         self.session.websocket_connect_async(message, None, ["obswebsocket.json"], GLib.PRIORITY_DEFAULT,
                                              request.cancellable, self.connected, request)
         return request
@@ -183,7 +204,7 @@ class ObsClient:
             opcode, data = frame["op"], frame["d"]
             if not isinstance(data, dict):
                 raise TypeError("Invalid OBS message data")
-            output = request.name in OUTPUT_NOTIFICATIONS or request.stream_command is not None
+            output = request.name in OUTPUT_NOTIFICATIONS or request.output_command is not None
             if opcode == 5 and request.expected == 7 and (request.source is not None or output):
                 if output:
                     self.output_changed(request, data)
@@ -215,7 +236,10 @@ class ObsClient:
                 status = data["requestStatus"]
                 if status["result"] is not True:
                     message = status.get("comment") or f"error {status['code']}"
-                    self.finish(request, error=f"OBS refused {request.name}. {message}")
+                    if request.name == "SaveReplayBuffer" and status.get("code") == 501:
+                        self.finish(request, error="Start the OBS replay buffer before saving a replay")
+                    else:
+                        self.finish(request, error=f"OBS refused {request.name}. {message}")
                     return
                 response = data.get("responseData", {})
                 if not isinstance(response, dict):
@@ -254,14 +278,18 @@ class ObsClient:
         self.send_request(request)
 
     def output_reply(self, request, response):
-        state = STREAM_STATES[request.name] if request.name in STREAM_STATES else response["outputActive"]
+        if request.name == "SaveReplayBuffer":
+            request.replay_acknowledged = True
+            self.confirm_replay(request)
+            return
+        state = OUTPUT_COMMANDS[request.name][1] if request.name in OUTPUT_COMMANDS else response["outputActive"]
         if type(state) is not bool:
             raise TypeError("Invalid OBS output state")
-        if request.name == "GetStreamStatus":
-            if state is STREAM_STATES[request.stream_command]:
+        if request.output_command is not None and request.name != request.output_command:
+            if state is OUTPUT_COMMANDS[request.output_command][1]:
                 self.finish(request, data={"outputActive": state})
             else:
-                request.name = request.stream_command
+                request.name = request.output_command
                 self.send_request(request)
             return
         request.requested_output = state
@@ -274,6 +302,13 @@ class ObsClient:
         event = data["eventData"]
         if not isinstance(event, dict):
             raise TypeError("Invalid OBS output event")
+        if request.name == "SaveReplayBuffer":
+            path = event["savedReplayPath"]
+            if not isinstance(path, str) or not path.strip():
+                raise ValueError("Invalid OBS replay path")
+            request.replay_path = path
+            self.confirm_replay(request)
+            return
         state = event.get("outputState")
         if state in OUTPUT_STATES:
             request.observed_output = OUTPUT_STATES[state]
@@ -284,11 +319,18 @@ class ObsClient:
         if desired is not None and request.observed_output is desired:
             self.finish(request, data={"outputActive": desired})
 
+    def confirm_replay(self, request):
+        if request.replay_acknowledged and request.replay_path is not None:
+            self.finish(request, data={"savedReplayPath": request.replay_path})
+
     def timed_out(self, request):
         request.timer = None
-        output = "recording" if request.name == "ToggleRecord" else "stream"
-        detail = f"OBS did not confirm the {output} state" if request.requested_output is not None else (
-            "OBS did not answer in time")
+        detail = "OBS did not answer in time"
+        if request.requested_output is not None:
+            output = OUTPUT_NAMES[OUTPUT_NOTIFICATIONS[request.name]]
+            detail = f"OBS did not confirm the {output} state"
+        elif request.replay_acknowledged:
+            detail = "OBS did not confirm that the replay was saved"
         self.finish(request, error=detail)
         return False
 

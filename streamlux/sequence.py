@@ -121,7 +121,7 @@ class Sequences:
                 result = self.dispatch(binding, run.direction, **options)
                 if isinstance(result, ObsRequest):
                     run.pending = result
-                    result.callback = lambda _, error: self.action_done(key, run, error)
+                    result.callback = lambda data, error: self.obs_done(key, run, data, error)
                 elif isinstance(result, (InputDelivery, PasteDelivery, SoundDelivery, AudioRequest, WindowRequest)):
                     run.pending = result
                     result.callback = lambda error: self.action_done(key, run, error)
@@ -154,6 +154,11 @@ class Sequences:
         except (OSError, ValueError, GLib.Error) as error:
             self.finish(key, run, f"{run.name} stopped at step {run.position}. {error}", True)
         return False
+
+    def obs_done(self, key, run, data, error):
+        if self.active.get(key) is run and not error and data and (path := data.get("savedReplayPath")):
+            self.report(f"OBS saved replay to {path}", False)
+        self.action_done(key, run, error)
 
     def action_done(self, key, run, error):
         if self.active.get(key) is not run:

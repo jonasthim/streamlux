@@ -136,6 +136,7 @@ class ClassicLayoutTests(unittest.TestCase):
                     "childMap_1": key(6, "KAT_MULTIMEDIA", {"actionIdx": 1}),
                 }, face={"text": "Media"}),
                 "keyMap_3": key(4, "KAT_TWITCH_POST_CHAT_MSG", {"accountId": "foreign-account"}),
+                "keyMap_4": key(12, "KAT_GAME_CAPTURE_SAVE_FLASHBACK_RECORDING", {"actionIdx": 5}),
             }))
             images = root / "images"
             profile, = read_profiles(path, images)
@@ -152,8 +153,13 @@ class ClassicLayoutTests(unittest.TestCase):
             unsupported = home.keys["4,0"]
             self.assertEqual((unsupported.kind, unsupported.value), ("unavailable", "KAT_TWITCH_POST_CHAT_MSG"))
             self.assertEqual(unsupported.settings, {})
-            self.assertIn("Choose a local OBS scene source.",
-                          [issue.message for issue in setup_issues(profile, [profile], None)])
+            flashback = home.keys["2,2"]
+            self.assertEqual((flashback.kind, flashback.title), ("unavailable", "Flashback Recording"))
+            self.assertEqual(flashback.settings, {"classic_flashback_seconds": 300})
+            issues = [issue.message for issue in setup_issues(profile, [profile], None)]
+            self.assertIn("Choose a local OBS scene source.", issues)
+            self.assertIn("Original clip length was 5 minutes. Choose OBS save replay and set the duration in OBS.",
+                          issues)
 
     def test_rejects_bad_checksum_invalid_version_duplicate_keys_and_invalid_image(self):
         keys = {"keyMap_0": key(0, "KAT_OBS_SECLECT_SCENE")}

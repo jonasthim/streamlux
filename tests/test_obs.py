@@ -248,3 +248,79 @@ class ObsTests(unittest.TestCase):
             self.assertEqual(results[-1], ({"outputActive": active_result}, None, events))
             self.assertIsNone(client.active)
         self.assertEqual(subscriptions, [OUTPUT_EVENTS] * len(cases))
+
+    def test_replay_save_waits_for_acknowledgment_and_the_saved_path(self):
+        server = Soup.Server()
+        client = ObsClient()
+        self.addCleanup(server.disconnect)
+        self.addCleanup(client.close)
+        loop = GLib.MainLoop()
+        scenarios = iter(("reply first", "event first", "refused", "invalid path"))
+        subscriptions, completed, sockets = [], [], []
+        delivered = []
+        path = "/tmp/OBS Replay.mkv"
+
+        def accepted(_server, _message, _path, socket):
+            sockets.append(socket)
+            scenario = next(scenarios)
+
+            def receive(conn, _encoding, message):
+                frame = json.loads(bytes(message.get_data()))
+                data = frame["d"]
+                if frame["op"] == 1:
+                    subscriptions.append(data["eventSubscriptions"])
+                    conn.send_text(json.dumps({"op": 2, "d": {"negotiatedRpcVersion": 1}}))
+                    return
+
+                def reply():
+                    delivered.append("reply")
+                    status = {"result": True, "code": 100}
+                    if scenario == "refused":
+                        status = {"result": False, "code": 501}
+                    conn.send_text(json.dumps({"op": 7, "d": {
+                        "requestType": "SaveReplayBuffer", "requestId": data["requestId"], "requestStatus": status,
+                    }}))
+                    return GLib.SOURCE_REMOVE
+
+                def saved():
+                    delivered.append("file")
+                    conn.send_text(json.dumps({"op": 5, "d": {
+                        "eventType": "ReplayBufferSaved",
+                        "eventData": {"savedReplayPath": "" if scenario == "invalid path" else path},
+                    }}))
+                    return GLib.SOURCE_REMOVE
+
+                conn.send_text(json.dumps({"op": 5, "d": {
+                    "eventType": "RecordStateChanged",
+                    "eventData": {"outputState": "OBS_WEBSOCKET_OUTPUT_STOPPED"},
+                }}))
+                if scenario in {"reply first", "invalid path"}:
+                    reply()
+                    GLib.timeout_add(25, saved)
+                else:
+                    saved()
+                    GLib.timeout_add(25, reply)
+
+            socket.connect("message", receive)
+            socket.send_text(json.dumps({"op": 0, "d": {"rpcVersion": 1}}))
+
+        def done(data, error):
+            completed.append((data, error, delivered.copy()))
+            loop.quit()
+
+        server.add_websocket_handler("/", None, ["obswebsocket.json"], accepted)
+        server.listen_local(0, Soup.ServerListenOptions.IPV4_ONLY)
+        config = ObsSettings(server.get_uris()[0].get_port())
+        expected = [
+            ({"savedReplayPath": path}, None, ["reply", "file"]),
+            ({"savedReplayPath": path}, None, ["file", "reply"]),
+            (None, "Start the OBS replay buffer before saving a replay", ["file", "reply"]),
+            (None, "Received an invalid OBS WebSocket response", ["reply", "file"]),
+        ]
+        for result in expected:
+            delivered.clear()
+            client.request(config, "SaveReplayBuffer", callback=done)
+            loop.run()
+            self.assertEqual(completed[-1], result)
+            self.assertIsNone(client.active)
+        self.assertEqual(subscriptions, [OUTPUT_EVENTS] * len(expected))

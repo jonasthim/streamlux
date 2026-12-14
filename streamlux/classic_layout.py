@@ -15,6 +15,8 @@ from .title_style import TitleStyle
 from .web_links import elgato_website
 
 CLASSIC_LAYOUT_EXTENSION = ".iic"
+CLASSIC_FLASHBACK = "KAT_GAME_CAPTURE_SAVE_FLASHBACK_RECORDING"
+CLASSIC_FLASHBACK_LENGTHS = (15, 30, 45, 60, 120, 300, 600, 1200, 1800)
 MAX_LAYOUT_BYTES = 16 * 1024 * 1024
 MAX_VARIANTS = 65_536
 MAX_NESTING = 48
@@ -226,6 +228,11 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             kind, value = OBS_ACTIONS[action], ""
         elif action == "KAT_HOTKEY":
             kind, value = "hotkey", classic_shortcut(config)
+        elif action == CLASSIC_FLASHBACK:
+            title = title or "Flashback Recording"
+            duration_index = config.get("actionIdx")
+            if type(duration_index) is int and 0 <= duration_index < len(CLASSIC_FLASHBACK_LENGTHS):
+                settings = {"classic_flashback_seconds": CLASSIC_FLASHBACK_LENGTHS[duration_index]}
         elif action == "KAT_EXE_APP_FILE":
             if target := elgato_open_target({"path": config.get("path")}):
                 kind, settings = target
