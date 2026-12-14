@@ -54,6 +54,7 @@ from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
+from .classic_layout import CLASSIC_LAYOUT_EXTENSION
 from .backup import (
     export_backup,
     restore_backup,
@@ -346,8 +347,8 @@ class Application(Gtk.Application):
             else:
                 raise ValueError("Choose a local profile archive or a Stream Deck plugin link")
             if path.suffix.casefold() not in {PROFILE_EXTENSION, ELGATO_PROFILE_EXTENSION.casefold(),
-                                               ELGATO_BACKUP_EXTENSION.casefold(), ".zip"}:
-                raise ValueError("Choose an Elgato profile, profile backup, or Streamlux profile bundle")
+                                               ELGATO_BACKUP_EXTENSION.casefold(), CLASSIC_LAYOUT_EXTENSION, ".zip"}:
+                raise ValueError("Choose an Elgato layout, profile, profile backup, or Streamlux profile bundle")
             if not path.is_file():
                 raise ValueError(f"Profile archive could not be opened. {path}")
         except (GLib.Error, OSError, ValueError) as error:
@@ -5009,7 +5010,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def import_profiles(self):
         self.pick_file("Import profile", [f"*{PROFILE_EXTENSION}", "*.streamDeckProfile", f"*{ELGATO_BACKUP_EXTENSION}",
-                                         "*.streamdeckprofile", "*.zip", "*.ZIP"], self.import_file)
+                                         "*.streamdeckprofile", f"*{CLASSIC_LAYOUT_EXTENSION}",
+                                         f"*{CLASSIC_LAYOUT_EXTENSION.upper()}", "*.zip", "*.ZIP"],
+                       self.import_file)
 
     def queue_profile_file(self, path):
         self.profile_files.append(path)
@@ -5106,6 +5109,9 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         if self.app.load_error:
             self.flash(self.app.load_error, True, timeout=0)
+            return
+        if path.suffix.casefold() == CLASSIC_LAYOUT_EXTENSION:
+            self.review_elgato_file(path)
             return
         try:
             entries = elgato_pack_entries(path)

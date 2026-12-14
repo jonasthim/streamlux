@@ -7,6 +7,7 @@ import warnings
 import zipfile
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
+from os import PathLike
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from .actions import (
     elgato_open_target,
     elgato_text,
 )
+from .classic_layout import CLASSIC_LAYOUT_EXTENSION, read_classic_layout
 from .clocks import elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 from .folder_exit import STAY_IN_FOLDER, elgato_exit_delay
@@ -689,7 +691,10 @@ def elgato_archive_profiles(path):
 
 def read_profiles(path, image_dir=None, *, sound_dir=None, resource_dir=None, source_name=None,
                   selected_roots=None, include_linked=False):
-    """Import profile versions with Controllers or the legacy Actions map."""
+    """Import profile archives and original Stream Deck layouts."""
+    if isinstance(path, (str, PathLike)) and Path(path).suffix.casefold() == CLASSIC_LAYOUT_EXTENSION:
+        image_store = (lambda data: store_image(image_dir, data)) if image_dir is not None else None
+        return [read_classic_layout(path, image_store, MEDIA, name=source_name)]
     if source_name is None:
         source_name = Path(path).stem
     profiles = []

@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-elgato-streamdeck-layout">
+    <comment>Elgato Stream Deck 1.0 layout</comment>
+    <glob pattern="*.iic"/>
+  </mime-type>
   <mime-type type="application/x-elgato-streamdeck-profile">
     <comment>Elgato Stream Deck profile</comment>
     <sub-class-of type="application/zip"/>

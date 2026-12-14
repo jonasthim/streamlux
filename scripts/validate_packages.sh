@@ -161,6 +161,7 @@ native = Gio.DesktopAppInfo.new("dev.streamlux.Streamlux.desktop")
 assert native is not None and native.get_commandline() == "streamlux %u"
 assert "x-scheme-handler/streamdeck" in native.get_supported_types()
 for extension, mime in (
+    (".iic", "application/x-elgato-streamdeck-layout"),
     (".streamDeckProfile", "application/x-elgato-streamdeck-profile"),
     (".streamDeckProfilesBackup", "application/x-elgato-streamdeck-profile-backup"),
     (".streamlux-profiles", "application/x-streamlux-profiles"),

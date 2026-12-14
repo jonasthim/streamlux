@@ -1,0 +1,225 @@
+"""Read layout exports from Elgato Stream Deck for Windows 1.0.0.708."""
+
+import math
+import struct
+from functools import reduce
+from itertools import chain
+from operator import xor
+from pathlib import Path
+
+from .image_animation import MAX_IMAGE
+from .model import Binding, Page, Profile
+from .title_style import TitleStyle
+from .web_links import elgato_website
+
+CLASSIC_LAYOUT_EXTENSION = ".iic"
+MAX_LAYOUT_BYTES = 16 * 1024 * 1024
+MAX_VARIANTS = 65_536
+MAX_NESTING = 48
+KEY_COUNT = 15
+KEY_COLUMNS = 5
+CHECKSUM = "CHKSUM_TAG"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+OBS_ACTIONS = {
+    "KAT_OBS_SECLECT_SCENE": "obs_scene",
+    "KAT_OBS_TOGGLE_MIXER_AUDIO": "obs_mute",
+    "KAT_OBS_TOGGLE_SOURCE": "obs_source",
+}
+
+
+class LayoutStream:
+    def __init__(self, data):
+        self.data = memoryview(data)
+        self.position = 0
+        self.variants = 0
+
+    def take(self, size):
+        end = self.position + size
+        if end > len(self.data):
+            raise ValueError("The original Stream Deck layout is truncated")
+        part = self.data[self.position:end]
+        self.position = end
+        return part
+
+    def unpack(self, layout):
+        return struct.unpack(layout, self.take(struct.calcsize(layout)))
+
+    def uint(self):
+        return self.unpack(">I")[0]
+
+    def count(self):
+        count = self.uint()
+        if count > 1024:
+            raise ValueError("The original Stream Deck layout has too many settings in one group")
+        return count
+
+    def string(self):
+        size = self.uint()
+        if size == 0xffffffff:
+            return ""
+        if size > 65_536 or size % 2:
+            raise ValueError("The original Stream Deck layout has an invalid text field")
+        return bytes(self.take(size)).decode("utf-16-be")
+
+    def mapping(self, depth):
+        settings = {}
+        for _ in range(self.count()):
+            key = self.string()
+            if key in settings:
+                raise ValueError("The original Stream Deck layout has a duplicate setting")
+            settings[key] = self.variant(depth)
+        return settings
+
+    def variant(self, depth):
+        self.variants += 1
+        if depth > MAX_NESTING or self.variants > MAX_VARIANTS:
+            raise ValueError("The original Stream Deck layout is too complex")
+        kind, null = self.unpack(">IB")
+        if null not in (0, 1):
+            raise ValueError("The original Stream Deck layout has an invalid setting")
+        if kind == 0:
+            return None
+        if kind == 1:
+            return bool(self.unpack(">B")[0])
+        if kind == 2:
+            return self.unpack(">i")[0]
+        if kind == 4:
+            return self.unpack(">q")[0]
+        if kind in (8, 28):
+            return self.mapping(depth + 1)
+        if kind == 10:
+            return self.string()
+        if kind == 64:
+            return self.font()
+        if kind == 65:
+            return self.pixmap()
+        if kind == 67:
+            mode, _, red, green, blue, _ = self.unpack(">B5H")
+            return f"#{red >> 8:02x}{green >> 8:02x}{blue >> 8:02x}" if mode == 1 else None
+        raise ValueError(f"The original Stream Deck layout uses an unsupported Qt value type ({kind})")
+
+    def font(self):
+        family = self.string()
+        self.string()
+        points, pixels = self.unpack(">di")
+        self.take(4)
+        weight, flags = self.unpack(">BB")
+        self.take(13)
+        size = pixels if pixels > 0 else round(points) if math.isfinite(points) else None
+        style = {(False, False): "Regular", (True, False): "Bold", (False, True): "Italic",
+                 (True, True): "Bold Italic"}[weight >= 63, bool(flags & 1)]
+        return {"family": family, "size": size, "font_style": style, "underline": bool(flags & 2)}
+
+    def pixmap(self):
+        marker = self.uint()
+        if marker == 0:
+            return b""
+        start = self.position
+        if marker != 1 or self.take(8) != PNG_SIGNATURE:
+            raise ValueError("The original Stream Deck layout has an unsupported embedded image")
+        length, tag, width, height = self.unpack(">I4sII")
+        if length != 13 or tag != b"IHDR" or not 1 <= min(width, height) <= max(width, height) <= 4096:
+            raise ValueError("The original Stream Deck layout has an invalid image header or size")
+        self.take(9)
+        while self.position - start < MAX_IMAGE:
+            length, tag = self.unpack(">I4s")
+            if self.position - start + length + 4 > MAX_IMAGE:
+                break
+            self.take(length + 4)
+            if tag == b"IEND" and length == 0:
+                return bytes(self.data[start:self.position])
+        raise ValueError("The original Stream Deck layout has an oversized or incomplete embedded image")
+
+    def layout(self):
+        count = self.count()
+        settings = {}
+        checksum_span = None
+        for _ in range(count):
+            start = self.position
+            key = self.string()
+            if key in settings:
+                raise ValueError("The original Stream Deck layout has a duplicate setting")
+            settings[key] = self.variant(1)
+            if key == CHECKSUM:
+                checksum_span = start, self.position
+        if self.position != len(self.data) or checksum_span is None:
+            raise ValueError("The original Stream Deck layout has an invalid checksum record")
+        start, end = checksum_span
+        checksum = reduce(xor, struct.pack(">I", count - 1), 0xbb)
+        raw = chain(self.data[4:start], self.data[end:])
+        checksum = reduce(xor, (byte if byte < 128 else byte - 256 for byte in raw), checksum)
+        stored = settings[CHECKSUM]
+        if type(stored) is not int or stored != checksum:
+            raise ValueError("The original Stream Deck layout checksum does not match")
+        if settings.get("SettingsVersion") != "1.0.0.708":
+            raise ValueError("Choose a layout exported by Elgato Stream Deck 1.0.0.708")
+        model = settings.get("KeyItemModel")
+        if not isinstance(model, dict) or model.get("KeyCnt") != KEY_COUNT:
+            raise ValueError("The original Stream Deck layout has no 15-key grid")
+        return model
+
+
+def classic_appearance(face, store_image):
+    title = face.get("text", "")
+    font = face.get("textFont")
+    align = face.get("textAlign")
+    style = TitleStyle.from_data({
+        **(font if isinstance(font, dict) else {}),
+        "color": face.get("textColor"),
+        "position": {0x20: "top", 0x80: "middle", 0x40: "bottom"}.get(align & 0x1e0) if type(align) is int else None,
+    })
+    image = face.get("userImg")
+    image = store_image(image) if isinstance(image, bytes) and image and store_image is not None else ""
+    return title if isinstance(title, str) else "", image, style
+
+
+def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"):
+    for name, record in layout.items():
+        if not name.startswith(prefix):
+            continue
+        if not isinstance(record, dict):
+            raise ValueError("The original Stream Deck layout has an invalid key record")
+        index, state, action = record.get("keyIdx"), record.get("cfIdx"), record.get("actionTypeString")
+        if (type(index) is not int or not 0 <= index < KEY_COUNT or type(state) is not int or state not in (0, 1)
+                or not isinstance(action, str)):
+            raise ValueError("The original Stream Deck layout has an invalid key position or action")
+        address = f"{index % KEY_COLUMNS},{index // KEY_COLUMNS}"
+        if address in page.keys:
+            raise ValueError("The original Stream Deck layout contains duplicate key positions")
+        if not action or action in {"KAT_NONE", "KAT_EMPTY"}:
+            continue
+        face = record.get(f"keyRenderMap_{state}", {})
+        config = record.get(f"keyActionMap_{state}", {})
+        if not isinstance(face, dict) or not isinstance(config, dict):
+            raise ValueError("The original Stream Deck layout has invalid key settings")
+        title, image, style = classic_appearance(face, store_image)
+        kind, value, settings = "unavailable", action, {}
+        if action == "KAT_FOLDER":
+            if len(profile.pages) >= 512:
+                raise ValueError("The original Stream Deck layout contains too many folders")
+            folder = Page(title or f"Folder at key {index + 1}", parent=page.id)
+            profile.pages.append(folder)
+            classic_pages(config, profile, folder, store_image, media, prefix="childMap_")
+            kind, value = "page", folder.id
+        elif action == "KAT_LINK_BUTTON" and page.parent:
+            kind, value = "back", ""
+        elif action in OBS_ACTIONS:
+            kind, value = OBS_ACTIONS[action], ""
+        elif action == "KAT_OPEN_WEBSITE" and (website := elgato_website({"path": config.get("path")})):
+            kind, value, settings = website
+        elif action == "KAT_MULTIMEDIA" and type(config.get("actionIdx")) is int:
+            kind, value = media.get(config["actionIdx"], (kind, value))
+        if kind == "unavailable" and not title:
+            title = action.removeprefix("KAT_").replace("_", " ").capitalize()
+        page.keys[address] = Binding(kind, title, value, image, settings, title_style=style)
+
+
+def read_classic_layout(path, store_image, media, *, name=None):
+    with Path(path).open("rb") as source:
+        data = source.read(MAX_LAYOUT_BYTES + 1)
+    if len(data) > MAX_LAYOUT_BYTES:
+        raise ValueError("The original Stream Deck layout exceeds 16 MB")
+    layout = LayoutStream(data).layout()
+    profile = Profile(name or Path(path).stem, source_model="20GAA9901")
+    classic_pages(layout, profile, profile.page, store_image, media)
+    return profile
