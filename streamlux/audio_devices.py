@@ -76,16 +76,35 @@ def _process(args, done):
     return child
 
 
+def pipewire_graph(output):
+    decoder = json.JSONDecoder()
+    remaining = output.lstrip()
+    if not remaining:
+        raise ValueError("PipeWire returned an empty graph")
+    graph = {}
+    while remaining:
+        batch, end = decoder.raw_decode(remaining)
+        if not isinstance(batch, list):
+            raise TypeError("Invalid PipeWire graph")
+        for entry in batch:
+            identity = entry.get("id")
+            if type(identity) is not int:
+                continue
+            if "info" in entry and entry["info"] is None:
+                graph.pop(identity, None)
+            else:
+                graph[identity] = entry
+        remaining = remaining[end:].lstrip()
+    return list(graph.values())
+
+
 def _read_graph(parse, done, description):
     def received(output, error):
         if error:
             done({}, f"Could not read PipeWire {description}")
             return
         try:
-            graph = json.loads(output)
-            if not isinstance(graph, list):
-                raise TypeError("Invalid PipeWire graph")
-            choices = parse(graph)
+            choices = parse(pipewire_graph(output))
         except (ValueError, AttributeError, TypeError):
             done({}, f"Could not read PipeWire {description}")
             return

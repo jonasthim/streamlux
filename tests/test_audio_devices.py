@@ -1,12 +1,25 @@
+import json
 import unittest
 
 from streamlux.actions import command
-from streamlux.audio_devices import PlaybackStream, playback_applications, volume_dial_bindings
+from streamlux.audio_devices import PlaybackStream, pipewire_graph, playback_applications, volume_dial_bindings
 from streamlux.audio_monitor import AudioReading, audio_title, summarize_application
 from streamlux.model import Binding
 
 
 class PlaybackApplicationsTest(unittest.TestCase):
+    def test_pipewire_snapshot_applies_changes_and_removals_from_consecutive_batches(self):
+        clients = [{"id": 20, "type": "PipeWire:Interface:Client", "info": {"props": {"application.id": "player"}}}]
+        streams = [
+            {"id": node, "type": "PipeWire:Interface:Node",
+             "info": {"props": {"media.class": "Stream/Output/Audio", "client.id": 20}}}
+            for node in (40, 41)
+        ]
+        changed = {**streams[1], "info": {**streams[1]["info"], "params": {"Props": [{"mute": True}]}}}
+        output = json.dumps(clients + streams) + "\n" + json.dumps([{"id": 40, "info": None}, changed])
+        target = playback_applications(pipewire_graph(output))["id:player"]
+        self.assertEqual(target.streams, [PlaybackStream(41, True)])
+
     def test_volume_dial_assigns_both_turns_and_mutes_the_same_target(self):
         controls = volume_dial_bindings(Binding("volume", "System sound", "5"))
         self.assertEqual(command(controls["cw"], 2)[-1], "10%+")
