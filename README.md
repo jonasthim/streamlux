@@ -71,6 +71,8 @@ Open **Title appearance** in the key editor to set its font family, style, under
 
 Drag keys to rearrange them, or copy a binding and paste it onto another control. Use **Ctrl Z** and **Ctrl Shift Z** to undo and redo profile edits, including after restarting the app. Use **Ctrl K** to find pages and actions across the workspace. Search by an action name, a folder in its path, or a shortcut such as `Ctrl+Shift+F11`. Choosing an action opens its editor, including pinned controls, dial layers, Infobar assignments, and steps inside sequences. On **Activity**, enable **Monitor deck input** to see key, dial and touch events. The monitor lasts for the current session.
 
+For troubleshooting, use **Activity → Pause actions and test input**. Streamlux logs USB input from the selected deck and pauses its bindings. Use **Resume deck actions** when you finish. Leaving Activity or selecting another deck also ends the test. Other decks and on-screen controls can keep running actions.
+
 Use **Toggle on-screen controls** on a key, dial, gesture, or sequence step to show or hide the floating panel. In the editor, **Ctrl Shift K** does the same. The panel follows the active deck. Hiding it stops pending sequences launched from that panel and keeps the USB deck running.
 
 To use a keypad plugin on a dial, select **Press or tap**, **Turn clockwise**, or **Turn counterclockwise**, then pick an action marked **Keypad**. Each turn detent sends a key press and release for that direction. Pressing the dial or briefly tapping its strip runs the press assignment. On a dial stack, press selects the layer and a short tap runs the layer's press assignment. Reimport an older Elgato Action Trigger to recover its keypad plugin assignments.

@@ -494,7 +494,8 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     print("USB check reported the failed reopen and recovered on retry.")
 
 
-def exercise_check_with_another_deck(win, inventory, deck, transport, other_deck, other_transport, other_id, wait_until):
+def exercise_check_with_another_deck(win, inventory, deck, transport, other_deck, other_transport, other_id, wait_until,
+                                    dial, left, events):
     from streamlux.foreground import Identity
     from streamlux.model import Binding, DeckAssignment, Page, Profile
 
@@ -519,6 +520,55 @@ def exercise_check_with_another_deck(win, inventory, deck, transport, other_deck
     other_view = win.usb_views[other_id]
     other_session = other_view.hardware.session
     original_key = transport.keys[0]
+
+    win.show_view("activity")
+    transport.press(dial, True)
+    wait_until(lambda: bool(events("press")) and events("press")[-1][0] == "keyDown")
+    press_context = events("press")[-1][1]
+    running_callbacks = []
+    with patch.object(win.hardware, "dispatch", side_effect=lambda *event: running_callbacks.append(event)):
+        transport.key(0)
+        wait_until(lambda: len(running_callbacks) == 2)
+        win.usb_input_test_button.emit("clicked")
+    for callback, *args in running_callbacks:
+        callback(*args)
+    assert win.usb_input_test is primary and win.deck_page is start_page
+    wait_until(lambda: events("press")[-1] == ("keyUp", press_context))
+    held_plugin_events = list(events("press"))
+    assert win.usb_input_test_status.get_visible() and not win.check_start.get_sensitive()
+    transport.press(dial, False)
+    transport.key(0)
+    transport.turn(dial, 3)
+    transport.press(dial, True)
+    transport.touch(left + 30, 30)
+    other_transport.key(0)
+    wait_until(lambda: (f"{deck.deck_type()} · Touch strip · short", False) in win.activity)
+    wait_until(lambda: other_transport.brightness == 71)
+    assert (f"{deck.deck_type()} · Dial {dial + 1} · +3", False) in win.activity
+    assert (f"{deck.deck_type()} · Key 1 · down", False) in win.activity
+    assert win.deck_page is start_page and list(events("press")) == held_plugin_events
+    captured_callbacks = []
+    with patch.object(win.hardware, "dispatch", side_effect=lambda *event: captured_callbacks.append(event)):
+        transport.key(0)
+        wait_until(lambda: len(captured_callbacks) == 2)
+        win.usb_input_test_button.emit("clicked")
+    for callback, *args in captured_callbacks:
+        callback(*args)
+    assert win.usb_input_test is None and not win.usb_input_test_status.get_visible()
+    assert win.deck_page is start_page
+    assert ("dials", dial) in primary.locked_presses
+    transport.press(dial, False)
+    wait_until(lambda: ("dials", dial) not in primary.locked_presses)
+    assert list(events("press")) == held_plugin_events
+    win.usb_input_test_button.emit("clicked")
+    assert win.usb_input_test is primary
+    win.show_view("deck")
+    assert win.usb_input_test is None
+    transport.key(0)
+    wait_until(lambda: win.deck_page is switch_page)
+    win.choose_page(start_page)
+    print("The input test observed key, dial and touch events without running actions, and the other deck kept working.")
+    print("The input test released the held plugin action and isolated queued input at both transitions.")
 
     win.show_view("activity")
     win.check_start.emit("clicked")
@@ -895,7 +945,7 @@ def exercise(path, desktop, compact, xl):
         print(f"{desktop}: toggled on-screen controls from USB without changing the active page or connection")
         exercise_device_check(win, store, inventory, deck, transport, wait_until, dial, left)
         exercise_check_with_another_deck(win, inventory, deck, transport, other_deck, other_transport,
-                                         identities[other_deck.id()].sdk_id, wait_until)
+                                         identities[other_deck.id()].sdk_id, wait_until, dial, left, events)
         report = win.device_check_path.read_bytes()
         win.show_view("activity")
         win.start_device_check()

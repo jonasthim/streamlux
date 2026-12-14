@@ -459,6 +459,20 @@ def exercise(folder, desktop, compact):
         assert len(plugin.pending_inputs) == 2
         key(first, 0)
         wait_until(lambda: len(plugin.pending_inputs) == 4)
+        win.open_control_panel()
+        win.panel.tap("keys", 0)
+        assert len(plugin.pending_inputs) == 6
+        win.show_view("activity")
+        win.usb_input_test_button.emit("clicked")
+        assert win.usb_input_test is win.deck_view
+        assert len(plugin.pending_inputs) == 4
+        assert all(pending.slot.view != first_id or pending.source is win.panel for pending in plugin.pending_inputs)
+        print(f"{desktop}: input testing kept queued panel and other-deck events while clearing the selected deck's USB input")
+        win.toggle_control_panel()
+        assert len(plugin.pending_inputs) == 2
+        win.show_view("deck")
+        key(first, 0)
+        wait_until(lambda: len(plugin.pending_inputs) == 4)
         win.set_deck_sleep(True)
         win.set_deck_sleep(False)
         assert len(plugin.pending_inputs) == 2

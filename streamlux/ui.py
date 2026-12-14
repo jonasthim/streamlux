@@ -494,6 +494,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.drag_token = uid()
         self.activity = []
         self.monitor_input = False
+        self.usb_input_test = None
         self.device_check = None
         self.checked_view = None
         self.checked_position = None
@@ -891,10 +892,14 @@ class MainWindow(Gtk.ApplicationWindow):
                                           for run in self.sequences.active.values()])
 
     def show_view(self, name):
-        if name != "activity" and self.checking_device(self.deck_view):
-            self.cancel_device_check("Device check canceled when leaving Activity.")
+        if name != "activity":
+            self.stop_usb_input_test()
+            if self.checking_device(self.deck_view):
+                self.cancel_device_check("Device check canceled when leaving Activity.")
         if name == "settings":
             self.refresh_login_startup()
+        elif name == "activity":
+            self.update_device_check()
         self.views.set_visible_child_name(name)
         for key, item in self.rail_buttons.items():
             if key == name:
@@ -1298,6 +1303,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_deck()
 
     def pause_deck_input(self, views, reason):
+        self.stop_usb_input_test()
         self.cancel_device_check(reason)
         for panel in self.control_panels():
             panel.cancel_inputs()
@@ -2232,6 +2238,14 @@ class MainWindow(Gtk.ApplicationWindow):
         monitor = Gtk.CheckButton(label="Monitor deck input")
         monitor.connect("toggled", lambda widget: setattr(self, "monitor_input", widget.get_active()))
         content.append(monitor)
+        self.usb_input_test_button = button("Pause actions and test input", lambda _: self.toggle_usb_input_test(),
+                                            "quiet")
+        self.usb_input_test_button.set_halign(Gtk.Align.START)
+        content.append(self.usb_input_test_button)
+        self.usb_input_test_status = label("", "subtle")
+        self.usb_input_test_status.set_wrap(True)
+        self.usb_input_test_status.set_visible(False)
+        content.append(self.usb_input_test_status)
         check = box(True, 8, "settings-card")
         check.append(label("USB device check", "section-title"))
         self.check_prompt = label("", "subtle")
@@ -2289,11 +2303,57 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def can_check_device(self):
         hardware = self.hardware
-        return (not self.input_paused and hardware.owns_input(hardware.session)
+        return (not self.input_paused and self.usb_input_test is None and hardware.owns_input(hardware.session)
                 and hardware.layout.name in CHECK_MODELS and hardware.deck.is_touch())
+
+    def can_test_usb_input(self):
+        return (not self.input_paused and not self.checking_device(self.deck_view)
+                and self.hardware.owns_input(self.hardware.session))
+
+    def toggle_usb_input_test(self):
+        if self.usb_input_test is not None:
+            self.stop_usb_input_test()
+        elif self.can_test_usb_input():
+            view = self.deck_view
+            self.isolate_usb_input(view)
+            view.key_gestures.cancel()
+            view.clear_presses()
+            view.folder_return.cancel()
+            view.wake_release = None
+            self.usb_input_test = view
+            self.sequences.stop(deck_only=True, device=view)
+            if self.text_paste.active is not None and self.paste_from_deck is view:
+                self.text_paste.active.cancel()
+            self.plugins.release_usb_input(view.sdk_id)
+            self.restore_sleeping_deck(view)
+            self.arm_deck_idle(view)
+            self.flash(f"{view.hardware.layout.name} · USB actions paused for input testing")
+        self.update_device_check()
+
+    def stop_usb_input_test(self):
+        view = self.usb_input_test
+        if view is not None:
+            self.usb_input_test = None
+            self.isolate_usb_input(view)
+            self.arm_deck_idle(view)
+            self.update_usb_input_test_controls()
+            self.flash("USB input test ended")
+
+    def update_usb_input_test_controls(self):
+        testing = self.usb_input_test is not None
+        self.usb_input_test_button.set_label("Resume deck actions" if testing else "Pause actions and test input")
+        self.usb_input_test_button.set_sensitive(testing or self.can_test_usb_input())
+        self.usb_input_test_status.set_visible(testing)
+        if testing:
+            self.usb_input_test_status.set_text(f"{self.hardware.layout.name} · USB actions paused")
 
     def update_device_check(self):
         self.refresh_usb_problem()
+        if (self.usb_input_test is not None
+                and (self.usb_input_test is not self.deck_view or not self.can_test_usb_input())):
+            self.stop_usb_input_test()
+        self.update_usb_input_test_controls()
+        testing = self.usb_input_test is not None
         check = self.device_check
         active = check is not None and check.active
         self.check_start.set_visible(not active)
@@ -2303,9 +2363,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.check_confirm.set_label(check.confirmation)
         self.check_retry.set_visible(active and check.retryable)
         self.check_stop.set_visible(active)
-        self.check_save.set_visible(check is not None)
-        self.check_results.set_visible(check is not None)
-        if check is not None:
+        self.check_save.set_visible(check is not None and not testing)
+        self.check_results.set_visible(check is not None and not testing)
+        if check is not None and not testing:
             pending = "Pending" if active else "Unrecorded"
             for event, results in check.input_results().items():
                 for cell, result in zip(self.check_input_cells[event], results, strict=True):
@@ -2320,7 +2380,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if show_last:
             model = last_report["hardware"]["model"]
             self.last_check_summary.set_text(f"{model} · Streamlux {last_report['streamlux_version']}")
-        if check is not None:
+        if testing:
+            self.check_prompt.set_text("Resume deck actions to start a reconnect check.")
+        elif check is not None:
             self.check_prompt.set_text(check.prompt)
         elif self.can_check_device():
             self.check_prompt.set_text("Test the keys, dials, touch strip, and USB reconnect. Deck actions pause during the check.")
@@ -2350,7 +2412,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.panel is not None:
             self.panel.cancel_inputs()
         hardware = view.hardware
-        self.discard_device_check_input(view)
+        self.isolate_usb_input(view)
         self.checked_position = self.deck_position(view)
         self.checked_view = view
         self.device_check = DeviceCheck(hardware.layout, hardware.preference, hardware.session,
@@ -2391,7 +2453,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.observe_device_check()
             return
         if check.phase == "verify_reconnected_display":
-            self.discard_device_check_input(self.deck_view)
+            self.isolate_usb_input(self.deck_view)
         check.confirm_display()
         if check.active:
             self.update_device_check()
@@ -2404,14 +2466,14 @@ class MainWindow(Gtk.ApplicationWindow):
             self.device_check_finished()
 
     @staticmethod
-    def discard_device_check_input(view):
+    def isolate_usb_input(view):
         view.hardware.discard_queued_input()
         view.locked_presses.update(view.hardware.held_buttons)
 
     def device_check_finished(self):
         view = self.checked_view
         self.checked_view = self.checked_position = None
-        self.discard_device_check_input(view)
+        self.isolate_usb_input(view)
         self.arm_deck_idle(view)
         self.sync_deck_controls()
         if self.device_check.phase == "complete":
@@ -2653,6 +2715,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash("That deck is no longer available", True)
             self.arm_deck_idle()
             return GLib.SOURCE_REMOVE
+        self.stop_usb_input_test()
         if self.checking_device(self.deck_view):
             self.cancel_device_check("The selected deck changed before the check finished.")
             self.sync_usb_view(self.deck_view)
@@ -6136,12 +6199,32 @@ class MainWindow(Gtk.ApplicationWindow):
             else:
                 view.locked_presses.discard(address)
 
+    def log_deck_input(self, view, group, index, mode, value):
+        layout = view.hardware.layout
+        if group == "touch":
+            message = f"Touch strip · {str(index).lower()}"
+        elif group == "touch_point":
+            message = f"{'Left' if index == 0 else 'Right'} Touch Point · {'down' if value else 'up'}"
+        elif mode == "turn":
+            message = f"Dial {index + 1} · {value:+d}"
+        else:
+            name = f"Dial {index + 1}"
+            if group == "keys":
+                row, col = divmod(index, layout.columns)
+                name = layout.pedal_label(col, row) or f"Key {index + 1}"
+            message = f"{name} · {'down' if value else 'up'}"
+        self.flash(f"{layout.name} · {message}" if self.workspace.multi_deck else message)
+
     def on_hardware(self, group, index, mode, value, *, device=None):
         view = device or self.deck_view
         hardware = view.hardware
         physical_address = group, index
         if self.input_paused:
             self.track_locked_input(view, group, index, mode, value)
+            return
+        if self.usb_input_test is view:
+            self.track_locked_input(view, group, index, mode, value)
+            self.log_deck_input(view, group, index, mode, value)
             return
         if physical_address in view.locked_presses:
             if mode == "press" and not value:
@@ -6178,19 +6261,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if isinstance(self.focus_watcher, X11Focus):
             self.focus_watcher.poll()
         if self.monitor_input:
-            if group == "touch":
-                message = f"Touch strip · {str(index).lower()}"
-            elif group == "touch_point":
-                message = f"{'Left' if index == 0 else 'Right'} Touch Point · {'down' if value else 'up'}"
-            elif mode == "turn":
-                message = f"Dial {index + 1} · {value:+d}"
-            else:
-                name = f"Dial {index + 1}"
-                if group == "keys":
-                    row, col = divmod(index, hardware.layout.columns)
-                    name = hardware.layout.pedal_label(col, row) or f"Key {index + 1}"
-                message = f"{name} · {'down' if value else 'up'}"
-            self.flash(f"{hardware.layout.name} · {message}" if self.workspace.multi_deck else message)
+            self.log_deck_input(view, group, index, mode, value)
         if group == "touch_point":
             if value:
                 self.activate_touch_point(index, device=view)
@@ -6446,7 +6517,7 @@ class MainWindow(Gtk.ApplicationWindow):
         session = view.hardware.session
         minutes = self.workspace.deck_idle_minutes
         if (minutes and view.hardware.has_display and not self.input_paused
-                and not self.checking_device(view) and not view.hardware.sleeping
+                and self.usb_input_test is not view and not self.checking_device(view) and not view.hardware.sleeping
                 and view.hardware.owns_input(session)):
             view.deck_idle_source = GLib.timeout_add_seconds(minutes * 60, self.sleep_idle_deck, view, session)
 
@@ -6741,10 +6812,13 @@ class MainWindow(Gtk.ApplicationWindow):
             complete()
 
     def deck_input_guard(self, device=None):
-        transport = (device or self.deck_view).hardware
+        view = device or self.deck_view
+        transport = view.hardware
         session = transport.session
+        epoch = transport.input_epoch
         if session is not None:
             return lambda: (not self.input_paused and (self.device_selection_source is None or self.workspace.multi_deck)
+                            and self.usb_input_test is not view and transport.input_epoch is epoch
                             and transport.owns_input(session))
         return None
 
@@ -7444,6 +7518,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.update_device_check()
 
     def close_window(self, _):
+        self.stop_usb_input_test()
         if self.checking_device(self.deck_view):
             self.cancel_device_check("The window closed before the check finished.")
             self.sync_usb_view(self.deck_view)
