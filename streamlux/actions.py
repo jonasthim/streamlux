@@ -31,6 +31,7 @@ ACTIONS = {
     "obs_replay_stop": ("OBS stop replay buffer", "media-playback-stop-symbolic", "amber", ""),
     "obs_replay_save": ("OBS save replay", "document-save-symbolic", "iris", ""),
     "obs_screenshot": ("OBS save scene screenshot", "camera-photo-symbolic", "iris", ""),
+    "tipeee_trigger": ("TipeeeStream scene element", "view-reveal-symbolic", "iris", ""),
     "file": ("Open file", "folder-open-symbolic", "amber", "File or folder path"),
     "play": ("Play / pause", "media-playback-start-symbolic", "iris", ""),
     "next_track": ("Next track", "media-skip-forward-symbolic", "iris", ""),

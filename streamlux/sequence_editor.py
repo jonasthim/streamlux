@@ -27,6 +27,8 @@ from .sequence import SEQUENCE_KINDS, delay_ms
 from .sleep_target_editor import SleepTargetField
 from .sound_editor import SoundField
 from .text_editor import TextField
+from .tipeee import TIPEEE_TRIGGER
+from .tipeee_editor import TipeeeElementField
 from .tutorial_editor import TutorialField
 from .tutorials import TUTORIALS
 from .web_links import website_url
@@ -137,6 +139,8 @@ class SequenceEditor(Gtk.Dialog):
             row.append(obs)
             scene_return = ObsSceneReturnField(self.owner, binding)
             row.append(scene_return)
+            tipeee = TipeeeElementField(self.owner, binding)
+            row.append(tipeee)
             record = Gtk.Button(label="Record shortcut")
             record.add_css_class("quiet")
             record.connect("clicked", lambda _, entry=value: self.owner.record_shortcut(entry))
@@ -180,7 +184,7 @@ class SequenceEditor(Gtk.Dialog):
             row.append(wait)
 
             def visibility(*_, combo=pick, entry=value, obs_picker=obs, source_picker=obs_source, return_picker=scene_return,
-                           recorder=record,
+                           recorder=record, tipeee_field=tipeee,
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
                            text_field=text,
                            browser_field=browser, tutorial_field=tutorial,
@@ -214,6 +218,7 @@ class SequenceEditor(Gtk.Dialog):
                 if kind in OBS_TARGETS:
                     obs_picker.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
                 return_picker.set_visible(kind == "obs_scene")
+                tipeee_field.set_visible(kind == TIPEEE_TRIGGER)
                 recorder.set_visible(kind == "hotkey")
                 app.set_visible(kind in APPLICATION_ACTIONS)
                 focus_field.set_visible(kind == "app")
@@ -235,14 +240,14 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, obs_source, scene_return, profile_switch, browser, tutorial, focus,
+                                scroll, layout, obs_source, scene_return, tipeee, profile_switch, browser, tutorial, focus,
                                 sleep_deck, toggle_panel, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             obs_source, scene_return, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker,
+             obs_source, scene_return, tipeee, profile_switch, browser, tutorial, focus, sleep_deck, toggle_panel, state_picker,
              plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
@@ -276,6 +281,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument = layout.read(validate=validate)
             elif kind == "obs_source":
                 argument, action_settings = obs_source.read(validate=validate)
+            elif kind == TIPEEE_TRIGGER:
+                argument, action_settings = tipeee.read(validate=validate)
             elif kind in APPLICATION_ACTIONS:
                 argument = application.application_id
                 if validate and not argument:
@@ -325,7 +332,7 @@ class SequenceEditor(Gtk.Dialog):
                     title = application.application_name
                 if not title and kind == "audio_app":
                     title = action_settings["audio_label"]
-                if not title and kind == "obs_source":
+                if not title and kind in {"obs_source", TIPEEE_TRIGGER}:
                     title = argument
                 if kind == "tutorial" and (not title or title == TUTORIALS.get(base.value, ("", ""))[0]):
                     title = TUTORIALS[argument][0]

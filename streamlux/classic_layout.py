@@ -23,13 +23,14 @@ CLASSIC_RECORD = "KAT_GAME_CAPTURE_TOGGLE_RECORDING"
 CLASSIC_STREAM = "KAT_GAME_CAPTURE_TOGGLE_STREAMING"
 CLASSIC_COMMENTARY = "KAT_GAME_CAPTURE_TOGGLE_LIVE_COMMENTARY"
 CLASSIC_TIPEEE_ELEMENT = "KAT_TIPEEE_STREAM_TOGGLE_SCENE_ELEMENT"
-CLASSIC_CAPTURE_REPLACEMENTS = {
+CLASSIC_REPLACEMENTS = {
     CLASSIC_FLASHBACK: ("Flashback Recording", "obs_replay_save"),
     CLASSIC_SCREENSHOT: ("Screenshot", "obs_screenshot"),
     CLASSIC_SCENE: ("Scene", "obs_scene"),
     CLASSIC_RECORD: ("Record", "obs_record"),
     CLASSIC_STREAM: ("Stream", "obs_stream"),
     CLASSIC_COMMENTARY: ("Live Commentary", "obs_mute"),
+    CLASSIC_TIPEEE_ELEMENT: ("Scene Element", "tipeee_trigger"),
 }
 CLASSIC_SCENE_NUMBER = "classic_scene_number"
 CLASSIC_SCENE_COUNT = 10
@@ -252,20 +253,20 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             kind, value = OBS_ACTIONS[action], ""
         elif action == "KAT_HOTKEY":
             kind, value = "hotkey", classic_shortcut(config)
-        elif action in CLASSIC_CAPTURE_REPLACEMENTS:
+        elif action == CLASSIC_TIPEEE_ELEMENT:
+            title = title or CLASSIC_REPLACEMENTS[action][0]
+            for name in ("sceneId", "sourceId"):
+                item_id = config.get(name)
+                if type(item_id) is int and 0 <= item_id <= 0xffffffff:
+                    settings[name] = item_id
+        elif action in CLASSIC_REPLACEMENTS:
             option = config.get("actionIdx")
             if action == CLASSIC_FLASHBACK and type(option) is int and 0 <= option < len(CLASSIC_FLASHBACK_LENGTHS):
                 settings = {"classic_flashback_seconds": CLASSIC_FLASHBACK_LENGTHS[option]}
             elif action == CLASSIC_SCENE and type(option) is int and 0 <= option < CLASSIC_SCENE_COUNT:
                 settings = {CLASSIC_SCENE_NUMBER: option + 1}
                 title = title or f"Scene {option + 1}"
-            title = title or CLASSIC_CAPTURE_REPLACEMENTS[action][0]
-        elif action == CLASSIC_TIPEEE_ELEMENT:
-            title = title or "Scene Element"
-            for name in ("sceneId", "sourceId"):
-                item_id = config.get(name)
-                if type(item_id) is int and 0 <= item_id <= 0xffffffff:
-                    settings[name] = item_id
+            title = title or CLASSIC_REPLACEMENTS[action][0]
         elif action == "KAT_EXE_APP_FILE":
             if target := elgato_open_target({"path": config.get("path")}):
                 kind, settings = target

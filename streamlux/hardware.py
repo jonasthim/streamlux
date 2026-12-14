@@ -49,6 +49,7 @@ SYMBOLS = {
     "obs_stream": "↔", "obs_stream_start": "▶", "obs_stream_stop": "■",
     "obs_replay_start": "▶", "obs_replay_stop": "■", "obs_replay_save": "↶",
     "obs_screenshot": "▣",
+    "tipeee_trigger": "▣",
     "close_app": "×", "tutorial": "?",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "type_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",

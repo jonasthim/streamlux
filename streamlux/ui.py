@@ -56,7 +56,7 @@ from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
 from .classic_layout import (
-    CLASSIC_CAPTURE_REPLACEMENTS,
+    CLASSIC_REPLACEMENTS,
     CLASSIC_LAYOUT_EXTENSION,
     CLASSIC_SCENE,
     CLASSIC_SCENE_NUMBER,
@@ -200,6 +200,8 @@ from .sound_assets import EXTENSIONS
 from .sound_editor import SoundField
 from .soundboard import Soundboard, local_sound
 from .text_editor import TextField
+from .tipeee import TIPEEE_TRIGGER, TipeeeClient, TipeeeSettings, TipeeeTarget
+from .tipeee_editor import TipeeeElementField
 from .text_paste import DEFAULT_PASTE, TextPaste
 from .title_style_editor import TitleStyleField, style_preview_title
 from .tray import Tray
@@ -511,6 +513,14 @@ class MainWindow(Gtk.ApplicationWindow):
         except (OSError, ValueError, TypeError):
             self.obs_settings = ObsSettings()
             self.obs_config_error = "OBS connection settings could not be opened"
+        self.tipeee = TipeeeClient()
+        self.tipeee_path = self.store.path.with_suffix(".tipeee.json")
+        self.tipeee_config_error = ""
+        try:
+            self.tipeee_settings = TipeeeSettings.load(self.tipeee_path)
+        except (OSError, ValueError, TypeError):
+            self.tipeee_settings = TipeeeSettings()
+            self.tipeee_config_error = "TipeeeStream settings could not be opened"
         self.css = Gtk.CssProvider()
         self.css.load_from_path(str(Path(__file__).with_name("style.css")))
         Gtk.StyleContext.add_provider_for_display(self.get_display(), self.css,
@@ -1088,6 +1098,7 @@ class MainWindow(Gtk.ApplicationWindow):
         install_button.set_halign(Gtk.Align.START)
         plugin_card.append(install_button)
         content.append(self.obs_settings_card())
+        content.append(self.tipeee_settings_card())
         if self.keyboard.portal is not None:
             content.append(self.keyboard_settings_card())
 
@@ -1820,6 +1831,54 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.obs_config_error:
             raise ValueError(f"{self.obs_config_error}. Save the connection details in Settings.")
         return self.obs_settings
+
+    def tipeee_settings_card(self):
+        card = box(True, 12, "settings-card")
+        card.append(label("TipeeeStream", "section-title"))
+        card.append(label("API key", "field-label"))
+        key = Gtk.PasswordEntry(show_peek_icon=True)
+        key.set_text(self.tipeee_settings.api_key)
+        key.update_property([Gtk.AccessibleProperty.LABEL], ["TipeeeStream API key"])
+        card.append(key)
+        controls = box(spacing=8)
+        card.append(controls)
+        status = label(self.tipeee_config_error, "subtle")
+        status.set_wrap(True)
+        card.append(status)
+
+        def result(catalog, error):
+            status.set_text(error or f"Connected as {catalog.username}")
+
+        def connect(_):
+            try:
+                self.tipeee.catalog(TipeeeSettings(key.get_text().strip()), result)
+            except ValueError as error:
+                status.set_text(str(error))
+                return
+            status.set_text("Connecting to TipeeeStream…")
+
+        def save_settings(_):
+            if self.tipeee.active:
+                status.set_text("Wait for the current TipeeeStream request to finish")
+                return
+            try:
+                settings = TipeeeSettings(key.get_text().strip())
+                settings.save(self.tipeee_path)
+            except (OSError, ValueError) as error:
+                status.set_text(f"Could not save TipeeeStream settings. {error}")
+                return
+            self.tipeee_settings = settings
+            self.tipeee_config_error = ""
+            status.set_text("TipeeeStream settings saved")
+
+        controls.append(button("Test TipeeeStream connection", connect, "quiet"))
+        controls.append(button("Save TipeeeStream settings", save_settings, "quiet"))
+        return card
+
+    def checked_tipeee_settings(self):
+        if self.tipeee_config_error:
+            raise ValueError(f"{self.tipeee_config_error}. Save your API key in Settings.")
+        return self.tipeee_settings
 
     def request_obs(self, name, arguments=None, callback=None):
         return self.obs.request(self.checked_obs_settings(), name, arguments, callback)
@@ -3516,7 +3575,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(choose_obs)
         scene_return = ObsSceneReturnField(self, binding)
         self.editor.append(scene_return)
-        if binding.kind == "unavailable" and (replacement := CLASSIC_CAPTURE_REPLACEMENTS.get(binding.value)):
+        tipeee = TipeeeElementField(self, binding)
+        self.editor.append(tipeee)
+        if binding.kind == "unavailable" and (replacement := CLASSIC_REPLACEMENTS.get(binding.value)):
             replacement_kind = replacement[1]
             replacement_index = [item[0] for item in actions].index(replacement_kind)
             use_replacement = button(
@@ -3786,6 +3847,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if kind in OBS_TARGETS:
                 choose_obs.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
             scene_return.set_visible(kind == "obs_scene")
+            tipeee.set_visible(kind == TIPEEE_TRIGGER)
             if use_replacement is not None:
                 use_replacement.set_visible(kind == "unavailable")
             record_shortcut.set_visible(kind in {"hotkey", "hotkey_switch"})
@@ -3903,6 +3965,13 @@ class MainWindow(Gtk.ApplicationWindow):
             elif kind == "obs_source":
                 try:
                     argument, action_settings = obs_source.read(validate=True)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+                display_title = display_title or argument
+            elif kind == TIPEEE_TRIGGER:
+                try:
+                    argument, action_settings = tipeee.read(validate=True)
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
@@ -6189,7 +6258,7 @@ class MainWindow(Gtk.ApplicationWindow):
             wait = ((completion is not None and (
                 binding.kind in TEXT_ACTIONS | {"hotkey", "window_layout", "scroll", "close_app"}
                 or binding.kind == "app" and focus_existing_window(binding.settings)))
-                or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS,
+                or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS, TIPEEE_TRIGGER,
                                                              "play", "next_track", "prev_track", "media_stop", "sound")))
             delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
                                             wait=wait, after_shortcut=completion, wait_for_sound_end=False)
@@ -6199,7 +6268,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if completion is None or binding.kind == "hotkey_switch":
             return
         if wait and delivery is not None:
-            if binding.kind in OBS_ACTIONS:
+            if binding.kind in (*OBS_ACTIONS, TIPEEE_TRIGGER):
                 report = delivery.callback
 
                 def delivered(data, error):
@@ -6464,6 +6533,14 @@ class MainWindow(Gtk.ApplicationWindow):
             return None
         if binding.kind in OBS_ACTIONS:
             request = self.run_obs(binding)
+            return request if wait else None
+        if binding.kind == TIPEEE_TRIGGER:
+            target = TipeeeTarget.from_binding(binding)
+
+            def reported(element, error):
+                self.flash(error or f"TipeeeStream trigger sent for {element.name}", error is not None)
+
+            request = self.tipeee.trigger(self.checked_tipeee_settings(), target, reported)
             return request if wait else None
         if binding.kind == "hotkey_switch":
             self.run_shortcut_switch(binding, deck=deck, panel=panel, device=view, completed=after_shortcut)
@@ -6893,6 +6970,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.stop_focus_watch()
         self.keyboard.close()
         self.obs.close()
+        self.tipeee.close()
         self.deck_view.key_gestures.cancel()
         self.deck_view.folder_return.cancel()
         self.plugins.close()

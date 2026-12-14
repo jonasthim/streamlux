@@ -223,4 +223,4 @@ class ClassicLayoutTests(unittest.TestCase):
             self.assertEqual(profile.page.keys["1,0"].title, "Record")
             issues = [issue.message for issue in setup_issues(profile, [profile], None)]
             self.assertIn("Original TipeeeStream scene 34, element 4294967295. "
-                          "To control an equivalent OBS overlay, choose OBS source visibility.", issues)
+                          "Assign a scene element from your TipeeeStream account.", issues)

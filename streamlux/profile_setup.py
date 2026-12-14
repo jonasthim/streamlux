@@ -59,7 +59,7 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             scene, element = settings.get("sceneId"), settings.get("sourceId")
             source = (f"Original TipeeeStream scene {scene}, element {element}. "
                       if type(scene) is int and scene > 0 and type(element) is int and element > 0 else "")
-            return f"{source}To control an equivalent OBS overlay, choose OBS source visibility."
+            return f"{source}Assign a scene element from your TipeeeStream account."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."
@@ -81,6 +81,8 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return_scene_target(binding.value, settings)
         except ValueError as error:
             return f"{error}."
+    if kind == "tipeee_trigger" and not binding.value:
+        return "Choose a TipeeeStream scene element."
     if kind == "url":
         try:
             website_url(binding.value, scheme="http")
