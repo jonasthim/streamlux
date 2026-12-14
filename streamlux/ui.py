@@ -202,6 +202,8 @@ from .soundboard import Soundboard, local_sound
 from .text_editor import TextField
 from .tipeee import TIPEEE_TRIGGER, TipeeeClient, TipeeeSettings, TipeeeTarget
 from .tipeee_editor import TipeeeElementField
+from .twitch import TWITCH_VIEWERS, TwitchMonitor, channel_login, viewer_channel
+from .twitch_login import CALLBACK_PATH, CALLBACK_PORT, TwitchLogin
 from .text_paste import DEFAULT_PASTE, TextPaste
 from .title_style_editor import TitleStyleField, style_preview_title
 from .tray import Tray
@@ -504,6 +506,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.audio_devices = AudioDevices()
         self.audio_widgets = []
         self.audio_monitor = AudioMonitor(self.refresh_audio_feedback)
+        self.twitch_widgets = []
+        self.twitch_status = None
+        self.twitch_disconnect = None
+        self.twitch_login = None
+        self.twitch = TwitchMonitor(self.store.path.with_suffix(".twitch.json"), self.refresh_twitch_feedback)
         self.window_actions = WindowActions(self.get_display())
         self.obs = ObsClient()
         self.obs_path = self.store.path.with_suffix(".obs.json")
@@ -544,6 +551,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.system_sleep_watch = SystemSleep(self.system_sleep_changed)
         self.scan()
         self.refresh()
+        self.twitch.start()
         self.tick_source = GLib.timeout_add_seconds(2, self.scan) if not app.args.preview else None
         self.connect("close-request", self.close_window)
         if self.panel_shortcut is not None:
@@ -1099,6 +1107,7 @@ class MainWindow(Gtk.ApplicationWindow):
         plugin_card.append(install_button)
         content.append(self.obs_settings_card())
         content.append(self.tipeee_settings_card())
+        content.append(self.twitch_settings_card())
         if self.keyboard.portal is not None:
             content.append(self.keyboard_settings_card())
 
@@ -1538,24 +1547,33 @@ class MainWindow(Gtk.ApplicationWindow):
         return {target for binding in (*keys, *dials) if (target := audio_target(binding))}
 
     def update_audio_monitor(self, *_):
-        targets = set()
+        targets, channels = set(), set()
         discover = False
+
+        def watch(profile, page, layout):
+            targets.update(self.displayed_audio_targets(profile, page, layout))
+            keys = profile.visible_page(page).keys
+            for index in range(layout.rows * layout.columns):
+                channel = viewer_channel(keys.get(layout.key_address_at(index)))
+                if channel is not None:
+                    channels.add(channel)
+
         if not self.app.exiting:
             if self.get_visible() and self.views.get_visible_child_name() == "deck":
-                targets.update(self.displayed_audio_targets(self.profile, self.page, self.editor_layout))
+                watch(self.profile, self.page, self.editor_layout)
             if self.panel_visible:
-                targets.update(self.displayed_audio_targets(*self.deck_position(self.deck_view), self.panel_context[2]))
+                watch(*self.deck_position(self.deck_view), self.panel_context[2])
                 discover = self.mixer is not None
             for panel in self.virtual_panels.values():
                 if panel.get_visible():
-                    targets.update(self.displayed_audio_targets(*self.deck_position(panel.view),
-                                                               self.virtual_panel_layout(panel.view)))
+                    watch(*self.deck_position(panel.view), self.virtual_panel_layout(panel.view))
                     discover |= panel.view.mixer is not None
             for view in self.active_deck_views():
                 if view.hardware.deck and not view.hardware.sleeping:
-                    targets.update(self.displayed_audio_targets(*self.deck_position(view), view.hardware.layout))
+                    watch(*self.deck_position(view), view.hardware.layout)
                     discover |= view.mixer is not None
         self.audio_monitor.watch(targets, discover=discover)
+        self.twitch.watch(channels)
 
     def update_mixer_page(self, view=None):
         view = view or self.deck_view
@@ -1591,6 +1609,23 @@ class MainWindow(Gtk.ApplicationWindow):
             self.sync_deck_controls()
         else:
             self.schedule_sync()
+
+    def refresh_twitch_widgets(self):
+        for binding, face in self.twitch_widgets:
+            reading = self.twitch.binding_reading(binding)
+            face.set_text(reading.text)
+            face.set_tooltip_text(reading.detail)
+            face.set_css_classes(["audio-level", reading.color])
+            face.update_property([Gtk.AccessibleProperty.LABEL], [f"{reading.text} · {reading.detail or 'Twitch'}"])
+
+    def refresh_twitch_feedback(self):
+        self.refresh_twitch_widgets()
+        if self.twitch_status is not None and self.twitch_login is None:
+            account = self.twitch.session
+            self.twitch_status.set_text(self.twitch.settings_error or self.twitch.error
+                                        or (f"Connected as {account.login}" if account else ""))
+            self.twitch_disconnect.set_sensitive(account is not None)
+        self.schedule_sync()
 
     def update_clock_timer(self):
         bar = self.profile.infobar_source(self.page).infobar
@@ -1879,6 +1914,85 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.tipeee_config_error:
             raise ValueError(f"{self.tipeee_config_error}. Save your API key in Settings.")
         return self.tipeee_settings
+
+    def twitch_settings_card(self):
+        card = box(True, 12, "settings-card")
+        card.append(label("Twitch", "section-title"))
+        card.append(Gtk.LinkButton(uri="https://dev.twitch.tv/console/apps", label="Register a public Twitch app"))
+        card.append(label("OAuth redirect URL", "field-label"))
+        redirect = Gtk.Entry(text=f"http://localhost:{CALLBACK_PORT}{CALLBACK_PATH}", editable=False)
+        redirect.update_property([Gtk.AccessibleProperty.LABEL], ["Twitch OAuth redirect URL"])
+        card.append(redirect)
+        card.append(label("Twitch client ID", "field-label"))
+        client_id = Gtk.Entry(text=self.twitch.session.client_id if self.twitch.session else "")
+        client_id.update_property([Gtk.AccessibleProperty.LABEL], ["Twitch client ID"])
+        card.append(client_id)
+        controls = box(spacing=8)
+        card.append(controls)
+        link = Gtk.LinkButton(label="Open Twitch sign-in", visible=False)
+        card.append(link)
+        account = self.twitch.session
+        status = label(self.twitch.settings_error or (f"Connected as {account.login}" if account else ""), "subtle")
+        status.set_wrap(True)
+        self.twitch_status = status
+        card.append(status)
+
+        def reset():
+            self.twitch_login = None
+            sign_in.set_sensitive(True)
+            client_id.set_sensitive(True)
+            disconnect.set_sensitive(self.twitch.session is not None)
+            cancel.set_visible(False)
+            link.set_visible(False)
+            link.set_uri("")
+
+        def done(session, error):
+            if not error:
+                try:
+                    self.twitch.install(session)
+                except OSError:
+                    error = "Could not save your Twitch account"
+            reset()
+            status.set_text(error or f"Connected as {session.login}")
+
+        def connect(_):
+            try:
+                self.twitch_login = TwitchLogin(self.twitch.client, client_id.get_text().strip(), done)
+            except ValueError as error:
+                status.set_text(str(error))
+                return
+            sign_in.set_sensitive(False)
+            client_id.set_sensitive(False)
+            disconnect.set_sensitive(False)
+            cancel.set_visible(True)
+            link.set_uri(self.twitch_login.url)
+            link.set_visible(True)
+            status.set_text("Complete Twitch sign-in in your browser")
+
+        def cancel_login(_):
+            if self.twitch_login is not None:
+                self.twitch_login.close()
+            reset()
+            self.refresh_twitch_feedback()
+
+        def disconnect_account(_):
+            try:
+                self.twitch.install(None)
+            except OSError:
+                status.set_text("Could not clear the local Twitch account settings")
+                return
+            disconnect.set_sensitive(False)
+            status.set_text("Twitch account disconnected from Streamlux")
+
+        sign_in = button("Connect Twitch", connect, "quiet")
+        disconnect = button("Disconnect Twitch", disconnect_account, "quiet")
+        disconnect.set_sensitive(account is not None)
+        self.twitch_disconnect = disconnect
+        cancel = button("Cancel sign-in", cancel_login, "quiet")
+        cancel.set_visible(False)
+        for control in (sign_in, disconnect, cancel):
+            controls.append(control)
+        return card
 
     def request_obs(self, name, arguments=None, callback=None):
         return self.obs.request(self.checked_obs_settings(), name, arguments, callback)
@@ -2922,6 +3036,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor_dial_status.clear()
         self.countdown_widgets.clear()
         self.audio_widgets.clear()
+        self.twitch_widgets.clear()
         clear(self.console)
         layout = self.editor_layout
         grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, row_homogeneous=True)
@@ -3021,6 +3136,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.countdown_widgets:
             self.refresh_countdown_widgets()
         self.refresh_audio_widgets()
+        self.refresh_twitch_widgets()
         self.update_clock_timer()
 
     def make_key(self, binding, group, address, name, *, compact, pinned=False):
@@ -3041,7 +3157,8 @@ class MainWindow(Gtk.ApplicationWindow):
         content = box(True, 7)
         content.set_valign(Gtk.Align.CENTER)
         content.set_halign(Gtk.Align.FILL)
-        if binding.kind not in {"clock", "countdown", "audio_app"} or binding.kind == "audio_app" and binding.image:
+        if binding.kind not in {"clock", "countdown", "audio_app", TWITCH_VIEWERS} or (
+                binding.kind in {"audio_app", TWITCH_VIEWERS} and binding.image):
             path = self.store.images / binding.image
             if switch_state is not None and not (binding.image and path.is_file()):
                 graphic = label(str(switch_state + 1), "dial-mark", .5)
@@ -3064,6 +3181,12 @@ class MainWindow(Gtk.ApplicationWindow):
             content.append(self.audio_widget(binding))
             if title is not None:
                 title.set_text(audio_title(binding))
+        elif binding.kind == TWITCH_VIEWERS:
+            face = label("", "audio-level", .5)
+            face.set_ellipsize(3)
+            face.set_max_width_chars(9)
+            self.twitch_widgets.append((binding, face))
+            content.append(face)
         position = binding.title_style.position if title is not None and binding.title_style else None
         if title is not None and position is None:
             content.append(title)
@@ -3484,7 +3607,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(label("Action", "field-label"))
         actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
-                   and (group == "keys" or k != "key_gestures")
+                   and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS})
                    and (group == "keys" or self.dial_mode == "press"
                         or (k not in SWITCH_FACE_KINDS and k not in {"random_action", "audio_mixer"}))]
         if group == "keys" or self.dial_mode == "press":
@@ -3833,7 +3956,8 @@ class MainWindow(Gtk.ApplicationWindow):
             obs_source.set_visible(kind == "obs_source")
             value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "hotkey_switch": "Ctrl+Shift+S",
                                         "clock": "Local, Europe/Stockholm",
-                                        "file": "Choose a local file or folder"}.get(kind))
+                                        "file": "Choose a local file or folder",
+                                        TWITCH_VIEWERS: "My Twitch channel"}.get(kind))
             path_buttons.set_visible(kind == "file")
             clock_caption.set_visible(kind == "clock")
             clock_face.set_visible(kind == "clock")
@@ -3976,6 +4100,12 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.flash(str(error), True)
                     return
                 display_title = display_title or argument
+            elif kind == TWITCH_VIEWERS:
+                try:
+                    argument = channel_login(argument)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
             elif kind in APPLICATION_ACTIONS:
                 argument = application.application_id
                 if not argument:
@@ -6542,6 +6672,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
             request = self.tipeee.trigger(self.checked_tipeee_settings(), target, reported)
             return request if wait else None
+        if binding.kind == TWITCH_VIEWERS:
+            self.twitch.manual_refresh()
+            return None
         if binding.kind == "hotkey_switch":
             self.run_shortcut_switch(binding, deck=deck, panel=panel, device=view, completed=after_shortcut)
             return None
@@ -6895,6 +7028,7 @@ class MainWindow(Gtk.ApplicationWindow):
             brightness = self.deck_brightness(view)
             transport.sync(display, brightness, self.store.images, display_dials=display_dials,
                            timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
+                           viewer_reading=self.twitch.binding_reading,
                            infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,
                            dial_frames={index: self.dial_feedback(page, index, device=view, hardware=True)
                                         for index in range(transport.layout.dials)},
@@ -6971,6 +7105,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.keyboard.close()
         self.obs.close()
         self.tipeee.close()
+        if self.twitch_login is not None:
+            self.twitch_login.close()
+        self.twitch.close()
         self.deck_view.key_gestures.cancel()
         self.deck_view.folder_return.cancel()
         self.plugins.close()

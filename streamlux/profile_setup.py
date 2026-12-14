@@ -12,6 +12,7 @@ from .classic_layout import (
     CLASSIC_SCREENSHOT,
     CLASSIC_STREAM,
     CLASSIC_TIPEEE_ELEMENT,
+    CLASSIC_TWITCH_VIEWERS,
     classic_scene_number,
 )
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
@@ -60,6 +61,8 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             source = (f"Original TipeeeStream scene {scene}, element {element}. "
                       if type(scene) is int and scene > 0 and type(element) is int and element > 0 else "")
             return f"{source}Assign a scene element from your TipeeeStream account."
+        if binding.value == CLASSIC_TWITCH_VIEWERS:
+            return "Choose Twitch viewers and connect your Twitch account in Settings."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."

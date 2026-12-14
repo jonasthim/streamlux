@@ -50,6 +50,7 @@ SYMBOLS = {
     "obs_replay_start": "▶", "obs_replay_stop": "■", "obs_replay_save": "↶",
     "obs_screenshot": "▣",
     "tipeee_trigger": "▣",
+    "twitch_viewers": "●",
     "close_app": "×", "tutorial": "?",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "type_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
@@ -184,7 +185,7 @@ def paint_countdown(size, binding, reading):
     return image
 
 
-def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, animation=None):
+def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, viewers=None, animation=None):
     if not binding:
         return Image.new("RGB", size, "#0d0d0f")
     if binding.kind == "clock":
@@ -208,7 +209,8 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, ani
         symbol = {"up": "↑", "down": "↓", "left": "←", "right": "→"}.get(binding.value, "↕")
     else:
         symbol = step or SYMBOLS[binding.kind]
-    background, foreground = COLORS[audio.color if audio else color]
+    reading = viewers or audio
+    background, foreground = COLORS[reading.color if reading else color]
     image = Image.new("RGB", size, background)
     if binding.image:
         try:
@@ -224,29 +226,30 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, ani
     draw = ImageDraw.Draw(image)
     caption_box = key_caption_box(height, binding)
     body_top, body_height = key_body(height, caption_box)
-    if audio:
+    if reading:
         if binding.image:
             backdrop = (0, body_top, width, body_top + body_height) if caption_box else (
                 0, height * .2, width, height if binding.show_title else height * .8)
             draw.rectangle(backdrop, fill="#111113")
         percent_size = max(9, round(min(body_height, width) * .29)) if caption_box else max(9, round(width * .29))
         face = font(percent_size)
-        length = draw.textlength(audio.text, font=face)
+        length = draw.textlength(reading.text, font=face)
         if length > width - 7:
             face = font(max(9, int(percent_size * (width - 7) / length)))
-        center = height * (.38 if audio.detail else .45 if binding.show_title else .5)
+        center = height * (.38 if reading.detail else .45 if binding.show_title else .5)
         if caption_box:
-            center = body_top + body_height * (.34 if audio.detail else .5)
-        draw.text((width / 2, center), fit(draw, audio.text, width - 6, face),
+            center = body_top + body_height * (.34 if reading.detail else .5)
+        draw.text((width / 2, center), fit(draw, reading.text, width - 6, face),
                   fill=foreground, font=face, anchor="mm")
         caption_size = max(9, width // 8)
-        if audio.detail:
+        if reading.detail:
             caption = font(caption_size)
             detail_y = body_top + body_height * .73 if caption_box else height * .64
-            draw.text((width / 2, detail_y), fit(draw, audio.detail, width - 6, caption),
+            draw.text((width / 2, detail_y), fit(draw, reading.detail, width - 6, caption),
                       fill=foreground, font=caption, anchor="mm")
         if binding.show_title:
-            paint_caption(draw, size, binding, audio_title(binding), height * .86, caption_size,
+            caption = (binding.title or label) if viewers else audio_title(binding)
+            paint_caption(draw, size, binding, caption, height * .86, caption_size,
                           caption_box=caption_box, backdrop=binding.image and caption_box is not None)
         return image
     if not binding.image:
@@ -259,7 +262,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, ani
     return image
 
 
-def generated_key_state(binding, audio, status):
+def generated_key_state(binding, audio, status, viewers=None):
     """Snapshot the visible inputs to a text or symbol key."""
     if binding is None:
         return (None, status)
@@ -267,7 +270,7 @@ def generated_key_state(binding, audio, status):
         return None
     return (binding.kind, binding.title, binding.value, binding.show_title, binding.title_style,
             mixer_step_key(binding), binding.settings.get("mixer_message") is True,
-            audio, audio_title(binding) if audio else "", status)
+            audio, audio_title(binding) if audio else "", status, viewers)
 
 
 def paint_infobar(size, reading):
@@ -534,7 +537,8 @@ class Hardware:
         return True
 
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
-             infobar=None, dial_frames=None, key_statuses=None, dial_statuses=None, animated_only=False):
+             infobar=None, dial_frames=None, key_statuses=None, dial_statuses=None, animated_only=False,
+             viewer_reading=None):
         if self.sleeping:
             self.sync_idle()
             return
@@ -557,14 +561,15 @@ class Hardware:
             address = self.layout.key_address_at(index)
             binding = page.keys.get(address)
             audio = audio_reading(binding, audio_frames)
+            viewers = viewer_reading(binding) if viewer_reading else None
             status = key_statuses.get(address)
-            generated_state = generated_key_state(binding, audio, status)
+            generated_state = generated_key_state(binding, audio, status, viewers)
             if generated_state is not None and self.generated_keys.get(index) == generated_state:
                 continue
             self.generated_keys.pop(index, None)
             animation.deadline = None
             image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
-                              audio=audio, animation=animation)
+                              audio=audio, viewers=viewers, animation=animation)
             if animation.deadline is not None:
                 animated_keys.add(index)
             paint_status(image, status)
