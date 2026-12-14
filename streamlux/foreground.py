@@ -1,4 +1,4 @@
-"""Identify the focused application on X11 and KDE Wayland."""
+"""Identify focused applications and windows on supported desktops."""
 
 import json
 import os
@@ -16,6 +16,7 @@ KWIN = "org.kde.KWin"
 SCRIPTING = "org.kde.kwin.Scripting"
 OBSERVER = "dev.streamlux.Foreground"
 GNOME_FOCUS = "dev.streamlux.GnomeFocus"
+GNOME_FOCUS_PATH = "/dev/streamlux/GnomeFocus"
 GNOME_SHELL = "org.gnome.Shell"
 OBSERVE_XML = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{OBSERVER}">
   <method name="Changed"><arg type="s" direction="in"/></method>
@@ -216,7 +217,7 @@ class GnomeFocus:
     def poll(self):
         if not self.pending:
             self.pending = True
-            self.bus.call(GNOME_SHELL, "/dev/streamlux/GnomeFocus", GNOME_FOCUS, "GetFocus", None,
+            self.bus.call(GNOME_SHELL, GNOME_FOCUS_PATH, GNOME_FOCUS, "GetFocus", None,
                           GLib.VariantType.new("(sss)"), Gio.DBusCallFlags.NO_AUTO_START, 1100, self.handle,
                           self.received)
         return True
@@ -238,6 +239,61 @@ class GnomeFocus:
     def close(self):
         GLib.source_remove(self.source)
         self.handle.cancel()
+
+
+class GnomeTextFocus:
+    def __init__(self, display, changed, *, bus=None):
+        self.display = display
+        self.changed = changed
+        self.bus = bus if bus is not None else Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.handle = Gio.Cancellable()
+        self.owner = None
+        self.revision = 0
+        self.signal = self.bus.signal_subscribe(GNOME_SHELL, GNOME_FOCUS, "TextTargetChanged", GNOME_FOCUS_PATH,
+                                                display, Gio.DBusSignalFlags.NONE, self.observed)
+        self.watch = Gio.bus_watch_name_on_connection(self.bus, GNOME_SHELL, Gio.BusNameWatcherFlags.NONE,
+                                                      self.appeared, self.vanished)
+
+    def appeared(self, _bus, _name, owner):
+        self.owner = owner
+        revision = self.revision
+
+        def received(bus, result):
+            try:
+                display, window_id = bus.call_finish(result).unpack()
+            except GLib.Error:
+                return
+            if self.owner == owner and self.revision == revision and display == self.display:
+                self.changed(f"{owner}/{window_id}" if window_id else "")
+
+        self.bus.call(owner, GNOME_FOCUS_PATH, GNOME_FOCUS, "GetTextTarget", None,
+                      GLib.VariantType.new("(ss)"), Gio.DBusCallFlags.NO_AUTO_START, 1100, self.handle, received)
+
+    def observed(self, _bus, sender, _path, _interface, _member, parameters):
+        if self.owner != sender or parameters.get_type_string() != "(ssb)":
+            return
+        display, window_id, available = parameters.unpack()
+        if display == self.display:
+            self.revision += 1
+            self.changed((f"{sender}/{window_id}" if window_id else "") if available else None)
+
+    def vanished(self, _bus, _name):
+        self.owner = None
+        self.changed(None)
+
+    def close(self):
+        self.owner = None
+        self.handle.cancel()
+        self.bus.signal_unsubscribe(self.signal)
+        Gio.bus_unwatch_name(self.watch)
+
+
+def watch_text_focus(display, changed):
+    if is_gnome_wayland(display):
+        return GnomeTextFocus(display.get_name(), changed)
+    if "kde" in os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":"):
+        return KWinFocus(lambda identity, _error: changed(identity.window_id if identity is not None else None))
+    return None
 
 
 def watch_focus(display, changed):

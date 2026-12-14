@@ -15,6 +15,15 @@ const FOCUS_INTERFACE = `
       <arg type="s" name="desktop_id" direction="out"/>
       <arg type="s" name="window_class" direction="out"/>
     </method>
+    <method name="GetTextTarget">
+      <arg type="s" name="wayland_display" direction="out"/>
+      <arg type="s" name="window_id" direction="out"/>
+    </method>
+    <signal name="TextTargetChanged">
+      <arg type="s" name="wayland_display"/>
+      <arg type="s" name="window_id"/>
+      <arg type="b" name="available"/>
+    </signal>
     <method name="PlaceWindow">
       <arg type="s" name="wayland_display" direction="in"/>
       <arg type="s" name="operation" direction="in"/>
@@ -56,9 +65,20 @@ export default class StreamluxAppProfiles extends Extension {
         }
         this._focus = Gio.DBusExportedObject.wrapJSObject(FOCUS_INTERFACE, this);
         this._focus.export(Gio.DBus.session, OBJECT_PATH);
+        this._textFocusSignals = [
+            [global.display, 'notify::focus-window'],
+            [Main.overview, 'showing'],
+            [Main.overview, 'hidden'],
+            [Main.sessionMode, 'updated'],
+        ].map(([object, signal]) => [object, object.connect(signal, () => this._emitTextTarget(true))]);
+        this._emitTextTarget(true);
     }
 
     disable() {
+        for (const [object, signalId] of this._textFocusSignals ?? [])
+            object.disconnect(signalId);
+        this._textFocusSignals = [];
+        this._emitTextTarget(false);
         this._focus?.unexport();
         this._focus = null;
         this._tracker = null;
@@ -73,13 +93,28 @@ export default class StreamluxAppProfiles extends Extension {
 
     GetFocus() {
         const display = GLib.getenv('WAYLAND_DISPLAY') ?? '';
-        const window = global.display.focus_window;
-        if (!window || Main.overview.visible || Main.sessionMode.isLocked)
+        const window = this._focusedWindow();
+        if (!window)
             return [display, '', ''];
 
         const app = this._tracker.get_window_app(window);
         const desktop = app && !app.is_window_backed() ? app.get_id() : window.get_gtk_application_id();
         return [display, desktop ?? '', window.get_wm_class() ?? ''];
+    }
+
+    _focusedWindow() {
+        return Main.overview.visible || Main.sessionMode.isLocked ? null : global.display.focus_window;
+    }
+
+    GetTextTarget() {
+        const window = this._focusedWindow();
+        return [GLib.getenv('WAYLAND_DISPLAY') ?? '', window ? String(window.get_stable_sequence()) : ''];
+    }
+
+    _emitTextTarget(available) {
+        const [display, windowId] = this.GetTextTarget();
+        this._focus?.emit_signal('TextTargetChanged', new GLib.Variant('(ssb)',
+            [display, available ? windowId : '', available]));
     }
 
     CloseWindows(display, desktopId, token) {

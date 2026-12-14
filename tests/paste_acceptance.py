@@ -55,6 +55,7 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, str(args.payload.resolve()))
 
+    from streamlux.foreground import KWinFocus
     from streamlux.model import Binding
     from streamlux.text_editor import TextField
     from streamlux.ui import Application, Gdk, GLib, Gtk
@@ -286,7 +287,7 @@ def main():
                 view.remove_controller(controller)
                 print(f"{args.desktop}: restored the clipboard and skipped Enter when the recipient ignored Paste")
 
-                kde = args.desktop == "wayland" and win.keyboard.kwin_focus is not None
+                kde = args.desktop == "wayland" and isinstance(win.keyboard.wayland_focus, KWinFocus)
                 if args.desktop == "x11" or kde:
                     def focus(window, widget):
                         previous = win.keyboard.focused_window if kde else None

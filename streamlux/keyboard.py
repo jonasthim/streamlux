@@ -1,7 +1,6 @@
 """Send shortcuts and mouse wheel events through the desktop input session."""
 
 import ctypes
-import os
 from contextlib import contextmanager
 
 import gi
@@ -9,7 +8,7 @@ import gi
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib
 
-from .foreground import KWinFocus
+from .foreground import watch_text_focus
 from .portal_keyboard import PortalKeyboard
 from .shortcuts import KEY_NAMES, MODIFIERS, PUNCTUATION
 from .x11 import X11Session
@@ -216,24 +215,26 @@ class Keyboard:
         self.status = status
         self.portal = PortalKeyboard(self.portal_status) if self.wayland else None
         self.focus_session = None
-        self.kwin_focus = None
+        self.wayland_focus = None
         self.focused_window = None
+        self.focus_revision = 0
 
     def portal_status(self, message):
         self.status(message)
-        kde = "kde" in os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":")
-        if self.portal.enabled and kde and self.kwin_focus is None:
+        if self.portal.enabled and self.wayland_focus is None:
             try:
-                self.kwin_focus = KWinFocus(self.kwin_focus_changed)
+                self.wayland_focus = watch_text_focus(self.display, self.text_focus_changed)
             except (OSError, GLib.Error):
-                self.focused_window = None
-        elif not self.portal.enabled and self.kwin_focus is not None:
-            self.kwin_focus.close()
-            self.kwin_focus = None
-            self.focused_window = None
+                self.text_focus_changed(None)
+        elif not self.portal.enabled and self.wayland_focus is not None:
+            self.wayland_focus.close()
+            self.wayland_focus = None
+            self.text_focus_changed(None)
 
-    def kwin_focus_changed(self, identity, _error):
-        self.focused_window = identity.window_id if identity is not None else None
+    def text_focus_changed(self, window_id):
+        if self.focused_window != window_id:
+            self.focused_window = window_id
+            self.focus_revision += 1
 
     def send(self, value, direction):
         symbols = parse(value)
@@ -255,7 +256,10 @@ class Keyboard:
     def text_target(self):
         if self.portal is not None:
             window = self.focused_window
-            return (lambda: self.focused_window == window) if window else None
+            if window == "":
+                raise ValueError("Focus the destination window before sending text")
+            revision = self.focus_revision
+            return (lambda: self.focus_revision == revision) if window is not None else None
         if self.focus_session is None:
             self.focus_session = X11Session(self.display.get_name())
         session = self.focus_session

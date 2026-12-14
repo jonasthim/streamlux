@@ -1,13 +1,46 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from streamlux.foreground import Identity, match_profile
+from streamlux.foreground import Gio, GLib, GnomeTextFocus, Identity, match_profile
 from streamlux.model import Profile, Workspace
 from streamlux.window_layout import application_aliases
 
 
 class ForegroundTest(unittest.TestCase):
+    def test_gnome_text_focus_ignores_stale_replies_and_other_displays(self):
+        bus = Mock()
+        observed = []
+        display = "wayland-test"
+        owner = ":1.20"
+        with patch.object(Gio, "bus_watch_name_on_connection", return_value=9):
+            focus = GnomeTextFocus(display, observed.append, bus=bus)
+        focus.appeared(bus, "org.gnome.Shell", owner)
+        current = bus.call.call_args.args[-1]
+        signal = bus.signal_subscribe.call_args.args[-1]
+
+        def emit(sender, socket, window, available=True):
+            signal(bus, sender, "", "", "", GLib.Variant("(ssb)", (socket, window, available)))
+
+        emit(":1.99", display, "1")
+        emit(owner, "other-display", "2")
+        self.assertEqual(observed, [])
+        emit(owner, display, "3")
+        bus.call_finish.return_value = GLib.Variant("(ss)", (display, "2"))
+        current(bus, None)
+        self.assertEqual(observed, [f"{owner}/3"])
+
+        emit(owner, display, "")
+        emit(owner, display, "", available=False)
+        self.assertEqual(observed[-2:], ["", None])
+        focus.vanished(bus, "org.gnome.Shell")
+        current(bus, None)
+        self.assertIsNone(observed[-1])
+        with patch.object(Gio, "bus_unwatch_name") as unwatch:
+            focus.close()
+        bus.signal_unsubscribe.assert_called_once()
+        unwatch.assert_called_once_with(9)
+
     def test_close_only_uses_window_classes_unique_to_the_selected_application(self):
         target = SimpleNamespace(get_id=lambda: "org.example.Target.desktop", get_startup_wm_class=lambda: "Shared")
         other = SimpleNamespace(get_id=lambda: "org.example.Other.desktop", get_startup_wm_class=lambda: "Shared")
