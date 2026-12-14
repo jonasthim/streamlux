@@ -29,7 +29,7 @@ Hosted CI checks installed upgrades from RC 12 on Debian and Arch. The Arch chec
 
 ## Publication
 
-1. Set the version in the Python package and add `docs/releases/vVERSION.md`. Main CI builds, extracts, compares, and tests the distribution set. It uploads the package acceptance receipt with the exact source SHA and seals the output with `SHA256SUMS`.
+1. Set the matching version in `pyproject.toml` and `streamlux/__init__.py`, then add `docs/releases/vVERSION.md`. Main CI builds, extracts, compares, and tests the distribution set. It uploads the package acceptance receipt with the exact source SHA and seals the output with `SHA256SUMS`.
 2. Download `streamlux-candidate` from the exact successful main run you reviewed. Run `sha256sum SHA256SUMS` to obtain the accepted digest.
 3. Run **Release packages** using that CI run ID and digest. Select the channel matching the build version. Versions such as `1.0.0rc138` use **prerelease** and versions such as `1.0.0` use **stable**. Leave **Publish** clear to create the checked download preview.
 4. To publish, run with **Publish** selected. The workflow binds the digest to an annotated tag, uploads the draft, checks GitHub's stored asset hashes, and publishes it in the chosen channel. A stable publication becomes GitHub's latest release.
@@ -38,4 +38,4 @@ If publication is interrupted, rerun the workflow with the same CI run ID, diges
 
 The binary AUR recipe pins the released Arch artifact. The packager adds a command for that exact recipe to the release notes, and package validation checks that the public and installed notes match. Registry publication is a separate operation.
 
-Before publishing stable 1.0, complete the hardware gate and review the remaining compatibility scope, including the [Windows dial profile check](windows-dial-check.md) on an attached deck. The release includes a ZIP of the four test profiles and the instructions, generated from the packaged Python files. Set the version to `1.0.0` and build that commit through main CI to obtain the stable artifacts and digest.
+Before publishing stable 1.0, complete the hardware gate and review the remaining compatibility scope, including the [Windows dial profile check](windows-dial-check.md) on an attached deck. The release includes a ZIP of four test profiles and instructions, generated from the packaged Python files. Each profile contains a source marker checked by the packaged Streamlux verifier. Set the version to `1.0.0` and build that commit through main CI to obtain the stable artifacts and digest.

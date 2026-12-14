@@ -5,6 +5,11 @@ import unittest
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from streamlux.elgato_export import prepare_elgato_profile
+from streamlux.model import Store
+from streamlux.windows_dial_check import TARGETS, build_marker, fitted_fixture, fixture, verify_exports
 
 CHECK = Path(__file__).resolve().parents[1] / "scripts/windows_dial_check.py"
 
@@ -57,6 +62,38 @@ class WindowsDialCheckTests(unittest.TestCase):
         self.assertEqual(rejected.returncode, 1)
         self.assertIn(fitted.name, rejected.stderr)
         self.assertEqual(rejected.stdout, "")
+
+    def test_requires_matching_source_markers_in_both_packaged_profiles(self):
+        target = "plus"
+        store = Store(self.directory / "workspace.json")
+        source = "a" * 40
+        other = "b" * 40
+
+        def save_profiles(commit):
+            standard = self.directory / f"standard-{commit}.streamDeckProfile"
+            fitted = self.directory / f"fitted-{commit}.streamDeckProfile"
+            with patch("streamlux.windows_dial_check.release_source", return_value=commit):
+                marker = build_marker()
+            prepare_elgato_profile(store, fixture(target, marker=marker), TARGETS[target]).save(standard)
+            prepare_elgato_profile(store, fitted_fixture(target, marker=marker), TARGETS[target],
+                                   fit_keys=True, fit_dials=True).save(fitted)
+            return standard, fitted
+
+        standard, fitted = save_profiles(source)
+        wrong_standard, wrong_fitted = save_profiles(other)
+        unmarked_standard, unmarked_fitted = save_profiles(None)
+        with patch("streamlux.windows_dial_check.release_source", return_value=source):
+            results = verify_exports(target, standard, fitted)
+            self.assertEqual(len(results), 2)
+            self.assertTrue(all(f"Verified [source {source}]" in result for result in results))
+            for pair in ((wrong_standard, fitted), (unmarked_standard, fitted),
+                         (standard, wrong_fitted), (standard, unmarked_fitted)):
+                with self.subTest(paths=pair), self.assertRaisesRegex(ValueError, f"source {source}"):
+                    verify_exports(target, *pair)
+
+        # A development build can still generate and verify its unstamped profiles.
+        with patch("streamlux.windows_dial_check.release_source", return_value=None):
+            self.assertEqual(len(verify_exports(target, unmarked_standard, unmarked_fitted)), 2)
 
     def test_fitted_profiles_verify_folder_links_independently_of_folder_names(self):
         def rename_folders(manifest):

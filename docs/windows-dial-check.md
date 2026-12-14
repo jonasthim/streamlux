@@ -7,8 +7,8 @@ Download the Windows dial check ZIP from the Streamlux release under review and 
 ## Standard profile
 
 1. Connect the matching deck and select it in Elgato Stream Deck. Open `plus.streamDeckProfile` for a Plus or `plus-xl.streamDeckProfile` for a Plus XL and complete installation on that deck. Select **Dial check** in the imported profile.
-2. Focus a blank text document in Notepad. Press the first key and look for `[test key]`.
-3. Turn the first dial one detent left, one detent right, and press it. The document should show `123` after the key marker.
+2. Focus a blank text document in Notepad. Press the first key and look for `[test key]` followed by `[source …]`. The source commit should match the included README.
+3. Turn the first dial one detent left, one detent right, and press it. The document should show `123` after the source marker.
 4. Turn the last dial one detent left, one detent right, and press it. The document should gain `[dial left][dial right][dial press]` in that order. On a Plus this is dial four, and on a Plus XL it is dial six.
 5. Press **Next page** on the deck. Press the last dial again and look for `[page two]`. Use **Previous page** to return and confirm that the original press action is available again.
 6. Export the installed profile from Elgato Stream Deck into a new file. Save it as `windows-reexport.streamDeckProfile`.
@@ -19,9 +19,9 @@ Elgato documents how to install profiles and use the dials. [Profile installatio
 
 Use `plus-fitted.streamDeckProfile` for a Plus or `plus-xl-fitted.streamDeckProfile` for a Plus XL. Import it as a separate profile on Windows and select **Fitting check**. This profile tests a relocated pin and override, a dial moved into a folder, and the Back keys.
 
-1. Press the bottom-right key and check for `[global cue]` in Notepad. Press the top-left key to open **Utilities**.
+1. Press the bottom-right key and check for `[global cue]` followed by the same source marker in Notepad. Press the top-left key to open **Utilities**.
 2. Press the bottom-right key again and check for `[local cue]`. Use **Cue bank**, the third key from the right in the bottom row. Press **Nested cue** to get `[nested cue]`, then use the top-left **Back** key to return.
-3. Use **More**, the second key from the right in the bottom row of **Utilities**. Turn dial one left and right by one detent each, then press it. Check for `[fitted left][fitted right][fitted press]`. Press the bottom-right key again to get `[global cue]`.
+3. Use **More**, the second key from the right in the bottom row of **Utilities**. Turn dial one left and right by one detent each, then press it. Check for `[fitted left][fitted right][fitted press]`. Press the bottom-right key again to get `[global cue]` and the source marker.
 4. Use **Back** twice and confirm you return to **Fitting check**. Export the installed profile as `windows-fitted-reexport.streamDeckProfile`.
 
 ## Verify the Windows exports
@@ -32,11 +32,11 @@ Keep the observed markers, the Elgato version, and both exported profiles togeth
 streamlux --verify-windows-dial-check plus windows-reexport.streamDeckProfile windows-fitted-reexport.streamDeckProfile
 ```
 
-The standard verifier checks the saved device model, page order, and key and dial actions. The fitted verifier follows folder shortcuts and checks the Back keys, pin, override, and fitted dial. Record both results alongside the Windows observations.
+The standard verifier checks the saved device model, page order, and key and dial actions. The fitted verifier follows folder shortcuts and checks the Back keys, pin, override, and fitted dial. The packaged verifier checks the source marker in each export against its own source commit. Record both results alongside the Windows observations.
 
 ## Generate profiles from source
 
-For development builds, run the source script with the model and a new output path for each profile. The script also accepts `verify` in place of `create` to check a single exported profile.
+For development builds, run the source script with the model and a new output path for each profile. The script also accepts `verify` in place of `create` to check a single exported profile. To work with source-marked profiles, point `--payload` at the packaged directory that contains the `streamlux` Python package.
 
 ```sh
 python3 scripts/windows_dial_check.py create plus plus.streamDeckProfile

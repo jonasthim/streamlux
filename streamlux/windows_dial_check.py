@@ -2,16 +2,23 @@
 
 from zipfile import BadZipFile
 
+from .device_check import release_source
+
 TARGETS = {"plus": "Stream Deck +", "plus-xl": "Stream Deck + XL"}
 
 
-def fixture(target):
+def build_marker():
+    source = release_source()
+    return f"[source {source}]" if source is not None else ""
+
+
+def fixture(target, *, marker=""):
     from .layouts import PREVIEW_MODELS
     from .model import Binding, Page, Profile
 
     last = PREVIEW_MODELS[TARGETS[target]].dials - 1
     home = Page("Dial check", keys={
-        "0,0": Binding("paste_text", "Test key", "[test key]"),
+        "0,0": Binding("paste_text", "Test key", f"[test key]{marker}"),
         "1,0": Binding("next", "Next page"),
     }, dials={
         "0:ccw": Binding("hotkey", "Test digits", "1"),
@@ -28,7 +35,7 @@ def fixture(target):
     return Profile(name, pages=[home, second])
 
 
-def fitted_fixture(target, *, expected=False):
+def fitted_fixture(target, *, expected=False, marker=""):
     from .layouts import PREVIEW_MODELS
     from .model import Binding, Page, Profile
     from .profile_fitting import key_slots
@@ -51,10 +58,10 @@ def fitted_fixture(target, *, expected=False):
         utilities.dials[f"{index}:press"] = Binding("paste_text", "Utility dial", f"[utility dial {index + 1}]")
     rotations = {"ccw": ("Left", "[fitted left]"), "cw": ("Right", "[fitted right]"),
                  "press": ("Press", "[fitted press]")}
-    for mode, (title, marker) in rotations.items():
-        utilities.dials[f"{dial}:{mode}"] = Binding("paste_text", title, marker)
+    for mode, (title, text) in rotations.items():
+        utilities.dials[f"{dial}:{mode}"] = Binding("paste_text", title, text)
     profile = Profile(f"Streamlux {TARGETS[target]} fitting check", pages=[home, utilities, cue])
-    profile.pinned.keys[pin] = Binding("paste_text", "Global cue", "[global cue]")
+    profile.pinned.keys[pin] = Binding("paste_text", "Global cue", f"[global cue]{marker}")
     if expected:
         # Describe the expected archive positions independently of the fitter.
         opener, door = slots[-3:-1]
@@ -98,11 +105,12 @@ def ordered_fitted_pages(profile, target):
     return pages
 
 
-def verify(path, target, *, fitted=False):
+def verify(path, target, *, fitted=False, marker=None):
     from .importer import read_profiles
     from .layouts import ELGATO_LAYOUTS, PREVIEW_MODELS
 
-    expected = fitted_fixture(target, expected=True) if fitted else fixture(target)
+    marker = build_marker() if marker is None else marker
+    expected = fitted_fixture(target, expected=True, marker=marker) if fitted else fixture(target, marker=marker)
     profiles = read_profiles(path)
     if len(profiles) != 1 or profiles[0].name != expected.name:
         raise ValueError(f"Expected one profile named {expected.name}.")
@@ -126,19 +134,27 @@ def verify(path, target, *, fitted=False):
             actions = {slot: (binding.kind, binding.value) for slot, binding in getattr(actual, field).items()
                        if binding.kind != "empty"}
             for slot in sorted(expected_actions.keys() | actions.keys()):
-                if actions.get(slot) != expected_actions.get(slot):
-                    raise ValueError(f"{wanted.name} · {field} · {slot} differs from the test profile.")
+                expected_action = expected_actions.get(slot)
+                if actions.get(slot) == expected_action:
+                    continue
+                location = f"{wanted.name} · {field} · {slot}"
+                if marker and expected_action and expected_action[1].endswith(marker):
+                    raise ValueError(f"{location} needs the test action with {marker}. Use the Windows dial check ZIP "
+                                     "from this build.")
+                raise ValueError(f"{location} differs from the test profile.")
     scope = "the folder links, Back keys, pin, override, and fitted dial" if fitted else "both pages and all test bindings"
-    return f"{path.name} preserved the {TARGETS[target]} model, {scope}."
+    report = f"{path.name} preserved the {TARGETS[target]} model, {scope}."
+    return f"{report} Verified {marker}." if marker else report
 
 
 def verify_exports(target, standard, fitted):
     if target not in TARGETS:
         raise ValueError("Choose plus or plus-xl for the deck model.")
+    marker = build_marker()
     results = []
     for path, is_fitted in ((standard, False), (fitted, True)):
         try:
-            results.append(verify(path, target, fitted=is_fitted))
+            results.append(verify(path, target, fitted=is_fitted, marker=marker))
         except (BadZipFile, OSError, TypeError, ValueError) as error:
             raise ValueError(f"{path.name} · {error}") from error
     return results
