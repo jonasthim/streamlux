@@ -20,31 +20,23 @@ class TitleStyleField(Gtk.Expander):
     def __init__(self, style):
         super().__init__(label="Title appearance")
         self.add_css_class("title-appearance")
-        style = style or TitleStyle()
         content = Gtk.Grid(column_spacing=12, row_spacing=6, margin_top=6)
         self.set_child(content)
         self.position = Gtk.DropDown.new_from_strings(["Default", "Top", "Center", "Bottom"])
-        self.position.set_selected(POSITIONS.index(style.position) + 1 if style.position else 0)
-        self.custom_size = Gtk.CheckButton(label="Custom size", active=style.size is not None)
+        self.custom_size = Gtk.CheckButton(label="Custom size")
         self.size = Gtk.SpinButton.new_with_range(MIN_FONT_SIZE, MAX_FONT_SIZE, 1)
-        self.size.set_value(style.size or 12)
         self.custom_size.bind_property("active", self.size, "sensitive", GObject.BindingFlags.SYNC_CREATE)
         self.color = Gtk.ColorButton()
         self.color.set_title("Choose title color")
-        self.color_set = style.color is not None
-        self.set_color(style.color or "#ffffff")
         self.color.connect("color-set", self.set_color_explicit)
         self.add_row(content, 0, "Position", self.position)
         self.add_row(content, 1, "Size", self.size, self.custom_size)
         self.add_row(content, 2, "Color", self.color)
-        self.family = Gtk.Entry(text=style.family or "", placeholder_text="Default font", max_length=128, width_chars=10)
+        self.family = Gtk.Entry(placeholder_text="Default font", max_length=128, width_chars=10)
         self.font_style = Gtk.DropDown.new_from_strings(["Default", *FONT_STYLES])
-        self.font_style.set_selected(FONT_STYLES.index(style.font_style) + 1 if style.font_style is not None else 0)
         self.underline = Gtk.DropDown.new_from_strings(["Default", "Off", "On"])
-        self.underline.set_selected(UNDERLINES.index(style.underline))
-        self.custom_outline = Gtk.CheckButton(label="Custom outline", active=style.outline is not None)
+        self.custom_outline = Gtk.CheckButton(label="Custom outline")
         self.outline = Gtk.SpinButton.new_with_range(0, MAX_OUTLINE_WIDTH, 1)
-        self.outline.set_value(style.outline or 0)
         self.custom_outline.bind_property("active", self.outline, "sensitive", GObject.BindingFlags.SYNC_CREATE)
         self.add_row(content, 3, "Font family", self.family)
         self.add_row(content, 4, "Font style", self.font_style)
@@ -53,6 +45,7 @@ class TitleStyleField(Gtk.Expander):
         reset = Gtk.Button(label="Reset title appearance", css_classes=["quiet"], halign=Gtk.Align.START)
         reset.connect("clicked", self.reset)
         content.attach(reset, 0, 7, 2, 1)
+        self.set_style(style)
 
     @staticmethod
     def add_row(grid, row, name, control, label=None):
@@ -71,16 +64,20 @@ class TitleStyleField(Gtk.Expander):
         self.color_set = True
 
     def reset(self, _):
-        self.position.set_selected(0)
-        self.custom_size.set_active(False)
-        self.size.set_value(12)
-        self.set_color("#ffffff")
-        self.color_set = False
-        self.family.set_text("")
-        self.font_style.set_selected(0)
-        self.underline.set_selected(0)
-        self.custom_outline.set_active(False)
-        self.outline.set_value(0)
+        self.set_style(None)
+
+    def set_style(self, style):
+        style = style or TitleStyle()
+        self.position.set_selected(POSITIONS.index(style.position) + 1 if style.position else 0)
+        self.custom_size.set_active(style.size is not None)
+        self.size.set_value(style.size or 12)
+        self.set_color(style.color or "#ffffff")
+        self.color_set = style.color is not None
+        self.family.set_text(style.family or "")
+        self.font_style.set_selected(FONT_STYLES.index(style.font_style) + 1 if style.font_style is not None else 0)
+        self.underline.set_selected(UNDERLINES.index(style.underline))
+        self.custom_outline.set_active(style.outline is not None)
+        self.outline.set_value(style.outline or 0)
 
     def read(self):
         index = self.position.get_selected()

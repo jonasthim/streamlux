@@ -14,6 +14,7 @@ ELGATO_OBS_ACTIONS = {
 TARGET_FIELDS = {"sceneCollection", "sceneId", "sceneItemId", "sourceId"}
 CLASSIC_OBS_FIELDS = ("sceneCollectionName", "sceneName", "sourceName", "sourceIdStr")
 OBS_TARGET_COLLECTION = "obs_target_collection"
+OBS_STATE_APPEARANCES = "obs_state_appearances"
 OBS_KEY_STATES = {
     "obs_scene": ("On air", "Off air"),
     "obs_mute": ("Unmuted", "Muted"),
@@ -23,6 +24,10 @@ OBS_KEY_STATES = {
 
 def classic_obs(kind, settings):
     return kind in OBS_KEY_STATES and isinstance(settings.get("classic_obs"), dict)
+
+
+def obs_state_appearances(kind, settings):
+    return kind in OBS_KEY_STATES and (settings.get(OBS_STATE_APPEARANCES) is True or classic_obs(kind, settings))
 
 
 def classic_obs_settings(config):

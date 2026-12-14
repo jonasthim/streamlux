@@ -1,15 +1,44 @@
 import json
 import time
 import unittest
+from dataclasses import asdict
 
 from streamlux.action_status import ObsStatus
-from streamlux.model import Binding
+from streamlux.model import Binding, KeyAppearance
 from streamlux.obs import GLib, ObsSettings, Soup
-from streamlux.obs_compat import OBS_TARGET_COLLECTION
+from streamlux.obs_compat import OBS_STATE_APPEARANCES, OBS_TARGET_COLLECTION
 from streamlux.obs_monitor import FEEDBACK_EVENTS, ObsFeedbackTarget, ObsMonitor
 
 
 class ObsMonitorTests(unittest.TestCase):
+    def test_authored_obs_faces_round_trip_and_keep_the_fallback_until_status_arrives(self):
+        binding = Binding("obs_mute", "Mic muted", "Mic", settings={OBS_STATE_APPEARANCES: True},
+                          plugin_alternate=KeyAppearance("Mic live"), plugin_initial_state=1)
+        restored = Binding.from_data(asdict(binding))
+        self.assertEqual(restored, binding)
+        monitor = ObsMonitor(lambda: None)
+        self.addCleanup(monitor.close)
+        target = ObsFeedbackTarget.from_binding(restored)
+        self.assertIsNone(monitor.alternate_face(restored))
+        monitor.readings[target] = ObsStatus.LIVE
+        self.assertEqual(monitor.alternate_face(restored), KeyAppearance("Mic live"))
+        monitor.readings[target] = ObsStatus.MUTED
+        self.assertIsNone(monitor.alternate_face(restored))
+        monitor.readings[target] = ObsStatus.UNAVAILABLE
+        self.assertIsNone(monitor.alternate_face(restored))
+
+    def test_legacy_obs_faces_follow_live_state_when_enabled_for_the_binding(self):
+        settings = {"elgato_obs": {"action": "com.elgato.streamdeck.obs.scene", "settings": {"sceneId": "original"}}}
+        binding = Binding("obs_scene", "Primary", "Studio", settings=settings,
+                          plugin_alternate=KeyAppearance("Other appearance"))
+        monitor = ObsMonitor(lambda: None)
+        self.addCleanup(monitor.close)
+        target = ObsFeedbackTarget.from_binding(binding)
+        monitor.readings[target] = ObsStatus.OFF_AIR
+        self.assertIsNone(monitor.alternate_face(binding))
+        settings[OBS_STATE_APPEARANCES] = True
+        self.assertEqual(monitor.alternate_face(binding), binding.plugin_alternate)
+
     def wait_until(self, condition):
         context = GLib.MainContext.default()
         deadline = time.monotonic() + 3

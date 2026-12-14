@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from .action_status import ObsStatus
 from .obs import CONFIG_EVENTS, REQUEST_TIMEOUT, Gio, GLib, ObsClient, ObsSource, Soup, obs_identity, obs_session
-from .obs_compat import OBS_KEY_STATES, OBS_TARGET_COLLECTION, classic_obs
+from .obs_compat import OBS_KEY_STATES, OBS_TARGET_COLLECTION, obs_state_appearances
 
 FEEDBACK_EVENTS = CONFIG_EVENTS | (1 << 2) | (1 << 3) | (1 << 7)
 SCENES = ("GetSceneList", "")
@@ -92,7 +92,8 @@ class ObsMonitor:
         return self.readings.get(ObsFeedbackTarget.from_binding(binding))
 
     def alternate_face(self, binding):
-        if binding is None or binding.plugin_alternate is None or not classic_obs(binding.kind, binding.settings):
+        if (binding is None or binding.plugin_alternate is None
+                or not obs_state_appearances(binding.kind, binding.settings)):
             return None
         reading = self.status(binding)
         if reading is not None and reading.active is not None:
