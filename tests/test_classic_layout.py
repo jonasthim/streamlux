@@ -202,3 +202,25 @@ class ClassicLayoutTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, error):
                         read_profiles(path, images)
                     self.assertFalse(images.exists())
+
+    def test_imports_tipeee_scene_elements_with_unsigned_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "Scene element.iic"
+            path.write_bytes(layout_file({
+                "keyMap_0": key(0, "KAT_TIPEEE_STREAM_TOGGLE_SCENE_ELEMENT", {
+                    "sceneId": (3, struct.pack(">I", 34)),
+                    "sourceId": (3, struct.pack(">I", 0xffffffff)),
+                    "accountId": "foreign-account",
+                }, face={"text": "Game overlay"}),
+                "keyMap_1": key(1, "KAT_GAME_CAPTURE_TOGGLE_RECORDING", {"actionIdx": 0}),
+            }))
+            profile, = read_profiles(path, root / "images")
+            element = profile.page.keys["0,0"]
+            self.assertEqual((element.kind, element.title, element.value),
+                             ("unavailable", "Game overlay", "KAT_TIPEEE_STREAM_TOGGLE_SCENE_ELEMENT"))
+            self.assertEqual(element.settings, {"sceneId": 34, "sourceId": 0xffffffff})
+            self.assertEqual(profile.page.keys["1,0"].title, "Record")
+            issues = [issue.message for issue in setup_issues(profile, [profile], None)]
+            self.assertIn("Original TipeeeStream scene 34, element 4294967295. "
+                          "To control an equivalent OBS overlay, choose OBS source visibility.", issues)

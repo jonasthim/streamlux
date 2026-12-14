@@ -22,6 +22,7 @@ CLASSIC_SCENE = "KAT_GAME_CAPTURE_SECLECT_SCENE"
 CLASSIC_RECORD = "KAT_GAME_CAPTURE_TOGGLE_RECORDING"
 CLASSIC_STREAM = "KAT_GAME_CAPTURE_TOGGLE_STREAMING"
 CLASSIC_COMMENTARY = "KAT_GAME_CAPTURE_TOGGLE_LIVE_COMMENTARY"
+CLASSIC_TIPEEE_ELEMENT = "KAT_TIPEEE_STREAM_TOGGLE_SCENE_ELEMENT"
 CLASSIC_CAPTURE_REPLACEMENTS = {
     CLASSIC_FLASHBACK: ("Flashback Recording", "obs_replay_save"),
     CLASSIC_SCREENSHOT: ("Screenshot", "obs_screenshot"),
@@ -108,6 +109,8 @@ class LayoutStream:
             return bool(self.unpack(">B")[0])
         if kind == 2:
             return self.unpack(">i")[0]
+        if kind == 3:
+            return self.uint()
         if kind == 4:
             return self.unpack(">q")[0]
         if kind in (8, 28):
@@ -257,6 +260,12 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
                 settings = {CLASSIC_SCENE_NUMBER: option + 1}
                 title = title or f"Scene {option + 1}"
             title = title or CLASSIC_CAPTURE_REPLACEMENTS[action][0]
+        elif action == CLASSIC_TIPEEE_ELEMENT:
+            title = title or "Scene Element"
+            for name in ("sceneId", "sourceId"):
+                item_id = config.get(name)
+                if type(item_id) is int and 0 <= item_id <= 0xffffffff:
+                    settings[name] = item_id
         elif action == "KAT_EXE_APP_FILE":
             if target := elgato_open_target({"path": config.get("path")}):
                 kind, settings = target

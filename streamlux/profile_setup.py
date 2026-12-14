@@ -11,6 +11,7 @@ from .classic_layout import (
     CLASSIC_SCENE,
     CLASSIC_SCREENSHOT,
     CLASSIC_STREAM,
+    CLASSIC_TIPEEE_ELEMENT,
     classic_scene_number,
 )
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
@@ -54,6 +55,11 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return "Choose OBS toggle recording to use the recording output configured in OBS."
         if binding.value == CLASSIC_STREAM:
             return "Choose OBS toggle streaming to use the stream destination configured in OBS."
+        if binding.value == CLASSIC_TIPEEE_ELEMENT:
+            scene, element = settings.get("sceneId"), settings.get("sourceId")
+            source = (f"Original TipeeeStream scene {scene}, element {element}. "
+                      if type(scene) is int and scene > 0 and type(element) is int and element > 0 else "")
+            return f"{source}To control an equivalent OBS overlay, choose OBS source visibility."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."
