@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 import zipfile
+from copy import deepcopy
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 
@@ -51,6 +52,7 @@ from streamlux.shortcuts import ELGATO_HOTKEY, ELGATO_UNASSIGNED_HOTKEY, elgato_
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP
 from streamlux.title_style import TitleStyle
 from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
+from streamlux.volume_controller import ELGATO_VOLUME_ACTION
 
 
 class ElgatoExportTests(unittest.TestCase):
@@ -1355,6 +1357,75 @@ class ElgatoExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "default audio device"):
                 export_elgato_action(output, store, profile, profile.page, "dials", "2:press")
             self.assertEqual(output.read_bytes(), original)
+
+    def test_imported_volume_controls_keep_their_source_device_after_linux_reassignment(self):
+        windows_settings = {"deviceId": "{0.0.1.00000000}.{01234567-89ab-cdef-0123-456789abcdef}",
+                            "friendlyName": "USB microphone", "style": "horizontal", "volume": "37",
+                            "volumeStep": "3"}
+        action = "com.elgato.volume-controller.input-device-control"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "Audio.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("profile.sdProfile/manifest.json", json.dumps({"Controllers": [
+                    {"Type": "Keypad", "Actions": {"0,0": {
+                        "UUID": action, "Settings": {**windows_settings, "action": "mute"},
+                    }}},
+                    {"Type": "Encoder", "Actions": {"0,0": {"UUID": action, "Settings": windows_settings}}},
+                ]}))
+            profile, = read_profiles(source)
+            store = Store(root / "workspace.json")
+            page = profile.page
+            page.dials = {address: deepcopy(binding) for address, binding in page.dials.items()}
+            dial = [page.dial_binding(0, mode) for mode in ("press", "cw", "ccw")]
+            mute = page.keys["0,0"]
+            controls = [mute, *dial]
+            self.assertTrue(all(binding.settings["audio_reassign"] for binding in controls))
+
+            def export_and_check(step):
+                share = root / "Audio.streamDeckAction"
+                for group, address, controller_type, expected in (
+                    ("dials", "0:press", "Encoder", {**windows_settings, "volumeStep": step}),
+                    ("keys", "0,0", "Keypad", {**windows_settings, "action": "mute"}),
+                ):
+                    export_elgato_action(share, store, profile, page, group, address)
+                    with zipfile.ZipFile(share) as archive:
+                        record = next(controller["Actions"]["0,0"] for path in archive.namelist()
+                                      if path.endswith("/manifest.json")
+                                      for controller in json.loads(archive.read(path)).get("Controllers", [])
+                                      if controller["Type"] == controller_type and controller.get("Actions"))
+                    self.assertEqual(record["UUID"], action)
+                    self.assertEqual(record["Settings"], expected)
+
+            export_and_check("3")
+            for binding in controls:
+                binding.settings = {**binding.settings, "audio_kind": "output", "audio_target": "alsa_output.usb",
+                                    "audio_reassign": False}
+            dial[1].value = dial[2].value = "7"
+            export_and_check("7")
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertEqual(plan.omissions, [])
+            restored_file = root / "Round trip.streamDeckProfile"
+            plan.save(restored_file)
+            restored, = read_profiles(restored_file)
+            for mode in ("press", "cw", "ccw"):
+                binding = restored.page.dial_binding(0, mode)
+                self.assertEqual(binding.settings["deviceId"], windows_settings["deviceId"])
+                self.assertEqual(binding.settings["audio_kind"], "input")
+                self.assertEqual(binding.settings["audio_target"], "")
+                self.assertTrue(binding.settings["audio_reassign"])
+
+            for binding in controls:
+                binding.settings.pop(ELGATO_VOLUME_ACTION)
+                binding.settings.update(audio_kind="input", audio_target="")
+            export_and_check("7")
+            dial[2].settings["audio_target"] = "alsa_input.other"
+            with self.assertRaisesRegex(ValueError, "full volume dial"):
+                export_elgato_action(root / "Split.streamDeckAction", store, profile, page, "dials", "0:press")
+            dial[2].settings["audio_target"] = ""
+            dial[2].settings["deviceId"] = "different Windows endpoint"
+            with self.assertRaisesRegex(ValueError, "full volume dial"):
+                export_elgato_action(root / "Split.streamDeckAction", store, profile, page, "dials", "0:press")
 
     def test_system_volume_dial_exports_custom_steps_and_preserves_builtin_turns(self):
         with tempfile.TemporaryDirectory() as temporary:

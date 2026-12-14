@@ -84,6 +84,7 @@ from .sleep_target import ELGATO_SLEEP
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 from .title_style import TitleStyle
 from .tutorials import TUTORIALS, elgato_tutorial
+from .volume_controller import ELGATO_VOLUME_ACTION, VOLUME_CONTROLLER
 from .web_links import ELGATO_WEBSITE, elgato_website
 
 MAX_MANIFEST = 4 * 1024 * 1024
@@ -97,11 +98,6 @@ MULTI = "com.elgato.streamdeck.multiactions."
 MULTI_SWITCH = MULTI + "routine2"
 MULTI_RANDOM = MULTI + "random"
 SOUNDBOARD = "com.elgato.streamdeck.soundboard."
-VOLUME_OUTPUT = "com.elgato.volume-controller.output-device-control"
-VOLUME_CONTROLLER = {
-    VOLUME_OUTPUT: "output",
-    "com.elgato.volume-controller.input-device-control": "input",
-}
 WINDOW_LAYOUT = "com.elgato.window-mover.layout"
 WINDOW_MAXIMIZE = "com.elgato.window-mover.maximize"
 WINDOW_BOUNDS = {"leftHalf": "left", "rightHalf": "right"}
@@ -341,7 +337,8 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         if not re.fullmatch(r"[1-9][0-9]?|100", step):
             step = "5"
         binding.value = step if operation == "adjust" else ""
-        binding.settings = {**settings, "audio_kind": VOLUME_CONTROLLER[action], "audio_target": "",
+        binding.settings = {**settings, ELGATO_VOLUME_ACTION: action,
+                            "audio_kind": VOLUME_CONTROLLER[action], "audio_target": "",
                             "audio_operation": operation, "audio_reassign": settings.get("deviceId") != "default"}
     elif action == ELGATO_OPEN:
         if imported_target := elgato_open_target(settings):

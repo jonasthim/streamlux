@@ -11,6 +11,7 @@ from .audio_devices import (
     list_applications,
     list_devices,
 )
+from .volume_controller import ELGATO_VOLUME_ACTION, original_volume_action
 
 
 class AudioTarget(Gtk.Button):
@@ -132,6 +133,15 @@ class AudioField(Gtk.Box):
         self.target = AudioTarget("application" if application else kind, settings.get("audio_target"),
                                   name_label=settings.get("audio_label"), reassign=settings.get("audio_reassign") is True)
         self.target_caption = self.add_field("Audio device", self.target)
+        self.original_action = original_volume_action(settings)
+        device = settings.get("deviceId")
+        name = settings.get("friendlyName")
+        self.original_device = ""
+        if self.original_action and device != "default":
+            self.original_device = name if isinstance(name, str) and name.strip() else device
+        self.original_caption = Gtk.Label(label=f"Imported device · {self.original_device}", xalign=0, wrap=True,
+                                          max_width_chars=32, css_classes=["subtle"])
+        self.append(self.original_caption)
         self.kind.connect("notify::selected", lambda picker, _: self.target.change_kind(self.kinds[picker.get_selected()]))
         self.operation = Gtk.DropDown.new_from_strings(tuple(OPERATIONS.values()))
         self.operation.set_selected(self.operations.index(operation))
@@ -169,6 +179,7 @@ class AudioField(Gtk.Box):
         caption = "Playback application" if application else "Audio device"
         self.target_caption.set_label(caption)
         self.target.update_property([Gtk.AccessibleProperty.LABEL], [caption])
+        self.original_caption.set_visible(bool(self.original_device) and not application)
 
     def read(self, *, validate=False):
         operation = self.operations[self.operation.get_selected()]
@@ -184,4 +195,6 @@ class AudioField(Gtk.Box):
                     "audio_operation": operation, "audio_reassign": reassign}
         if self.target.kind == "application":
             settings["audio_label"] = self.target.name_label
+        elif self.original_action:
+            settings[ELGATO_VOLUME_ACTION] = self.original_action
         return amount, settings

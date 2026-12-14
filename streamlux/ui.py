@@ -3904,16 +3904,20 @@ class MainWindow(Gtk.ApplicationWindow):
                  if binding.kind in AUDIO_KINDS else AudioField())
         self.editor.append(audio)
         dial_slots = {}
+        linked_turn = None
         use_volume_dial = False
         volume_dial_label = "Use both turns and press to mute"
         if group == "dials" and not wheel:
             dial_slots = {mode: mode if stack is not None else f"{self.dial_index}:{mode}" for mode in DIAL_MODES}
             existing = {mode: source[slot] for mode, slot in dial_slots.items()
                         if slot in source and source[slot].kind != "empty"}
-            use_volume_dial = (existing.keys() <= {self.dial_mode}
-                               or ("cw" in existing and volume_dial_bindings(existing["cw"]) == existing))
+            shared_volume = "cw" in existing and volume_dial_bindings(existing["cw"]) == existing
+            use_volume_dial = existing.keys() <= {self.dial_mode} or shared_volume
             if press == "Tap strip":
                 volume_dial_label = "Use both turns and tap the strip to mute"
+            if shared_volume and self.dial_mode == "press" and binding.kind in AUDIO_KINDS:
+                linked_turn = existing["cw"]
+                volume_dial_label = "Use this target for both turns and mute"
         volume_dial = Gtk.CheckButton(label=volume_dial_label, active=use_volume_dial)
         volume_dial.set_tooltip_text("Replace the turn and mute assignments for the selected dial layer")
         self.editor.append(volume_dial)
@@ -4257,8 +4261,10 @@ class MainWindow(Gtk.ApplicationWindow):
             audio.set_visible(kind in AUDIO_KINDS)
             if kind in AUDIO_KINDS:
                 audio.set_application(kind == "audio_app")
+            operation = audio.operations[audio.operation.get_selected()]
             volume_dial.set_visible(bool(dial_slots) and (
-                kind == "volume" or kind in AUDIO_KINDS and audio.operations[audio.operation.get_selected()] == "adjust"))
+                kind == "volume" or kind in AUDIO_KINDS and (
+                    operation == "adjust" or operation == "toggle" and linked_turn is not None and kind == binding.kind)))
             media.set_visible(kind in PLAYBACK_ACTIONS)
             layout_picker.set_visible(kind == "window_layout")
             obs_source.set_visible(kind == "obs_source")
@@ -4655,7 +4661,12 @@ class MainWindow(Gtk.ApplicationWindow):
                                   dial_keypad=dial_keypad, title_style=appearance.title_style,
                                   plugin_alternate=alternate, plugin_initial_state=initial)
                 if volume_dial.get_visible() and volume_dial.get_active():
-                    dial_updates = {dial_slots[mode]: action for mode, action in volume_dial_bindings(updated).items()}
+                    adjustment = updated
+                    if linked_turn is not None and updated.settings.get("audio_operation") == "toggle":
+                        adjustment = replace(updated, value=linked_turn.value,
+                                             settings={**updated.settings, "audio_operation": "adjust"})
+                    dial_updates = {dial_slots[mode]: action
+                                    for mode, action in volume_dial_bindings(adjustment).items()}
                     if all(source.get(slot) == action for slot, action in dial_updates.items()):
                         return
                     source.update(dial_updates)

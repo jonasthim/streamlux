@@ -55,8 +55,6 @@ from .importer import (
     PROFILE,
     SOUNDBOARD,
     SYSTEM,
-    VOLUME_CONTROLLER,
-    VOLUME_OUTPUT,
     WINDOW_BOUNDS,
     WINDOW_LAYOUT,
     WINDOW_MAXIMIZE,
@@ -122,6 +120,7 @@ from .sleep_target import ELGATO_SLEEP, windows_sleep_target
 from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
 from .title_style import TitleStyle
+from .volume_controller import VOLUME_CONTROLLER, VOLUME_OUTPUT, original_volume_action, volume_action_for_kind
 from .tutorials import ELGATO_TUTORIAL_VERSION, ELGATO_TUTORIALS, TUTORIALS
 from .web_links import EDGE_LAUNCHER, ELGATO_WEBSITE, website_url
 
@@ -262,16 +261,24 @@ def auto_exit(delay):
     return {"Enabled": True, "Delay": seconds}
 
 
-def default_audio_action(binding):
-    settings = binding.settings
-    kind = settings.get("audio_kind")
-    if binding.kind == "audio_device" and settings.get("audio_target") == "" and not settings.get("audio_reassign"):
-        return next((action for action, target in VOLUME_CONTROLLER.items() if target == kind), None)
-    return None
-
-
 def default_audio_settings(step="5"):
     return {"deviceId": "default", "friendlyName": "", "style": "vertical", "volume": "50", "volumeStep": step}
+
+
+def windows_volume_control(binding, *, step=None):
+    if binding.kind != "audio_device":
+        return None
+    source = binding.settings
+    settings = default_audio_settings()
+    if action := original_volume_action(source):
+        settings.update({key: source[key] for key in settings if type(source.get(key)) in (str, int)})
+    elif source.get("audio_target") == "" and not source.get("audio_reassign"):
+        action = volume_action_for_kind(source.get("audio_kind"))
+    if action:
+        if step is not None:
+            settings["volumeStep"] = step
+        return action, settings
+    return None
 
 
 def target_device_model(profile, layout):
@@ -526,10 +533,11 @@ class ActionPackage:
             if value == "":
                 return self.record(WINDOW_LAYOUT, binding, binding.settings)
         if kind == "audio_device":
-            action = default_audio_action(binding)
-            if action and binding.settings.get("audio_operation") == "toggle":
-                return self.record(action, binding, {**default_audio_settings(), "action": "mute"})
-            raise ValueError("Share a mute toggle for the default audio device, or a full default-device volume dial")
+            volume = windows_volume_control(binding)
+            if volume and binding.settings.get("audio_operation") == "toggle":
+                action, settings = volume
+                return self.record(action, binding, {**settings, "action": "mute"})
+            raise ValueError("Share a mute toggle or a full volume dial for the default audio device or an imported device")
         if kind == "sleep_deck":
             return self.record(ELGATO_SLEEP, binding, {"DeviceUUID": windows_sleep_target(binding.settings)})
         if kind == "toggle_panel":
@@ -695,12 +703,17 @@ class ActionPackage:
                             return self.record(SYSTEM + "multimedia", press, {"actionIdx": 18})
                         return self.record(VOLUME_OUTPUT, press, default_audio_settings(str(step)),
                                            name="Output Device Control")
-                audio_action = default_audio_action(press)
-                if (audio_action and press.settings.get("audio_operation") == "toggle"
-                        and clockwise.value == counterclockwise.value and re.fullmatch(r"[1-9][0-9]?|100", clockwise.value)
-                        and all(default_audio_action(binding) == audio_action and binding.settings.get("audio_operation") == "adjust"
+                step = clockwise.value
+                if (press.settings.get("audio_operation") == "toggle"
+                        and step == counterclockwise.value and re.fullmatch(r"[1-9][0-9]?|100", step)
+                        and (volume := windows_volume_control(press, step=step))
+                        and all(binding.settings.get("audio_operation") == "adjust"
+                                and binding.settings.get("audio_kind") == press.settings.get("audio_kind")
+                                and binding.settings.get("audio_target") == press.settings.get("audio_target")
+                                and windows_volume_control(binding, step=step) == volume
                                 for binding in (clockwise, counterclockwise))):
-                    return self.record(audio_action, press, default_audio_settings(clockwise.value))
+                    action, settings = volume
+                    return self.record(action, press, settings)
         children = []
         for mode in ("ccw", "press", "cw"):
             binding = bindings.get(mode)
