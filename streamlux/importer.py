@@ -85,7 +85,13 @@ from .sleep_target import ELGATO_SLEEP
 from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 from .title_style import TitleStyle
 from .tutorials import TUTORIALS, elgato_tutorial
-from .volume_controller import ELGATO_VOLUME_ACTION, VOLUME_CONTROLLER
+from .volume_controller import (
+    ELGATO_MANUAL_VOLUME,
+    ELGATO_VOLUME_ACTION,
+    VOLUME_CONTROLLER,
+    VOLUME_MANUAL,
+    import_manual_volume,
+)
 from .web_links import ELGATO_WEBSITE, elgato_website
 
 MAX_MANIFEST = 4 * 1024 * 1024
@@ -255,7 +261,8 @@ def _sequence_groups(raw, settings, count):
     return (steps + [[] for _ in range(count - len(steps))])[:count]
 
 
-def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False, multi=False, resources=None):
+def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypad=False, multi=False, encoder=False,
+            resources=None):
     if not isinstance(raw, dict):
         raise TypeError(f"Expected an action object in {parent}")
     action = str(raw.get("UUID", ""))
@@ -339,6 +346,10 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.settings = {**settings, "elgato_resource": resources["file"]}
     elif action == SOUNDBOARD + "stopaudioplay":
         binding.kind, binding.value = "stop_sound", ""
+    elif (action == VOLUME_MANUAL and not raw.get("Resources") and len(states) <= 1
+          and raw.get("OverrideState") in (None, -1, 0) and (volume := import_manual_volume(settings, encoder=encoder))):
+        binding.kind, binding.value, binding.settings = volume
+        binding.title = str(state.get("Title") or "")
     elif action in VOLUME_CONTROLLER and (settings.get("action") == "mute"
                                           or settings.get("action") is None and not keypad):
         binding.kind = "audio_device"
@@ -481,11 +492,14 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
             binding = _action(action, parent, root, archive, image_dir, images, resources=resources)
             if binding.kind == "plugin":
                 binding.dial_keypad = True
-            elif mode == "ccw" and binding.kind in {"brightness", "volume"}:
+            elif mode == "ccw" and (
+                binding.kind in {"brightness", "volume"}
+                or ELGATO_MANUAL_VOLUME in binding.settings and binding.settings.get("audio_operation") == "adjust"
+            ):
                 binding.value = str(-int(binding.value))
             yield mode, binding
         return
-    binding = _action(raw, parent, root, archive, image_dir, images, resources=resources)
+    binding = _action(raw, parent, root, archive, image_dir, images, encoder=True, resources=resources)
     operation = binding.settings.get("actionIdx")
     if raw.get("UUID") == ELGATO_HOTKEY:
         slots = {"press": "press", "ccw": "rotate_left", "cw": "rotate_right"}
@@ -510,7 +524,7 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
         binding = replace(binding, value="5", settings={**binding.settings, "elgato_brightness_dial": True})
         for mode in ("cw", "ccw"):
             yield mode, binding
-    elif binding.kind == "audio_device" and binding.settings["audio_operation"] == "adjust":
+    elif binding.kind in {"audio_app", "audio_device"} and binding.settings["audio_operation"] == "adjust":
         yield "press", replace(binding, value="", settings={**binding.settings, "audio_operation": "toggle"})
         for mode in ("cw", "ccw"):
             yield mode, binding

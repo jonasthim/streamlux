@@ -197,6 +197,8 @@ If an existing dial has one volume direction assigned, select the dial and choos
 
 A volume dial shows its current level and mute state in the editor, on-screen controls, and the Stream Deck + strip. A default-device dial follows the current Linux input or output. A dial assigned to a named device follows that device when it returns after disconnecting. When the actions address different audio targets, each turn shows its own target and state in the on-screen tooltip.
 
+Imported Elgato **Manual Software Detection** volume dials and keys use the native Linux audio controls. To link an imported dial to a Linux playback application, open its press binding, choose the application, and save with **Use this target for both turns and mute** enabled. Imported **System** volume actions use the default Linux playback output.
+
 Rapid turns on the same volume control can combine pending steps in the same direction. Changing direction or toggling mute keeps those actions in the order you entered them.
 
 **Control audio device** adjusts volume, sets a percentage, or changes mute for a playback output or recording input. Choose a named device to keep controlling it when the system default changes. If a named device is offline, Streamlux reports it in Activity. Audio device controls use WirePlumber.

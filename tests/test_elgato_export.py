@@ -52,7 +52,7 @@ from streamlux.shortcuts import ELGATO_HOTKEY, ELGATO_UNASSIGNED_HOTKEY, elgato_
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP
 from streamlux.title_style import TitleStyle
 from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
-from streamlux.volume_controller import ELGATO_VOLUME_ACTION
+from streamlux.volume_controller import ELGATO_MANUAL_VOLUME, ELGATO_VOLUME_ACTION, VOLUME_MANUAL
 
 
 class ElgatoExportTests(unittest.TestCase):
@@ -1414,6 +1414,63 @@ class ElgatoExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "default audio device"):
                 export_elgato_action(output, store, profile, profile.page, "dials", "2:press")
             self.assertEqual(output.read_bytes(), original)
+
+    def test_manual_volume_controller_round_trips_app_keys_and_dials(self):
+        app = {"executableFile": r"C:\Apps\Player.exe", "displayName": "Windows Player"}
+
+        def action(controller, target, **settings):
+            return {"UUID": VOLUME_MANUAL, "Settings": {"controller": controller, "application": target, **settings},
+                    "States": [{"Title": target["displayName"]}]}
+
+        adjust = action("Keypad", app, volumeChange="adjust", volumeStep="-4")
+        encoder = action("Encoder", app, volumeStep="3", iconStyle="vertical")
+        system = action("Encoder", {"executableFile": "System", "displayName": "System"}, volumeStep="5")
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source = root / "manual.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("manual.sdProfile/manifest.json", json.dumps({"Name": "Manual volume", "Controllers": [
+                    {"Type": "Encoder", "Actions": {
+                        "0,0": encoder, "1,0": system, "2,0": {"UUID": ADAPTOR, "Actions": [adjust, None, None]},
+                    }},
+                    {"Type": "Keypad", "Actions": {
+                        "0,0": action("Keypad", app, volumeChange="mute"),
+                        "1,0": adjust,
+                        "2,0": action("Keypad", app, volumeChange="set", volume="47"),
+                        "3,0": action("Keypad", app, volumeChange="unrecognized"),
+                    }},
+                ]}))
+            profile, = read_profiles(source)
+            keys, dials = profile.page.keys, profile.page.dials
+            native_keys = [keys[coordinate] for coordinate in ("0,0", "1,0", "2,0")]
+            self.assertEqual([(item.kind, item.settings["audio_operation"], item.value) for item in native_keys],
+                             [("audio_app", "toggle", ""), ("audio_app", "adjust", "-4"), ("audio_app", "set", "47")])
+            unknown = keys.pop("3,0")
+            self.assertEqual((unknown.kind, unknown.value), ("plugin", VOLUME_MANUAL))
+            self.assertEqual(dials["2:ccw"].value, "4")
+            self.assertEqual([dials[f"1:{mode}"].settings["audio_kind"] for mode in ("press", "cw", "ccw")], ["output"] * 3)
+            self.assertTrue(all("Windows Player" in issue.message for issue in setup_issues(profile, [profile], None)))
+            app_bindings = [item for item in profile.bindings() if item.kind == "audio_app"]
+            self.assertEqual(len(app_bindings), 7)
+            self.assertTrue(all(item.settings["audio_target"] == "" for item in app_bindings))
+            for item in app_bindings:
+                item.settings = {**item.settings, "audio_target": "id:linux.player", "audio_label": "Linux Player"}
+            self.assertFalse(list(setup_issues(profile, [profile], None)))
+
+            output = root / "windows.streamDeckProfile"
+            plan = prepare_elgato_profile(Store(root / "workspace.json"), profile, "Stream Deck +")
+            self.assertFalse(plan.omissions)
+            plan.save(output)
+            restored, = read_profiles(output)
+            win_dials = restored.page.dials
+            for mode in ("press", "cw", "ccw"):
+                binding = win_dials[f"0:{mode}"]
+                self.assertEqual(binding.settings[ELGATO_MANUAL_VOLUME], encoder["Settings"])
+                self.assertEqual(binding.settings["audio_target"], "")
+            self.assertEqual(win_dials["1:cw"].settings[ELGATO_MANUAL_VOLUME], system["Settings"])
+            self.assertEqual(win_dials["2:ccw"].value, "4")
+            self.assertEqual(win_dials["2:ccw"].settings[ELGATO_MANUAL_VOLUME], adjust["Settings"])
+            self.assertEqual([restored.page.keys[f"{index},0"].value for index in range(3)], ["", "-4", "47"])
 
     def test_imported_volume_controls_keep_their_source_device_after_linux_reassignment(self):
         windows_settings = {"deviceId": "{0.0.1.00000000}.{01234567-89ab-cdef-0123-456789abcdef}",

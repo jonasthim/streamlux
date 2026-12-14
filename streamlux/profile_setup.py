@@ -31,6 +31,7 @@ from .system_monitor import SYSTEM_NETWORK, interface_name
 from .text_paste import DEFAULT_PASTE, validate_text
 from .twitch import channel_login
 from .twitch_chat import TWITCH_CHAT_ACTIONS, chat_settings
+from .volume_controller import manual_volume_name
 from .web_links import browser_target, website_url
 from .x_post import X_ACCOUNT, X_COMPOSE, X_PUBLISH, compose_url, post_text, valid_account_id
 
@@ -104,6 +105,9 @@ def binding_setup(binding, group, profile, available, plugins, panels):
         return "Choose a local sound file."
     if kind == "audio_device" and settings.get("audio_reassign") is True:
         return "Choose a Linux audio device."
+    if kind == "audio_app" and not settings.get("audio_target"):
+        name = manual_volume_name(settings)
+        return f"Imported application · {name}. Choose a Linux playback application." if name else "Choose a playback application."
     if kind == "hotkey" and not binding.value:
         return "Choose a keyboard shortcut."
     if kind == KEY_MACRO:

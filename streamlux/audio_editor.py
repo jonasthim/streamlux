@@ -11,7 +11,7 @@ from .audio_devices import (
     list_applications,
     list_devices,
 )
-from .volume_controller import ELGATO_VOLUME_ACTION, original_volume_action
+from .volume_controller import ELGATO_VOLUME_ACTION, manual_volume_name, original_volume_action
 
 
 class AudioTarget(Gtk.Button):
@@ -139,7 +139,11 @@ class AudioField(Gtk.Box):
         self.original_device = ""
         if self.original_action and device != "default":
             self.original_device = name if isinstance(name, str) and name.strip() else device
-        self.original_caption = Gtk.Label(label=f"Imported device · {self.original_device}", xalign=0, wrap=True,
+        self.original_application = manual_volume_name(settings)
+        self.original_application_target = settings.get("audio_kind") == "application"
+        source = (f"Imported application · {self.original_application}" if self.original_application
+                  else f"Imported device · {self.original_device}")
+        self.original_caption = Gtk.Label(label=source, xalign=0, wrap=True,
                                           max_width_chars=32, css_classes=["subtle"])
         self.append(self.original_caption)
         self.kind.connect("notify::selected", lambda picker, _: self.target.change_kind(self.kinds[picker.get_selected()]))
@@ -179,7 +183,10 @@ class AudioField(Gtk.Box):
         caption = "Playback application" if application else "Audio device"
         self.target_caption.set_label(caption)
         self.target.update_property([Gtk.AccessibleProperty.LABEL], [caption])
-        self.original_caption.set_visible(bool(self.original_device) and not application)
+        self.original_caption.set_visible(bool(
+            self.original_application and application == self.original_application_target
+            or self.original_device and not application
+        ))
 
     def read(self, *, validate=False):
         operation = self.operations[self.operation.get_selected()]

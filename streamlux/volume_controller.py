@@ -1,6 +1,11 @@
 """Volume Controller settings shared by profile import and export."""
 
+import re
+from pathlib import PureWindowsPath
+
 ELGATO_VOLUME_ACTION = "elgato_volume_action"
+ELGATO_MANUAL_VOLUME = "elgato_manual_volume"
+VOLUME_MANUAL = "com.elgato.volume-controller.manual-detection"
 VOLUME_OUTPUT = "com.elgato.volume-controller.output-device-control"
 VOLUME_CONTROLLER = {
     VOLUME_OUTPUT: "output",
@@ -20,3 +25,74 @@ def original_volume_action(settings):
         return volume_action_for_kind(settings.get("audio_kind"))
     action = settings[ELGATO_VOLUME_ACTION]
     return action if isinstance(action, str) and action in VOLUME_CONTROLLER else None
+
+
+def manual_volume_target(settings):
+    app = settings.get("application") if isinstance(settings, dict) else None
+    executable = app.get("executableFile") if isinstance(app, dict) else None
+    return executable if isinstance(executable, str) and executable.strip() and "\0" not in executable else None
+
+
+def original_manual_volume(settings):
+    source = settings.get(ELGATO_MANUAL_VOLUME)
+    return source if manual_volume_target(source) else None
+
+
+def manual_volume_name(settings):
+    if source := original_manual_volume(settings):
+        app = source["application"]
+        name = app.get("displayName")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+        return PureWindowsPath(app["executableFile"]).name
+    return ""
+
+
+def _volume_amount(value, minimum):
+    if not isinstance(value, (str, int)) or not re.fullmatch(r"[+-]?[0-9]{1,3}", str(value).strip()):
+        return None
+    number = int(value)
+    return str(number) if minimum <= number <= 100 else None
+
+
+def import_manual_volume(source, *, encoder):
+    target = manual_volume_target(source)
+    controller = "Encoder" if encoder else "Keypad"
+    if not target or source.get("controller", controller) != controller:
+        return None
+    mode = "adjust" if encoder else source.get("volumeChange")
+    if mode == "adjust":
+        amount = _volume_amount(source.get("volumeStep"), 1 if encoder else -100)
+        if amount in (None, "0"):
+            return None
+    elif mode == "set":
+        amount = _volume_amount(source.get("volume"), 0)
+        if amount is None:
+            return None
+    elif mode == "mute":
+        mode, amount = "toggle", ""
+    else:
+        return None
+    system = target == "System"
+    return ("audio_device" if system else "audio_app"), amount, {
+        ELGATO_MANUAL_VOLUME: source,
+        "audio_kind": "output" if system else "application",
+        "audio_operation": mode,
+        "audio_target": "",
+    }
+
+
+def export_manual_volume(binding, *, dial_step=None):
+    if binding.kind not in {"audio_app", "audio_device"} or not (source := original_manual_volume(binding.settings)):
+        return None
+    if dial_step is not None:
+        step = _volume_amount(dial_step, 1)
+        return {**source, "controller": "Encoder", "volumeStep": step} if step is not None else None
+    mode = binding.settings.get("audio_operation")
+    if mode == "toggle":
+        return {**source, "controller": "Keypad", "volumeChange": "mute"}
+    if mode == "adjust" and (step := _volume_amount(binding.value, -100)) not in (None, "0"):
+        return {**source, "controller": "Keypad", "volumeChange": mode, "volumeStep": step}
+    if mode == "set" and (amount := _volume_amount(binding.value, 0)) is not None:
+        return {**source, "controller": "Keypad", "volumeChange": mode, "volume": amount}
+    return None

@@ -121,7 +121,15 @@ from .sleep_target import ELGATO_SLEEP, windows_sleep_target
 from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
 from .title_style import TitleStyle
-from .volume_controller import VOLUME_CONTROLLER, VOLUME_OUTPUT, original_volume_action, volume_action_for_kind
+from .volume_controller import (
+    ELGATO_MANUAL_VOLUME,
+    VOLUME_CONTROLLER,
+    VOLUME_MANUAL,
+    VOLUME_OUTPUT,
+    export_manual_volume,
+    original_volume_action,
+    volume_action_for_kind,
+)
 from .tutorials import ELGATO_TUTORIAL_VERSION, ELGATO_TUTORIALS, TUTORIALS
 from .web_links import EDGE_LAUNCHER, ELGATO_WEBSITE, website_url
 
@@ -154,7 +162,7 @@ ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROO
                       ELGATO_PANEL_TOGGLE: PLUGIN_ROOT + "vsdtoggle",
                       ELGATO_WHEEL: SYSTEM + "mouse",
                       WINDOW_LAYOUT: WINDOW_MOVER, WINDOW_MAXIMIZE: WINDOW_MOVER,
-                      **{action: VOLUME_PLUGIN for action in VOLUME_CONTROLLER}})
+                      **{action: VOLUME_PLUGIN for action in (*VOLUME_CONTROLLER, VOLUME_MANUAL)}})
 PLUGIN_METADATA = {WINDOW_MOVER: ("Window Mover", "1.1.1.80"), CLOCKS: ("Clocks", "1.2.0.44"),
                    ELGATO_OPEN_APP: ("Open Application", "1.0"),
                    VOLUME_PLUGIN: ("Volume Controller", "2.0.3.187")}
@@ -267,6 +275,8 @@ def default_audio_settings(step="5"):
 
 
 def windows_volume_control(binding, *, step=None):
+    if step is not None and (settings := export_manual_volume(binding, dial_step=step)):
+        return VOLUME_MANUAL, settings
     if binding.kind != "audio_device":
         return None
     source = binding.settings
@@ -538,6 +548,8 @@ class ActionPackage:
                 return self.record(WINDOW_LAYOUT, binding, {"configuredBounds": bounds})
             if value == "":
                 return self.record(WINDOW_LAYOUT, binding, binding.settings)
+        if kind in {"audio_app", "audio_device"} and (settings := export_manual_volume(binding)):
+            return self.record(VOLUME_MANUAL, binding, settings, name="Manual Software Detection")
         if kind == "audio_device":
             volume = windows_volume_control(binding)
             if volume and binding.settings.get("audio_operation") == "toggle":
@@ -722,7 +734,8 @@ class ActionPackage:
                                 and windows_volume_control(binding, step=step) == volume
                                 for binding in (clockwise, counterclockwise))):
                     action, settings = volume
-                    return self.record(action, press, settings)
+                    name = "Manual Software Detection" if action == VOLUME_MANUAL else None
+                    return self.record(action, press, settings, name=name)
         children = []
         for mode in ("ccw", "press", "cw"):
             binding = bindings.get(mode)
@@ -730,6 +743,9 @@ class ActionPackage:
                 step = signed_step(binding.value)
                 binding = replace(binding, value=str(-step if mode == "ccw" else step))
             if binding and mode == "ccw" and binding.kind == "brightness":
+                binding = replace(binding, value=str(-int(binding.value)))
+            if (binding and mode == "ccw" and ELGATO_MANUAL_VOLUME in binding.settings
+                    and binding.settings.get("audio_operation") == "adjust" and export_manual_volume(binding)):
                 binding = replace(binding, value=str(-int(binding.value)))
             children.append(self.action(binding, current, key_hold=False) if binding else None)
         if not any(children):
