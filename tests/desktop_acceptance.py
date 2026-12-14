@@ -146,6 +146,7 @@ def main():
         )
         from streamlux.applications import ApplicationChooser, ApplicationField
         from streamlux.backup import export_backup
+        from streamlux.elgato_export import prepare_elgato_profile
         from streamlux.gestures import HOLD_MS
         from streamlux.importer import read_profiles
         from streamlux.model import (
@@ -920,6 +921,34 @@ def main():
             assert any(entry.get_visible() and not entry.get_editable() and entry.get_text() == target
                        for entry in descendants(parent, Gtk.Entry))
 
+        def reassign_imported_obs_target(win):
+            previous = win.profile
+            source = directory / "legacy-obs.streamDeckProfile"
+            action = "com.elgato.streamdeck.obs.scene"
+            settings = {"sceneId": "foreign-scene"}
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("source.sdProfile/manifest.json", json.dumps({
+                    "Name": "Legacy OBS", "Actions": {"0,0": {"UUID": action, "Settings": settings,
+                                                             "State": 1, "States": [{}, {}]}},
+                }))
+            review_elgato_import(win, source).response(Gtk.ResponseType.OK)
+            _, entries = open_profile_setup(win)
+            next(iter(entries.values())).emit("clicked")
+            with patch.object(win, "choose_obs_target", side_effect=lambda entry, _: entry.set_text("Linux scene")):
+                editor_button(win.editor, "Choose OBS scene").emit("clicked")
+            editor_button(win.editor, "Save binding").emit("clicked")
+            saved = Store(path).load().profile
+            assert saved.page.keys["0,0"].value == "Linux scene"
+            plan = prepare_elgato_profile(Store(path), saved, "Stream Deck MK.2")
+            assert plan.omissions == []
+            output = directory / "legacy-obs-reexport.streamDeckProfile"
+            plan.save(output)
+            reimported, = read_profiles(output)
+            key = reimported.page.keys["0,0"]
+            assert key.settings == {"elgato_obs": {"action": action, "settings": settings}}
+            assert key.plugin_initial_state == 1
+            win.choose_profile(previous)
+
         def reassign_imported_targets(win):
             _, entries = open_profile_setup(win)
             entries["Entry · Key 3,0"].emit("clicked")
@@ -1174,6 +1203,7 @@ def main():
                 complete.add("import, edit, undo and export page icons")
                 complete.add("cancel an Elgato import before adding profiles or staged media")
                 check_profile_setup(win)
+                reassign_imported_obs_target(win)
                 complete.add("jump from profile setup to a pin, an inactive dial layer and an Infobar action")
                 complete.add("find and open a page, pinned key, nested dial step and Infobar through workspace search")
                 complete.add("distinguish same-named folders and jump to a hotkey state by its shortcut")
