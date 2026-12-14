@@ -14,6 +14,15 @@ ELGATO_OBS_ACTIONS = {
 TARGET_FIELDS = {"sceneCollection", "sceneId", "sceneItemId", "sourceId"}
 CLASSIC_OBS_FIELDS = ("sceneCollectionName", "sceneName", "sourceName", "sourceIdStr")
 OBS_TARGET_COLLECTION = "obs_target_collection"
+OBS_KEY_STATES = {
+    "obs_scene": ("On air", "Off air"),
+    "obs_mute": ("Unmuted", "Muted"),
+    "obs_source": ("Visible", "Hidden"),
+}
+
+
+def classic_obs(kind, settings):
+    return kind in OBS_KEY_STATES and isinstance(settings.get("classic_obs"), dict)
 
 
 def classic_obs_settings(config):
@@ -31,9 +40,9 @@ class ClassicObsTarget:
 
     @classmethod
     def from_binding(cls, binding):
-        stored = binding.settings.get("classic_obs")
-        if binding.kind not in {"obs_scene", "obs_mute", "obs_source"} or not isinstance(stored, dict):
+        if not classic_obs(binding.kind, binding.settings):
             return None
+        stored = binding.settings["classic_obs"]
         fields = classic_obs_settings(stored).get("classic_obs", {})
         target = cls(binding.kind, *(fields.get(field, "") for field in CLASSIC_OBS_FIELDS[:3]))
         return target if target.description else None

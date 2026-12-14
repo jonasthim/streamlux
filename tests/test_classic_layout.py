@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from streamlux.actions import PASTE_LIMIT, switch_next
+from streamlux.backup import export_backup, read_backup
 from streamlux.clocks import clock_reading
 from streamlux.elgato_export import prepare_elgato_profile
 from streamlux.importer import read_profiles
@@ -201,10 +202,41 @@ class ClassicLayoutTests(unittest.TestCase):
             self.assertEqual(scene.settings, {"classic_obs": collection})
             self.assertEqual(mute.settings, {"classic_obs": {**collection, "sourceName": "Microphone"}})
             self.assertEqual(source.settings, {"classic_obs": overlay})
-            self.assertEqual(blank.settings, {})
+            self.assertEqual(blank.settings, {"classic_obs": {}})
+            self.assertIsNone(ClassicObsTarget.from_binding(blank))
             self.assertEqual(ClassicObsTarget.from_binding(source), ClassicObsTarget("obs_source", "Shows", "Studio", "Overlay"))
             issues = [issue.message for issue in setup_issues(profile, [profile], None)]
             self.assertTrue(any("Shows · Studio · Overlay" in message for message in issues), issues)
+
+    def test_original_obs_appearances_preserve_the_saved_face_and_both_images_in_a_backup(self):
+        def face(title, tint, alignment):
+            data = io.BytesIO()
+            Image.new("RGB", (72, 72), tint).save(data, format="PNG")
+            return {"text": title, "textAlign": alignment, "userImg": (65, b"\0\0\0\1" + data.getvalue())}
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source = root / "OBS.iic"
+            original = key(0, "KAT_OBS_TOGGLE_SOURCE", face=face(" Hidden ", "#123456", 68))
+            original["keyRenderMap_0"] = face("Visible", "#765432", 36)
+            single = key(1, "KAT_OBS_SECLECT_SCENE", face={"text": "Only face"})
+            del single["keyRenderMap_0"]
+            source.write_bytes(layout_file({"keyMap_0": original, "keyMap_1": single}, key_count=2))
+            profile, = read_profiles(source, root / "images")
+            workspace = Workspace(profiles=[profile])
+            backup = root / "OBS.streamlux"
+            export_backup(backup, workspace, root / "images")
+            restored, images = read_backup(backup)
+            binding = restored.profile.page.keys["0,0"]
+            self.assertEqual((binding.title, binding.plugin_initial_state), (" Hidden ", 1))
+            off, on = binding.plugin_face(1), binding.plugin_face(0)
+            self.assertEqual((off.title_style.position, on.title_style.position), ("bottom", "top"))
+            self.assertEqual(on.title, "Visible")
+            self.assertNotEqual(off.image, on.image)
+            self.assertEqual({off.image, on.image}, set(images))
+            simple = restored.profile.page.keys["1,0"]
+            self.assertEqual(simple.title, "Only face")
+            self.assertIsNone(simple.plugin_alternate)
 
     def test_rejects_bad_checksum_invalid_version_duplicate_keys_and_invalid_image(self):
         keys = {"keyMap_0": key(0, "KAT_OBS_SECLECT_SCENE")}

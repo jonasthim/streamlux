@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .actions import PASTE_LIMIT, elgato_open_target
 from .image_animation import MAX_IMAGE
-from .model import Binding, Page, Profile
+from .model import Binding, KeyAppearance, Page, Profile
 from .obs_compat import classic_obs_settings
 from .shortcuts import classic_shortcut
 from .system_monitor import SYSTEM_MONITORS
@@ -242,6 +242,21 @@ def classic_hotkey_switch(record, state, store_image):
     return Binding("hotkey_switch", settings={"shortcut_next": state}, steps=steps)
 
 
+def classic_obs_key(record, kind, state, store_image):
+    face, config = classic_state(record, state)
+    title, image, style = classic_appearance(face, store_image)
+    binding = Binding(kind, title, image=image, settings=classic_obs_settings(config), title_style=style)
+    if f"keyRenderMap_{1 - state}" in record:
+        face, _ = classic_state(record, 1 - state)
+        other_title, other_image, other_style = classic_appearance(face, store_image)
+        alternate = KeyAppearance(other_title, other_image, title_style=other_style)
+        if alternate != KeyAppearance(title, image, title_style=style):
+            binding.settings.setdefault("classic_obs", {})
+            binding.plugin_alternate = alternate
+            binding.plugin_initial_state = state
+    return binding
+
+
 def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"):
     for name, record in layout.items():
         if not name.startswith(prefix):
@@ -260,6 +275,9 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
         if action == "KAT_HOTKEY_TOGGLE":
             page.keys[address] = classic_hotkey_switch(record, state, store_image)
             continue
+        if action in OBS_ACTIONS:
+            page.keys[address] = classic_obs_key(record, OBS_ACTIONS[action], state, store_image)
+            continue
         face, config = classic_state(record, state)
         title, image, style = classic_appearance(face, store_image)
         kind, value, settings = "unavailable", action, {}
@@ -272,9 +290,6 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             kind, value = "page", folder.id
         elif action == "KAT_LINK_BUTTON" and page.parent:
             kind, value = "back", ""
-        elif action in OBS_ACTIONS:
-            kind, value = OBS_ACTIONS[action], ""
-            settings = classic_obs_settings(config)
         elif action == "KAT_HOTKEY":
             kind, value = "hotkey", classic_shortcut(config)
         elif action == CLASSIC_PASTE:

@@ -872,7 +872,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                 continue
             address = self.layout.key_address_at(index)
             binding = controls.keys.get(address)
-            display = self.owner.plugins.display("keys", address, binding, view=view) if binding else None
+            display = self.owner.display_key(address, binding, view=view) if binding else None
             control = self.buttons[("keys", index)]
             enabled = display is not None and display.kind != "empty"
             if not animated_only:

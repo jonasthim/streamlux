@@ -20,16 +20,20 @@ class ObsStatus(Enum):
     HIDDEN = "OBS source hidden"
     UNAVAILABLE = "OBS status unavailable"
 
+    @property
+    def active(self):
+        if self is not ObsStatus.UNAVAILABLE:
+            return self in (ObsStatus.ON_AIR, ObsStatus.LIVE, ObsStatus.SHOWN)
+
 
 @lru_cache(maxsize=32)
 def status_badge(status, size):
     image = Image.new("RGBA", (64, 64))
     draw = ImageDraw.Draw(image)
-    active = status in (ObsStatus.ON_AIR, ObsStatus.LIVE, ObsStatus.SHOWN)
-    inactive = status in (ObsStatus.OFF_AIR, ObsStatus.MUTED, ObsStatus.HIDDEN)
-    color = "#82e1be" if active or status is ActionStatus.OK else "#c2c6cd" if inactive else "#ffc465"
+    active = status.active if isinstance(status, ObsStatus) else None
+    color = "#82e1be" if active or status is ActionStatus.OK else "#c2c6cd" if active is False else "#ffc465"
     draw.rounded_rectangle((1, 1, 62, 62), radius=16, fill="#131619", outline=color, width=4)
-    if active or inactive:
+    if active is not None:
         draw.ellipse((18, 18, 45, 45), fill=color if active else None, outline=color, width=5)
     elif status is ActionStatus.OK:
         draw.line(((17, 33), (27, 43), (46, 22)), fill=color, width=7, joint="curve")

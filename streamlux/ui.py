@@ -153,9 +153,9 @@ from .obs import (
     ObsSource,
     default_screenshot_folder,
 )
-from .obs_compat import OBS_TARGET_COLLECTION, ClassicObsTarget, original_obs
+from .obs_compat import OBS_KEY_STATES, OBS_TARGET_COLLECTION, classic_obs, original_obs
 from .obs_editor import ClassicObsTargetField, ObsSceneReturnField, ObsSourceField
-from .obs_monitor import OBS_FEEDBACK_KINDS, ObsFeedbackTarget, ObsMonitor
+from .obs_monitor import ObsFeedbackTarget, ObsMonitor
 from .panel_shortcut import SHORTCUT, PanelShortcut
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .panel_target_editor import PanelTargetField
@@ -495,6 +495,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor_infobar = None
         self.editor_dial_feedback = {}
         self.editor_key_status = {}
+        self.editor_obs_faces = {}
         self.editor_dial_status = {}
         self.refresh_dial_hint = None
         self.deck_has_clock = False
@@ -1666,7 +1667,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.schedule_sync()
 
     def refresh_obs_feedback(self):
-        self.refresh_action_status(self.profile.visible_page(self.page))
+        page = self.profile.visible_page(self.page)
+        if any(self.obs_monitor.alternate_face(page.keys.get(address)) != face
+               for address, face in self.editor_obs_faces.items()):
+            self.redraw_plugin()
+        else:
+            self.refresh_action_status(page)
         self.schedule_sync()
 
     def update_clock_timer(self):
@@ -3095,6 +3101,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor_infobar = None
         self.editor_dial_feedback.clear()
         self.editor_key_status.clear()
+        self.editor_obs_faces.clear()
         self.editor_dial_status.clear()
         self.countdown_widgets.clear()
         self.audio_widgets.clear()
@@ -3110,11 +3117,14 @@ class MainWindow(Gtk.ApplicationWindow):
             for col in range(layout.columns):
                 coordinate = layout.key_address(col, row)
                 inherited = coordinate in keys and coordinate not in self.page.keys
-                binding = self.plugins.display("keys", coordinate, keys.get(coordinate, Binding()))
+                saved = keys.get(coordinate, Binding())
+                binding = self.display_key(coordinate, saved)
+                if saved.plugin_alternate is not None and classic_obs(saved.kind, saved.settings):
+                    self.editor_obs_faces[coordinate] = self.obs_monitor.alternate_face(saved)
                 name = layout.pedal_label(col, row) or f"Key {row * layout.columns + col + 1}"
                 item = self.make_key(binding, "keys", coordinate, name,
                                      compact=layout.columns > 5, pinned=inherited)
-                if binding.kind == "plugin" or binding.kind in OBS_FEEDBACK_KINDS:
+                if binding.kind == "plugin" or binding.kind in OBS_KEY_STATES:
                     content = item.get_child()
                     item.set_child(None)
                     overlay = StatusOverlay(content)
@@ -3576,18 +3586,20 @@ class MainWindow(Gtk.ApplicationWindow):
         images.append(library)
         return images
 
-    def plugin_faces_editor(self, state_names, appearances, initial, *, user_title_enabled):
+    def key_faces_editor(self, state_names, appearances, initial, *, user_title_enabled, obs=False):
         fields = box(True, 7)
-        fields.append(label("Starting state", "field-label"))
+        start_label = "Appearance when OBS is unavailable" if obs else "Starting state"
+        title_placeholder = "Use action title" if obs else "Use plugin title"
+        fields.append(label(start_label, "field-label"))
         start = Gtk.DropDown.new_from_strings(state_names)
         start.set_selected(initial)
-        start.update_property([Gtk.AccessibleProperty.LABEL], ["Starting state"])
+        start.update_property([Gtk.AccessibleProperty.LABEL], [start_label])
         fields.append(start)
         drafts = []
         for state_name, appearance in zip(state_names, appearances, strict=True):
             expander = Gtk.Expander(label=f"{state_name} appearance")
             controls = box(True, 7)
-            title = Gtk.Entry(text=appearance.title, placeholder_text="Use plugin title")
+            title = Gtk.Entry(text=appearance.title, placeholder_text=title_placeholder)
             title.update_property([Gtk.AccessibleProperty.LABEL], [f"{state_name} title"])
             shown = Gtk.CheckButton(label="Show title", active=appearance.show_title)
             style = TitleStyleField(appearance.title_style)
@@ -3604,7 +3616,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def read():
             return start.get_selected(), tuple(
-                KeyAppearance(title.get_text().strip(), image[0], shown.get_active(), style.read())
+                KeyAppearance(title.get_text() if obs else title.get_text().strip(), image[0],
+                              shown.get_active(), style.read())
                 if user_title_enabled else KeyAppearance(appearance.title, image[0], appearance.show_title,
                                                          appearance.title_style)
                 for appearance, title, image, shown, style in drafts
@@ -3871,13 +3884,21 @@ class MainWindow(Gtk.ApplicationWindow):
                         appearance = KeyAppearance(title.get_text(), draft_image[0],
                                                    show_title.get_active(), title_appearance.read())
                     appearances = appearance, KeyAppearance()
-                fields, read = self.plugin_faces_editor(names, appearances,
-                                                        binding.plugin_initial_state if same_action else 0,
-                                                        user_title_enabled=user_title_enabled)
+                fields, read = self.key_faces_editor(names, appearances,
+                                                     binding.plugin_initial_state if same_action else 0,
+                                                     user_title_enabled=user_title_enabled)
                 plugin_faces.add_named(fields, action)
                 plugin_face_drafts[action] = read
             plugin_faces.set_visible_child_name(action)
             return True
+
+        obs_faces = None
+        if binding.plugin_alternate is not None and classic_obs(binding.kind, binding.settings):
+            obs_faces, read_obs_faces = self.key_faces_editor(
+                OBS_KEY_STATES[binding.kind], (binding.plugin_face(0), binding.plugin_face(1)),
+                binding.plugin_initial_state, user_title_enabled=True, obs=True,
+            )
+            self.editor.append(obs_faces)
 
         switch_fields = box(True, 7)
         shortcut_fields = box(True, 7)
@@ -4021,6 +4042,9 @@ class MainWindow(Gtk.ApplicationWindow):
             key_face = group == "keys" or dial_keypad or wheel
             editing_plugin_faces = show_plugin_faces(action, key_face) if kind == "plugin" else False
             plugin_faces.set_visible(editing_plugin_faces)
+            editing_obs_faces = obs_faces is not None and kind == binding.kind and key_face
+            if obs_faces is not None:
+                obs_faces.set_visible(editing_obs_faces)
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
             value_caption.set_wrap(False)
@@ -4103,7 +4127,7 @@ class MainWindow(Gtk.ApplicationWindow):
             show_folder_exit = self.page.parent and can_exit_folder(kind)
             folder_exit_caption.set_visible(bool(show_folder_exit))
             folder_exit_field.set_visible(bool(show_folder_exit))
-            simple_appearance = not switch and not editing_plugin_faces and kind != "empty"
+            simple_appearance = not (switch or editing_plugin_faces or editing_obs_faces or kind == "empty")
             title_fields = simple_appearance and (kind != "plugin" or self.plugins.user_title_enabled(action))
             title_caption.set_visible(title_fields)
             title.set_visible(title_fields)
@@ -4313,9 +4337,9 @@ class MainWindow(Gtk.ApplicationWindow):
             elif not ACTIONS[kind][3]:
                 argument = ""
             imported_obs = kind == binding.kind and original_obs(kind, binding.settings)
-            keep_original_target = kind == binding.kind and ClassicObsTarget.from_binding(binding) is not None
+            classic_import = kind == binding.kind and classic_obs(kind, binding.settings)
             same_binding = (kind, argument) == (binding.kind, binding.value)
-            settings = binding.settings if same_binding or imported_obs or keep_original_target else {}
+            settings = binding.settings if same_binding or imported_obs or classic_import else {}
             if kind == "obs_scene":
                 scene_settings = binding.settings if binding.kind == kind else settings
                 try:
@@ -4388,9 +4412,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 if kind == "plugin" and not self.plugins.user_title_enabled(argument):
                     appearance = (KeyAppearance(binding.title, draft_image[0], binding.show_title, binding.title_style)
                                   if same_action else KeyAppearance(image=draft_image[0]))
-                initial = binding.plugin_initial_state if imported_obs else 0
-                alternate = binding.plugin_alternate if imported_obs else None
-                if plugin_faces.get_visible():
+                imported_appearance = imported_obs or classic_import
+                initial = binding.plugin_initial_state if imported_appearance else 0
+                alternate = binding.plugin_alternate if imported_appearance else None
+                if obs_faces is not None and obs_faces.get_visible():
+                    initial, appearances = read_obs_faces()
+                    appearance, alternate = appearances[initial], appearances[1 - initial]
+                elif plugin_faces.get_visible():
                     initial, appearances = plugin_face_drafts[action]()
                     appearance, alternate = appearances[initial], appearances[1 - initial]
                     if same_action and binding.plugin_alternate is None and initial == 0 and appearance == alternate:
@@ -7100,6 +7128,12 @@ class MainWindow(Gtk.ApplicationWindow):
     def key_status(self, address, binding, *, view=None):
         return self.obs_monitor.status(binding) or self.plugins.key_status(address, binding, view=view)
 
+    def display_key(self, address, binding, *, view=None, hardware=False):
+        if face := self.obs_monitor.alternate_face(binding):
+            return replace(binding, title=face.title, image=face.image, show_title=face.show_title,
+                           title_style=face.title_style)
+        return self.plugins.display("keys", address, binding, view=view, hardware=hardware)
+
     def refresh_action_status(self, page):
         displays = [(widget, overlay, self.key_status(address, page.keys.get(address)))
                     for address, (widget, overlay) in self.editor_key_status.items()]
@@ -7185,7 +7219,7 @@ class MainWindow(Gtk.ApplicationWindow):
             profile, current = self.deck_position(view)
             page = profile.visible_page(current)
             display = replace(page,
-                              keys={k: self.plugins.display("keys", k, b, view=sdk_id, hardware=True)
+                              keys={k: self.display_key(k, b, view=sdk_id, hardware=True)
                                     for k, b in page.keys.items()})
             display_dials = {k: self.plugins.display("dials", k, b, view=sdk_id, hardware=True)
                              for k, b in page.visible_dials().items()}

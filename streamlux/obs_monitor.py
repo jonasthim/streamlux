@@ -6,9 +6,8 @@ from uuid import uuid4
 
 from .action_status import ObsStatus
 from .obs import CONFIG_EVENTS, REQUEST_TIMEOUT, Gio, GLib, ObsClient, ObsSource, Soup, obs_identity, obs_session
-from .obs_compat import OBS_TARGET_COLLECTION
+from .obs_compat import OBS_KEY_STATES, OBS_TARGET_COLLECTION, classic_obs
 
-OBS_FEEDBACK_KINDS = {"obs_scene", "obs_mute", "obs_source"}
 FEEDBACK_EVENTS = CONFIG_EVENTS | (1 << 2) | (1 << 3) | (1 << 7)
 SCENES = ("GetSceneList", "")
 COLLECTION = ("GetSceneCollectionList", "")
@@ -26,7 +25,7 @@ class ObsFeedbackTarget:
 
     @classmethod
     def from_binding(cls, binding):
-        if binding is None or binding.kind not in OBS_FEEDBACK_KINDS or not binding.value.strip():
+        if binding is None or binding.kind not in OBS_KEY_STATES or not binding.value.strip():
             return None
         if binding.kind == "obs_source":
             try:
@@ -91,6 +90,15 @@ class ObsMonitor:
 
     def status(self, binding):
         return self.readings.get(ObsFeedbackTarget.from_binding(binding))
+
+    def alternate_face(self, binding):
+        if binding is None or binding.plugin_alternate is None or not classic_obs(binding.kind, binding.settings):
+            return None
+        reading = self.status(binding)
+        if reading is not None and reading.active is not None:
+            index = 0 if reading.active else 1
+            if index != binding.plugin_initial_state:
+                return binding.plugin_alternate
 
     def watch(self, config, targets):
         config = config if targets else None
