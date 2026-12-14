@@ -12,6 +12,7 @@ from streamlux.obs import (
     ObsSource,
     Soup,
 )
+from streamlux.obs_compat import ClassicObsTarget
 
 
 class ObsTests(unittest.TestCase):
@@ -298,6 +299,95 @@ class ObsTests(unittest.TestCase):
         self.assertEqual([data for operation, data in requests if operation == "SetSceneItemEnabled"], [
             {"sceneName": "Overlays", "sceneItemId": 3, "sceneItemEnabled": False},
         ])
+
+    def test_original_obs_match_and_activation_check_the_collection(self):
+        server = Soup.Server()
+        client = ObsClient()
+        self.addCleanup(server.disconnect)
+        self.addCleanup(client.close)
+        loop = GLib.MainLoop()
+        requests, subscriptions, completed, sockets = [], [], [], []
+        scenarios = iter(("normal", "normal", "normal", "ambiguous", "missing", "wrong", "changing",
+                          "wrong", "normal", "changing", "normal"))
+
+        def accepted(_server, _message, _path, socket):
+            sockets.append(socket)
+            scenario = next(scenarios)
+
+            def receive(conn, _encoding, raw):
+                frame = json.loads(bytes(raw.get_data()))
+                data = frame["d"]
+                if frame["op"] == 1:
+                    subscriptions.append(data["eventSubscriptions"])
+                    conn.send_text(json.dumps({"op": 2, "d": {"negotiatedRpcVersion": 1}}))
+                    return
+                operation = data["requestType"]
+                requests.append((operation, data["requestData"]))
+                response = {
+                    "GetSceneCollectionList": {"currentSceneCollectionName": "Other" if scenario == "wrong" else "Live"},
+                    "GetSceneList": {"scenes": [{"sceneName": "Studio"}]},
+                    "GetInputList": {"inputs": [{"inputName": "mic" if scenario == "missing" else "Mic"}]},
+                    "GetSceneItemList": {"sceneItems": [
+                        {"sourceName": "Overlay", "sceneItemId": 21, "sceneItemEnabled": True},
+                        {"sourceName": "Overlay" if scenario == "ambiguous" else "Other", "sceneItemId": 22,
+                         "sceneItemEnabled": False},
+                    ]},
+                    "GetCurrentProgramScene": {"currentProgramSceneName": "Studio"},
+                    "ToggleInputMute": {"inputMuted": True},
+                }.get(operation, {})
+                if scenario == "changing" and operation in {"GetSceneList", "GetCurrentProgramScene"}:
+                    conn.send_text(json.dumps({"op": 5, "d": {"eventType": "CurrentSceneCollectionChanging"}}))
+                conn.send_text(json.dumps({"op": 7, "d": {
+                    "requestType": operation, "requestId": data["requestId"],
+                    "requestStatus": {"code": 100, "result": True}, "responseData": response,
+                }}))
+
+            socket.connect("message", receive)
+            socket.send_text(json.dumps({"op": 0, "d": {"rpcVersion": 1}}))
+
+        def done(data, error):
+            completed.append((data, error))
+            loop.quit()
+
+        server.add_websocket_handler("/", None, ["obswebsocket.json"], accepted)
+        server.listen_local(0, Soup.ServerListenOptions.IPV4_ONLY)
+        config = ObsSettings(server.get_uris()[0].get_port())
+        scene = ClassicObsTarget("obs_scene", "Live", "Studio", "")
+        mic = ClassicObsTarget("obs_mute", "Live", "Studio", "Mic")
+        overlay = ClassicObsTarget("obs_source", "Live", "Studio", "Overlay")
+        for target, expected, operations in (
+            (scene, ("Studio", None), ["GetSceneList"]),
+            (mic, ("Mic", None), ["GetInputList"]),
+            (overlay, (ObsSource("Live", "Studio", "Overlay", item_id=21), None), ["GetSceneItemList"]),
+            (overlay, (None, "Overlay has multiple matches in Studio. Choose the target manually."), ["GetSceneItemList"]),
+            (mic, (None, "Mic was not found in Live. Choose the target manually."), ["GetInputList"]),
+            (scene, (None, "Open the Live scene collection in OBS"), []),
+            (scene, (None, "OBS changed scene collections during the request"), ["GetSceneList"]),
+        ):
+            requests.clear()
+            client.match_classic_target(config, target, done)
+            loop.run()
+            self.assertEqual(completed[-1], expected)
+            self.assertEqual([name for name, _ in requests], ["GetSceneCollectionList", *operations])
+        for expected, operations in (
+            ((None, "Open the Live scene collection in OBS"), []),
+            (({"inputMuted": True}, None), [("ToggleInputMute", {"inputName": "Mic"})]),
+        ):
+            requests.clear()
+            client.request(config, "ToggleInputMute", {"inputName": "Mic"}, done, collection="Live")
+            loop.run()
+            self.assertEqual(completed[-1], expected)
+            self.assertEqual(requests, [("GetSceneCollectionList", {}), *operations])
+        for expected, operations in (
+            ((None, "OBS changed scene collections during the request"), []),
+            (({"sceneName": "Break"}, None), [("SetCurrentProgramScene", {"sceneName": "Break"})]),
+        ):
+            requests.clear()
+            client.switch_program_scene(config, "Studio", "Break", done, collection="Live")
+            loop.run()
+            self.assertEqual(completed[-1], expected)
+            self.assertEqual(requests, [("GetSceneCollectionList", {}), ("GetCurrentProgramScene", {}), *operations])
+        self.assertEqual(subscriptions, [CONFIG_EVENTS] * 11)
 
     def test_stream_controls_wait_for_the_stream_and_skip_redundant_commands(self):
         server = Soup.Server()

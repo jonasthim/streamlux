@@ -14,6 +14,7 @@ from streamlux.clocks import clock_reading
 from streamlux.elgato_export import prepare_elgato_profile
 from streamlux.importer import read_profiles
 from streamlux.model import Store, Workspace
+from streamlux.obs_compat import ClassicObsTarget
 from streamlux.profile_setup import setup_issues
 from streamlux.title_style import TitleStyle
 
@@ -182,6 +183,28 @@ class ClassicLayoutTests(unittest.TestCase):
             self.assertIn("Choose OBS toggle recording to use the recording output configured in OBS.", issues)
             self.assertIn("Choose OBS toggle streaming to use the stream destination configured in OBS.", issues)
             self.assertIn("Choose OBS toggle input mute and select your commentary microphone.", issues)
+
+    def test_preserves_saved_obs_targets_for_explicit_local_setup(self):
+        collection = {"sceneCollectionName": "Shows", "sceneName": "Studio"}
+        overlay = {**collection, "sourceName": "Overlay", "sourceIdStr": "legacy-42"}
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "Original.iic"
+            path.write_bytes(layout_file({
+                "keyMap_0": key(0, "KAT_OBS_SECLECT_SCENE", {**collection, "sourceName": ""}),
+                "keyMap_1": key(1, "KAT_OBS_TOGGLE_MIXER_AUDIO", {**collection, "sourceName": "Microphone"}),
+                "keyMap_2": key(2, "KAT_OBS_TOGGLE_SOURCE", overlay),
+                "keyMap_3": key(3, "KAT_OBS_TOGGLE_SOURCE", {"sceneName": "\0", "sourceName": 42}),
+            }, key_count=4))
+            profile, = read_profiles(path, path.parent / "images")
+            scene, mute, source, blank = (profile.page.keys[f"{index},0"] for index in range(4))
+            self.assertEqual([binding.value for binding in (scene, mute, source, blank)], [""] * 4)
+            self.assertEqual(scene.settings, {"classic_obs": collection})
+            self.assertEqual(mute.settings, {"classic_obs": {**collection, "sourceName": "Microphone"}})
+            self.assertEqual(source.settings, {"classic_obs": overlay})
+            self.assertEqual(blank.settings, {})
+            self.assertEqual(ClassicObsTarget.from_binding(source), ClassicObsTarget("obs_source", "Shows", "Studio", "Overlay"))
+            issues = [issue.message for issue in setup_issues(profile, [profile], None)]
+            self.assertTrue(any("Shows · Studio · Overlay" in message for message in issues), issues)
 
     def test_rejects_bad_checksum_invalid_version_duplicate_keys_and_invalid_image(self):
         keys = {"keyMap_0": key(0, "KAT_OBS_SECLECT_SCENE")}

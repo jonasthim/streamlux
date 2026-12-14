@@ -31,6 +31,7 @@ VISIBILITY_MODES = ("Toggle", "Show", "Hide")
 REQUEST_TIMEOUT = 8
 REPLAY_SAVE_TIMEOUT = 30
 CONFIG_EVENTS = 1 << 1
+COLLECTION_EVENTS = {"CurrentSceneCollectionChanging", "CurrentSceneCollectionChanged"}
 OUTPUT_EVENTS = 1 << 6
 OUTPUT_STATES = {"OBS_WEBSOCKET_OUTPUT_STARTED": True, "OBS_WEBSOCKET_OUTPUT_STOPPED": False}
 OUTPUT_NOTIFICATIONS = {
@@ -160,6 +161,8 @@ class ObsRequest:
     visibility: str = "Toggle"
     screenshot: bool = False
     scene_pair: tuple[str, str] | None = None
+    collection: str = ""
+    next_operation: tuple[str, dict] | None = None
 
     def cancel(self):
         self.callback = None
@@ -181,18 +184,65 @@ class ObsClient:
     def save_program_screenshot(self, config, callback=None):
         return self.request(config, "GetCurrentProgramScene", callback=callback, screenshot=True)
 
-    def switch_program_scene(self, config, scene, return_scene, callback=None):
-        return self.request(config, "GetCurrentProgramScene", callback=callback, scene_pair=(scene, return_scene))
+    def switch_program_scene(self, config, scene, return_scene, callback=None, *, collection=""):
+        return self.request(config, "GetCurrentProgramScene", callback=callback, scene_pair=(scene, return_scene),
+                            collection=collection)
+
+    def match_classic_target(self, config, target, callback):
+        if not target.can_match:
+            raise ValueError("The original OBS assignment does not include a complete target")
+        if target.kind == "obs_source":
+            operation, arguments = "GetSceneItemList", {"sceneName": target.scene}
+        elif target.kind == "obs_scene":
+            operation, arguments = "GetSceneList", {}
+        else:
+            operation, arguments = "GetInputList", {}
+
+        def matched(response, error):
+            if error:
+                callback(None, error)
+                return
+            try:
+                if target.kind == "obs_source":
+                    names = [item for item in scene_items(response) if item["sourceName"] == target.name]
+                else:
+                    section, field_name = ("scenes", "sceneName") if target.kind == "obs_scene" else ("inputs", "inputName")
+                    entries = response.get(section)
+                    if not isinstance(entries, list):
+                        raise ValueError("OBS returned an invalid target list")
+                    names = [name for entry in entries if isinstance(entry, dict)
+                             and (name := entry.get(field_name)) == target.name]
+                if len(names) != 1:
+                    place = target.scene if target.kind == "obs_source" else target.collection
+                    if names:
+                        raise ValueError(f"{target.name} has multiple matches in {place}. Choose the target manually.")
+                    raise ValueError(f"{target.name} was not found in {place}. Choose the target manually.")
+                match = (ObsSource(target.collection, target.scene, target.source, names[0]["sceneItemId"])
+                         if target.kind == "obs_source" else names[0])
+            except (TypeError, ValueError) as invalid:
+                callback(None, str(invalid))
+                return
+            callback(match, None)
+
+        return self.request(config, operation, arguments, matched, collection=target.collection)
 
     def request(self, config, name, arguments=None, callback=None, *,
-                source=None, visibility="Toggle", screenshot=False, scene_pair=None):
+                source=None, visibility="Toggle", screenshot=False, scene_pair=None, collection=""):
         if self.active:
             raise ValueError("An OBS request is already in progress")
+        if not isinstance(collection, str) or "\0" in collection:
+            raise ValueError("Invalid OBS scene collection name")
         output_command = name if name in OUTPUT_COMMANDS else None
         operation = OUTPUT_COMMANDS[output_command][0] if output_command else name
-        request = ObsRequest(self, config, operation, arguments or {}, callback,
+        arguments = arguments or {}
+        next_operation = None
+        if collection:
+            next_operation = operation, arguments
+            operation, arguments = "GetSceneCollectionList", {}
+        request = ObsRequest(self, config, operation, arguments, callback,
                              source=source, visibility=visibility, output_command=output_command,
-                             screenshot=screenshot, scene_pair=scene_pair)
+                             screenshot=screenshot, scene_pair=scene_pair, collection=collection,
+                             next_operation=next_operation)
         self.active = request
         message = Soup.Message.new("GET", f"ws://127.0.0.1:{config.port}")
         timeout = REPLAY_SAVE_TIMEOUT if name == "SaveReplayBuffer" else REQUEST_TIMEOUT
@@ -233,20 +283,20 @@ class ObsClient:
             if not isinstance(data, dict):
                 raise TypeError("Invalid OBS message data")
             output = request.name in OUTPUT_NOTIFICATIONS or request.output_command is not None
-            if opcode == 5 and request.expected == 7 and (request.source is not None or output):
-                if output:
+            observe_collection = request.source is not None or bool(request.collection)
+            if opcode == 5 and request.expected == 7 and (observe_collection or output):
+                if observe_collection and data.get("eventType") in COLLECTION_EVENTS:
+                    action = "the visibility action" if request.source is not None else "the request"
+                    self.finish(request, error=f"OBS changed scene collections during {action}")
+                elif output:
                     self.output_changed(request, data)
-                elif request.source is not None and data.get("eventType") in {
-                    "CurrentSceneCollectionChanging", "CurrentSceneCollectionChanged",
-                }:
-                    self.finish(request, error="OBS changed scene collections during the visibility action")
                 return
             if opcode != request.expected:
                 raise ValueError("Unexpected OBS WebSocket message")
             if opcode == 0:
                 if data.get("rpcVersion", 0) < 1:
                     raise ValueError("OBS WebSocket 5 or later is required")
-                events = CONFIG_EVENTS if request.source is not None else (OUTPUT_EVENTS if output else 0)
+                events = (CONFIG_EVENTS if observe_collection else 0) | (OUTPUT_EVENTS if output else 0)
                 identity = {"rpcVersion": 1, "eventSubscriptions": events}
                 if auth := data.get("authentication"):
                     if not request.config.password:
@@ -272,7 +322,14 @@ class ObsClient:
                 response = data.get("responseData", {})
                 if not isinstance(response, dict):
                     raise ValueError("Invalid OBS response data")
-                if request.source is not None:
+                if request.next_operation is not None:
+                    if response.get("currentSceneCollectionName") != request.collection:
+                        self.finish(request, error=f"Open the {request.collection} scene collection in OBS")
+                        return
+                    request.name, request.arguments = request.next_operation
+                    request.next_operation = None
+                    self.send_request(request)
+                elif request.source is not None:
                     self.source_reply(request, response)
                 elif request.screenshot:
                     self.screenshot_reply(request, response)

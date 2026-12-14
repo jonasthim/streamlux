@@ -5,7 +5,83 @@ from collections import Counter
 from gi.repository import Gtk
 
 from .actions import OBS_RETURN_SCENE, return_scene_target
-from .obs import VISIBILITY_MODES, ObsSource, scene_items
+from .obs import OBS_TARGETS, VISIBILITY_MODES, ObsSource, scene_items
+from .obs_compat import OBS_TARGET_COLLECTION, ClassicObsTarget
+
+
+class ClassicObsTargetField(Gtk.Box):
+    def __init__(self, owner, binding, entry, source):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.owner = owner
+        self.binding_kind = binding.kind
+        self.kind = binding.kind
+        self.entry = entry
+        self.source = source
+        self.target = ClassicObsTarget.from_binding(binding)
+        collection = binding.settings.get(OBS_TARGET_COLLECTION)
+        self.collection = collection if isinstance(collection, str) else ""
+        self.caption = Gtk.Label(xalign=0, wrap=True, css_classes=["muted"])
+        self.match = Gtk.Button(label="Match saved OBS target", css_classes=["quiet"])
+        self.match.connect("clicked", self.start)
+        self.entry.connect("changed", lambda _: self.clear_collection())
+        self.append(self.caption)
+        self.append(self.match)
+        self.show_kind(binding.kind)
+
+    def update_caption(self):
+        if self.collection:
+            self.caption.set_text(f"OBS collection · {self.collection}")
+        elif self.target:
+            self.caption.set_text(f"Original OBS target · {self.target.description}")
+        self.caption.set_visible(bool(self.collection or self.target))
+
+    def clear_collection(self):
+        self.collection = ""
+        self.update_caption()
+
+    def show_kind(self, kind):
+        self.kind = kind
+        self.set_visible(kind == self.binding_kind and bool(self.target or self.collection))
+        self.match.set_visible(bool(self.target and self.target.can_match))
+        self.update_caption()
+
+    def start(self, _button):
+        target = self.target
+        if target is None or not target.can_match:
+            return
+        original = self.entry.get_text(), self.source.source
+
+        def matched(result, error):
+            self.match.set_sensitive(True)
+            if self.get_root() is None or self.kind != target.kind:
+                return
+            if error:
+                self.owner.flash(error, True)
+                return
+            if original != (self.entry.get_text(), self.source.source):
+                return
+            if isinstance(result, ObsSource):
+                self.source.set_source(result)
+            else:
+                self.entry.set_text(result)
+                self.collection = target.collection
+                self.update_caption()
+            self.owner.flash("Matched the saved OBS target. Save the binding to use it.")
+
+        try:
+            self.owner.obs.match_classic_target(self.owner.checked_obs_settings(), target, matched)
+        except ValueError as error:
+            self.owner.flash(str(error), True)
+        else:
+            self.match.set_sensitive(False)
+
+    def read(self, kind, settings):
+        if kind in OBS_TARGETS:
+            settings = settings.copy()
+            settings.pop(OBS_TARGET_COLLECTION, None)
+            if kind == self.binding_kind and self.collection:
+                settings[OBS_TARGET_COLLECTION] = self.collection
+        return settings
 
 
 class ObsSceneReturnField(Gtk.Box):
@@ -56,12 +132,12 @@ class ObsSourceField(Gtk.Box):
         self.caption.set_text(f"{source.collection} · {source.container} · {source.name}" if source
                               else "No OBS scene source selected")
 
-    def open_picker(self, _button):
-        def selected(source):
-            self.source = source
-            self.show_target()
+    def set_source(self, source):
+        self.source = source
+        self.show_target()
 
-        picker = ObsSourceChooser(self.get_root(), self.owner.request_obs, self.source, selected)
+    def open_picker(self, _button):
+        picker = ObsSourceChooser(self.get_root(), self.owner.request_obs, self.source, self.set_source)
         picker.present()
         picker.fetch("GetSceneCollectionList", picker.collection_received)
 

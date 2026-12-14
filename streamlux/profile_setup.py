@@ -21,6 +21,7 @@ from .classic_layout import (
     CLASSIC_X_POST,
     classic_scene_number,
 )
+from .obs_compat import ClassicObsTarget
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
@@ -106,6 +107,9 @@ def binding_setup(binding, group, profile, available, plugins, panels):
         return "Choose a window layout."
     if kind in {"obs_scene", "obs_mute", "obs_source"} and not binding.value:
         target = {"obs_scene": "scene", "obs_mute": "audio input", "obs_source": "scene source"}[kind]
+        if hint := ClassicObsTarget.from_binding(binding):
+            instruction = "Match it in OBS or choose" if hint.can_match else "Choose"
+            return f"Original OBS target · {hint.description}. {instruction} a local {target}."
         return f"Choose a local OBS {target}."
     if kind == "obs_scene":
         try:

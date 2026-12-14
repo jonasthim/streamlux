@@ -10,6 +10,7 @@ from pathlib import Path
 from .actions import PASTE_LIMIT, elgato_open_target
 from .image_animation import MAX_IMAGE
 from .model import Binding, Page, Profile
+from .obs_compat import classic_obs_settings
 from .shortcuts import classic_shortcut
 from .system_monitor import SYSTEM_MONITORS
 from .title_style import TitleStyle
@@ -273,6 +274,7 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             kind, value = "back", ""
         elif action in OBS_ACTIONS:
             kind, value = OBS_ACTIONS[action], ""
+            settings = classic_obs_settings(config)
         elif action == "KAT_HOTKEY":
             kind, value = "hotkey", classic_shortcut(config)
         elif action == CLASSIC_PASTE:

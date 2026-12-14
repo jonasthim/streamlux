@@ -1,4 +1,6 @@
-"""Compatibility with the OBS integration bundled in Elgato Stream Deck 5.2."""
+"""Compatibility with OBS assignments from older Elgato Stream Deck releases."""
+
+from dataclasses import dataclass
 
 ELGATO_OBS = "com.elgato.streamdeck.obs"
 ELGATO_OBS_OWNER = {"UUID": ELGATO_OBS, "Name": "OBS integration", "Version": "1.0"}
@@ -10,6 +12,44 @@ ELGATO_OBS_ACTIONS = {
     f"{ELGATO_OBS}.stream": ("obs_stream", "Stream"),
 }
 TARGET_FIELDS = {"sceneCollection", "sceneId", "sceneItemId", "sourceId"}
+CLASSIC_OBS_FIELDS = ("sceneCollectionName", "sceneName", "sourceName", "sourceIdStr")
+OBS_TARGET_COLLECTION = "obs_target_collection"
+
+
+def classic_obs_settings(config):
+    fields = {key: value for key in CLASSIC_OBS_FIELDS
+              if isinstance(value := config.get(key), str) and value.strip() and "\0" not in value}
+    return {"classic_obs": fields} if fields else {}
+
+
+@dataclass(frozen=True)
+class ClassicObsTarget:
+    kind: str
+    collection: str
+    scene: str
+    source: str
+
+    @classmethod
+    def from_binding(cls, binding):
+        stored = binding.settings.get("classic_obs")
+        if binding.kind not in {"obs_scene", "obs_mute", "obs_source"} or not isinstance(stored, dict):
+            return None
+        fields = classic_obs_settings(stored).get("classic_obs", {})
+        target = cls(binding.kind, *(fields.get(field, "") for field in CLASSIC_OBS_FIELDS[:3]))
+        return target if target.description else None
+
+    @property
+    def name(self):
+        return self.scene if self.kind == "obs_scene" else self.source
+
+    @property
+    def description(self):
+        parts = (self.collection, self.scene) if self.kind == "obs_scene" else (self.collection, self.scene, self.source)
+        return " · ".join(filter(None, parts))
+
+    @property
+    def can_match(self):
+        return bool(self.collection and self.name and (self.kind != "obs_source" or self.scene))
 
 
 def elgato_obs_kind(action, settings):

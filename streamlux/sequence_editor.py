@@ -19,7 +19,7 @@ from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .obs import OBS_TARGETS
-from .obs_editor import ObsSceneReturnField, ObsSourceField
+from .obs_editor import ClassicObsTargetField, ObsSceneReturnField, ObsSourceField
 from .panel_target_editor import PanelTargetField
 from .profile_switch_editor import ProfileSwitchField
 from .scroll_editor import ScrollField
@@ -136,11 +136,14 @@ class SequenceEditor(Gtk.Dialog):
             row.append(layout)
             obs_source = ObsSourceField(self.owner, binding)
             row.append(obs_source)
+            obs_original = ClassicObsTargetField(self.owner, binding, value, obs_source)
             obs = Gtk.Button()
             obs.add_css_class("quiet")
-            obs.connect("clicked", lambda _, entry=value, combo=pick, available=actions:
-                        self.owner.choose_obs_target(entry, OBS_TARGETS[available[combo.get_selected()][0]]))
+            obs.connect("clicked", lambda _, entry=value, combo=pick, available=actions, original=obs_original:
+                        self.owner.choose_obs_target(entry, OBS_TARGETS[available[combo.get_selected()][0]],
+                                                     on_selected=original.clear_collection))
             row.append(obs)
+            row.append(obs_original)
             scene_return = ObsSceneReturnField(self.owner, binding)
             row.append(scene_return)
             tipeee = TipeeeElementField(self.owner, binding)
@@ -191,7 +194,8 @@ class SequenceEditor(Gtk.Dialog):
                                    active=binding.settings.get("wait", True))
             row.append(wait)
 
-            def visibility(*_, combo=pick, entry=value, obs_picker=obs, source_picker=obs_source, return_picker=scene_return,
+            def visibility(*_, combo=pick, entry=value, obs_picker=obs, source_picker=obs_source,
+                           original_obs_field=obs_original, return_picker=scene_return,
                            recorder=record, tipeee_field=tipeee, twitch_field=twitch, post_field=x_post,
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
                            text_field=text,
@@ -225,6 +229,7 @@ class SequenceEditor(Gtk.Dialog):
                 obs_picker.set_visible(kind in OBS_TARGETS)
                 if kind in OBS_TARGETS:
                     obs_picker.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
+                original_obs_field.show_kind(kind)
                 return_picker.set_visible(kind == "obs_scene")
                 tipeee_field.set_visible(kind == TIPEEE_TRIGGER)
                 twitch_field.show_kind(kind)
@@ -250,14 +255,15 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, obs_source, scene_return, tipeee, twitch, x_post, profile_switch, browser, tutorial, focus,
+                                scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post,
+                                profile_switch, browser, tutorial, focus,
                                 sleep_deck, toggle_panel, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
         for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
-             obs_source, scene_return, tipeee, twitch, x_post, profile_switch, browser, tutorial, focus, sleep_deck,
+             obs_source, obs_original, scene_return, tipeee, twitch, x_post, profile_switch, browser, tutorial, focus, sleep_deck,
              toggle_panel, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
@@ -335,6 +341,7 @@ class SequenceEditor(Gtk.Dialog):
             else:
                 base = binding if kind == binding.kind else Binding(kind)
                 settings = {**base.settings, **action_settings}
+                settings = obs_original.read(kind, settings)
                 if kind == "obs_scene":
                     settings = scene_return.read(argument, settings, validate=validate)
                 if kind in {"file", "app"} and binding.settings.get("elgato_open") is True:

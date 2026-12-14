@@ -152,8 +152,8 @@ from .obs import (
     ObsSource,
     default_screenshot_folder,
 )
-from .obs_compat import original_obs
-from .obs_editor import ObsSceneReturnField, ObsSourceField
+from .obs_compat import OBS_TARGET_COLLECTION, ClassicObsTarget, original_obs
+from .obs_editor import ClassicObsTargetField, ObsSceneReturnField, ObsSourceField
 from .panel_shortcut import SHORTCUT, PanelShortcut
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .panel_target_editor import PanelTargetField
@@ -2042,10 +2042,10 @@ class MainWindow(Gtk.ApplicationWindow):
             controls.append(control)
         return card
 
-    def request_obs(self, name, arguments=None, callback=None):
-        return self.obs.request(self.checked_obs_settings(), name, arguments, callback)
+    def request_obs(self, name, arguments=None, callback=None, *, collection=""):
+        return self.obs.request(self.checked_obs_settings(), name, arguments, callback, collection=collection)
 
-    def choose_obs_target(self, entry, target):
+    def choose_obs_target(self, entry, target, *, on_selected=None):
         scene = target == "scene"
 
         def selected(data, error):
@@ -2082,6 +2082,8 @@ class MainWindow(Gtk.ApplicationWindow):
             def use_target(_, response):
                 if response == Gtk.ResponseType.OK:
                     entry.set_text(names[picker.get_selected()])
+                    if on_selected is not None:
+                        on_selected()
                 dialog.destroy()
 
             dialog.connect("response", use_target)
@@ -3757,9 +3759,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(layout_picker)
         obs_source = ObsSourceField(self, binding)
         self.editor.append(obs_source)
+        obs_original = ClassicObsTargetField(self, binding, value, obs_source)
         choose_obs = button("", lambda _: self.choose_obs_target(
-            value, OBS_TARGETS[actions[kind_picker.get_selected()][0]]), "quiet")
+            value, OBS_TARGETS[actions[kind_picker.get_selected()][0]],
+            on_selected=obs_original.clear_collection), "quiet")
         self.editor.append(choose_obs)
+        self.editor.append(obs_original)
         scene_return = ObsSceneReturnField(self, binding)
         self.editor.append(scene_return)
         tipeee = TipeeeElementField(self, binding)
@@ -4051,6 +4056,7 @@ class MainWindow(Gtk.ApplicationWindow):
             choose_obs.set_visible(kind in OBS_TARGETS)
             if kind in OBS_TARGETS:
                 choose_obs.set_label(f"Choose OBS {OBS_TARGETS[kind]}")
+            obs_original.show_kind(kind)
             scene_return.set_visible(kind == "obs_scene")
             tipeee.set_visible(kind == TIPEEE_TRIGGER)
             twitch.show_kind(kind)
@@ -4295,7 +4301,9 @@ class MainWindow(Gtk.ApplicationWindow):
             elif not ACTIONS[kind][3]:
                 argument = ""
             imported_obs = kind == binding.kind and original_obs(kind, binding.settings)
-            settings = binding.settings if (kind, argument) == (binding.kind, binding.value) or imported_obs else {}
+            keep_original_target = kind == binding.kind and ClassicObsTarget.from_binding(binding) is not None
+            same_binding = (kind, argument) == (binding.kind, binding.value)
+            settings = binding.settings if same_binding or imported_obs or keep_original_target else {}
             if kind == "obs_scene":
                 scene_settings = binding.settings if binding.kind == kind else settings
                 try:
@@ -4319,6 +4327,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 settings = binding.settings.copy()
             if action_settings is not None:
                 settings = {**(binding.settings if binding.kind == kind else {}), **action_settings}
+            settings = obs_original.read(kind, settings)
             if kind == "random_action":
                 settings = settings.copy()
                 if avoid_repeat.get_active():
@@ -6969,11 +6978,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash(f"OBS streaming is {state}")
 
         if kind == "obs_scene":
+            collection = binding.settings.get(OBS_TARGET_COLLECTION, "")
             if target := return_scene_target(name, binding.settings):
-                return self.obs.switch_program_scene(self.checked_obs_settings(), name, target, done)
-            return self.request_obs("SetCurrentProgramScene", {"sceneName": name}, done)
+                return self.obs.switch_program_scene(self.checked_obs_settings(), name, target, done,
+                                                     collection=collection)
+            return self.request_obs("SetCurrentProgramScene", {"sceneName": name}, done, collection=collection)
         if kind == "obs_mute":
-            return self.request_obs("ToggleInputMute", {"inputName": name}, done)
+            return self.request_obs("ToggleInputMute", {"inputName": name}, done,
+                                    collection=binding.settings.get(OBS_TARGET_COLLECTION, ""))
         if kind == "obs_source":
             source = ObsSource.from_binding(binding)
             return self.obs.set_source_visibility(self.checked_obs_settings(), source,
