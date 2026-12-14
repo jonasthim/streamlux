@@ -2301,10 +2301,13 @@ class MainWindow(Gtk.ApplicationWindow):
     def checking_device(self, view):
         return self.device_check is not None and self.device_check.active and view is self.checked_view
 
-    def can_check_device(self):
+    def has_device_check_target(self):
         hardware = self.hardware
-        return (not self.input_paused and self.usb_input_test is None and hardware.owns_input(hardware.session)
+        return (hardware.owns_input(hardware.session)
                 and hardware.layout.name in CHECK_MODELS and hardware.deck.is_touch())
+
+    def can_check_device(self):
+        return not self.input_paused and self.usb_input_test is None and self.has_device_check_target()
 
     def can_test_usb_input(self):
         return (not self.input_paused and not self.checking_device(self.deck_view)
@@ -2345,7 +2348,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.usb_input_test_button.set_sensitive(testing or self.can_test_usb_input())
         self.usb_input_test_status.set_visible(testing)
         if testing:
+            self.usb_input_test_button.add_css_class("accent")
             self.usb_input_test_status.set_text(f"{self.hardware.layout.name} · USB actions paused")
+        else:
+            self.usb_input_test_button.remove_css_class("accent")
 
     def update_device_check(self):
         self.refresh_usb_problem()
@@ -2380,9 +2386,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if show_last:
             model = last_report["hardware"]["model"]
             self.last_check_summary.set_text(f"{model} · Streamlux {last_report['streamlux_version']}")
-        if testing:
+        if testing and self.has_device_check_target():
             self.check_prompt.set_text("Resume deck actions to start a reconnect check.")
-        elif check is not None:
+        elif check is not None and not testing:
             self.check_prompt.set_text(check.prompt)
         elif self.can_check_device():
             self.check_prompt.set_text("Test the keys, dials, touch strip, and USB reconnect. Deck actions pause during the check.")
