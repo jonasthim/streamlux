@@ -26,6 +26,7 @@ from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
+from .action_status import ObsStatus
 from .action_sharing import ACTION_EXTENSION, export_action, prepare_action
 from .actions import (
     ACTIONS,
@@ -154,6 +155,7 @@ from .obs import (
 )
 from .obs_compat import OBS_TARGET_COLLECTION, ClassicObsTarget, original_obs
 from .obs_editor import ClassicObsTargetField, ObsSceneReturnField, ObsSourceField
+from .obs_monitor import OBS_FEEDBACK_KINDS, ObsFeedbackTarget, ObsMonitor
 from .panel_shortcut import SHORTCUT, PanelShortcut
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .panel_target_editor import PanelTargetField
@@ -523,6 +525,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.x_account = XAccount(self.store.path.with_suffix(".x.json"))
         self.window_actions = WindowActions(self.get_display())
         self.obs = ObsClient()
+        self.obs_monitor = ObsMonitor(self.refresh_obs_feedback)
         self.obs_path = self.store.path.with_suffix(".obs.json")
         self.obs_config_error = ""
         try:
@@ -1563,6 +1566,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def update_visible_monitors(self, *_):
         targets, channels, system = set(), set(), set()
+        obs_targets = set()
         discover = False
 
         def watch(profile, page, layout):
@@ -1575,6 +1579,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     channels.add(channel)
                 if target := monitor_target(binding):
                     system.add(target)
+                if target := ObsFeedbackTarget.from_binding(binding):
+                    obs_targets.add(target)
 
         if not self.app.exiting:
             if self.get_visible() and self.views.get_visible_child_name() == "deck":
@@ -1593,6 +1599,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.audio_monitor.watch(targets, discover=discover)
         self.twitch.watch(channels)
         self.system_monitor.watch(system)
+        self.obs_monitor.watch(None if self.obs_config_error else self.obs_settings, obs_targets)
 
     def update_mixer_page(self, view=None):
         view = view or self.deck_view
@@ -1656,6 +1663,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_system_feedback(self):
         self.refresh_system_widgets()
+        self.schedule_sync()
+
+    def refresh_obs_feedback(self):
+        self.refresh_action_status(self.profile.visible_page(self.page))
         self.schedule_sync()
 
     def update_clock_timer(self):
@@ -1890,6 +1901,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 return
             self.obs_settings = settings
             self.obs_config_error = ""
+            self.update_visible_monitors()
             status.set_text("OBS settings saved")
 
         controls.append(button("Test connection", connect, "quiet"))
@@ -3102,7 +3114,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 name = layout.pedal_label(col, row) or f"Key {row * layout.columns + col + 1}"
                 item = self.make_key(binding, "keys", coordinate, name,
                                      compact=layout.columns > 5, pinned=inherited)
-                if binding.kind == "plugin":
+                if binding.kind == "plugin" or binding.kind in OBS_FEEDBACK_KINDS:
                     content = item.get_child()
                     item.set_child(None)
                     overlay = StatusOverlay(content)
@@ -7085,14 +7097,25 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.refresh_dial_hint is not None:
             self.refresh_dial_hint()
 
+    def key_status(self, address, binding, *, view=None):
+        return self.obs_monitor.status(binding) or self.plugins.key_status(address, binding, view=view)
+
     def refresh_action_status(self, page):
-        displays = [(widget, overlay, self.plugins.key_status(address, page.keys.get(address)))
+        displays = [(widget, overlay, self.key_status(address, page.keys.get(address)))
                     for address, (widget, overlay) in self.editor_key_status.items()]
         displays += [(widget, overlay, self.plugins.dial_status(page, index))
                      for index, (widget, overlay) in self.editor_dial_status.items()]
         for widget, overlay, status in displays:
             if status is not overlay.status:
+                previous = overlay.status
                 overlay.sync(status)
+                if isinstance(status, ObsStatus) or isinstance(previous, ObsStatus):
+                    tooltip = widget.get_tooltip_text()
+                    if isinstance(previous, ObsStatus):
+                        tooltip = tooltip.removesuffix(f" · {previous.value}")
+                    if isinstance(status, ObsStatus):
+                        tooltip = f"{tooltip} · {status.value}"
+                    widget.set_tooltip_text(tooltip)
                 if status is None:
                     widget.reset_property(Gtk.AccessibleProperty.DESCRIPTION)
                 else:
@@ -7174,7 +7197,7 @@ class MainWindow(Gtk.ApplicationWindow):
                            infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,
                            dial_frames={index: self.dial_feedback(page, index, device=view, hardware=True)
                                         for index in range(transport.layout.dials)},
-                           key_statuses={address: self.plugins.key_status(address, binding, view=sdk_id)
+                           key_statuses={address: self.key_status(address, binding, view=sdk_id)
                                          for address, binding in page.keys.items()},
                            dial_statuses={index: self.plugins.dial_status(page, index, view=sdk_id)
                                           for index in range(transport.layout.dials)}, animated_only=animated_only)
@@ -7245,6 +7268,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.window_actions.close()
         self.stop_focus_watch()
         self.keyboard.close()
+        self.obs_monitor.close()
         self.obs.close()
         self.tipeee.close()
         if self.twitch_login is not None:

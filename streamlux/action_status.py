@@ -1,4 +1,4 @@
-"""Temporary SDK action results and the badges used to show them."""
+"""Key badges for action results and live OBS state."""
 
 from enum import Enum
 from functools import lru_cache
@@ -11,13 +11,27 @@ class ActionStatus(Enum):
     ALERT = "Action failed"
 
 
+class ObsStatus(Enum):
+    ON_AIR = "OBS scene on air"
+    OFF_AIR = "OBS scene off air"
+    MUTED = "OBS input muted"
+    LIVE = "OBS input unmuted"
+    SHOWN = "OBS source visible"
+    HIDDEN = "OBS source hidden"
+    UNAVAILABLE = "OBS status unavailable"
+
+
 @lru_cache(maxsize=32)
 def status_badge(status, size):
     image = Image.new("RGBA", (64, 64))
     draw = ImageDraw.Draw(image)
-    color = "#82e1be" if status is ActionStatus.OK else "#ffc465"
+    active = status in (ObsStatus.ON_AIR, ObsStatus.LIVE, ObsStatus.SHOWN)
+    inactive = status in (ObsStatus.OFF_AIR, ObsStatus.MUTED, ObsStatus.HIDDEN)
+    color = "#82e1be" if active or status is ActionStatus.OK else "#c2c6cd" if inactive else "#ffc465"
     draw.rounded_rectangle((1, 1, 62, 62), radius=16, fill="#131619", outline=color, width=4)
-    if status is ActionStatus.OK:
+    if active or inactive:
+        draw.ellipse((18, 18, 45, 45), fill=color if active else None, outline=color, width=5)
+    elif status is ActionStatus.OK:
         draw.line(((17, 33), (27, 43), (46, 22)), fill=color, width=7, joint="curve")
     else:
         draw.rounded_rectangle((28, 14, 35, 36), radius=3, fill=color)

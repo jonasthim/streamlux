@@ -46,6 +46,7 @@ IDLE = "preview"
 AUTO = "auto"
 SYMBOLS = {
     "empty": "+", "url": "↗", "app": "↗", "window_layout": "◧", "command": "›_", "obs_scene": "▦", "obs_record": "●",
+    "obs_mute": "♪", "obs_source": "◈",
     "obs_stream": "↔", "obs_stream_start": "▶", "obs_stream_stop": "■",
     "obs_replay_start": "▶", "obs_replay_stop": "■", "obs_replay_save": "↶",
     "obs_screenshot": "▣",

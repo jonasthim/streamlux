@@ -884,7 +884,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                     self.rendered.pop(index, None)
                     continue
             animation.deadline = None
-            self.paint_button(index, display, now, size, self.owner.plugins.key_status(address, binding, view=view), animation)
+            self.paint_button(index, display, now, size, self.owner.key_status(address, binding, view=view), animation)
             if animation.deadline is not None:
                 keys[index] = animation.deadline
         self.animated_keys = keys

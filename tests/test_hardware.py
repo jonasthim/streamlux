@@ -9,7 +9,7 @@ from unittest.mock import patch
 from PIL import Image, ImageChops
 from StreamDeck.Transport.Transport import TransportError
 
-from streamlux.action_status import ActionStatus
+from streamlux.action_status import ActionStatus, ObsStatus
 from streamlux.audio_monitor import AudioReading
 from streamlux.hardware import IDLE, DeviceIdentity, Hardware, paint_key
 from streamlux.importer import store_image
@@ -88,6 +88,21 @@ class Deck:
 
 
 class HardwareTest(unittest.TestCase):
+    def test_native_obs_keys_render_and_repaint_when_live_state_changes(self):
+        deck = Deck("usb-1", "demo-A")
+        self.scan(deck)
+        self.hardware.open(deck.id())
+        keys = {"0,0": Binding("obs_mute", "Microphone", "Mic"),
+                "1,0": Binding("obs_source", "Overlay", "Overlay")}
+        page = Page("Home", keys=keys)
+        self.hardware.sync(page, 67, Path("."), key_statuses={"0,0": ObsStatus.LIVE, "1,0": ObsStatus.SHOWN})
+        initial = deck.key_images.copy()
+        deck.writes.clear()
+        self.hardware.sync(page, 67, Path("."), key_statuses={"0,0": ObsStatus.MUTED, "1,0": ObsStatus.HIDDEN})
+        self.assertEqual(deck.writes, [("key", 0), ("key", 1)])
+        self.assertNotEqual(deck.key_images[0], initial[0])
+        self.assertNotEqual(deck.key_images[1], initial[1])
+
     def test_title_font_style_underline_and_outline_change_only_the_caption(self):
         style = TitleStyle("bottom", 16, "#ffffff", "DejaVu Sans", "Regular")
         binding = Binding("play", "Play", title_style=style)

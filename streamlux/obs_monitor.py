@@ -1,0 +1,253 @@
+"""Read visible OBS key states independently of action execution."""
+
+import json
+from dataclasses import dataclass
+from uuid import uuid4
+
+from .action_status import ObsStatus
+from .obs import CONFIG_EVENTS, REQUEST_TIMEOUT, Gio, GLib, ObsClient, ObsSource, Soup, obs_identity, obs_session
+from .obs_compat import OBS_TARGET_COLLECTION
+
+OBS_FEEDBACK_KINDS = {"obs_scene", "obs_mute", "obs_source"}
+FEEDBACK_EVENTS = CONFIG_EVENTS | (1 << 2) | (1 << 3) | (1 << 7)
+SCENES = ("GetSceneList", "")
+COLLECTION = ("GetSceneCollectionList", "")
+SCENE_EVENTS = {"CurrentProgramSceneChanged", "SceneListChanged", "SceneNameChanged", "SceneCreated", "SceneRemoved"}
+INPUT_EVENTS = {"InputMuteStateChanged", "InputNameChanged", "InputCreated", "InputRemoved"}
+ITEM_EVENTS = {"SceneItemEnableStateChanged", "SceneItemCreated", "SceneItemRemoved"}
+
+
+@dataclass(frozen=True)
+class ObsFeedbackTarget:
+    kind: str
+    name: str
+    collection: str = ""
+    source: ObsSource | None = None
+
+    @classmethod
+    def from_binding(cls, binding):
+        if binding is None or binding.kind not in OBS_FEEDBACK_KINDS or not binding.value.strip():
+            return None
+        if binding.kind == "obs_source":
+            try:
+                source = ObsSource.from_binding(binding)
+            except ValueError:
+                return None
+            return cls(binding.kind, source.name, source.collection, source)
+        collection = binding.settings.get(OBS_TARGET_COLLECTION, "")
+        if isinstance(collection, str):
+            return cls(binding.kind, binding.value, collection)
+
+    @property
+    def request(self):
+        if self.source:
+            return self.source.list_request, self.source.container
+        return SCENES if self.kind == "obs_scene" else ("GetInputMute", self.name)
+
+    def reading(self, collection, data):
+        if not collection or self.collection and self.collection != collection:
+            return ObsStatus.UNAVAILABLE
+        if self.source:
+            items = data.get("sceneItems", [])
+            for item in items if isinstance(items, list) else ():
+                if (isinstance(item, dict) and item.get("sceneItemId") == self.source.item_id
+                        and item.get("sourceName") == self.name and type(item.get("sceneItemEnabled")) is bool):
+                    return ObsStatus.SHOWN if item["sceneItemEnabled"] else ObsStatus.HIDDEN
+        elif self.kind == "obs_scene":
+            scenes = data.get("scenes", [])
+            program = data.get("currentProgramSceneName")
+            if isinstance(program, str) and isinstance(scenes, list) and any(
+                    isinstance(scene, dict) and scene.get("sceneName") == self.name for scene in scenes):
+                return ObsStatus.ON_AIR if self.name == program else ObsStatus.OFF_AIR
+        elif type(data.get("inputMuted")) is bool:
+            return ObsStatus.MUTED if data["inputMuted"] else ObsStatus.LIVE
+        return ObsStatus.UNAVAILABLE
+
+    def affected_by(self, event, details):
+        if self.source:
+            return (event in {"InputNameChanged", "SceneNameChanged", "SceneRemoved"}
+                    or event in ITEM_EVENTS and self.source.container == details.get("sceneName"))
+        if self.kind == "obs_scene":
+            return event in SCENE_EVENTS
+        return event in INPUT_EVENTS and self.name in (details.get("inputName"), details.get("oldInputName"))
+
+
+class ObsMonitor:
+    def __init__(self, changed):
+        self.changed = changed
+        self.session = obs_session()
+        self.config = None
+        self.targets = set()
+        self.readings = {}
+        self.connection = None
+        self.socket = None
+        self.identified = False
+        self.changing_collection = False
+        self.refresh_source = None
+        self.timeout = None
+        self.retry_source = None
+        self.pending = None
+        self.dirty = False
+
+    def status(self, binding):
+        return self.readings.get(ObsFeedbackTarget.from_binding(binding))
+
+    def watch(self, config, targets):
+        config = config if targets else None
+        if config == self.config and targets == self.targets:
+            return
+        if config != self.config:
+            self.disconnect()
+            self.publish({})
+        self.config = config
+        self.targets = set(targets)
+        self.publish({target: value for target, value in self.readings.items() if target in targets})
+        if config and self.connection is None and self.retry_source is None:
+            self.connect()
+        else:
+            self.queue_refresh()
+
+    def publish(self, readings):
+        if self.readings != readings:
+            self.readings = readings
+            self.changed()
+
+    def unavailable(self):
+        self.publish(dict.fromkeys(self.targets, ObsStatus.UNAVAILABLE))
+
+    def connect(self):
+        self.retry_source = None
+        self.connection = Gio.Cancellable()
+        message = Soup.Message.new("GET", f"ws://127.0.0.1:{self.config.port}")
+        self.timeout = GLib.timeout_add_seconds(REQUEST_TIMEOUT, self.timed_out)
+        self.session.websocket_connect_async(message, None, ["obswebsocket.json"], GLib.PRIORITY_DEFAULT,
+                                             self.connection, self.connected, self.connection)
+        return GLib.SOURCE_REMOVE
+
+    def connected(self, session, result, connection):
+        try:
+            socket = session.websocket_connect_finish(result)
+        except GLib.Error:
+            if self.connection is connection:
+                self.retry()
+            return
+        if self.connection is not connection:
+            socket.close(Soup.WebsocketCloseCode.GOING_AWAY, None)
+            return
+        self.socket = socket
+        socket.set_max_incoming_payload_size(4 * 1024 * 1024)
+        socket.set_keepalive_interval(15)
+        socket.connect("message", self.receive)
+        socket.connect("closed", self.closed)
+
+    def receive(self, socket, encoding, message):
+        if socket is not self.socket or encoding != Soup.WebsocketDataType.TEXT:
+            return
+        try:
+            frame = json.loads(bytes(message.get_data()))
+            opcode, data = frame["op"], frame["d"]
+            if not isinstance(data, dict):
+                raise TypeError("Invalid OBS message data")
+            if opcode == 0:
+                ObsClient.send(socket, 1, obs_identity(data, self.config.password, FEEDBACK_EVENTS))
+            elif opcode == 2:
+                self.identified = True
+                self.remove_source("timeout")
+                self.queue_refresh()
+            elif opcode == 5:
+                self.event(data)
+            elif opcode == 9:
+                self.snapshot_received(data)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            self.retry()
+
+    def event(self, data):
+        event = data.get("eventType")
+        details = data.get("eventData", {})
+        if event == "CurrentSceneCollectionChanging":
+            self.changing_collection = True
+            self.remove_source("timeout")
+            self.pending = None
+            self.unavailable()
+        elif event == "CurrentSceneCollectionChanged":
+            self.changing_collection = False
+            self.unavailable()
+            self.queue_refresh()
+        elif any(target.affected_by(event, details) for target in self.targets):
+            self.queue_refresh()
+
+    def queue_refresh(self):
+        self.dirty = True
+        if self.identified and not self.changing_collection and self.pending is None and self.refresh_source is None:
+            self.refresh_source = GLib.timeout_add(30, self.request_snapshot)
+
+    def request_snapshot(self):
+        self.refresh_source = None
+        if self.changing_collection:
+            return GLib.SOURCE_REMOVE
+        requests = [COLLECTION, *sorted({target.request for target in self.targets})]
+        frames = [{"requestType": kind, "requestData": {"inputName" if kind == "GetInputMute" else "sceneName": name}
+                   if name else {}} for kind, name in requests]
+        identifier = uuid4().hex
+        self.pending = identifier, requests
+        self.dirty = False
+        self.timeout = GLib.timeout_add_seconds(REQUEST_TIMEOUT, self.timed_out)
+        ObsClient.send(self.socket, 8, {"requestId": identifier, "requests": frames})
+        return GLib.SOURCE_REMOVE
+
+    def snapshot_received(self, data):
+        if self.pending is None or self.pending[0] != data.get("requestId"):
+            return
+        _, requests = self.pending
+        self.pending = None
+        self.remove_source("timeout")
+        if self.dirty:
+            self.queue_refresh()
+            return
+        results = data["results"]
+        responses = {}
+        for request, result in zip(requests, results, strict=True):
+            if result.get("requestType") != request[0]:
+                raise ValueError("Invalid OBS batch response")
+            if result.get("requestStatus", {}).get("result") is True:
+                responses[request] = result.get("responseData", {})
+        collection = responses.get(COLLECTION, {}).get("currentSceneCollectionName")
+        self.publish({target: target.reading(collection, responses.get(target.request, {})) for target in self.targets})
+
+    def closed(self, socket):
+        if socket is self.socket:
+            self.retry()
+
+    def timed_out(self):
+        self.timeout = None
+        self.retry()
+        return GLib.SOURCE_REMOVE
+
+    def remove_source(self, attribute):
+        if (source := getattr(self, attribute)) is not None:
+            GLib.source_remove(source)
+            setattr(self, attribute, None)
+
+    def disconnect(self):
+        for attribute in ("refresh_source", "timeout", "retry_source"):
+            self.remove_source(attribute)
+        socket, self.socket = self.socket, None
+        if socket and socket.get_state() == Soup.WebsocketState.OPEN:
+            socket.close(Soup.WebsocketCloseCode.GOING_AWAY, None)
+        if self.connection is not None:
+            self.connection.cancel()
+            self.connection = None
+        self.pending = None
+        self.identified = self.changing_collection = False
+
+    def retry(self):
+        self.disconnect()
+        self.unavailable()
+        if self.config:
+            self.retry_source = GLib.timeout_add_seconds(8, self.connect)
+
+    def close(self):
+        self.disconnect()
+        self.config = None
+        self.targets.clear()
+        self.readings.clear()

@@ -95,6 +95,23 @@ def authenticate(password, salt, challenge):
     return encoded(encoded(password + salt) + challenge)
 
 
+def obs_session():
+    session = Soup.Session()
+    session.set_proxy_resolver(Gio.SimpleProxyResolver.new(None, None))
+    return session
+
+
+def obs_identity(hello, password, events):
+    if hello.get("rpcVersion", 0) < 1:
+        raise ValueError("OBS WebSocket 5 or later is required")
+    identity = {"rpcVersion": 1, "eventSubscriptions": events}
+    if auth := hello.get("authentication"):
+        if not password:
+            raise ValueError("OBS requires a WebSocket password")
+        identity["authentication"] = authenticate(password, auth["salt"], auth["challenge"])
+    return identity
+
+
 @dataclass(frozen=True)
 class ObsSource:
     collection: str
@@ -171,8 +188,7 @@ class ObsRequest:
 
 class ObsClient:
     def __init__(self):
-        self.session = Soup.Session()
-        self.session.set_proxy_resolver(Gio.SimpleProxyResolver.new(None, None))
+        self.session = obs_session()
         self.active = None
 
     def set_source_visibility(self, config, source, visibility, callback=None):
@@ -294,15 +310,12 @@ class ObsClient:
             if opcode != request.expected:
                 raise ValueError("Unexpected OBS WebSocket message")
             if opcode == 0:
-                if data.get("rpcVersion", 0) < 1:
-                    raise ValueError("OBS WebSocket 5 or later is required")
                 events = (CONFIG_EVENTS if observe_collection else 0) | (OUTPUT_EVENTS if output else 0)
-                identity = {"rpcVersion": 1, "eventSubscriptions": events}
-                if auth := data.get("authentication"):
-                    if not request.config.password:
-                        self.finish(request, error="OBS requires a WebSocket password")
-                        return
-                    identity["authentication"] = authenticate(request.config.password, auth["salt"], auth["challenge"])
+                try:
+                    identity = obs_identity(data, request.config.password, events)
+                except ValueError as error:
+                    self.finish(request, error=str(error))
+                    return
                 request.expected = 2
                 self.send(socket, 1, identity)
             elif opcode == 2:
