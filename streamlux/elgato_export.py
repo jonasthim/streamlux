@@ -24,6 +24,7 @@ from .actions import (
     elgato_path,
     focus_existing_window,
     hold_to_close,
+    signed_step,
     switch_next,
     windows_open_path,
 )
@@ -55,6 +56,7 @@ from .importer import (
     SOUNDBOARD,
     SYSTEM,
     VOLUME_CONTROLLER,
+    VOLUME_OUTPUT,
     WINDOW_BOUNDS,
     WINDOW_LAYOUT,
     WINDOW_MAXIMIZE,
@@ -540,6 +542,8 @@ class ActionPackage:
                 raise ValueError("Choose Automatic before exporting this media action to Windows")
             operation = next(index for index, pair in MEDIA.items() if pair == (kind, value))
             return self.record(SYSTEM + "multimedia", binding, {"actionIdx": operation})
+        if kind == "volume":
+            raise ValueError("Custom volume steps require matching turns and a mute press on a Windows dial")
         if (kind, value) in ELGATO_BRIGHTNESS_OPERATIONS.values():
             operation = next(index for index, pair in ELGATO_BRIGHTNESS_OPERATIONS.items() if pair == (kind, value))
             return self.record(ELGATO_BRIGHTNESS, binding, {"actionIdx": operation})
@@ -684,9 +688,13 @@ class ActionPackage:
             appearance = (press.title, press.show_title, press.image, press.folder_exit_ms, press.title_style)
             if all((binding.title, binding.show_title, binding.image, binding.folder_exit_ms, binding.title_style) == appearance
                    for binding in (clockwise, counterclockwise)):
-                if press.kind == "mute" and all((binding.kind, binding.value) == ("volume", "5")
-                                                for binding in (clockwise, counterclockwise)):
-                    return self.record(SYSTEM + "multimedia", press, {"actionIdx": 18})
+                if press.kind == "mute" and clockwise.kind == counterclockwise.kind == "volume":
+                    step = signed_step(clockwise.value)
+                    if step == signed_step(counterclockwise.value) > 0:
+                        if step == 5:
+                            return self.record(SYSTEM + "multimedia", press, {"actionIdx": 18})
+                        return self.record(VOLUME_OUTPUT, press, default_audio_settings(str(step)),
+                                           name="Output Device Control")
                 audio_action = default_audio_action(press)
                 if (audio_action and press.settings.get("audio_operation") == "toggle"
                         and clockwise.value == counterclockwise.value and re.fullmatch(r"[1-9][0-9]?|100", clockwise.value)
@@ -696,7 +704,10 @@ class ActionPackage:
         children = []
         for mode in ("ccw", "press", "cw"):
             binding = bindings.get(mode)
-            if binding and mode == "ccw" and binding.kind in {"brightness", "volume"}:
+            if binding and binding.kind == "volume":
+                step = signed_step(binding.value)
+                binding = replace(binding, value=str(-step if mode == "ccw" else step))
+            if binding and mode == "ccw" and binding.kind == "brightness":
                 binding = replace(binding, value=str(-int(binding.value)))
             children.append(self.action(binding, current, key_hold=False) if binding else None)
         if not any(children):

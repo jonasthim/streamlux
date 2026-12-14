@@ -1356,6 +1356,53 @@ class ElgatoExportTests(unittest.TestCase):
                 export_elgato_action(output, store, profile, profile.page, "dials", "2:press")
             self.assertEqual(output.read_bytes(), original)
 
+    def test_system_volume_dial_exports_custom_steps_and_preserves_builtin_turns(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = Store(root / "workspace.json")
+            profile = Profile("Volume dials")
+            for index, step in enumerate(("", "7", "100", "-5")):
+                for mode in ("cw", "ccw"):
+                    profile.page.dials[f"{index}:{mode}"] = Binding("volume", "System sound", step)
+                profile.page.dials[f"{index}:press"] = Binding("mute", "System sound")
+            destination = root / "volume.streamDeckProfile"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertEqual(plan.omissions, [])
+            plan.save(destination)
+            with zipfile.ZipFile(destination) as archive:
+                actions = next(controller["Actions"] for path in archive.namelist()
+                               if path.endswith("/manifest.json")
+                               for controller in json.loads(archive.read(path)).get("Controllers", [])
+                               if controller["Type"] == "Encoder" and controller.get("Actions"))
+            self.assertEqual((actions["0,0"]["UUID"], actions["0,0"]["Settings"]),
+                             (SYSTEM + "multimedia", {"actionIdx": 18}))
+            for index, step in ((1, "7"), (2, "100")):
+                record = actions[f"{index},0"]
+                self.assertEqual(VOLUME_CONTROLLER[record["UUID"]], "output")
+                self.assertEqual(record["Plugin"]["UUID"], "com.elgato.volume-controller")
+                self.assertEqual((record["Settings"]["deviceId"], record["Settings"]["volumeStep"]),
+                                 ("default", step))
+            self.assertEqual(actions["3,0"]["UUID"], ADAPTOR)
+            restored, = read_profiles(destination)
+            for index, step in ((1, "7"), (2, "100")):
+                self.assertEqual(restored.page.dial_binding(index, "press").settings["audio_operation"], "toggle")
+                for mode in ("cw", "ccw"):
+                    binding = restored.page.dial_binding(index, mode)
+                    self.assertEqual((binding.kind, binding.value), ("audio_device", step))
+                    self.assertEqual((binding.settings["audio_kind"], binding.settings["audio_target"]),
+                                     ("output", ""))
+            self.assertEqual(restored.page.dial_binding(3, "ccw").value, "-5")
+            self.assertEqual(restored.page.dial_binding(3, "cw").value, "-5")
+
+            share = root / "volume.streamDeckAction"
+            export_elgato_action(share, store, profile, profile.page, "dials", "1:press")
+            placement, _, _ = prepare_action(share, Page("Recipient"), "dials", "2:press")
+            self.assertEqual(placement.dials["2:press"].settings["audio_operation"], "toggle")
+            self.assertEqual([placement.dials[f"2:{mode}"].value for mode in ("cw", "ccw")], ["7", "7"])
+            profile.page.dials["1:ccw"].value = "3"
+            with self.assertRaisesRegex(ValueError, "matching turns and a mute press"):
+                export_elgato_action(share, store, profile, profile.page, "dials", "1:press")
+
     def test_action_recovers_omitted_plugin_owner_from_archive_dependencies(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

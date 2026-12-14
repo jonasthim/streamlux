@@ -97,8 +97,9 @@ MULTI = "com.elgato.streamdeck.multiactions."
 MULTI_SWITCH = MULTI + "routine2"
 MULTI_RANDOM = MULTI + "random"
 SOUNDBOARD = "com.elgato.streamdeck.soundboard."
+VOLUME_OUTPUT = "com.elgato.volume-controller.output-device-control"
 VOLUME_CONTROLLER = {
-    "com.elgato.volume-controller.output-device-control": "output",
+    VOLUME_OUTPUT: "output",
     "com.elgato.volume-controller.input-device-control": "input",
 }
 WINDOW_LAYOUT = "com.elgato.window-mover.layout"
