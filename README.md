@@ -227,13 +227,15 @@ In OBS, open **Tools → WebSocket Server Settings** and enable the server. In S
 
 Use **OBS switch scene**, **OBS toggle input mute**, or **OBS toggle recording** to control the local OBS session. Assign **OBS start streaming** and **OBS stop streaming** to separate controls, or use **OBS toggle streaming** on one control. Start and Stop leave OBS alone when it is already in the requested state. OBS manages the destination in its own streaming settings. A sequence waits for OBS to confirm stream and recording changes before advancing.
 
+On a recording or streaming toggle key, enable **Hold for 1 second to run** to require a deliberate press. This option also works on the floating controls. Recent Elgato profiles bring Record, Stream, Replay Buffer, and Replay Buffer Save into the native integration. Their Multi Actions keep explicit Start and Stop steps.
+
 Use **OBS toggle Studio Mode** to switch between the standard OBS view and its separate Preview and Program views. **OBS enable Studio Mode** and **OBS disable Studio Mode** set a specific state. On keys, the live badge and optional separate appearances follow changes made in OBS itself. A sequence waits for OBS to confirm the new state before continuing.
 
 In Studio Mode, use **OBS select Preview scene** to prepare a scene, then **OBS take Preview live** to send it to Program with the current transition. The Preview key shows which scene is staged. A sequence waits until the transition finishes and OBS confirms the expected scene is on Program.
 
 Set **Return scene when already active** on an **OBS switch scene** action to use a second scene. The key picks the return scene when its main scene is already on air. It selects the main scene from every other scene. The same setting works on dials and sequence steps.
 
-Enable **Replay Buffer** in the OBS output settings. Use **OBS start replay buffer**, **OBS save replay**, and **OBS stop replay buffer** on keys, dials, or sequence steps. OBS sets the buffer length and recording destination. Streamlux shows the saved file after OBS confirms it and waits for that confirmation before advancing a sequence. **Review profile setup** shows the original duration of imported Game Capture Flashback keys.
+Enable **Replay Buffer** in the OBS output settings. Use **OBS toggle replay buffer** on one control, or assign **OBS start replay buffer**, **OBS save replay**, and **OBS stop replay buffer** separately. OBS sets the buffer length and recording destination. Streamlux shows the saved file after OBS confirms it and waits for that confirmation before advancing a sequence. **Review profile setup** shows the original duration of imported Game Capture Flashback keys.
 
 Assign **OBS save scene screenshot** to capture the active program scene as a full-size PNG. Streamlux reports the saved file before a sequence continues. Set a destination under **Settings → OBS Studio → Screenshot folder**, or leave it blank to use the **Streamlux** folder in your Linux Pictures directory. For an imported Game Capture Screenshot key, open **Review profile setup** to find and reassign it.
 

@@ -70,6 +70,12 @@ Stream Deck 5.2.1 build 15025 bundled OBS integration 1.0. Assigning its five OB
 
 Streamlux translates standalone Scene, Mixer Audio, Source, Record, and Stream keys with supported settings. Choose scene, input, and source targets in OBS on Linux. Record and Stream run as toggles. Windows profile exports retain the original binding settings and state appearances. Legacy OBS Multi Actions continue through the SDK compatibility path. [Elgato 5.3 release notes](https://help.elgato.com/hc/en-us/articles/7268079716493-Elgato-Stream-Deck-5-3-Release-Notes)
 
+## OBS Studio output actions
+
+The OBS Studio Marketplace plugin 3.0.2.30 uses standalone toggles for Record, Stream, and Replay Buffer. In Multi Actions, state 0 starts the output and state 1 stops it. Replay Buffer Save works in both places. Streamlux preserves these assignments, both key appearances, and the original plugin settings when exporting a Windows profile. Existing assignments can be converted by reimporting the Elgato profile. [Elgato OBS Studio integration](https://help.elgato.com/hc/en-us/articles/360028239431-Elgato-Stream-Deck-OBS-Studio-Integration)
+
+For Record and Stream, the tested plugin build uses a one-second timer when `longpress` is enabled. Streamlux applies the same duration to imported keys. Releasing early or leaving the key's input context cancels the hold. Native Start and Stop steps check the output state and finish after OBS confirms it. [OBS WebSocket 5.3.4 protocol](https://github.com/obsproject/obs-websocket/blob/5.3.4/docs/generated/protocol.md)
+
 ## OBS Studio Mode
 
 The OBS Studio Marketplace plugin 3.0.2.30 ships the `com.elgato.obsstudio.studiomode` action. Its standalone key toggles Studio Mode. Inside a Multi Action, state 0 enables Studio Mode and state 1 disables it. Streamlux imports these assignments with their separate key appearances and exports the same action and states for Windows. Other Marketplace OBS assignments continue through SDK compatibility. [Elgato OBS Studio integration](https://help.elgato.com/hc/en-us/articles/360028239431-Elgato-Stream-Deck-OBS-Studio-Integration) · [Elgato SDK key states](https://docs.elgato.com/streamdeck/sdk/guides/keys/)

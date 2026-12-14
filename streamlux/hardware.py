@@ -49,6 +49,7 @@ SYMBOLS = {
     "empty": "+", "url": "↗", "app": "↗", "window_layout": "◧", "command": "›_", "obs_scene": "▦", "obs_record": "●",
     "obs_mute": "♪", "obs_source": "◈",
     "obs_stream": "↔", "obs_stream_start": "▶", "obs_stream_stop": "■",
+    "obs_record_start": "●", "obs_record_stop": "■", "obs_replay_toggle": "↔",
     "obs_replay_start": "▶", "obs_replay_stop": "■", "obs_replay_save": "↶",
     "obs_screenshot": "▣",
     "obs_studio_mode": "◫", "obs_studio_enable": "◫", "obs_studio_disable": "◫",

@@ -160,10 +160,13 @@ from .obs import (
 )
 from .obs_compat import (
     OBS_KEY_STATES,
+    OBS_OUTPUT_HOLD,
+    OBS_OUTPUT_HOLD_KINDS,
     OBS_STATE_APPEARANCES,
     OBS_STUDIO_MODES,
     OBS_TARGET_COLLECTION,
     classic_obs,
+    obs_output_hold,
     obs_state_appearances,
     original_obs,
 )
@@ -3941,6 +3944,9 @@ class MainWindow(Gtk.ApplicationWindow):
         app_hold = Gtk.CheckButton(label="Hold to close this app’s windows",
                                    active=binding.kind == "app" and hold_to_close(binding.settings))
         self.editor.append(app_hold)
+        obs_hold = Gtk.CheckButton(label="Hold for 1 second to run",
+                                   active=obs_output_hold(binding.kind, binding.settings))
+        self.editor.append(obs_hold)
         imported_app = elgato_open_app(binding.settings) if binding.kind == "app" else None
         force_quit = label("Imported Force quit. Enable this option to request a normal window close.", "subtle")
         force_quit.set_wrap(True)
@@ -4291,6 +4297,7 @@ class MainWindow(Gtk.ApplicationWindow):
             application.set_visible(kind in APPLICATION_ACTIONS)
             app_focus.set_visible(kind == "app")
             app_hold.set_visible(kind == "app" and group == "keys")
+            obs_hold.set_visible(kind in OBS_OUTPUT_HOLD_KINDS and group == "keys")
             force_quit.set_visible(app_hold.get_visible() and imported_app is not None
                                    and imported_app.get("long_press") == "force_kill"
                                    and "hold_to_close" not in binding.settings)
@@ -4545,6 +4552,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 settings = {**settings, **app_focus.changes()}
             if kind == "app" and group == "keys" and app_hold.get_active() != hold_to_close(settings):
                 settings = {**settings, "hold_to_close": app_hold.get_active()}
+            if obs_hold.get_visible() and obs_hold.get_active() != obs_output_hold(kind, settings):
+                settings = {**settings, OBS_OUTPUT_HOLD: obs_hold.get_active()}
             if kind == "close_app" and binding.settings.get("elgato_close") is True:
                 settings = binding.settings.copy()
             if action_settings is not None:
@@ -7230,6 +7239,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def run_obs(self, binding):
         kind, name = binding.kind, binding.value
+        if obs_output_hold(kind, binding.settings):
+            raise ValueError("Hold the assigned key for 1 second to run this OBS action")
         if kind in OBS_TARGETS and not name.strip():
             raise ValueError(f"Enter or choose an OBS {OBS_TARGETS[kind]}")
 
@@ -7248,10 +7259,10 @@ class MainWindow(Gtk.ApplicationWindow):
             elif kind == "obs_source":
                 state = "showing" if data["sceneItemEnabled"] else "hiding"
                 self.flash(f"OBS is {state} {name}")
-            elif kind == "obs_record":
+            elif kind in {"obs_record", "obs_record_start", "obs_record_stop"}:
                 state = "started" if data["outputActive"] else "stopped"
                 self.flash(f"OBS recording {state}")
-            elif kind in {"obs_replay_start", "obs_replay_stop"}:
+            elif kind in {"obs_replay_toggle", "obs_replay_start", "obs_replay_stop"}:
                 state = "started" if data["outputActive"] else "stopped"
                 self.flash(f"OBS replay buffer {state}")
             elif kind == "obs_replay_save":

@@ -74,11 +74,14 @@ from .model import (
 from .obs_compat import (
     ELGATO_OBS_ACTIONS,
     ELGATO_OBS_OWNER,
+    OBS_OUTPUT_EXPORTS,
+    OBS_OUTPUT_HOLD_KINDS,
     OBS_STUDIO_MODE_ACTION,
     OBS_STUDIO_MODES,
     OBS_STUDIO_OWNER,
     OBS_STUDIO_STATES,
     OBS_STUDIO_TAKE_ACTION,
+    obs_output_hold,
     original_obs,
 )
 from .panel_target import windows_panel_settings
@@ -452,12 +455,27 @@ class ActionPackage:
         settings["outputType"] = ""
         return self.record(SOUNDBOARD + "playaudio", binding, settings, resources={"file": self.attach(asset, data)})
 
-    def action(self, binding, current, *, controller="Keypad", multi=False):
+    def action(self, binding, current, *, controller="Keypad", multi=False, key_hold=True):
         kind, value = binding.kind, binding.value
         if kind == "empty":
             return None
         if kind == "plugin":
             return self.plugin_record(binding, controller, multi=multi)
+        if not key_hold and obs_output_hold(kind, binding.settings):
+            raise ValueError("A protected OBS output needs a standalone key")
+        original = original_obs(kind, binding.settings)
+        if kind in OBS_OUTPUT_EXPORTS and (original is None or original[0] not in ELGATO_OBS_ACTIONS):
+            action, name, variants = OBS_OUTPUT_EXPORTS[kind]
+            if controller != "Keypad" or variants and multi != (kind in variants):
+                raise ValueError(f"Windows OBS {name} uses a toggle on keys and Start or Stop inside Multi Actions")
+            settings = original[1].copy() if original else {}
+            if kind in OBS_OUTPUT_HOLD_KINDS and ("longpress" in settings or obs_output_hold(kind, binding.settings)):
+                settings["longpress"] = obs_output_hold(kind, binding.settings)
+            states = [self.state(binding.plugin_face(index), include_style_defaults=False) for index in (0, 1)]
+            owner = binding.plugin_source if binding.plugin_source.get("UUID") == OBS_STUDIO_OWNER["UUID"] else OBS_STUDIO_OWNER
+            record = self.record(action, binding, settings, name=name, plugin=owner, states=states)
+            record["State"] = variants.index(kind) if multi and variants else binding.plugin_initial_state
+            return record
         if kind in OBS_STUDIO_MODES or kind == "obs_studio_take":
             take = kind == "obs_studio_take"
             if controller != "Keypad" or (not take and multi != (kind in OBS_STUDIO_STATES)):
@@ -470,9 +488,11 @@ class ActionPackage:
             record = self.record(action, binding, name=name, plugin=owner or OBS_STUDIO_OWNER, states=states)
             record["State"] = OBS_STUDIO_STATES.index(kind) if multi and not take else binding.plugin_initial_state
             return record
-        if original := original_obs(kind, binding.settings):
+        if original:
             action, settings = original
             name = ELGATO_OBS_ACTIONS[action][1]
+            if obs_output_hold(kind, binding.settings):
+                raise ValueError(f"{name} needs a hold-capable OBS assignment in Windows")
             if controller != "Keypad" or multi:
                 raise ValueError(f"{name} can be shared as a standalone Windows OBS key")
             states = [self.state(binding.plugin_face(index), include_style_defaults=False)
@@ -586,7 +606,7 @@ class ActionPackage:
         if kind == "delay":
             return self.record(MULTI + "delay", binding, {"delay": int(value)})
         if kind == "key_gestures":
-            children = [self.action(item, current) for item in binding.steps]
+            children = [self.action(item, current, key_hold=False) for item in binding.steps]
             if not any(children):
                 raise ValueError("Assign at least one key gesture before exporting")
             return self.record(KEY_LOGIC, binding, children=children)
@@ -678,7 +698,7 @@ class ActionPackage:
             binding = bindings.get(mode)
             if binding and mode == "ccw" and binding.kind in {"brightness", "volume"}:
                 binding = replace(binding, value=str(-int(binding.value)))
-            children.append(self.action(binding, current) if binding else None)
+            children.append(self.action(binding, current, key_hold=False) if binding else None)
         if not any(children):
             return None
         return self.record(ADAPTOR, Binding(), children=children)
@@ -689,7 +709,8 @@ class ActionPackage:
             layer = {mode: binding for mode in DIAL_MODES if (binding := page.dial_binding(index, mode))}
             return self.dial_layer(layer, page)
         if stack.wheel:
-            children = [self.action(layer["press"], page) if "press" in layer else None for layer in stack.layers]
+            children = [self.action(layer["press"], page, key_hold=False) if "press" in layer else None
+                        for layer in stack.layers]
         else:
             children = [self.dial_layer(layer, page) for layer in stack.layers]
         return self.record(ACTION_WHEEL if stack.wheel else DIAL_STACK, Binding(),

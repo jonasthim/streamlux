@@ -2,12 +2,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from streamlux.obs import (
     CONFIG_EVENTS,
     OUTPUT_EVENTS,
     GLib,
     ObsClient,
+    ObsRequest,
     ObsSettings,
     ObsSource,
     Soup,
@@ -518,6 +520,24 @@ class ObsTests(unittest.TestCase):
             self.assertEqual(results[-1], ({"outputActive": active_result}, None, events))
             self.assertIsNone(client.active)
         self.assertEqual(subscriptions, [OUTPUT_EVENTS] * len(cases))
+
+    def test_replay_toggle_uses_the_confirmed_start_and_stop_commands(self):
+        client = ObsClient()
+        self.addCleanup(client.close)
+        for active, command, terminal in ((False, "StartReplayBuffer", "STARTED"), (True, "StopReplayBuffer", "STOPPED")):
+            with self.subTest(command=command), patch.object(client, "send_request") as send, patch.object(client, "finish") as finish:
+                request = ObsRequest(client, ObsSettings(), "GetReplayBufferStatus", {},
+                                     output_command="ToggleReplayBuffer")
+                client.output_reply(request, {"outputActive": active})
+                self.assertEqual(request.name, command)
+                send.assert_called_once_with(request)
+                client.output_reply(request, {})
+                finish.assert_not_called()
+                client.output_changed(request, {
+                    "eventType": "ReplayBufferStateChanged",
+                    "eventData": {"outputState": f"OBS_WEBSOCKET_OUTPUT_{terminal}"},
+                })
+                finish.assert_called_once_with(request, data={"outputActive": not active})
 
     def test_replay_save_waits_for_acknowledgment_and_the_saved_path(self):
         server = Soup.Server()

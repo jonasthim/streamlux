@@ -14,6 +14,20 @@ ELGATO_OBS_ACTIONS = {
 OBS_STUDIO_MODE_ACTION = "com.elgato.obsstudio.studiomode"
 OBS_STUDIO_TAKE_ACTION = "com.elgato.obsstudio.transitionstudio"
 OBS_STUDIO_OWNER = {"UUID": "com.elgato.obsstudio", "Name": "OBS Studio", "Version": "3.0.2.30"}
+OBS_OUTPUT_IMPORTS = {
+    "com.elgato.obsstudio.record": ("Record", "obs_record", ("obs_record_start", "obs_record_stop")),
+    "com.elgato.obsstudio.stream": ("Stream", "obs_stream", ("obs_stream_start", "obs_stream_stop")),
+    "com.elgato.obsstudio.replaybuffer": ("Replay Buffer", "obs_replay_toggle", ("obs_replay_start", "obs_replay_stop")),
+    "com.elgato.obsstudio.replaybuffer.save": ("Replay Buffer Save", "obs_replay_save", ()),
+}
+OBS_OUTPUT_EXPORTS = {
+    kind: (action, name, variants)
+    for action, (name, toggle, variants) in OBS_OUTPUT_IMPORTS.items()
+    for kind in (toggle, *variants)
+}
+OBS_OUTPUT_HOLD = "obs_output_hold"
+OBS_OUTPUT_HOLD_KINDS = {"obs_record", "obs_stream"}
+OBS_OUTPUT_HOLD_MS = 1000
 OBS_STUDIO_MODES = {"obs_studio_mode": None, "obs_studio_enable": True, "obs_studio_disable": False}
 OBS_STUDIO_STATES = ("obs_studio_enable", "obs_studio_disable")
 TARGET_FIELDS = {"sceneCollection", "sceneId", "sceneItemId", "sourceId"}
@@ -35,10 +49,13 @@ OBS_TARGET_COLLECTION = "obs_target_collection"
 OBS_STATE_APPEARANCES = "obs_state_appearances"
 OBS_KEY_OUTPUTS = {
     "obs_record": "record",
+    "obs_record_start": "record",
+    "obs_record_stop": "record",
     "obs_stream": "stream",
     "obs_stream_start": "stream",
     "obs_stream_stop": "stream",
     "obs_replay_start": "replay",
+    "obs_replay_toggle": "replay",
     "obs_replay_stop": "replay",
     "obs_replay_save": "replay",
 }
@@ -119,6 +136,20 @@ def elgato_obs_kind(action, settings):
     return None
 
 
+def modern_obs_output(action, settings):
+    if not isinstance(action, str) or not isinstance(settings, dict):
+        return None
+    output = OBS_OUTPUT_IMPORTS.get(action)
+    if not settings or (output and output[1] in OBS_OUTPUT_HOLD_KINDS
+                        and settings.keys() == {"longpress"} and type(settings["longpress"]) is bool):
+        return output
+    return None
+
+
+def obs_output_hold(kind, settings):
+    return kind in OBS_OUTPUT_HOLD_KINDS and settings.get(OBS_OUTPUT_HOLD) is True
+
+
 def original_obs(kind, settings):
     original = settings.get("elgato_obs")
     if isinstance(original, dict):
@@ -126,6 +157,8 @@ def original_obs(kind, settings):
         if kind in OBS_STUDIO_MODES and action == OBS_STUDIO_MODE_ACTION and source == {}:
             return action, source
         if kind == "obs_studio_take" and action == OBS_STUDIO_TAKE_ACTION and source == {}:
+            return action, source
+        if (output := modern_obs_output(action, source)) and kind in (output[1], *output[2]):
             return action, source
         if elgato_obs_kind(action, source) == kind:
             return action, source

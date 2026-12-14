@@ -42,7 +42,7 @@ from streamlux.model import (
     Store,
     Workspace,
 )
-from streamlux.obs_compat import OBS_STATE_APPEARANCES
+from streamlux.obs_compat import OBS_STATE_APPEARANCES, obs_output_hold
 from streamlux.profile_setup import setup_issues
 from streamlux.panel_target import panel_profile, panel_target
 from streamlux.resource_assets import store_resource
@@ -54,6 +54,56 @@ from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_modern_obs_outputs_keep_toggles_explicit_steps_and_long_press_on_round_trip(self):
+        plugin = "com.elgato.obsstudio"
+        outputs = {
+            "record": ("obs_record", ("obs_record_start", "obs_record_stop"), {"longpress": True}),
+            "stream": ("obs_stream", ("obs_stream_start", "obs_stream_stop"), {"longpress": False}),
+            "replaybuffer": ("obs_replay_toggle", ("obs_replay_start", "obs_replay_stop"), {}),
+            "replaybuffer.save": ("obs_replay_save", (), {}),
+        }
+        faces = [{"Title": "On"}, {"Title": "Off"}]
+        originals = {}
+        steps = []
+        expected = []
+        for index, (suffix, (kind, variants, settings)) in enumerate(outputs.items()):
+            record = {"UUID": f"{plugin}.{suffix}", "State": 1, "States": faces, "Settings": settings}
+            originals[f"{index},0"] = record
+            for state, step_kind in enumerate(variants or (kind,)):
+                steps.append({**record, "State": state})
+                expected.append(step_kind)
+        originals["4,0"] = {"UUID": "com.elgato.streamdeck.multiactions.routine",
+                            "Actions": [{"Actions": steps}]}
+        originals["0,1"] = {**originals["0,0"], "Settings": {"longpress": "true"}}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source = root / "obs.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("obs.sdProfile/manifest.json", json.dumps({"Name": "Outputs", "Actions": originals}))
+            profile, = read_profiles(source)
+            workspace = Workspace.from_data(Workspace(profiles=[profile]).to_data())
+            keys = workspace.profile.pages[0].keys
+            self.assertEqual([keys[f"{i},0"].kind for i in range(4)], [output[0] for output in outputs.values()])
+            self.assertEqual([step.kind for step in keys["4,0"].steps], expected)
+            self.assertTrue(obs_output_hold(keys["0,0"].kind, keys["0,0"].settings))
+            self.assertFalse(obs_output_hold(keys["1,0"].kind, keys["1,0"].settings))
+            self.assertEqual(keys["0,1"].kind, "plugin")
+            output = root / "windows.streamDeckProfile"
+            plan = prepare_elgato_profile(Store(root / "workspace.json"), workspace.profile, "Stream Deck MK.2")
+            self.assertEqual(plan.omissions, [])
+            plan.save(output)
+            with zipfile.ZipFile(output) as archive:
+                actions = {address: record for path in archive.namelist() if path.endswith("/manifest.json")
+                           for controller in json.loads(archive.read(path)).get("Controllers", [])
+                           if controller["Type"] == "Keypad" for address, record in (controller["Actions"] or {}).items()}
+            restored_steps = actions["4,0"]["Actions"][0]["Actions"]
+            pairs = [(actions[f"{i},0"], originals[f"{i},0"]) for i in range(4)]
+            for record, original in (*pairs, *zip(restored_steps, steps, strict=True)):
+                self.assertEqual(record["Plugin"]["UUID"], plugin)
+                self.assertEqual([record[key] for key in ("UUID", "Settings", "State")],
+                                 [original[key] for key in ("UUID", "Settings", "State")])
+                self.assertEqual([face["Title"] for face in record["States"]], ["On", "Off"])
+
     def test_modern_obs_transition_round_trips_as_a_key_and_multi_step(self):
         identity = "com.elgato.obsstudio.transitionstudio"
         transition = {"UUID": identity, "Settings": {}, "State": 1,

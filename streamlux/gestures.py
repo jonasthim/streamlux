@@ -7,6 +7,7 @@ from gi.repository import GLib
 
 from .actions import hold_to_close
 from .model import Binding
+from .obs_compat import OBS_OUTPUT_HOLD, OBS_OUTPUT_HOLD_MS, obs_output_hold
 
 DOUBLE_PRESS_MS = 250
 HOLD_MS = 550
@@ -17,6 +18,8 @@ def _key_actions(binding):
         return binding.steps
     if binding and binding.kind == "app" and hold_to_close(binding.settings):
         return [binding, Binding(), Binding("close_app", value=binding.value)]
+    if binding and obs_output_hold(binding.kind, binding.settings):
+        return [Binding(), Binding(), replace(binding, settings={**binding.settings, OBS_OUTPUT_HOLD: False})]
     return None
 
 
@@ -27,6 +30,7 @@ class Press:
     phase: str = "first"
     timer: int | None = None
     folder_exit_ms: int | None = None
+    hold_ms: int = HOLD_MS
 
     def action(self, index):
         action = self.actions[index]
@@ -48,14 +52,16 @@ class KeyGestures:
                 actions = _key_actions(binding)
                 if actions is None:
                     return False
-                press = self.pending[address] = Press(actions, available, folder_exit_ms=binding.folder_exit_ms)
+                hold_ms = OBS_OUTPUT_HOLD_MS if obs_output_hold(binding.kind, binding.settings) else HOLD_MS
+                press = self.pending[address] = Press(actions, available, folder_exit_ms=binding.folder_exit_ms,
+                                                      hold_ms=hold_ms)
             elif press.phase == "between":
                 self._clear_timer(press)
                 press.phase = "second"
             else:
                 return True
             if press.actions[2].kind != "empty":
-                press.timer = self.schedule(HOLD_MS, self._timed, address, press, 2)
+                press.timer = self.schedule(press.hold_ms, self._timed, address, press, 2)
         elif press and press.phase != "between":
             self._clear_timer(press)
             if press.phase == "held":

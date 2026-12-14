@@ -20,10 +20,13 @@ from .obs_compat import OBS_STUDIO_MODES
 OBS_TARGETS = {"obs_scene": "scene", "obs_preview_scene": "scene", "obs_mute": "input"}
 OBS_OUTPUT_ACTIONS = {
     "obs_record": "ToggleRecord",
+    "obs_record_start": "StartRecord",
+    "obs_record_stop": "StopRecord",
     "obs_stream": "ToggleStream",
     "obs_stream_start": "StartStream",
     "obs_stream_stop": "StopStream",
     "obs_replay_start": "StartReplayBuffer",
+    "obs_replay_toggle": "ToggleReplayBuffer",
     "obs_replay_stop": "StopReplayBuffer",
     "obs_replay_save": "SaveReplayBuffer",
 }
@@ -44,6 +47,8 @@ TRIGGER_STUDIO_TRANSITION = "TriggerStudioModeTransition"
 OUTPUT_STATES = {"OBS_WEBSOCKET_OUTPUT_STARTED": True, "OBS_WEBSOCKET_OUTPUT_STOPPED": False}
 OUTPUT_NOTIFICATIONS = {
     "ToggleRecord": "RecordStateChanged",
+    "StartRecord": "RecordStateChanged",
+    "StopRecord": "RecordStateChanged",
     "ToggleStream": "StreamStateChanged",
     "StartStream": "StreamStateChanged",
     "StopStream": "StreamStateChanged",
@@ -52,10 +57,13 @@ OUTPUT_NOTIFICATIONS = {
     "SaveReplayBuffer": "ReplayBufferSaved",
 }
 OUTPUT_COMMANDS = {
+    "StartRecord": ("GetRecordStatus", True),
+    "StopRecord": ("GetRecordStatus", False),
     "StartStream": ("GetStreamStatus", True),
     "StopStream": ("GetStreamStatus", False),
     "StartReplayBuffer": ("GetReplayBufferStatus", True),
     "StopReplayBuffer": ("GetReplayBufferStatus", False),
+    "ToggleReplayBuffer": ("GetReplayBufferStatus", None),
 }
 OUTPUT_NAMES = {
     "RecordStateChanged": "recording",
@@ -533,16 +541,21 @@ class ObsClient:
             request.replay_acknowledged = True
             self.confirm_replay(request)
             return
-        state = OUTPUT_COMMANDS[request.name][1] if request.name in OUTPUT_COMMANDS else response["outputActive"]
-        if type(state) is not bool:
-            raise TypeError("Invalid OBS output state")
         if request.output_command is not None and request.name != request.output_command:
+            state = response["outputActive"]
+            if type(state) is not bool:
+                raise TypeError("Invalid OBS output state")
+            if request.output_command == "ToggleReplayBuffer":
+                request.output_command = "StopReplayBuffer" if state else "StartReplayBuffer"
             if state is OUTPUT_COMMANDS[request.output_command][1]:
                 self.finish(request, data={"outputActive": state})
             else:
                 request.name = request.output_command
                 self.send_request(request)
             return
+        state = OUTPUT_COMMANDS[request.name][1] if request.name in OUTPUT_COMMANDS else response["outputActive"]
+        if type(state) is not bool:
+            raise TypeError("Invalid OBS output state")
         request.requested_output = state
         self.confirm_output(request)
 

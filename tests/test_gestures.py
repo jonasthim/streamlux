@@ -2,6 +2,7 @@ import unittest
 
 from streamlux.gestures import DOUBLE_PRESS_MS, HOLD_MS, KeyGestures
 from streamlux.model import Binding
+from streamlux.obs_compat import OBS_OUTPUT_HOLD, OBS_OUTPUT_HOLD_MS, obs_output_hold
 
 
 class GestureTest(unittest.TestCase):
@@ -53,6 +54,23 @@ class GestureTest(unittest.TestCase):
         self.press(False)
         self.assertEqual(self.events, [("3", 1, ("keys", "0,0"))])
         self.assertEqual(self.timers, {})
+
+    def test_protected_obs_output_cancels_on_early_release_or_context_loss(self):
+        self.binding = Binding("obs_stream", settings={OBS_OUTPUT_HOLD: True})
+        self.gestures.dispatch = lambda action, *_: self.events.append((action.kind, action.settings))
+        self.tap()
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.timers, {})
+        self.press(True)
+        _, callback, args = next(iter(self.timers.values()))
+        self.gestures.cancel()
+        callback(*args)
+        self.assertEqual(self.events, [])
+        self.press(True)
+        self.fire(OBS_OUTPUT_HOLD_MS)
+        self.press(False)
+        self.assertEqual(self.events, [("obs_stream", {OBS_OUTPUT_HOLD: False})])
+        self.assertTrue(obs_output_hold(self.binding.kind, self.binding.settings))
 
     def test_application_tap_and_hold_share_the_reassigned_desktop_entry(self):
         target = "dev.streamlux.QaClose.desktop"
