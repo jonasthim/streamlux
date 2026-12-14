@@ -73,7 +73,7 @@ from .backup import (
 )
 from .browser_editor import BrowserField
 from .deck_runtime import DeckRuntime
-from .device_check import CHECK_MODELS, DeviceCheck, load_completed_report, write_report
+from .device_check import CHECK_MODELS, INPUT_STEPS, DeviceCheck, load_completed_report, write_report
 from .elgato_export import (
     ELGATO_ACTION_EXTENSION,
     ELGATO_BACKUP_EXTENSION,
@@ -2246,6 +2246,17 @@ class MainWindow(Gtk.ApplicationWindow):
         for control in (self.check_start, self.check_confirm, self.check_retry, self.check_stop, self.check_save):
             controls.append(control)
         check.append(controls)
+        self.check_results = Gtk.Grid(column_spacing=16, row_spacing=6, margin_top=4)
+        for column, title in enumerate(("Input", "Before reconnect", "After reconnect")):
+            self.check_results.attach(label(title, "field-label"), column, 0, 1, 1)
+        self.check_input_cells = {}
+        for row, (event, (name, _prompt)) in enumerate(INPUT_STEPS.items(), start=1):
+            self.check_results.attach(label(name, "subtle"), 0, row, 1, 1)
+            before, after = label(), label()
+            for column, cell in enumerate((before, after), start=1):
+                self.check_results.attach(cell, column, row, 1, 1)
+            self.check_input_cells[event] = before, after
+        check.append(self.check_results)
         self.last_check_row = box(spacing=8)
         self.last_check_summary = label("", "subtle")
         self.last_check_summary.set_wrap(True)
@@ -2288,9 +2299,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.check_start.set_visible(not active)
         self.check_start.set_sensitive(not active and self.can_check_device())
         self.check_confirm.set_visible(active and check.confirmable)
+        if active and check.confirmable:
+            self.check_confirm.set_label(check.confirmation)
         self.check_retry.set_visible(active and check.retryable)
         self.check_stop.set_visible(active)
         self.check_save.set_visible(check is not None)
+        self.check_results.set_visible(check is not None)
+        if check is not None:
+            pending = "Pending" if active else "Unrecorded"
+            for event, results in check.input_results().items():
+                for cell, result in zip(self.check_input_cells[event], results, strict=True):
+                    cell.set_text(result or pending)
+                    if result:
+                        cell.remove_css_class("subtle")
+                    else:
+                        cell.add_css_class("subtle")
         last_report = self.last_device_check
         show_last = last_report is not None and (check is None or check.phase != "complete")
         self.last_check_row.set_visible(show_last)

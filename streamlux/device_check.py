@@ -13,16 +13,21 @@ from .storage import atomic_file
 CHECK_MODELS = {"Stream Deck +": "0084", "Stream Deck + XL": "00c6"}
 REPORT_VERSION = 3
 MAX_SAVED_REPORT_BYTES = 64 * 1024
-INPUT_PROMPTS = {
-    "key_press": "Press and release a key.",
-    "counterclockwise": "Turn a dial counterclockwise.",
-    "clockwise": "Turn a dial clockwise.",
-    "dial_press": "Press and release a dial.",
-    "touch_tap": "Tap the touch strip once.",
+INPUT_STEPS = {
+    "key_press": ("Key press", "Press and release a key."),
+    "counterclockwise": ("Turn counterclockwise", "Turn a dial counterclockwise."),
+    "clockwise": ("Turn clockwise", "Turn a dial clockwise."),
+    "dial_press": ("Dial press", "Press and release a dial."),
+    "touch_tap": ("Touch strip tap", "Tap the touch strip once."),
 }
 INPUT_PHASES = {"input", "reconnected_input"}
 RECONNECTED_PHASES = {"repaint", "verify_reconnected_display", "reconnected_input"}
 RESTORE_PHASES = {"restore", "verify_restored_display"}
+DISPLAY_CONFIRMATIONS = {
+    "verify_first_display": "I see CHECK 1",
+    "verify_reconnected_display": "I see CHECK 2",
+    "verify_restored_display": "Confirm restored profile",
+}
 PROMPTS = {
     "verify_first_display": "Look for CHECK 1 on the deck keys and touch strip.",
     "unplug": "Unplug the deck and wait for Streamlux to detect it.",
@@ -30,7 +35,6 @@ PROMPTS = {
     "repaint": "Waiting for the deck to redraw.",
     "verify_reconnected_display": "Look for CHECK 2 on the deck keys and touch strip.",
     "restore": "Restoring the profile display and saved brightness.",
-    "verify_restored_display": "Check that your profile is back on the keys and touch strip at its saved brightness.",
     "complete": "Device check complete.",
     "canceled": "Device check canceled.",
 }
@@ -171,6 +175,21 @@ def check_page(layout, title):
     }, dials={f"{i}:press": Binding("paste_text", title) for i in range(layout.dials)})
 
 
+def input_result(event, observation):
+    if observation is None:
+        return ""
+    if event == "touch_tap":
+        return "Tap received"
+    if event == "key_press":
+        return f"Key {observation['control']}"
+    if event == "dial_press":
+        return f"Dial {observation['control']}"
+    dial = observation["dial"]
+    ticks = abs(observation["ticks"])
+    unit = "detent" if ticks == 1 else "detents"
+    return f"Dial {dial} · {ticks} {unit}"
+
+
 class DeviceCheck:
     def __init__(self, layout, identity, session, starting_brightness):
         self.started = datetime.now(UTC).isoformat()
@@ -195,7 +214,11 @@ class DeviceCheck:
 
     @property
     def confirmable(self):
-        return self.phase in {"verify_first_display", "verify_reconnected_display", "verify_restored_display"}
+        return self.phase in DISPLAY_CONFIRMATIONS
+
+    @property
+    def confirmation(self):
+        return DISPLAY_CONFIRMATIONS.get(self.phase, "")
 
     @property
     def retryable(self):
@@ -213,9 +236,11 @@ class DeviceCheck:
     def prompt(self):
         if self.phase in INPUT_PHASES:
             observations = self.input_observations
-            prompt = next((prompt for event, prompt in INPUT_PROMPTS.items() if event not in observations),
+            prompt = next((prompt for event, (_, prompt) in INPUT_STEPS.items() if event not in observations),
                           "Waiting for the deck to show the test pattern.")
             return f"After reconnect · {prompt}" if self.phase == "reconnected_input" else prompt
+        if self.phase == "verify_restored_display":
+            return f"Check that your profile is back on the keys and touch strip at {self.starting_brightness}% brightness."
         if self.retryable:
             if self.reopen_error:
                 return f"Streamlux will retry opening the deck. {self.reopen_error}"
@@ -225,6 +250,11 @@ class DeviceCheck:
     @property
     def input_observations(self):
         return self.observed["reconnected_input"] if self.phase == "reconnected_input" else self.observed
+
+    def input_results(self):
+        passes = (self.observed, self.observed.get("reconnected_input", {}))
+        return {event: tuple(input_result(event, observations.get(event)) for observations in passes)
+                for event in INPUT_STEPS}
 
     def capture(self, session, group, index, mode, value):
         if self.phase not in INPUT_PHASES or session is not self.session:
@@ -246,7 +276,7 @@ class DeviceCheck:
         self.advance_input()
 
     def advance_input(self):
-        if not all(event in self.input_observations for event in INPUT_PROMPTS):
+        if not all(event in self.input_observations for event in INPUT_STEPS):
             return
         if self.phase == "reconnected_input":
             self.phase = "restore"

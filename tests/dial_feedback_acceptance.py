@@ -371,6 +371,8 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     check = win.device_check
     wait_until(lambda: check.observed.get("initial_frame_written"))
     assert win.hardware.last_brightness == transport.brightness == 80
+    assert win.check_results.get_visible()
+    assert all(cell.get_text() == "Pending" for cells in win.check_input_cells.values() for cell in cells)
     pattern = transport.screen
     first_keys = dict(transport.keys)
     assert len(first_keys) == deck.key_count()
@@ -380,6 +382,9 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     wait_until(lambda: win.check_confirm.get_visible())
     assert win.deck_page.id == page_id
     assert "CHECK 1" in win.check_prompt.get_text()
+    assert win.check_confirm.get_label() == "I see CHECK 1"
+    assert tuple(cell.get_text() for cell in win.check_input_cells["key_press"]) == ("Key 1", "Pending")
+    assert win.check_input_cells["clockwise"][0].get_text() == f"Dial {dial + 1} · 1 detent"
     reject_confirmation_during_usb_failure(check)
     win.check_confirm.emit("clicked")
     assert check.phase == "unplug"
@@ -399,6 +404,7 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     wait_until(lambda: check.phase == "verify_reconnected_display")
     assert not win.check_retry.get_visible()
     assert "CHECK 2" in win.check_prompt.get_text()
+    assert win.check_confirm.get_label() == "I see CHECK 2"
     reconnected_pattern = transport.screen
     assert reconnected_pattern != pattern and transport.keys.keys() == first_keys.keys()
     assert all(transport.keys[index] != image for index, image in first_keys.items())
@@ -416,6 +422,9 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     reopened_dial = (dial + 1) % deck.dial_count()
     exercise_inputs(1, reopened_dial)
     wait_until(lambda: len(check.observed["reconnected_input"]) == 4)
+    assert tuple(cell.get_text() for cell in win.check_input_cells["key_press"]) == ("Key 1", "Key 2")
+    assert win.check_input_cells["counterclockwise"][1].get_text() == f"Dial {reopened_dial + 1} · 1 detent"
+    assert tuple(cell.get_text() for cell in win.check_input_cells["touch_tap"]) == ("Tap received", "Pending")
     assert check.phase == "reconnected_input" and transport.screen == reconnected_pattern
     assert win.deck_page.id == page_id and win.workspace.brightness == 40
     transport.press(dial, True)
@@ -423,7 +432,10 @@ def exercise_device_check(win, store, inventory, deck, transport, wait_until, di
     transport.touch(left + 30, 30)
     wait_until(lambda: check.phase == "verify_restored_display")
     assert check.active and win.check_confirm.get_visible()
-    assert "profile is back" in win.check_prompt.get_text()
+    assert "profile is back" in win.check_prompt.get_text() and "40% brightness" in win.check_prompt.get_text()
+    assert win.check_confirm.get_label() == "Confirm restored profile"
+    assert win.check_input_cells["touch_tap"][1].get_text() == "Tap received"
+    print("The USB check showed both input passes and the expected display and brightness confirmations.")
     assert win.hardware.last_brightness == transport.brightness == win.workspace.brightness == 40
     assert transport.brightness_writes[first_write:] == [80, 80, 40]
     print("The USB check wrote 80% before and after reconnect, then restored the saved 40%.")
