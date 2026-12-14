@@ -191,7 +191,9 @@ On X11 and when focus integration is available on Wayland, a paste checks that t
 
 **Play sound** plays a local clip or picks a random clip from a folder. Each binding has its own output, volume, fades, and playback mode. A sequence can wait for a clip to finish before proceeding. **Stop soundboard** stops audio started by Streamlux. Native packages include the GStreamer playback dependencies for WAV, FLAC, MP3, and AAC in M4A. Source and portable builds need the system's GStreamer playback, good, libav, and PipeWire plug-ins, the Gst introspection data, and the PipeWire utilities in a running PipeWire session.
 
-**Control audio device** adjusts volume, sets a percentage, or changes mute for a playback output or recording input. Choose a named device to keep controlling it when the system default changes. Use a positive step in both dial-turn slots to raise volume clockwise and lower it counterclockwise. If a named device is offline, Streamlux reports it in Activity. Audio device controls use WirePlumber.
+To set up a volume dial, select it, choose **Adjust volume** or an audio-device or application step, and save with **Use both turns and press to mute** enabled. With a positive step, clockwise turns raise the volume and counterclockwise turns lower it. Pressing the dial toggles mute. On Stream Deck + dial stacks, tap the strip to mute. Turn off the option to edit one trigger at a time.
+
+**Control audio device** adjusts volume, sets a percentage, or changes mute for a playback output or recording input. Choose a named device to keep controlling it when the system default changes. If a named device is offline, Streamlux reports it in Activity. Audio device controls use WirePlumber.
 
 **Control application audio** adjusts or mutes a selected app’s playback streams. Start playback in the app, select it in the binding editor, and choose a volume step, fixed percentage, or mute operation. You can use the action on keys, dials, or in sequences. The saved target works again after the app restarts and resumes playback. With multiple streams, **Toggle mute** mutes them together if any is unmuted and unmutes them together when all are muted.
 

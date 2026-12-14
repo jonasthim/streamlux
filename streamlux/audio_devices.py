@@ -3,7 +3,8 @@
 import json
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from math import cbrt, isfinite
 
 from gi.repository import Gio, GLib
@@ -170,6 +171,18 @@ def audio_adjustment(operation, value, ticks):
         delta = amount * ticks
         return f"{min(abs(delta), 100)}%{'+' if delta > 0 else '-'}"
     raise ValueError("Set a volume from 0 to 100 or a nonzero step from -100 to 100")
+
+
+def volume_dial_bindings(binding):
+    """Translate a shared dial assignment into two turns and a mute press."""
+    if binding.kind == "volume":
+        mute = replace(deepcopy(binding), kind="mute", value="")
+    elif binding.kind in AUDIO_KINDS and binding.settings.get("audio_operation") == "adjust":
+        mute = replace(deepcopy(binding), value="")
+        mute.settings["audio_operation"] = "toggle"
+    else:
+        return {}
+    return {"press": mute, "cw": deepcopy(binding), "ccw": deepcopy(binding)}
 
 
 @dataclass

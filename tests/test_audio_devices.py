@@ -1,11 +1,27 @@
 import unittest
 
-from streamlux.audio_devices import PlaybackStream, playback_applications
+from streamlux.actions import command
+from streamlux.audio_devices import PlaybackStream, playback_applications, volume_dial_bindings
 from streamlux.audio_monitor import AudioReading, audio_title, summarize_application
 from streamlux.model import Binding
 
 
 class PlaybackApplicationsTest(unittest.TestCase):
+    def test_volume_dial_assigns_both_turns_and_mutes_the_same_target(self):
+        controls = volume_dial_bindings(Binding("volume", "System sound", "5"))
+        self.assertEqual(command(controls["cw"], 2)[-1], "10%+")
+        self.assertEqual(command(controls["ccw"], -1)[-1], "5%-")
+        self.assertEqual(command(controls["press"], 1), ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+        for kind, target in (("audio_device", "sink"), ("audio_app", "id:test.player")):
+            controls = volume_dial_bindings(Binding(kind, "Sound", "3", settings={
+                "audio_operation": "adjust", "audio_target": target,
+            }))
+            self.assertEqual(controls["cw"], controls["ccw"])
+            self.assertEqual(controls["press"].settings, {"audio_operation": "toggle", "audio_target": target})
+            controls["cw"].settings["audio_target"] = "new target"
+            self.assertEqual(controls["ccw"].settings["audio_target"], target)
+            self.assertEqual(controls["press"].settings["audio_target"], target)
+
     def test_grouping_uses_app_id_or_client_identity_and_excludes_capture(self):
         def client(object_id, **props):
             return {"id": object_id, "type": "PipeWire:Interface:Client", "info": {"props": props}}

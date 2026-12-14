@@ -53,7 +53,7 @@ from .applications import (
     ApplicationFocusField,
     desktop_application,
 )
-from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices
+from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, volume_dial_bindings
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
@@ -3903,6 +3903,20 @@ class MainWindow(Gtk.ApplicationWindow):
         audio = (AudioField(binding.value, binding.settings, application=binding.kind == "audio_app")
                  if binding.kind in AUDIO_KINDS else AudioField())
         self.editor.append(audio)
+        dial_slots = {}
+        use_volume_dial = False
+        volume_dial_label = "Use both turns and press to mute"
+        if group == "dials" and not wheel:
+            dial_slots = {mode: mode if stack is not None else f"{self.dial_index}:{mode}" for mode in DIAL_MODES}
+            existing = {mode: source[slot] for mode, slot in dial_slots.items()
+                        if slot in source and source[slot].kind != "empty"}
+            use_volume_dial = (existing.keys() <= {self.dial_mode}
+                               or ("cw" in existing and volume_dial_bindings(existing["cw"]) == existing))
+            if press == "Tap strip":
+                volume_dial_label = "Use both turns and tap the strip to mute"
+        volume_dial = Gtk.CheckButton(label=volume_dial_label, active=use_volume_dial)
+        volume_dial.set_tooltip_text("Replace the turn and mute assignments for the selected dial layer")
+        self.editor.append(volume_dial)
         media = MediaPlayerField(self.media, binding.settings)
         self.editor.append(media)
         layout_picker = WindowLayoutPicker(binding.value)
@@ -4243,6 +4257,8 @@ class MainWindow(Gtk.ApplicationWindow):
             audio.set_visible(kind in AUDIO_KINDS)
             if kind in AUDIO_KINDS:
                 audio.set_application(kind == "audio_app")
+            volume_dial.set_visible(bool(dial_slots) and (
+                kind == "volume" or kind in AUDIO_KINDS and audio.operations[audio.operation.get_selected()] == "adjust"))
             media.set_visible(kind in PLAYBACK_ACTIONS)
             layout_picker.set_visible(kind == "window_layout")
             obs_source.set_visible(kind == "obs_source")
@@ -4638,6 +4654,15 @@ class MainWindow(Gtk.ApplicationWindow):
                                   steps, resources=resources, folder_exit_ms=exit_delay, plugin_source=origin,
                                   dial_keypad=dial_keypad, title_style=appearance.title_style,
                                   plugin_alternate=alternate, plugin_initial_state=initial)
+                if volume_dial.get_visible() and volume_dial.get_active():
+                    dial_updates = {dial_slots[mode]: action for mode, action in volume_dial_bindings(updated).items()}
+                    if all(source.get(slot) == action for slot, action in dial_updates.items()):
+                        return
+                    source.update(dial_updates)
+                    self.dial_mode = "cw"
+                    self.selection = group, f"{self.dial_index}:cw"
+                    self.commit_edit("set volume dial", before, f"{name} volume saved")
+                    return
                 if updated == binding:
                     return
                 if same_action and kind == "plugin":
@@ -4677,6 +4702,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         kind_picker.connect("notify::selected", update_draft)
         clock_face.connect("notify::selected", visibility)
+        audio.operation.connect("notify::selected", visibility)
         timer_alarm.connect("notify::selected", visibility)
         title.connect("activate", lambda _: save_binding())
         value.connect("activate", lambda _: save_binding())
