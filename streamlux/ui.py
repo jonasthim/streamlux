@@ -3853,10 +3853,14 @@ class MainWindow(Gtk.ApplicationWindow):
 
             def describe_dial(*_):
                 descriptions = self.plugins.dial_trigger_descriptions(address, binding)
-                if stack:
-                    text = format_trigger_descriptions(descriptions, ("rotate", "touch", "longTouch"))
-                else:
-                    text = format_trigger_descriptions(descriptions)
+                free_turns = [direction for mode, direction in (("cw", "clockwise"), ("ccw", "counterclockwise"))
+                              if (turn := source.get(dial_slots[mode])) is None or turn.kind == "empty"]
+                events = ["rotate"] if free_turns else []
+                if stack is None or stack.routed:
+                    events.append("push")
+                events.extend(("touch", "longTouch"))
+                turn_label = f"Turn {free_turns[0]}" if len(free_turns) == 1 else "Turn"
+                text = format_trigger_descriptions(descriptions, events, turn_label=turn_label)
                 if hint.get_text() != text:
                     hint.set_text(text)
                 hint.set_visible(bool(text) and kind_picker.get_selected() == selected)
@@ -6488,18 +6492,23 @@ class MainWindow(Gtk.ApplicationWindow):
         elif mode == "turn":
             turn = "cw" if value > 0 else "ccw"
             address = f"{index}:{turn}"
-            if self.plugins.tap(group, address, view=sdk_id, source=panel, count=abs(value), keypad_only=True):
-                return
-            if self.plugins.event(group, f"{index}:press", "dialRotate", ticks=value, source=panel, view=sdk_id):
-                return
             binding = page.dial_binding(index, turn)
-            if binding is None and (press := page.dial_binding(index, "press")) and press.kind == "clock":
-                binding, address = press, f"{index}:press"
-            if binding and binding.kind == "scroll" and panel is None and index in view.hardware.held_dials:
+            if binding is None or binding.kind == "empty":
+                address = f"{index}:press"
+                if self.plugins.event(group, address, "dialRotate", ticks=value, source=panel, view=sdk_id):
+                    return
+                binding = page.dial_binding(index, "press")
+                if binding is None or binding.kind != "clock":
+                    return
+            elif binding.kind == "plugin":
+                if not self.plugins.tap(group, address, view=sdk_id, source=panel, count=abs(value), keypad_only=True):
+                    self.flash("Install a compatible keypad plugin to run this dial turn", True)
+                return
+            if binding.kind == "scroll" and panel is None and index in view.hardware.held_dials:
                 held_direction = binding.settings.get("wheel_held_direction")
                 if isinstance(held_direction, str) and held_direction:
                     binding = replace(binding, value=held_direction)
-            if binding and binding.kind == "brightness" and binding.settings.get("elgato_brightness_dial") is True:
+            if binding.kind == "brightness" and binding.settings.get("elgato_brightness_dial") is True:
                 brightness = self.deck_brightness(view)
                 if panel is None and index in view.hardware.held_dials:
                     brightness += value

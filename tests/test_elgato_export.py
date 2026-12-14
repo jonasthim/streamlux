@@ -1670,6 +1670,26 @@ class ElgatoExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Windows brightness keys require a step of 10 or -10"):
                 export_elgato_action(output, store, profile, profile.page, "keys", "0,0")
 
+    def test_windows_share_rejects_mixing_an_sdk_encoder_with_a_separate_turn(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            profile = Profile("Mixed encoder")
+            encoder = Binding("plugin", "Meter", "fixture.dial.meter", plugin_source={"UUID": "fixture.dial"})
+            profile.page.dials.update({"0:press": encoder, "0:cw": Binding()})
+            output = base / "meter.streamDeckAction"
+            export_elgato_action(output, store, profile, profile.page, "dials", "0:press")
+            placement, _, _ = prepare_action(output, Page("Recipient"), "dials", "0:press")
+            self.assertEqual(set(placement.dials), {"0:press"})
+            self.assertFalse(placement.dials["0:press"].dial_keypad)
+            self.assertEqual(placement.dials["0:press"].value, encoder.value)
+
+            profile.page.dials["0:cw"] = Binding("brightness", value="10")
+            with self.assertRaisesRegex(ValueError, "SDK encoder with separate dial turn actions"):
+                export_elgato_action(output, store, profile, profile.page, "dials", "0:press")
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertTrue(any("SDK encoder with separate dial turn actions" in note for note in plan.omissions))
+
     def test_nonportable_commands_leave_the_destination_intact(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

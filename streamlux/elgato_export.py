@@ -668,10 +668,13 @@ class ActionPackage:
         return self.record(action, binding, children=children, states=states)
 
     def dial_layer(self, bindings, current):
+        bindings = {mode: binding for mode, binding in bindings.items() if binding.kind != "empty"}
         if not bindings:
             return None
         press = bindings.get("press")
-        if len(bindings) == 1 and press and press.kind == "plugin" and not press.dial_keypad:
+        if press and press.kind == "plugin" and not press.dial_keypad:
+            if len(bindings) > 1:
+                raise ValueError("Windows cannot share an SDK encoder with separate dial turn actions")
             return self.action(press, current, controller="Encoder")
         if all(binding.kind == "hotkey" and binding.value for binding in bindings.values()):
             face = press or next(iter(bindings.values()))

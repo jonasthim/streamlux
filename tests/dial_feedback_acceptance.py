@@ -125,6 +125,47 @@ def automation(trigger, state=0):
     return {"UUID": "fixture.dial.automation", "Settings": {"trigger": trigger}, "State": state}
 
 
+def exercise_mixed_dial(win, transport, wait_until, dial):
+    from streamlux.model import Binding
+
+    page = win.deck_page
+    encoder = page.dial_binding(dial, "press")
+    cw, ccw = f"{dial}:cw", f"{dial}:ccw"
+    left = win.panel.buttons["ccw", dial]
+    right = win.panel.buttons["cw", dial]
+    initial_brightness = win.workspace.brightness
+    initial_level = encoder.settings["level"]
+    page.dials[cw] = Binding("brightness", "Light up by four", "4")
+    win.refresh()
+    wait_until(lambda: right.get_tooltip_text().endswith("Light up by four")
+               and left.get_tooltip_text().endswith("Adjust meter"))
+    transport.turn(dial, 2)
+    wait_until(lambda: win.workspace.brightness == initial_brightness + 8)
+    right.emit("clicked")
+    wait_until(lambda: win.workspace.brightness == initial_brightness + 12)
+    assert encoder.settings["level"] == initial_level
+
+    transport.press(dial, True)
+    transport.turn(dial, -3)
+    wait_until(lambda: encoder.settings["level"] == initial_level - 3 and encoder.settings["pressed"])
+    transport.press(dial, False)
+    wait_until(lambda: encoder.settings["mode"] == "wide")
+    left.emit("clicked")
+    wait_until(lambda: encoder.settings["level"] == initial_level - 4 and not encoder.settings["pressed"])
+
+    page.dials[ccw] = Binding("brightness", "Light down by three", "3")
+    win.refresh()
+    wait_until(lambda: left.get_tooltip_text().endswith("Light down by three"))
+    transport.turn(dial, -2)
+    wait_until(lambda: win.workspace.brightness == initial_brightness + 6)
+    left.emit("clicked")
+    wait_until(lambda: win.workspace.brightness == initial_brightness + 3)
+    assert encoder.settings["level"] == initial_level - 4
+    del page.dials[cw], page.dials[ccw]
+    win.brightness.set_value(initial_brightness)
+    win.refresh()
+
+
 def controls(container):
     child = container.get_first_child()
     while child is not None:
@@ -872,6 +913,7 @@ def exercise(path, desktop, compact, xl):
         assert panel.dial_feedback[dial][1].frame is not None
         assert panel.dial_status[dial].status is None and win.editor_dial_status[dial][1].status is None
         assert panel.buttons["cw", dial].get_tooltip_text().endswith("Adjust meter")
+        exercise_mixed_dial(win, transport, wait_until, dial)
 
         share = path.parent / "triggers.streamDeckAction"
         action_share(share, "Encoder", {"UUID": "com.elgato.streamdeck.keys.adaptor",

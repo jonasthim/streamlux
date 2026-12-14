@@ -1045,18 +1045,18 @@ class ControlPanel(Gtk.ApplicationWindow):
         for mode, direction in (("ccw", "left"), ("cw", "right")):
             turn = self.buttons[(mode, index)]
             turning = bindings.get(mode)
+            assigned = turning is not None and turning.kind != "empty"
             turn.set_sensitive(
-                bool(turning and turning.kind != "empty") or bool(stack and stack.wheel)
+                assigned or bool(stack and stack.wheel)
                 or bool(press and (press.kind == "clock" or press.kind == "plugin" and not press.dial_keypad)))
             detail = f"Turn dial {index + 1} {direction}"
-            if turning and turning.dial_keypad and self.owner.plugins.supports("keys", turning.value):
-                detail += f" · {turning.title or ACTIONS[turning.kind][0]}"
+            if assigned:
+                if status := audio_reading(turning, readings, dial=True):
+                    detail += f" · {audio_title(turning)} · {status.summary}"
+                else:
+                    detail += f" · {turning.title or ACTIONS[turning.kind][0]}"
             elif rotate := descriptions.get("rotate"):
                 detail += f" · {rotate}"
-            elif status := audio_reading(turning, readings, dial=True):
-                detail += f" · {audio_title(turning)} · {status.summary}"
-            elif turning and turning.dial_keypad:
-                detail += f" · {turning.title or ACTIONS[turning.kind][0]}"
             turn.set_tooltip_text(detail)
             turn.update_property([Gtk.AccessibleProperty.LABEL], [detail])
 

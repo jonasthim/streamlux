@@ -77,8 +77,9 @@ def trigger_descriptions(data, *, manifest=False):
     return descriptions
 
 
-def format_trigger_descriptions(descriptions, keys=DIAL_TRIGGER_LABELS):
-    return "\n".join(f"{DIAL_TRIGGER_LABELS[key]} · {descriptions[key]}" for key in keys if key in descriptions)
+def format_trigger_descriptions(descriptions, keys=DIAL_TRIGGER_LABELS, *, turn_label="Turn"):
+    return "\n".join(f"{turn_label if key == 'rotate' else DIAL_TRIGGER_LABELS[key]} · {descriptions[key]}"
+                     for key in keys if key in descriptions)
 
 
 def plugin_path(root, filename):
