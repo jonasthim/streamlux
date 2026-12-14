@@ -226,6 +226,29 @@ def volume_dial_bindings(binding):
     return {"press": mute, "cw": deepcopy(binding), "ccw": deepcopy(binding)}
 
 
+def missing_volume_turn(bindings):
+    """Find an unused turn that can use the other turn's saved volume step."""
+    press = bindings.get("press")
+    if press and (press.kind == "clock" or (press.kind == "plugin" and not press.dial_keypad)):
+        return None
+    turns = [(mode, binding) for mode in ("cw", "ccw")
+             if (binding := bindings.get(mode)) and binding.kind != "empty"]
+    if len(turns) != 1:
+        return None
+    mode, binding = turns[0]
+    try:
+        if binding.kind == "volume":
+            signed_step(binding.value)
+        elif (binding.kind in AUDIO_KINDS and binding.settings.get("audio_operation") == "adjust"
+              and binding.settings.get("audio_reassign") is not True):
+            audio_adjustment("adjust", binding.value, 1)
+        else:
+            return None
+    except ValueError:
+        return None
+    return ("ccw" if mode == "cw" else "cw"), binding
+
+
 @dataclass
 class AudioRequest:
     kind: str

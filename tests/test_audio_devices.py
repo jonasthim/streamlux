@@ -6,6 +6,7 @@ from streamlux.actions import command
 from streamlux.audio_devices import (
     AudioDevices,
     PlaybackStream,
+    missing_volume_turn,
     pipewire_graph,
     playback_applications,
     read_device_volume,
@@ -53,6 +54,20 @@ class PlaybackApplicationsTest(unittest.TestCase):
             controls["cw"].settings["audio_target"] = "new target"
             self.assertEqual(controls["ccw"].settings["audio_target"], target)
             self.assertEqual(controls["press"].settings["audio_target"], target)
+
+    def test_fill_volume_dial_only_with_an_unused_turn(self):
+        volume = Binding("volume", "System sound", "5")
+        self.assertEqual(missing_volume_turn({"cw": volume, "press": Binding("mute", "Keep mute")}), ("ccw", volume))
+        for kind in ("audio_device", "audio_app"):
+            adjustment = Binding(kind, "Sound", "-3", settings={"audio_operation": "adjust", "audio_target": "audio"})
+            self.assertEqual(missing_volume_turn({"cw": Binding(), "ccw": adjustment}), ("cw", adjustment))
+            adjustment.settings["audio_reassign"] = True
+            self.assertIsNone(missing_volume_turn({"ccw": adjustment}))
+        for press in (Binding("clock"), Binding("plugin")):
+            self.assertIsNone(missing_volume_turn({"cw": volume, "press": press}))
+        self.assertIsNone(missing_volume_turn({"cw": volume, "ccw": Binding("brightness", value="10")}))
+        self.assertIsNone(missing_volume_turn({"ccw": Binding("volume", value="invalid")}))
+        self.assertIsNone(missing_volume_turn({"cw": Binding("audio_device", value="20", settings={"audio_operation": "set"})}))
 
     def test_grouping_uses_app_id_or_client_identity_and_excludes_capture(self):
         def client(object_id, **props):

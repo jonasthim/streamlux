@@ -53,7 +53,7 @@ from .applications import (
     ApplicationFocusField,
     desktop_application,
 )
-from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, volume_dial_bindings
+from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, missing_volume_turn, volume_dial_bindings
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title, dial_audio_binding
@@ -3773,6 +3773,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.remember_dial_layer(self.editing_layer(stack))
         source, binding_address = self.binding_target()
         binding = source.get(binding_address, Binding())
+        dial_slots = {}
+        if group == "dials" and not wheel:
+            dial_slots = {mode: mode if stack is not None else f"{self.dial_index}:{mode}" for mode in DIAL_MODES}
         inherited = source is self.profile.pinned_keys
         if group == "keys":
             x, y = map(int, address.split(","))
@@ -3819,6 +3822,8 @@ class MainWindow(Gtk.ApplicationWindow):
             elif not self.page.parent and self.page.has_dial(self.dial_index):
                 self.editor.append(button("Pin dial to profile", lambda _: self.change_dial_pin("pin"), "quiet"))
             self.dial_layer_controls(stack)
+            if dial_slots and not self.profile.readonly:
+                self.offer_missing_volume_turn(source, dial_slots)
 
         self.editor.append(label("Action", "field-label"))
         actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
@@ -3915,12 +3920,10 @@ class MainWindow(Gtk.ApplicationWindow):
         audio = (AudioField(binding.value, binding.settings, application=binding.kind == "audio_app")
                  if binding.kind in AUDIO_KINDS else AudioField())
         self.editor.append(audio)
-        dial_slots = {}
         linked_turn = None
         use_volume_dial = False
         volume_dial_label = "Use both turns and press to mute"
-        if group == "dials" and not wheel:
-            dial_slots = {mode: mode if stack is not None else f"{self.dial_index}:{mode}" for mode in DIAL_MODES}
+        if dial_slots:
             existing = {mode: source[slot] for mode, slot in dial_slots.items()
                         if slot in source and source[slot].kind != "empty"}
             shared_volume = "cw" in existing and volume_dial_bindings(existing["cw"]) == existing
@@ -4742,6 +4745,27 @@ class MainWindow(Gtk.ApplicationWindow):
                 edit_gestures(None, setup_steps[0])
             elif binding.kind == "hotkey_switch":
                 (second_shortcut if setup_steps[0] == 1 else value).grab_focus()
+
+    def offer_missing_volume_turn(self, source, slots):
+        candidate = missing_volume_turn({mode: source.get(slot) for mode, slot in slots.items()})
+        if candidate is None:
+            return
+        mode, turn = candidate
+        direction = "clockwise" if mode == "cw" else "counterclockwise"
+
+        def add_turn(_):
+            slot = slots[mode]
+            if (binding := source.get(slot)) and binding.kind != "empty":
+                return
+            before = self.workspace.snapshot()
+            source[slot] = deepcopy(turn)
+            self.dial_mode = mode
+            self.selection = "dials", f"{self.dial_index}:{mode}"
+            self.commit_edit(f"add {direction} volume", before, f"Added {direction} volume")
+
+        add = button(f"Add {direction} volume", add_turn, "quiet")
+        add.set_tooltip_text("Use the saved volume step and target for this turn")
+        self.editor.append(add)
 
     def pick(self, group, address, *, setup_steps=()):
         self.selection = (group, address)
