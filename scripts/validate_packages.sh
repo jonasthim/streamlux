@@ -19,9 +19,18 @@ appimage="$assets/Streamlux-${tag#v}-x86_64.AppImage"
 (cd "$scratch/image" && "$appimage" --appimage-extract >/dev/null)
 [[ $("$appimage" --appimage-extract-and-run --version) == "$expect" ]]
 [[ $(<"$scratch/portable/usr/lib/streamlux/streamlux/source-commit.txt") == "$source_commit" ]]
+check_no_bytecode() {
+    local cache
+    cache=$(find "$1/usr/lib/streamlux" \( -name __pycache__ -o -name '*.pyc' -o -name '*.pyo' \) -print -quit)
+    if [[ -n $cache ]]; then
+        printf 'Unexpected Python bytecode in the application payload: %s\n' "$cache" >&2
+        return 1
+    fi
+}
 for name in portable deb arch rpm; do
     verify_root="$scratch/$name"
     [[ $("$verify_root/usr/bin/streamlux" --version) == "$expect" ]]
+    check_no_bytecode "$verify_root"
     cmp "$assets/RELEASE_NOTES.md" "$verify_root/usr/share/doc/streamlux/RELEASE_NOTES.md"
     desktop-file-validate "$verify_root/usr/share/applications/dev.streamlux.Streamlux.desktop"
     cmp "$repo/packaging/dev.streamlux.Streamlux.mime.xml" \
@@ -30,7 +39,7 @@ for name in portable deb arch rpm; do
         "$verify_root/usr/lib/udev/rules.d/70-streamlux.rules"
     grep -Eq 'ATTR\{idVendor\}=="1b1c".*ATTR\{idProduct\}=="2b18".*TAG\+="uaccess"' \
         "$verify_root/usr/lib/udev/rules.d/70-streamlux.rules"
-    diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux" "$verify_root/usr/lib/streamlux"
+    diff -r "$scratch/portable/usr/lib/streamlux" "$verify_root/usr/lib/streamlux"
 done
 build_arch_recipe() {
     local directory=$1 archive=$2 binary=$3
@@ -52,7 +61,8 @@ build_arch_recipe "$recipe" "$assets/$aur_archive" "$assets/"*.pkg.tar.zst
 mkdir "$recipe/unpacked"
 bsdtar -xf "$recipe/packages/"streamlux-bin-*.pkg.tar.* -C "$recipe/unpacked"
 [[ $("$recipe/unpacked/usr/bin/streamlux" --version) == "$expect" ]]
-diff -r --exclude=__pycache__ "$scratch/arch/usr" "$recipe/unpacked/usr"
+check_no_bytecode "$recipe/unpacked"
+diff -r "$scratch/arch/usr" "$recipe/unpacked/usr"
 
 prior_archive=streamlux-bin-1.0.0-rc.12-aur.tar.gz
 prior_binary=streamlux-1.0.0rc.12-1-any.pkg.tar.zst
@@ -109,7 +119,9 @@ PY
 )
 test -f "$scratch/image/squashfs-root/usr/share/doc/streamlux/APPIMAGE_RUNTIME.json"
 cmp "$assets/RELEASE_NOTES.md" "$scratch/image/squashfs-root/usr/share/doc/streamlux/RELEASE_NOTES.md"
-diff -r --exclude=__pycache__ "$scratch/portable/usr/lib/streamlux"     "$scratch/image/squashfs-root/usr/lib/streamlux"
+[[ $("$scratch/image/squashfs-root/AppRun" --version) == "$expect" ]]
+check_no_bytecode "$scratch/image/squashfs-root"
+diff -r "$scratch/portable/usr/lib/streamlux" "$scratch/image/squashfs-root/usr/lib/streamlux"
 image_copy="$scratch/image/Streamlux QA 50%.AppImage"
 cp -- "$appimage" "$image_copy"
 for format in portable appimage; do
