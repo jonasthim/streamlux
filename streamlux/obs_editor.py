@@ -81,20 +81,22 @@ class ObsSourceChooser(Gtk.Dialog):
             self.pending = None
             if not self.get_visible():
                 return
-            self.container_picker.set_sensitive(self.container_picker.get_model() is not None)
             if error:
-                self.status.set_text(error)
+                self.failed(error)
                 return
             try:
                 next_step(data)
             except (TypeError, ValueError) as exc:
-                self.status.set_text(str(exc))
+                self.failed(str(exc))
 
         try:
             self.pending = self.request(operation, parameters, received)
         except ValueError as exc:
-            self.container_picker.set_sensitive(self.container_picker.get_model() is not None)
-            self.status.set_text(str(exc))
+            self.failed(str(exc))
+
+    def failed(self, message):
+        self.container_picker.set_sensitive(self.container_picker.get_model() is not None)
+        self.status.set_text(message)
 
     def collection_received(self, data):
         collection = data.get("currentSceneCollectionName")
@@ -128,18 +130,35 @@ class ObsSourceChooser(Gtk.Dialog):
         self.container_changed()
 
     def container_changed(self, *_):
-        name, group = self.containers[self.container_picker.get_selected()]
         self.items = []
         self.container_picker.set_sensitive(False)
         self.item_picker.set_model(None)
         self.item_picker.set_sensitive(False)
         self.use_source.set_sensitive(False)
         self.status.set_text("Reading OBS sources…")
-        self.fetch("GetGroupSceneItemList" if group else "GetSceneItemList",
-                   self.items_received, {"sceneName": name})
+        self.fetch("GetSceneCollectionList", self.load_items)
 
-    def items_received(self, data):
-        self.items = scene_items(data)
+    def require_collection(self, data):
+        if data.get("currentSceneCollectionName") != self.collection:
+            raise ValueError("The OBS scene collection changed. Reopen the source chooser.")
+
+    def load_items(self, data):
+        self.require_collection(data)
+        name, group = self.containers[self.container_picker.get_selected()]
+        self.fetch("GetGroupSceneItemList" if group else "GetSceneItemList",
+                   self.verify_items, {"sceneName": name})
+
+    def verify_items(self, data):
+        items = scene_items(data)
+
+        def display(verified):
+            self.require_collection(verified)
+            self.items_received(items)
+
+        self.fetch("GetSceneCollectionList", display)
+
+    def items_received(self, items):
+        self.items = items
         names = Counter(item["sourceName"] for item in self.items)
         self.item_picker.set_model(Gtk.StringList.new(
             [f"{item['sourceName']} (item {item['sceneItemId']})" if names[item["sourceName"]] > 1
