@@ -150,3 +150,16 @@ def elgato_shortcut(settings, mode, *, dial=False):
 
 def elgato_switch_shortcuts(settings):
     return elgato_shortcut(settings, "state1"), elgato_shortcut(settings, "state2")
+
+
+def classic_shortcut(settings):
+    """Translate a key record from an original Windows layout export."""
+    code = settings.get("qtKeyCode")
+    if type(code) is not int or code < 0:
+        return ""
+    native = settings.get("nativeCode")
+    keypad = type(native) is int and 0x60 <= native <= 0x6f
+    slot = {field: settings.get(field[0].lower() + field[1:]) is True
+            for _, field, _ in ELGATO_LEGACY_MODIFIERS}
+    slot.update(QTKeyCode=code, KeyModifiers=ELGATO_KEYPAD_MODIFIER if keypad else 0)
+    return elgato_shortcut({"Hotkeys": [slot]}, "press")

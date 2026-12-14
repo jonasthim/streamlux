@@ -7,8 +7,10 @@ from itertools import chain
 from operator import xor
 from pathlib import Path
 
+from .actions import elgato_open_target
 from .image_animation import MAX_IMAGE
 from .model import Binding, Page, Profile
+from .shortcuts import classic_shortcut
 from .title_style import TitleStyle
 from .web_links import elgato_website
 
@@ -173,6 +175,23 @@ def classic_appearance(face, store_image):
     return title if isinstance(title, str) else "", image, style
 
 
+def classic_state(record, index):
+    face = record.get(f"keyRenderMap_{index}", {})
+    config = record.get(f"keyActionMap_{index}", {})
+    if not isinstance(face, dict) or not isinstance(config, dict):
+        raise ValueError("The original Stream Deck layout has invalid key settings")
+    return face, config
+
+
+def classic_hotkey_switch(record, state, store_image):
+    steps = []
+    for index in range(2):
+        face, config = classic_state(record, index)
+        title, image, style = classic_appearance(face, store_image)
+        steps.append(Binding("hotkey", title, classic_shortcut(config), image, title_style=style))
+    return Binding("hotkey_switch", settings={"shortcut_next": state}, steps=steps)
+
+
 def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"):
     for name, record in layout.items():
         if not name.startswith(prefix):
@@ -188,10 +207,10 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             raise ValueError("The original Stream Deck layout contains duplicate key positions")
         if not action or action in {"KAT_NONE", "KAT_EMPTY"}:
             continue
-        face = record.get(f"keyRenderMap_{state}", {})
-        config = record.get(f"keyActionMap_{state}", {})
-        if not isinstance(face, dict) or not isinstance(config, dict):
-            raise ValueError("The original Stream Deck layout has invalid key settings")
+        if action == "KAT_HOTKEY_TOGGLE":
+            page.keys[address] = classic_hotkey_switch(record, state, store_image)
+            continue
+        face, config = classic_state(record, state)
         title, image, style = classic_appearance(face, store_image)
         kind, value, settings = "unavailable", action, {}
         if action == "KAT_FOLDER":
@@ -205,6 +224,14 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             kind, value = "back", ""
         elif action in OBS_ACTIONS:
             kind, value = OBS_ACTIONS[action], ""
+        elif action == "KAT_HOTKEY":
+            kind, value = "hotkey", classic_shortcut(config)
+        elif action == "KAT_EXE_APP_FILE":
+            if target := elgato_open_target({"path": config.get("path")}):
+                kind, settings = target
+                value = ""
+            elif not title:
+                title = "Open"
         elif action == "KAT_OPEN_WEBSITE" and (website := elgato_website({"path": config.get("path")})):
             kind, value, settings = website
         elif action == "KAT_MULTIMEDIA" and type(config.get("actionIdx")) is int:

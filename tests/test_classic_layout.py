@@ -8,7 +8,10 @@ from pathlib import Path
 
 from PIL import Image
 
+from streamlux.actions import switch_next
+from streamlux.elgato_export import prepare_elgato_profile
 from streamlux.importer import read_profiles
+from streamlux.model import Store, Workspace
 from streamlux.profile_setup import setup_issues
 from streamlux.title_style import TitleStyle
 
@@ -19,7 +22,9 @@ def qt_text(text):
 
 
 def qt_value(value):
-    if type(value) is int:
+    if type(value) is bool:
+        kind, payload = 1, bytes([value])
+    elif type(value) is int:
         kind, payload = 2, struct.pack(">i", value)
     elif isinstance(value, str):
         kind, payload = 10, qt_text(value)
@@ -49,6 +54,66 @@ def key(index, action, settings=None, *, face=None):
 
 
 class ClassicLayoutTests(unittest.TestCase):
+    def test_imports_hotkeys_and_open_targets_and_preserves_them_in_windows_exports(self):
+        def shortcut(qt, native, *, ctrl=False, shift=False):
+            return {"qtKeyCode": qt, "nativeCode": native, "keyCtrl": ctrl, "keyShift": shift,
+                    "keyCmd": False, "keyOption": False}
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            store = Store(root / "workspace.json")
+            source = root / "System keys.iic"
+            switch = key(1, "KAT_HOTKEY_TOGGLE", shortcut(16777271, 119), face={"text": "Second"})
+            switch["keyRenderMap_0"] = {"text": "First", "textAlign": 36}
+            switch["keyActionMap_0"] = shortcut(16777270, 118)
+            document = r"C:\Users\Sample User\Notes.txt"
+            application = r"C:\Windows\notepad.exe"
+            source.write_bytes(layout_file({
+                "keyMap_0": key(0, "KAT_HOTKEY", shortcut(16777271, 119, ctrl=True, shift=True)),
+                "keyMap_1": switch,
+                "keyMap_2": key(2, "KAT_EXE_APP_FILE", {"path": document}),
+                "keyMap_3": key(3, "KAT_EXE_APP_FILE", {"path": application}),
+                "keyMap_4": key(4, "KAT_HOTKEY", shortcut(47, 111, ctrl=True)),
+                "keyMap_5": key(5, "KAT_HOTKEY", shortcut(-1, -1)),
+                "keyMap_6": key(6, "KAT_HOTKEY_TOGGLE", shortcut(-1, -1)),
+            }))
+            profile, = read_profiles(source, store.images)
+            profile = Workspace.from_data(Workspace(profiles=[profile]).to_data()).profile
+            keys = profile.page.keys
+            self.assertEqual(keys["0,0"].value, "Shift+Ctrl+F8")
+            self.assertEqual(keys["4,0"].value, "Ctrl+KP_Divide")
+            self.assertEqual((keys["2,0"].kind, keys["2,0"].value, keys["2,0"].settings["path"]),
+                             ("file", "", document))
+            self.assertEqual((keys["3,0"].kind, keys["3,0"].value, keys["3,0"].settings["path"]),
+                             ("app", "", application))
+            self.assertEqual(keys["3,0"].settings["app_name"], "Text Editor")
+            two_faces = keys["1,0"]
+            self.assertEqual((two_faces.kind, switch_next(two_faces)), ("hotkey_switch", 1))
+            self.assertEqual([(face.title, face.value) for face in two_faces.steps], [("First", "F7"), ("Second", "F8")])
+            self.assertEqual(two_faces.steps[0].title_style.position, "top")
+            issues = {issue.location: issue.message for issue in setup_issues(profile, [profile], None)}
+            self.assertEqual(issues, {
+                "Home · Key 2,0": "Choose a local file or folder.",
+                "Home · Key 3,0": "Choose an installed Linux application.",
+                "Home · Key 0,1": "Choose a keyboard shortcut.",
+                "Home · Key 1,1 · State 1": "Choose a keyboard shortcut.",
+                "Home · Key 1,1 · State 2": "Choose a keyboard shortcut.",
+            })
+
+            keys["2,0"].value = "/home/sample/Notes.txt"
+            keys["3,0"].value = "text-editor.desktop"
+            output = root / "Windows.streamDeckProfile"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck (2017)")
+            self.assertEqual(len(plan.omissions), 1)
+            plan.save(output, compatible_only=True)
+            windows, = read_profiles(output, store.images)
+            keys = windows.page.keys
+            self.assertEqual(keys["4,0"].value, "Ctrl+KP_Divide")
+            self.assertEqual(switch_next(keys["1,0"]), 1)
+            self.assertEqual([face.value for face in keys["1,0"].steps], ["F7", "F8"])
+            self.assertEqual(keys["2,0"].settings["path"], document)
+            self.assertEqual(keys["3,0"].settings["path"], application)
+
     def test_import_uses_original_coordinates_folders_current_titles_and_local_obs_setup(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
