@@ -42,8 +42,8 @@ def qt_map(settings):
             + b"".join(qt_text(key) + qt_value(value) for key, value in reversed(sorted(settings.items()))))
 
 
-def layout_file(keys, *, version="1.0.0.708"):
-    settings = {"SettingsVersion": version, "KeyItemModel": {"KeyCnt": 15, **keys}}
+def layout_file(keys, *, version="1.0.0.708", key_count=15):
+    settings = {"SettingsVersion": version, "KeyItemModel": {"KeyCnt": key_count, **keys}}
     payload = qt_map(settings)
     checksum = reduce(xor, (byte if byte < 128 else byte - 256 for byte in payload), 0xbb)
     return qt_map({**settings, "CHKSUM_TAG": checksum})
@@ -190,6 +190,9 @@ class ClassicLayoutTests(unittest.TestCase):
             (valid[:-1], "truncated"),
             (valid.replace(qt_text("Other face"), qt_text("Other care")), "checksum does not match"),
             (layout_file(keys, version="1.0.0.709"), "1.0.0.708"),
+            (layout_file(keys, key_count=16), "invalid key count"),
+            (layout_file(keys, key_count=True), "invalid key count"),
+            (layout_file(keys, key_count=0), "more key records than declared"),
             (layout_file({**keys, "keyMap_1": key(0, "KAT_OPEN_WEBSITE")}), "duplicate key positions"),
             (layout_file({"keyMap_0": key(0, "KAT_OBS_SECLECT_SCENE",
                                          face={"userImg": (65, b"\0\0\0\1not-png!")})}), "unsupported embedded image"),
@@ -287,7 +290,7 @@ class ClassicLayoutTests(unittest.TestCase):
             source = root / "Paste String.iic"
             source.write_bytes(layout_file({
                 "keyMap_0": key(7, "KAT_PAST_STRING", {"msg": message}, face={"text": "Status template"}),
-            }))
+            }, key_count=1))
             store = Store(root / "workspace.json")
             profile, = read_profiles(source, store.images)
             expected = ("paste_text", message, "Status template")
@@ -302,6 +305,15 @@ class ClassicLayoutTests(unittest.TestCase):
             text = windows.page.keys["2,1"]
             self.assertEqual((text.kind, text.value, text.title), expected)
             self.assertFalse(text.settings["send_enter"])
+
+    def test_imports_an_empty_original_key_map(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Empty.iic"
+            source.write_bytes(layout_file({}, key_count=0))
+            profile, = read_profiles(source, root / "images")
+            self.assertEqual(profile.source_model, "20GAA9901")
+            self.assertEqual(profile.page.keys, {})
 
     def test_imported_paste_setup_reports_empty_oversize_or_invalid_text(self):
         with tempfile.TemporaryDirectory() as directory:

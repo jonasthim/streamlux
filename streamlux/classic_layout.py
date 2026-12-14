@@ -202,8 +202,11 @@ class LayoutStream:
         if settings.get("SettingsVersion") != "1.0.0.708":
             raise ValueError("Choose a layout exported by Elgato Stream Deck 1.0.0.708")
         model = settings.get("KeyItemModel")
-        if not isinstance(model, dict) or model.get("KeyCnt") != KEY_COUNT:
-            raise ValueError("The original Stream Deck layout has no 15-key grid")
+        key_count = model.get("KeyCnt") if isinstance(model, dict) else None
+        if type(key_count) is not int or not 0 <= key_count <= KEY_COUNT:
+            raise ValueError("The original Stream Deck layout has an invalid key count")
+        if sum(name.startswith("keyMap_") for name in model) > key_count:
+            raise ValueError("The original Stream Deck layout contains more key records than declared")
         return model
 
 

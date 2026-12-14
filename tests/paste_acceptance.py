@@ -104,7 +104,7 @@ def main():
                 original_layout = Path(directory) / "Original Paste String.iic"
                 original_layout.write_bytes(layout_file({
                     "keyMap_0": key(2, "KAT_PAST_STRING", {"msg": LEGACY_CONTENT}, face={"text": "Greeting"}),
-                }))
+                }, key_count=1))
                 win.import_file(original_layout)
                 review = next(dialog for dialog in Gtk.Window.list_toplevels()
                               if dialog.get_title() == "Review Elgato import")
