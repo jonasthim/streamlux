@@ -1,4 +1,4 @@
-"""Key badges for action results and live OBS state."""
+"""Key badges for action results and live service state."""
 
 from enum import Enum
 from functools import lru_cache
@@ -39,11 +39,24 @@ class ObsStatus(Enum):
                             ObsStatus.REPLAY_ACTIVE, ObsStatus.OUTPUT_STOPPING)
 
 
+class TwitchStatus(Enum):
+    SLOW_ON = "Twitch slow mode on"
+    SLOW_OFF = "Twitch slow mode off"
+    SUBSCRIBERS_ON = "Twitch subscriber-only mode on"
+    SUBSCRIBERS_OFF = "Twitch subscriber-only mode off"
+    UNAVAILABLE = "Twitch chat status unavailable"
+
+    @property
+    def active(self):
+        if self is not TwitchStatus.UNAVAILABLE:
+            return self in (TwitchStatus.SLOW_ON, TwitchStatus.SUBSCRIBERS_ON)
+
+
 @lru_cache(maxsize=32)
 def status_badge(status, size):
     image = Image.new("RGBA", (64, 64))
     draw = ImageDraw.Draw(image)
-    active = status.active if isinstance(status, ObsStatus) else None
+    active = status.active if isinstance(status, (ObsStatus, TwitchStatus)) else None
     transitional = status in (ObsStatus.OUTPUT_STARTING, ObsStatus.OUTPUT_STOPPING, ObsStatus.STREAM_RECONNECTING)
     if transitional or status is ObsStatus.RECORDING_PAUSED:
         color = "#ffc465"

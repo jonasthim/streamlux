@@ -3,11 +3,13 @@ import hashlib
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from unittest.mock import patch
 
+from streamlux.action_status import TwitchStatus
 from streamlux.model import Binding
 from streamlux.twitch import GLib, Soup, TwitchClient, TwitchMonitor, TwitchSession
 from streamlux.twitch_chat import (
@@ -21,6 +23,7 @@ from streamlux.twitch_chat import (
     TwitchChat,
 )
 from streamlux.twitch_login import TwitchLogin
+from streamlux.twitch_moderation import TwitchModeration
 
 
 def wait_until(predicate):
@@ -304,6 +307,55 @@ class TwitchTests(unittest.TestCase):
         wait_until(lambda: outcome)
         self.assertEqual(outcome.pop(), (None, "Twitch returned unexpected chat settings"))
         self.assertEqual(self.service.chat_calls[-1][0], "GET")
+
+    def test_reads_visible_modes_once_per_broadcaster_without_moderation_permissions(self):
+        monitor = self.monitor(set())
+        modes = TwitchModeration(monitor, lambda: None)
+        self.addCleanup(modes.close)
+        own = Binding(TWITCH_SLOW, settings={SLOW_SETTING: 15})
+        guest = Binding(TWITCH_SUBSCRIBERS, value="fixture_guest")
+        modes.watch({"", "fixture_streamer", "fixture_guest"})
+        wait_until(lambda: modes.pending is None)
+        self.assertEqual(self.service.chat_calls, [
+            ("GET", "/helix/users", {"login": "fixture_guest"}, None),
+            ("GET", "/helix/chat/settings", {"broadcaster_id": "88"}, None),
+            ("GET", "/helix/chat/settings", {"broadcaster_id": "77"}, None),
+        ])
+        self.assertIs(modes.status(own), TwitchStatus.SLOW_OFF)
+        self.assertIs(modes.status(guest), TwitchStatus.SUBSCRIBERS_OFF)
+        self.service.settings["subscriber_mode"] = True
+        modes.tick()
+        wait_until(lambda: modes.pending is None)
+        self.assertIs(modes.status(guest), TwitchStatus.SUBSCRIBERS_ON)
+        self.service.settings_id = "99"
+        modes.tick()
+        wait_until(lambda: modes.pending is None)
+        self.assertIs(modes.status(guest), TwitchStatus.UNAVAILABLE)
+        modes.watch(set())
+        self.assertIsNone(modes.source)
+
+    def test_late_reads_after_confirmation_or_an_account_change_cannot_restore_old_modes(self):
+        monitor = self.monitor(set())
+        modes = TwitchModeration(monitor, lambda: None)
+        self.addCleanup(modes.close)
+        own = Binding(TWITCH_SUBSCRIBERS)
+        stale = {"data": [{"broadcaster_id": "77", "subscriber_mode": False}]}
+        with patch.object(monitor.client, "helix") as get:
+            modes.watch({""})
+            query = get.call_args.args
+            modes.confirmed("fixture_streamer", TWITCH_SUBSCRIBERS, True)
+            self.assertTrue(query[2].is_cancelled())
+            query[3](stale, 200, None)
+            self.assertIs(modes.status(own), TwitchStatus.SUBSCRIBERS_ON)
+
+            modes.tick()
+            query = get.call_args.args
+            monitor.install(replace(monitor.session, login="changed_streamer", account_id="99"))
+            modes.account_changed()
+            self.assertTrue(query[2].is_cancelled())
+            query[3](stale, 200, None)
+            self.assertEqual(get.call_args.kwargs["params"], {"broadcaster_id": "99"})
+            self.assertIs(modes.status(own), TwitchStatus.UNAVAILABLE)
 
     def test_chat_stops_after_cancel_or_unauthorized_request(self):
         self.service.scopes = (MODERATE_SCOPE, SEND_SCOPE)

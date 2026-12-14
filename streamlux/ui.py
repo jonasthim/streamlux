@@ -26,7 +26,7 @@ from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
-from .action_status import ObsStatus
+from .action_status import ObsStatus, TwitchStatus
 from .action_sharing import ACTION_EXTENSION, export_action, prepare_action
 from .actions import (
     ACTIONS,
@@ -216,7 +216,9 @@ from .system_monitor import SYSTEM_MONITORS, SYSTEM_NETWORK, SystemMonitor, inte
 from .twitch import TWITCH_VIEWERS, TwitchMonitor, channel_login, viewer_channel
 from .twitch_chat import CHAT_PERMISSIONS, TWITCH_CHAT_ACTIONS, TwitchChat
 from .twitch_chat_editor import TwitchChatField
+from .twitch_compat import CLASSIC_TWITCH_MODES, TWITCH_MODE_STATES
 from .twitch_login import CALLBACK_PATH, CALLBACK_PORT, TwitchLogin
+from .twitch_moderation import TwitchModeration, moderation_channel
 from .text_paste import DEFAULT_PASTE, TextPaste
 from .title_style_editor import TitleStyleField, style_preview_title
 from .tray import Tray
@@ -503,7 +505,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor_infobar = None
         self.editor_dial_feedback = {}
         self.editor_key_status = {}
-        self.editor_obs_faces = {}
+        self.editor_live_faces = {}
         self.editor_dial_status = {}
         self.refresh_dial_hint = None
         self.deck_has_clock = False
@@ -529,12 +531,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.twitch_disconnect = None
         self.twitch_login = None
         self.twitch = TwitchMonitor(self.store.path.with_suffix(".twitch.json"), self.refresh_twitch_feedback)
-        self.twitch_chat = TwitchChat(self.twitch)
+        self.twitch_modes = TwitchModeration(self.twitch, self.refresh_live_key_feedback)
+        self.twitch_chat = TwitchChat(self.twitch, self.twitch_modes.confirmed)
         self.system_monitor = SystemMonitor(self.refresh_system_feedback)
         self.x_account = XAccount(self.store.path.with_suffix(".x.json"))
         self.window_actions = WindowActions(self.get_display())
         self.obs = ObsClient()
-        self.obs_monitor = ObsMonitor(self.refresh_obs_feedback)
+        self.obs_monitor = ObsMonitor(self.refresh_live_key_feedback)
         self.obs_path = self.store.path.with_suffix(".obs.json")
         self.obs_config_error = ""
         try:
@@ -1574,7 +1577,7 @@ class MainWindow(Gtk.ApplicationWindow):
         return {target for binding in (*keys, *dials) if (target := audio_target(binding))}
 
     def update_visible_monitors(self, *_):
-        targets, channels, system = set(), set(), set()
+        targets, channels, moderation_channels, system = set(), set(), set(), set()
         obs_targets = set()
         discover = False
 
@@ -1586,6 +1589,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 channel = viewer_channel(binding)
                 if channel is not None:
                     channels.add(channel)
+                channel = moderation_channel(binding)
+                if channel is not None:
+                    moderation_channels.add(channel)
                 if target := monitor_target(binding):
                     system.add(target)
                 if target := ObsFeedbackTarget.from_binding(binding):
@@ -1607,6 +1613,7 @@ class MainWindow(Gtk.ApplicationWindow):
                     discover |= view.mixer is not None
         self.audio_monitor.watch(targets, discover=discover)
         self.twitch.watch(channels)
+        self.twitch_modes.watch(moderation_channels)
         self.system_monitor.watch(system)
         self.obs_monitor.watch(None if self.obs_config_error else self.obs_settings, obs_targets)
 
@@ -1655,6 +1662,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_twitch_feedback(self):
         self.refresh_twitch_widgets()
+        self.twitch_modes.account_changed()
         if self.twitch_status is not None and self.twitch_login is None:
             account = self.twitch.session
             self.twitch_status.set_text(self.twitch.settings_error or self.twitch.error
@@ -1674,10 +1682,10 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_system_widgets()
         self.schedule_sync()
 
-    def refresh_obs_feedback(self):
+    def refresh_live_key_feedback(self):
         page = self.profile.visible_page(self.page)
-        if any(self.obs_monitor.alternate_face(page.keys.get(address)) != face
-               for address, face in self.editor_obs_faces.items()):
+        if any(self.live_key_alternate(page.keys.get(address)) != face
+               for address, face in self.editor_live_faces.items()):
             self.redraw_plugin()
         else:
             self.refresh_action_status(page)
@@ -3109,7 +3117,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor_infobar = None
         self.editor_dial_feedback.clear()
         self.editor_key_status.clear()
-        self.editor_obs_faces.clear()
+        self.editor_live_faces.clear()
         self.editor_dial_status.clear()
         self.countdown_widgets.clear()
         self.audio_widgets.clear()
@@ -3127,12 +3135,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 inherited = coordinate in keys and coordinate not in self.page.keys
                 saved = keys.get(coordinate, Binding())
                 binding = self.display_key(coordinate, saved)
-                if saved.plugin_alternate is not None and obs_state_appearances(saved.kind, saved.settings):
-                    self.editor_obs_faces[coordinate] = self.obs_monitor.alternate_face(saved)
+                if saved.plugin_alternate is not None and (
+                        saved.kind in TWITCH_MODE_STATES or obs_state_appearances(saved.kind, saved.settings)):
+                    self.editor_live_faces[coordinate] = self.live_key_alternate(saved)
                 name = layout.pedal_label(col, row) or f"Key {row * layout.columns + col + 1}"
                 item = self.make_key(binding, "keys", coordinate, name,
                                      compact=layout.columns > 5, pinned=inherited)
-                if binding.kind == "plugin" or binding.kind in OBS_KEY_STATES:
+                if binding.kind == "plugin" or binding.kind in OBS_KEY_STATES or binding.kind in TWITCH_MODE_STATES:
                     content = item.get_child()
                     item.set_child(None)
                     overlay = StatusOverlay(content)
@@ -3595,10 +3604,10 @@ class MainWindow(Gtk.ApplicationWindow):
         images.append(library)
         return images
 
-    def key_faces_editor(self, state_names, appearances, initial, *, user_title_enabled, obs=False):
+    def key_faces_editor(self, state_names, appearances, initial, *, user_title_enabled, service=None):
         fields = box(True, 7)
-        start_label = "Appearance when OBS is unavailable" if obs else "Starting state"
-        title_placeholder = "Use action title" if obs else "Use plugin title"
+        start_label = f"Appearance when {service} is unavailable" if service else "Starting state"
+        title_placeholder = "Use action title" if service else "Use plugin title"
         fields.append(label(start_label, "field-label"))
         start = Gtk.DropDown.new_from_strings(state_names)
         start.set_selected(initial)
@@ -3625,7 +3634,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def read():
             return start.get_selected(), tuple(
-                KeyAppearance(title.get_text() if obs else title.get_text().strip(), image[0],
+                KeyAppearance(title.get_text() if service else title.get_text().strip(), image[0],
                               shown.get_active(), style.read())
                 if user_title_enabled else KeyAppearance(appearance.title, image[0], appearance.show_title,
                                                          appearance.title_style)
@@ -3902,52 +3911,62 @@ class MainWindow(Gtk.ApplicationWindow):
             plugin_faces.set_visible_child_name(action)
             return True
 
-        separate_obs_faces = Gtk.CheckButton(
-            label="Use separate OBS appearances",
-            active=binding.plugin_alternate is not None and obs_state_appearances(binding.kind, binding.settings),
+        separate_live_faces = Gtk.CheckButton(
+            active=binding.plugin_alternate is not None and (
+                binding.kind in TWITCH_MODE_STATES or obs_state_appearances(binding.kind, binding.settings)),
         )
-        self.editor.append(separate_obs_faces)
-        obs_faces = Gtk.Stack(vhomogeneous=False)
-        self.editor.append(obs_faces)
-        obs_face_drafts = {}
-        classic_output = CLASSIC_OUTPUT_ACTIONS.get(binding.value) if binding.kind == "unavailable" else None
+        self.editor.append(separate_live_faces)
+        live_faces = Gtk.Stack(vhomogeneous=False)
+        self.editor.append(live_faces)
+        live_face_drafts = {}
+        classic_live_replacement = None
+        if binding.kind == "unavailable":
+            classic_live_replacement = (
+                CLASSIC_OUTPUT_ACTIONS.get(binding.value) or CLASSIC_TWITCH_MODES.get(binding.value)
+            )
 
-        def shared_obs_face():
+        def shared_live_face():
             return KeyAppearance(title.get_text(), draft_image[0], show_title.get_active(), title_appearance.read())
 
-        def set_obs_faces(kind, initial, appearances):
-            if old := obs_faces.get_child_by_name(kind):
-                obs_faces.remove(old)
-            fields, read = self.key_faces_editor(OBS_KEY_STATES[kind], appearances, initial,
-                                                 user_title_enabled=True, obs=True)
-            obs_faces.add_named(fields, kind)
-            obs_face_drafts[kind] = read
+        def set_live_faces(kind, initial, appearances):
+            if old := live_faces.get_child_by_name(kind):
+                live_faces.remove(old)
+            twitch = kind in TWITCH_MODE_STATES
+            names = TWITCH_MODE_STATES[kind] if twitch else OBS_KEY_STATES[kind]
+            fields, read = self.key_faces_editor(names, appearances, initial,
+                                                 user_title_enabled=True, service="Twitch" if twitch else "OBS")
+            live_faces.add_named(fields, kind)
+            live_face_drafts[kind] = read
 
-        def show_obs_faces(kind, key_face):
-            available = key_face and kind in OBS_KEY_STATES
-            separate_obs_faces.set_visible(available)
-            visible = available and separate_obs_faces.get_active()
+        def show_live_faces(kind, key_face):
+            twitch = kind in TWITCH_MODE_STATES
+            available = (key_face and kind in OBS_KEY_STATES) or (group == "keys" and twitch)
+            separate_live_faces.set_visible(available)
+            if available:
+                service = "Twitch" if twitch else "OBS"
+                separate_live_faces.set_label(f"Use separate {service} appearances")
+            visible = available and separate_live_faces.get_active()
             if visible:
-                if kind not in obs_face_drafts:
-                    primary = shared_obs_face()
-                    saved_alternate = binding.plugin_alternate if kind in (binding.kind, classic_output) else None
+                if kind not in live_face_drafts:
+                    primary = shared_live_face()
+                    saved_alternate = binding.plugin_alternate if kind in (binding.kind, classic_live_replacement) else None
                     initial = binding.plugin_initial_state if saved_alternate is not None else 0
                     alternate = saved_alternate or primary
-                    set_obs_faces(kind, initial, (alternate, primary) if initial else (primary, alternate))
-                obs_faces.set_visible_child_name(kind)
-            obs_faces.set_visible(visible)
+                    set_live_faces(kind, initial, (alternate, primary) if initial else (primary, alternate))
+                live_faces.set_visible_child_name(kind)
+            live_faces.set_visible(visible)
             return visible
 
-        def toggle_obs_faces(_):
+        def toggle_live_faces(_):
             kind = actions[kind_picker.get_selected()][0]
-            if read := obs_face_drafts.get(kind):
+            if read := live_face_drafts.get(kind):
                 initial, appearances = read()
                 primary = appearances[initial]
-                if separate_obs_faces.get_active():
-                    shared = shared_obs_face()
+                if separate_live_faces.get_active():
+                    shared = shared_live_face()
                     if shared != primary:
                         alternate = appearances[1 - initial]
-                        set_obs_faces(kind, initial, (alternate, shared) if initial else (shared, alternate))
+                        set_live_faces(kind, initial, (alternate, shared) if initial else (shared, alternate))
                 else:
                     title.set_text(primary.title)
                     draft_image[0] = primary.image
@@ -4098,7 +4117,7 @@ class MainWindow(Gtk.ApplicationWindow):
             key_face = group == "keys" or dial_keypad or wheel
             editing_plugin_faces = show_plugin_faces(action, key_face) if kind == "plugin" else False
             plugin_faces.set_visible(editing_plugin_faces)
-            editing_obs_faces = show_obs_faces(kind, key_face)
+            editing_live_faces = show_live_faces(kind, key_face)
             value_label = ACTIONS[kind][3]
             value_caption.set_text(value_label)
             value_caption.set_wrap(False)
@@ -4181,7 +4200,7 @@ class MainWindow(Gtk.ApplicationWindow):
             show_folder_exit = self.page.parent and can_exit_folder(kind)
             folder_exit_caption.set_visible(bool(show_folder_exit))
             folder_exit_field.set_visible(bool(show_folder_exit))
-            simple_appearance = not (switch or editing_plugin_faces or editing_obs_faces or kind == "empty")
+            simple_appearance = not (switch or editing_plugin_faces or editing_live_faces or kind == "empty")
             title_fields = simple_appearance and (kind != "plugin" or self.plugins.user_title_enabled(action))
             title_caption.set_visible(title_fields)
             title.set_visible(title_fields)
@@ -4419,9 +4438,9 @@ class MainWindow(Gtk.ApplicationWindow):
             if action_settings is not None:
                 settings = {**(binding.settings if binding.kind == kind else {}), **action_settings}
             settings = obs_original.read(kind, settings)
-            if separate_obs_faces.get_visible():
+            if kind in OBS_KEY_STATES and separate_live_faces.get_visible():
                 settings = settings.copy()
-                if obs_faces.get_visible() and not classic_import:
+                if live_faces.get_visible() and not classic_import:
                     settings[OBS_STATE_APPEARANCES] = True
                 else:
                     settings.pop(OBS_STATE_APPEARANCES, None)
@@ -4469,20 +4488,23 @@ class MainWindow(Gtk.ApplicationWindow):
                 same_action = (kind, argument) == (binding.kind, binding.value)
                 resources = dict(binding.resources) if same_action else {}
                 origin = dict(binding.plugin_source) if same_action or imported_obs else {}
-                appearance = (shared_obs_face() if kind in OBS_KEY_STATES else
+                appearance = (shared_live_face() if kind in OBS_KEY_STATES else
                               KeyAppearance(display_title, draft_image[0], show_title.get_active(), title_appearance.read()))
                 if kind == "plugin" and not self.plugins.user_title_enabled(argument):
                     appearance = (KeyAppearance(binding.title, draft_image[0], binding.show_title, binding.title_style)
                                   if same_action else KeyAppearance(image=draft_image[0]))
-                keep_obs_faces = (imported_obs or (saved_obs_faces and not separate_obs_faces.get_visible())
-                                  or (same_action and classic_output is not None))
-                initial = binding.plugin_initial_state if keep_obs_faces else 0
-                alternate = binding.plugin_alternate if keep_obs_faces else None
-                if obs_faces.get_visible():
-                    initial, appearances = obs_face_drafts[kind]()
+                keep_saved_faces = (
+                    imported_obs or (saved_obs_faces and not separate_live_faces.get_visible())
+                    or (same_action and kind in TWITCH_MODE_STATES and group != "keys")
+                    or (same_action and classic_live_replacement is not None)
+                )
+                initial = binding.plugin_initial_state if keep_saved_faces else 0
+                alternate = binding.plugin_alternate if keep_saved_faces else None
+                if live_faces.get_visible():
+                    initial, appearances = live_face_drafts[kind]()
                     appearance, alternate = appearances[initial], appearances[1 - initial]
-                elif imported_obs and alternate is not None and kind in obs_face_drafts:
-                    initial, appearances = obs_face_drafts[kind]()
+                elif imported_obs and alternate is not None and kind in live_face_drafts:
+                    initial, appearances = live_face_drafts[kind]()
                     alternate = appearances[1 - initial]
                 elif plugin_faces.get_visible():
                     initial, appearances = plugin_face_drafts[action]()
@@ -4518,14 +4540,14 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def action_visibility(*_):
             kind = actions[kind_picker.get_selected()][0]
-            if (kind == classic_output and binding.plugin_alternate is not None and kind not in obs_face_drafts
-                    and not separate_obs_faces.get_active() and (group == "keys" or wheel)):
-                separate_obs_faces.set_active(True)
+            if (kind == classic_live_replacement and binding.plugin_alternate is not None and kind not in live_face_drafts
+                    and not separate_live_faces.get_active() and (group == "keys" or wheel)):
+                separate_live_faces.set_active(True)
             else:
                 visibility()
 
         kind_picker.connect("notify::selected", action_visibility)
-        separate_obs_faces.connect("toggled", toggle_obs_faces)
+        separate_live_faces.connect("toggled", toggle_live_faces)
         def update_draft(*_):
             kind, action, _, _ = actions[kind_picker.get_selected()]
             default_argument = "60" if kind == "countdown" else ""
@@ -7201,10 +7223,19 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_dial_hint()
 
     def key_status(self, address, binding, *, view=None):
-        return self.obs_monitor.status(binding) or self.plugins.key_status(address, binding, view=view)
+        return (self.obs_monitor.status(binding) or self.twitch_modes.status(binding)
+                or self.plugins.key_status(address, binding, view=view))
+
+    def live_key_alternate(self, binding):
+        if binding is not None and binding.plugin_alternate is not None:
+            if binding.kind not in TWITCH_MODE_STATES:
+                return self.obs_monitor.alternate_face(binding)
+            status = self.twitch_modes.status(binding)
+            if status.active is not None and int(not status.active) != binding.plugin_initial_state:
+                return binding.plugin_alternate
 
     def display_key(self, address, binding, *, view=None, hardware=False):
-        if face := self.obs_monitor.alternate_face(binding):
+        if face := self.live_key_alternate(binding):
             return replace(binding, title=face.title, image=face.image, show_title=face.show_title,
                            title_style=face.title_style)
         return self.plugins.display("keys", address, binding, view=view, hardware=hardware)
@@ -7218,11 +7249,11 @@ class MainWindow(Gtk.ApplicationWindow):
             if status is not overlay.status:
                 previous = overlay.status
                 overlay.sync(status)
-                if isinstance(status, ObsStatus) or isinstance(previous, ObsStatus):
+                if isinstance(status, (ObsStatus, TwitchStatus)) or isinstance(previous, (ObsStatus, TwitchStatus)):
                     tooltip = widget.get_tooltip_text()
-                    if isinstance(previous, ObsStatus):
+                    if isinstance(previous, (ObsStatus, TwitchStatus)):
                         tooltip = tooltip.removesuffix(f" · {previous.value}")
-                    if isinstance(status, ObsStatus):
+                    if isinstance(status, (ObsStatus, TwitchStatus)):
                         tooltip = f"{tooltip} · {status.value}"
                     widget.set_tooltip_text(tooltip)
                 if status is None:
@@ -7383,6 +7414,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.twitch_login is not None:
             self.twitch_login.close()
         self.twitch_chat.close()
+        self.twitch_modes.close()
         self.twitch.close()
         self.system_monitor.close()
         self.x_settings.close_login()

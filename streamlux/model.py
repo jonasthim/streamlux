@@ -36,6 +36,7 @@ from .sleep_target import ELGATO_SLEEP
 from .storage import atomic_file
 from .title_style import TitleStyle
 from .tutorials import elgato_tutorial
+from .twitch_compat import CLASSIC_TWITCH_MODES, TWITCH_MODE_STATES
 from .web_links import elgato_website
 
 HISTORY_LIMIT = 25
@@ -144,7 +145,9 @@ class Binding:
                 or binding.plugin_alternate is not None and binding.kind != "plugin"
                 and not original_obs(binding.kind, binding.settings)
                 and not obs_state_appearances(binding.kind, binding.settings)
-                and not (binding.kind == "unavailable" and binding.value in CLASSIC_OUTPUT_ACTIONS)
+                and binding.kind not in TWITCH_MODE_STATES
+                and not (binding.kind == "unavailable"
+                         and (binding.value in CLASSIC_OUTPUT_ACTIONS or binding.value in CLASSIC_TWITCH_MODES))
                 or not isinstance(binding.plugin_source, dict)
                 or any(key not in {"UUID", "Name", "Version"} or not isinstance(value, str)
                        for key, value in binding.plugin_source.items())

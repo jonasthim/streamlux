@@ -304,8 +304,13 @@ class ClassicLayoutTests(unittest.TestCase):
                           "Assign a scene element from your TipeeeStream account.", issues)
 
     def test_imports_twitch_message_and_positive_slow_face_without_arming_keys(self):
-        slow = key(1, "KAT_TWITCH_SLOW_CHAT", {"slowSec": 0, "accountId": "foreign-account"})
+        slow = key(1, "KAT_TWITCH_SLOW_CHAT", {"slowSec": 0, "accountId": "foreign-account"},
+                   face={"text": "No delay"})
         slow["keyActionMap_0"] = {"slowSec": 12, "accountId": "foreign-account"}
+        slow["keyRenderMap_0"] = {"text": "Slow mode"}
+        subscribers = key(2, "KAT_TWITCH_CTRL_SUBSCRIBER_MODE", {"turnOnSubscriberMode": False},
+                          face={"text": "All chatters"})
+        subscribers["keyRenderMap_0"] = {"text": "Subscribers only"}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             path = root / "Twitch chat.iic"
@@ -313,7 +318,7 @@ class ClassicLayoutTests(unittest.TestCase):
                 "keyMap_0": key(0, "KAT_TWITCH_POST_CHAT_MSG", {"msg": "  A configured message å  ",
                                                              "accountId": "foreign-account"}),
                 "keyMap_1": slow,
-                "keyMap_2": key(2, "KAT_TWITCH_CTRL_SUBSCRIBER_MODE", {"turnOnSubscriberMode": False}),
+                "keyMap_2": subscribers,
             }))
             profile, = read_profiles(path, root / "images")
             keys = profile.page.keys
@@ -321,6 +326,13 @@ class ClassicLayoutTests(unittest.TestCase):
             self.assertEqual(keys["0,0"].settings, {"msg": "  A configured message å  "})
             self.assertEqual(keys["1,0"].settings, {"slowSec": 12})
             self.assertEqual(keys["2,0"].settings, {})
+            saved = Store(root / "workspace.json")
+            saved.save(Workspace(profiles=[profile]))
+            keys = saved.load().profile.page.keys
+            for address, titles in (("1,0", ("Slow mode", "No delay")), ("2,0", ("Subscribers only", "All chatters"))):
+                binding = keys[address]
+                self.assertEqual(binding.plugin_initial_state, 1)
+                self.assertEqual(tuple(binding.plugin_face(state).title for state in (0, 1)), titles)
             self.assertEqual(len(list(setup_issues(profile, [profile], None))), 3)
 
     def test_imports_the_tweet_draft_for_reassignment_without_the_original_account(self):

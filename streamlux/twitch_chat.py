@@ -4,10 +4,9 @@ import re
 from time import time
 
 from .twitch import Gio, channel_login
+from .twitch_compat import TWITCH_SLOW, TWITCH_SUBSCRIBERS
 
 TWITCH_MESSAGE = "twitch_message"
-TWITCH_SLOW = "twitch_slow"
-TWITCH_SUBSCRIBERS = "twitch_subscribers"
 TWITCH_CHAT_ACTIONS = (TWITCH_MESSAGE, TWITCH_SLOW, TWITCH_SUBSCRIBERS)
 SEND_SCOPE = "user:write:chat"
 MODERATE_SCOPE = "moderator:manage:chat_settings"
@@ -17,6 +16,7 @@ CHAT_PERMISSIONS = {
 }
 MESSAGE_SETTING = "twitch_message"
 SLOW_SETTING = "twitch_slow_seconds"
+MODE_FIELDS = {TWITCH_SLOW: "slow_mode", TWITCH_SUBSCRIBERS: "subscriber_mode"}
 
 
 def chat_settings(kind, settings):
@@ -51,7 +51,7 @@ class TwitchChatRequest:
         self.cancellable = Gio.Cancellable.new()
         self.revision = owner.monitor.account_revision
         self.scope = SEND_SCOPE if self.kind == TWITCH_MESSAGE else MODERATE_SCOPE
-        self.field = "slow_mode" if self.kind == TWITCH_SLOW else "subscriber_mode"
+        self.field = MODE_FIELDS.get(self.kind)
         self.target = None
 
     def session(self):
@@ -138,6 +138,8 @@ class TwitchChatRequest:
                 raise ValueError("Twitch did not confirm the new chat settings")
             setting = "Slow chat" if self.kind == TWITCH_SLOW else "Subscriber-only chat"
             state = "off" if enabled else "on"
+            if self.owner.confirmed is not None:
+                self.owner.confirmed(self.channel, self.kind, not enabled)
             self.finish(f"{setting} is {state} in {self.channel}", None)
 
         self.request("chat/settings", changed, method="PATCH", params={
@@ -158,8 +160,9 @@ class TwitchChatRequest:
 
 
 class TwitchChat:
-    def __init__(self, monitor):
+    def __init__(self, monitor, confirmed=None):
         self.monitor = monitor
+        self.confirmed = confirmed
         self.active = None
 
     def run(self, binding, callback):

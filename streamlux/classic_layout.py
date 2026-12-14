@@ -14,6 +14,7 @@ from .obs_compat import CLASSIC_OUTPUT_ACTIONS, CLASSIC_RECORD, CLASSIC_STREAM, 
 from .shortcuts import classic_shortcut
 from .system_monitor import SYSTEM_MONITORS
 from .title_style import TitleStyle
+from .twitch_compat import CLASSIC_TWITCH_MODES, CLASSIC_TWITCH_SLOW, CLASSIC_TWITCH_SUBSCRIBERS
 from .web_links import elgato_website
 
 CLASSIC_LAYOUT_EXTENSION = ".iic"
@@ -29,8 +30,6 @@ CLASSIC_PASTE = "KAT_PAST_STRING"
 CLASSIC_X_POST = "KAT_POST_TWEET"
 CLASSIC_TWITCH_VIEWERS = "KAT_TWITCH_SHOW_VIEWER"
 CLASSIC_TWITCH_MESSAGE = "KAT_TWITCH_POST_CHAT_MSG"
-CLASSIC_TWITCH_SLOW = "KAT_TWITCH_SLOW_CHAT"
-CLASSIC_TWITCH_SUBSCRIBERS = "KAT_TWITCH_CTRL_SUBSCRIBER_MODE"
 CLASSIC_REPLACEMENTS = {
     CLASSIC_FLASHBACK: ("Flashback Recording", "obs_replay_save"),
     CLASSIC_SCREENSHOT: ("Screenshot", "obs_screenshot"),
@@ -240,6 +239,16 @@ def classic_hotkey_switch(record, state, store_image):
     return Binding("hotkey_switch", settings={"shortcut_next": state}, steps=steps)
 
 
+def classic_alternate(binding, record, state, store_image, default_title):
+    if f"keyRenderMap_{1 - state}" in record:
+        face, _ = classic_state(record, 1 - state)
+        title, image, style = classic_appearance(face, store_image)
+        alternate = KeyAppearance(title or default_title, image, title_style=style)
+        if alternate != binding.plugin_face(state):
+            binding.plugin_alternate = alternate
+            binding.plugin_initial_state = state
+
+
 def classic_obs_key(record, action, state, store_image):
     face, config = classic_state(record, state)
     title, image, style = classic_appearance(face, store_image)
@@ -249,15 +258,9 @@ def classic_obs_key(record, action, state, store_image):
         binding = Binding(kind, title, image=image, settings=classic_obs_settings(config), title_style=style)
     else:
         binding = Binding("unavailable", title or default_title, action, image, title_style=style)
-    if f"keyRenderMap_{1 - state}" in record:
-        face, _ = classic_state(record, 1 - state)
-        other_title, other_image, other_style = classic_appearance(face, store_image)
-        alternate = KeyAppearance(other_title or default_title, other_image, title_style=other_style)
-        if alternate != KeyAppearance(binding.title, image, title_style=style):
-            if kind is not None:
-                binding.settings.setdefault("classic_obs", {})
-            binding.plugin_alternate = alternate
-            binding.plugin_initial_state = state
+    classic_alternate(binding, record, state, store_image, default_title)
+    if kind is not None and binding.plugin_alternate is not None:
+        binding.settings.setdefault("classic_obs", {})
     return binding
 
 
@@ -345,7 +348,10 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             kind, value = media.get(config["actionIdx"], (kind, value))
         if kind == "unavailable" and not title:
             title = action.removeprefix("KAT_").replace("_", " ").capitalize()
-        page.keys[address] = Binding(kind, title, value, image, settings, title_style=style)
+        binding = Binding(kind, title, value, image, settings, title_style=style)
+        if action in CLASSIC_TWITCH_MODES:
+            classic_alternate(binding, record, state, store_image, CLASSIC_REPLACEMENTS[action][0])
+        page.keys[address] = binding
 
 
 def read_classic_layout(path, store_image, media, *, name=None):
