@@ -934,8 +934,15 @@ def main():
             review_elgato_import(win, source).response(Gtk.ResponseType.OK)
             _, entries = open_profile_setup(win)
             next(iter(entries.values())).emit("clicked")
-            with patch.object(win, "choose_obs_target", side_effect=lambda entry, _: entry.set_text("Linux scene")):
+            def obs_scene_list(operation, *, callback):
+                assert operation == "GetSceneList"
+                callback({"scenes": [{"sceneName": "Linux scene"}]}, None)
+
+            with patch.object(win, "request_obs", side_effect=obs_scene_list):
                 editor_button(win.editor, "Choose OBS scene").emit("clicked")
+            chooser = next(dialog for dialog in Gtk.Window.list_toplevels()
+                           if dialog.get_title() == "Choose OBS scene")
+            chooser.response(Gtk.ResponseType.OK)
             editor_button(win.editor, "Save binding").emit("clicked")
             saved = Store(path).load().profile
             assert saved.page.keys["0,0"].value == "Linux scene"
