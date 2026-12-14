@@ -797,8 +797,7 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
         binding = next((b for b in bindings if b and b.kind != "empty"), None)
         label = (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned"
         stack = page.dial_stacks.get(str(i))
-        subtitle = (f"Layer {stack.selected + 1}/{len(stack.layers)}"
-                    if stack and stack.show_indicator else f"Dial {i + 1}")
+        subtitle = "" if stack and stack.layer_position else f"Dial {i + 1}"
         if any(action and action.dial_keypad for action in bindings) and not (stack and stack.wheel):
             turns = []
             for mode, arrow in (("ccw", "‹"), ("cw", "›")):
@@ -864,4 +863,12 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
                   font=name_font, anchor="mm")
     for index, status in (dial_statuses or {}).items():
         paint_status(strip, status, left=round(index * section), right=round((index + 1) * section))
+    for index in range(dials):
+        stack = page.dial_stacks.get(str(index))
+        if stack and (position := stack.layer_position):
+            position_font = font(min(14, max(1, height // 8)))
+            anchor = round((index + 1) * section) - 8, height - 6
+            left, top, right, bottom = draw.textbbox(anchor, position, font=position_font, anchor="rd")
+            draw.rounded_rectangle((left - 4, top - 2, right + 4, bottom + 2), radius=3, fill="#242429")
+            draw.text(anchor, position, font=position_font, fill="#d4d4d8", anchor="rd")
     return strip

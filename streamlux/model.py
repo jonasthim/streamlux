@@ -252,6 +252,20 @@ class DialStack:
     def layer_limit(self):
         return 2 if self.routed else MAX_DIAL_LAYERS
 
+    @property
+    def layer_position(self):
+        if self.show_indicator and not self.wheel and not self.routed and len(self.layers) > 1:
+            return f"{self.selected + 1}/{len(self.layers)}"
+        return ""
+
+    @property
+    def strip_action(self):
+        if not self.wheel and not self.routed:
+            binding = self.active.get("press")
+            if binding and binding.kind != "empty":
+                return binding
+        return None
+
     def layer_title(self, index):
         layer = self.layers[index]
         for mode in DIAL_MODES:

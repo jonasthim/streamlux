@@ -10,8 +10,9 @@ from PIL import Image, ImageChops
 from StreamDeck.Transport.Transport import TransportError
 
 from streamlux.action_status import ActionStatus, ObsStatus
+from streamlux.audio_devices import volume_dial_bindings
 from streamlux.audio_monitor import AudioReading
-from streamlux.hardware import IDLE, DeviceIdentity, Hardware, paint_key
+from streamlux.hardware import DIAL_LAYOUT_SIZE, IDLE, DeviceIdentity, Hardware, paint_key, paint_strip
 from streamlux.importer import store_image
 from streamlux.model import Binding, DialStack, Page
 from streamlux.title_style import TitleStyle
@@ -268,6 +269,28 @@ class HardwareTest(unittest.TestCase):
             self.hardware.sync(page, 67, directory, audio_frames=levels)
             self.assertEqual(render.call_count, 8)
             self.assertEqual(deck.key_images, active)
+
+    def test_layer_position_stays_visible_on_volume_and_sdk_strip_faces(self):
+        layer = volume_dial_bindings(Binding("volume", "Volume", "5"))
+        stack = DialStack([layer, layer.copy()])
+        page = Page("Home", dial_stacks={"0": stack})
+        readings = {("output", ""): AudioReading("Muted", "amber", "50%", 50)}
+        tile = Image.new("RGB", DIAL_LAYOUT_SIZE, "#271a30").tobytes()
+        for frames in ({}, {0: tile}):
+            with self.subTest(sdk=bool(frames)):
+                def render(*, selected=0, indicator=True):
+                    stack.selected = selected
+                    stack.show_indicator = indicator
+                    return paint_strip(800, 100, 4, page, audio_frames=readings, dial_frames=frames)
+
+                first, second = render(), render(selected=1)
+                hidden = render(indicator=False)
+                for difference in (ImageChops.difference(first, second), ImageChops.difference(first, hidden)):
+                    left, top, right, bottom = difference.getbbox()
+                    self.assertGreater(left, 145)
+                    self.assertGreater(top, 79)
+                    self.assertLessEqual(right, 200)
+                    self.assertLessEqual(bottom, 100)
 
     def test_input_queued_across_a_lock_is_discarded(self):
         deck = Deck("usb-1", "demo-A")

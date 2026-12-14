@@ -3644,6 +3644,11 @@ class MainWindow(Gtk.ApplicationWindow):
         stack.inverted = toggle.get_active()
         self.commit_edit("change wheel rotation", before)
 
+    def show_dial_layer_position(self, toggle, stack):
+        before = self.workspace.snapshot()
+        stack.show_indicator = toggle.get_active()
+        self.commit_edit("change dial layer indicator", before)
+
     def dial_layer_controls(self, stack):
         if stack is None:
             self.editor.append(button("Create dial stack", self.add_dial_layer, "quiet"))
@@ -3683,6 +3688,10 @@ class MainWindow(Gtk.ApplicationWindow):
             invert = Gtk.CheckButton(label="Reverse dial rotation", active=stack.inverted)
             invert.connect("toggled", self.invert_wheel, stack)
             self.editor.append(invert)
+        elif not stack.routed:
+            indicator = Gtk.CheckButton(label="Show layer position", active=stack.show_indicator)
+            indicator.connect("toggled", self.show_dial_layer_position, stack)
+            self.editor.append(indicator)
         text = "Select action on deck" if stack.wheel else "Activate layer"
         self.editor.append(button(text, lambda _: self.activate_dial_layer(stack, selected), "quiet"))
 
@@ -6337,14 +6346,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 canvas_width, canvas_height = DIAL_LAYOUT_SIZE
                 position = (int(offset * canvas_width / section),
                             max(0, min(canvas_height - 1, int(value["y"] * canvas_height / height))))
-                if self.plugin_dial_touch(dial, position, hold=index == "LONG", device=view):
-                    return
-                if index == "SHORT" and (binding := page.dial_binding(dial, "press")):
-                    self.trigger(binding, 1, ("dials", f"{dial}:press"), deck=True, device=view)
-                elif index == "LONG":
-                    binding = page.dial_binding(dial, "press")
-                    if binding and binding.kind == "countdown":
-                        self.reset_countdown(binding)
+                self.tap_dial_strip(dial, position, page.dial_binding(dial, "press"),
+                                    hold=index == "LONG", device=view)
             elif index == "DRAG" and abs(value["x"] - value["x_out"]) > 70:
                 self.navigate("next" if value["x_out"] < value["x"] else "previous", deck=True, device=view)
             return
@@ -6398,11 +6401,25 @@ class MainWindow(Gtk.ApplicationWindow):
     def panel_dial_touch(self, panel, index, position, *, hold):
         if self.input_paused or not self.has_control_panel(panel) or self.checking_device(panel.view):
             return
+        if not panel.get_visible() or panel.context != panel.current_context:
+            return
         view = panel.view
         profile, page = self.deck_position(view)
-        if (panel.get_visible() and panel.context == panel.current_context
-                and self.dial_feedback(profile.dial_source(page, index), index, device=view) is not None):
-            self.plugin_dial_touch(index, position, hold=hold, panel=panel, device=view)
+        source = profile.dial_source(page, index)
+        stack = source.dial_stacks.get(str(index))
+        if (stack and stack.strip_action is not None) or self.dial_feedback(source, index, device=view) is not None:
+            self.tap_dial_strip(index, position, source.dial_binding(index, "press"),
+                                hold=hold, panel=panel, device=view)
+
+    def tap_dial_strip(self, index, position, binding, *, hold, device, panel=None):
+        if self.plugin_dial_touch(index, position, hold=hold, panel=panel, device=device) or not binding:
+            return
+        if not hold:
+            self.trigger(binding, 1, ("dials", f"{index}:press"), deck=True, panel=panel, device=device)
+        elif binding.kind == "countdown":
+            self.reset_countdown(binding)
+            if panel and (dismiss := panel.after_action(binding)):
+                dismiss()
 
     def plugin_dial_touch(self, index, position, *, hold, device=None, panel=None):
         address = f"{index}:press"

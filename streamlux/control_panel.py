@@ -845,15 +845,32 @@ class ControlPanel(Gtk.ApplicationWindow):
             feedback, picture = self.dial_feedback[index]
             frame = owner.dial_feedback(controls, index, device=view)
             picture.sync(frame)
+            stack = controls.dial_stacks.get(str(index))
+            tap = stack.strip_action if stack else None
             touch = format_trigger_descriptions(descriptions, ("touch", "longTouch"))
             name = f"Touch strip above dial {index + 1}"
             description = f"{name}\n{touch}" if touch else f"Tap {name.lower()}"
+            if frame is not None:
+                if feedback.get_child() is not picture:
+                    feedback.set_child(picture)
+            elif tap is not None:
+                operation = ACTIONS[tap.kind][0]
+                label = "Tap strip"
+                if tap.kind == "mute" or (
+                        tap.kind in {"audio_app", "audio_device"} and tap.settings.get("audio_operation") == "toggle"):
+                    reading = audio_reading(tap, owner.audio_monitor.readings, dial=True)
+                    operation = "Unmute" if reading.text == "Muted" else "Mute"
+                    label = operation
+                if feedback.get_label() != label:
+                    feedback.set_label(label)
+                if not touch:
+                    description = f"Tap {name.lower()} · {operation}"
             if status is not None:
                 description += f"\n{status.value}"
             if feedback.get_tooltip_text() != description:
                 feedback.set_tooltip_text(description)
                 feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
-            feedback.set_visible(frame is not None)
+            feedback.set_visible(frame is not None or tap is not None)
         self.schedule_artwork()
         return GLib.SOURCE_REMOVE
 
@@ -987,7 +1004,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                 path = candidate
         content.set_artwork(path, playing=not (self.owner.input_paused or self.owner.app.exiting))
         dial_label = content.caption
-        dial_label.set_visible(path is None or face.show_title)
+        show_caption = path is None or face.show_title
         if audio:
             name = audio_title(binding)
             if mixer:
@@ -995,16 +1012,23 @@ class ControlPanel(Gtk.ApplicationWindow):
                 caption = "Unmute" if audio.text == "Muted" else "Mute"
             else:
                 caption = f"{audio.lines}\n{name}" if binding.show_title else audio.lines
-            dial_label.set_label(caption)
             dial_label.set_css_classes(["audio-level", audio.color])
             name = f"{name} · {audio.summary}"
         else:
-            dial_label.set_label(name)
+            caption = name
             dial_label.set_css_classes([])
+        layer = stack.layer_position if stack else ""
+        if layer:
+            layer = f"Layer {layer}"
+            caption = f"{caption}\n{layer}" if show_caption else layer
+        dial_label.set_label(caption)
+        dial_label.set_visible(show_caption or bool(layer))
         rotates_layers = stack and not stack.wheel and not stack.routed
         middle.set_sensitive(bool(press and press.kind != "empty") or bool(rotates_layers))
         press_effect = "Next layer" if rotates_layers else descriptions.get("push", name)
         press_name = f"Press dial {index + 1} · {press_effect}"
+        if layer:
+            press_name += f" · {layer}"
         if result is not None:
             press_name += f" · {result.value}"
         middle.set_tooltip_text(press_name)

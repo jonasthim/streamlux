@@ -205,7 +205,7 @@ Open the **Application mixer** from the toolbar, the desktop launcher, or a key 
 
 **Place focused window** moves the active window to the left half or right half of its monitor, or maximizes it. It works on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland. On GNOME, use **Settings → Application profiles → Install GNOME integration**, then sign out and back in to load the installed extension.
 
-**Dial stacks** let one dial control several things. Select a dial and choose **Create dial stack**. Add layers and assign clockwise, counterclockwise, and tap actions to each. Press the physical dial to switch layers and tap the strip above it to run the selected layer's tap action. The strip shows the active layer and the workspace remembers it.
+**Dial stacks** let one dial control several things. Select a dial and choose **Create dial stack**. Add layers and assign clockwise, counterclockwise, and tap actions to each. Press the physical dial or the on-screen dial to switch layers. Tap the physical strip or use the action button above the on-screen dial to run the active layer's tap action. **Show layer position** displays the active layer on the strip and in the on-screen controls alongside live readings or plugin artwork.
 
 **Action wheels** put several key actions on one dial. Choose **Create action wheel** and add actions. Assign still or animated artwork with **Choose image** or **Icon library**, then save the binding. The editor, on-screen dial, and supported USB display show the selected action's artwork. Turn the dial or tap the strip's side arrows to select an action. Press the dial or tap the center to run it. Compatible keypad SDK plugins can run from a wheel.
 
