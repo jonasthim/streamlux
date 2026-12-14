@@ -22,7 +22,7 @@ from .classic_layout import (
     classic_scene_number,
 )
 from .key_macro import CLASSIC_MACRO, KEY_MACRO, macro_events
-from .obs_compat import CLASSIC_OBS_REPLACEMENTS, ClassicObsTarget
+from .obs_compat import CLASSIC_OBS_REPLACEMENTS, OBS_INPUT_MUTE_STATES, ClassicObsTarget
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
@@ -119,9 +119,9 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return f"{str(error).rstrip('.')}."
     if kind == "window_layout" and not binding.value:
         return "Choose a window layout."
-    if kind in {"obs_scene", "obs_preview_scene", "obs_mute", "obs_source"} and not binding.value:
+    if kind in {"obs_scene", "obs_preview_scene", "obs_source", *OBS_INPUT_MUTE_STATES} and not binding.value:
         target = {"obs_scene": "scene", "obs_preview_scene": "Preview scene",
-                  "obs_mute": "audio input", "obs_source": "scene source"}[kind]
+                  "obs_source": "scene source"}.get(kind, "audio input")
         if hint := ClassicObsTarget.from_binding(binding):
             instruction = "Match it in OBS or choose" if hint.can_match else "Choose"
             return f"Original OBS target · {hint.description}. {instruction} a local {target}."

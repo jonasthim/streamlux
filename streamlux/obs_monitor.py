@@ -19,7 +19,14 @@ from .obs import (
     obs_identity,
     obs_session,
 )
-from .obs_compat import OBS_KEY_OUTPUTS, OBS_KEY_STATES, OBS_STUDIO_MODES, OBS_TARGET_COLLECTION, obs_state_appearances
+from .obs_compat import (
+    OBS_INPUT_MUTE_STATES,
+    OBS_KEY_OUTPUTS,
+    OBS_KEY_STATES,
+    OBS_STUDIO_MODES,
+    OBS_TARGET_COLLECTION,
+    obs_state_appearances,
+)
 
 FEEDBACK_EVENTS = CONFIG_EVENTS | OUTPUT_EVENTS | UI_EVENTS | (1 << 2) | (1 << 3) | (1 << 7)
 SCENES = ("GetSceneList", "")
@@ -155,7 +162,7 @@ class ObsFeedbackTarget:
             return event in SCENE_EVENTS
         if self.kind == "obs_preview_scene":
             return event in PREVIEW_SCENE_EVENTS
-        return (self.kind == "obs_mute" and event in INPUT_EVENTS
+        return (self.kind in OBS_INPUT_MUTE_STATES and event in INPUT_EVENTS
                 and self.name in (details.get("inputName"), details.get("oldInputName")))
 
 

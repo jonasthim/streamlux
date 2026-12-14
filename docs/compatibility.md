@@ -68,7 +68,9 @@ Stream Deck 5.2.1 build 15025 bundled OBS integration 1.0. Assigning its five OB
 | `Stream_Deck_5.2.1.15025.msi` | `52fc0361df919a7889639418d6bcf0e68d7cd2e93fd3214ec7b35072b223b417` |
 | `StreamDeck.exe` | `238860a4e0ecdff204b646273eb02bb31b6555c9cca41d0d1ea7f5ffcdf12fe1` |
 
-Streamlux translates standalone Scene, Mixer Audio, Source, Record, and Stream keys with supported settings. Choose scene, input, and source targets in OBS on Linux. Record and Stream run as toggles. Windows profile exports retain the original binding settings and state appearances. Legacy OBS Multi Actions continue through the SDK compatibility path. [Elgato 5.3 release notes](https://help.elgato.com/hc/en-us/articles/7268079716493-Elgato-Stream-Deck-5-3-Release-Notes)
+Streamlux translates standalone Scene, Mixer Audio, Source, Record, and Stream keys with supported settings. Choose scene, input, and source targets in OBS on Linux. Record and Stream run as toggles on standalone keys. In Multi Actions created by 5.2.1, the app stores steps in `Settings.Routine` and writes `OverrideState` as 0 or 1 along with `State`. The bundled action manifest labels those values Start and Stop for outputs and Activate and Deactivate for mixer audio and source visibility. Streamlux imports them as explicit operations. A Scene step switches to its chosen scene. REA found the `OverrideState` field at `0x1402be398` in the same Windows build, with local evidence `ev_6d3cb9cba8a45d0edbf3009bde9bff6586ddb123539c09fc3aef337f9d31a116` and `ev_d608544578357e9cd7ed2d0980c72551f92f102c09d2dab639eb10465682277f`. [Elgato Multi Actions](https://help.elgato.com/hc/en-us/articles/360027960912-Elgato-Stream-Deck-Multi-Actions)
+
+Windows export preserves the original OBS target settings, both appearances, and the explicit Multi Action mode. Reimport the original Elgato profile to recover these modes in a workspace created by an earlier Streamlux version. Legacy steps without a supported explicit mode remain plugin assignments. [OBS input mute](https://github.com/obsproject/obs-websocket/blob/5.3.4/docs/generated/protocol.md#setinputmute)
 
 ## OBS Studio output actions
 

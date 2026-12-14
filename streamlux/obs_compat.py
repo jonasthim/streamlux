@@ -11,6 +11,13 @@ ELGATO_OBS_ACTIONS = {
     f"{ELGATO_OBS}.record": ("obs_record", "Record"),
     f"{ELGATO_OBS}.stream": ("obs_stream", "Stream"),
 }
+OBS_INPUT_MUTE_STATES = {"obs_mute": None, "obs_input_unmute": False, "obs_input_mute": True}
+LEGACY_OBS_MULTI_KINDS = {
+    "obs_mute": ("obs_input_unmute", "obs_input_mute"),
+    "obs_record": ("obs_record_start", "obs_record_stop"),
+    "obs_stream": ("obs_stream_start", "obs_stream_stop"),
+}
+LEGACY_OBS_SOURCE_MODES = ("Show", "Hide")
 OBS_STUDIO_MODE_ACTION = "com.elgato.obsstudio.studiomode"
 OBS_STUDIO_TAKE_ACTION = "com.elgato.obsstudio.transitionstudio"
 OBS_STUDIO_OWNER = {"UUID": "com.elgato.obsstudio", "Name": "OBS Studio", "Version": "3.0.2.30"}
@@ -67,7 +74,7 @@ OUTPUT_KEY_STATES = {
 OBS_KEY_STATES = {
     "obs_scene": ("On air", "Off air"),
     "obs_preview_scene": ("In Preview", "Outside Preview"),
-    "obs_mute": ("Unmuted", "Muted"),
+    **{kind: ("Unmuted", "Muted") for kind in OBS_INPUT_MUTE_STATES},
     "obs_source": ("Visible", "Hidden"),
     **{kind: OUTPUT_KEY_STATES[output] for kind, output in OBS_KEY_OUTPUTS.items()},
     **{kind: ("Studio mode on", "Studio mode off") for kind in OBS_STUDIO_MODES},
@@ -136,6 +143,31 @@ def elgato_obs_kind(action, settings):
     return None
 
 
+def legacy_obs_multi(action, settings, state):
+    if type(state) is not int or state not in (0, 1):
+        return None
+    kind = elgato_obs_kind(action, settings)
+    if kind in LEGACY_OBS_MULTI_KINDS:
+        return LEGACY_OBS_MULTI_KINDS[kind][state], {}
+    if kind == "obs_source":
+        return kind, {"obs_visibility": LEGACY_OBS_SOURCE_MODES[state]}
+    if kind == "obs_scene" and state == 0:
+        return kind, {}
+    return None
+
+
+def legacy_obs_multi_state(action, kind, settings):
+    key_kind, _ = ELGATO_OBS_ACTIONS[action]
+    variants = LEGACY_OBS_MULTI_KINDS.get(key_kind, ())
+    if kind in variants:
+        return variants.index(kind)
+    if kind == key_kind == "obs_source" and (mode := settings.get("obs_visibility")) in LEGACY_OBS_SOURCE_MODES:
+        return LEGACY_OBS_SOURCE_MODES.index(mode)
+    if kind == key_kind == "obs_scene":
+        return 0
+    return None
+
+
 def modern_obs_output(action, settings):
     if not isinstance(action, str) or not isinstance(settings, dict):
         return None
@@ -160,6 +192,7 @@ def original_obs(kind, settings):
             return action, source
         if (output := modern_obs_output(action, source)) and kind in (output[1], *output[2]):
             return action, source
-        if elgato_obs_kind(action, source) == kind:
+        key_kind = elgato_obs_kind(action, source)
+        if key_kind is not None and (kind == key_kind or kind in LEGACY_OBS_MULTI_KINDS.get(key_kind, ())):
             return action, source
     return None

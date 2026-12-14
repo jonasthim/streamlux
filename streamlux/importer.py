@@ -58,6 +58,7 @@ from .obs_compat import (
     OBS_STUDIO_STATES,
     OBS_STUDIO_TAKE_ACTION,
     elgato_obs_kind,
+    legacy_obs_multi,
     modern_obs_output,
 )
 from .panel_target import PANEL_PROFILE, panel_profile
@@ -239,11 +240,14 @@ def _state_at(states, index):
     return state if isinstance(state, dict) else {}
 
 
-def _sequence_groups(raw, count):
-    groups = raw.get("Actions")
-    if not isinstance(groups, list) or not all(isinstance(group, dict) for group in groups):
-        return []
-    steps = [group.get("Actions", []) for group in groups]
+def _sequence_groups(raw, settings, count):
+    if "Actions" not in raw and raw.get("UUID") in {MULTI + "routine", MULTI_SWITCH}:
+        steps = [settings.get(name, []) for name in ("Routine", "RoutineAlt")]
+    else:
+        groups = raw.get("Actions")
+        if not isinstance(groups, list) or not all(isinstance(group, dict) for group in groups):
+            return []
+        steps = [group.get("Actions", []) for group in groups]
     if (any(steps[count:]) or not any(steps[:count])
             or not all(isinstance(branch, list) and len(branch) <= MAX_STEPS
                        and all(isinstance(item, dict) for item in branch) for branch in steps)):
@@ -266,17 +270,23 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                       folder_exit_ms=elgato_exit_delay(raw.get("AutoExit")), title_style=TitleStyle.from_elgato(state))
     target = settings.get("ProfileUUID")
     obs_kind = None
-    if not raw.get("Resources") and raw.get("OverrideState") in (None, -1):
-        if keypad and not child:
-            obs_kind = elgato_obs_kind(action, settings)
-        if type(index) is int and index in (0, 1) and len(states) <= 2 and (multi or keypad and not child):
-            if output := modern_obs_output(action, settings):
-                _, toggle, variants = output
-                obs_kind = variants[index] if multi and variants else toggle
-            elif action == OBS_STUDIO_MODE_ACTION and not settings:
-                obs_kind = OBS_STUDIO_STATES[index] if multi else "obs_studio_mode"
-            elif action == OBS_STUDIO_TAKE_ACTION and not settings:
-                obs_kind = "obs_studio_take"
+    obs_settings = {}
+    if not raw.get("Resources"):
+        stateful = type(index) is int and index in (0, 1) and len(states) <= 2
+        override = raw.get("OverrideState")
+        if multi and stateful and (legacy := legacy_obs_multi(action, settings, override)):
+            obs_kind, obs_settings = legacy
+        elif override in (None, -1):
+            if keypad and not child:
+                obs_kind = elgato_obs_kind(action, settings)
+            if stateful and (multi or keypad and not child):
+                if output := modern_obs_output(action, settings):
+                    _, toggle, variants = output
+                    obs_kind = variants[index] if multi and variants else toggle
+                elif action == OBS_STUDIO_MODE_ACTION and not settings:
+                    obs_kind = OBS_STUDIO_STATES[index] if multi else "obs_studio_mode"
+                elif action == OBS_STUDIO_TAKE_ACTION and not settings:
+                    obs_kind = "obs_studio_take"
     if action == ELGATO_WEBSITE and (website := elgato_website(settings)):
         binding.kind, binding.value, binding.settings = website
         if binding.kind == "app":
@@ -389,7 +399,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.kind = "unavailable"
     elif action in {MULTI + "routine", MULTI_SWITCH, MULTI_RANDOM} and not child:
         switch = action == MULTI_SWITCH
-        groups = _sequence_groups(raw, 2 if switch else 1)
+        groups = _sequence_groups(raw, settings, 2 if switch else 1)
         if not groups:
             binding.kind = "unavailable"
         else:
@@ -405,9 +415,11 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
                     steps.append(step)
                 branches.append(steps)
             binding.kind, binding.value = ("random_action" if action == MULTI_RANDOM else "sequence"), ""
+            if "Actions" not in raw:
+                binding.settings = {key: value for key, value in settings.items() if key not in {"Routine", "RoutineAlt"}}
             if switch:
                 binding.kind, binding.title = "sequence_switch", ""
-                binding.settings = {**settings, "sequence_next": int(type(index) is int and index == 1)}
+                binding.settings = {**binding.settings, "sequence_next": int(type(index) is int and index == 1)}
                 for i, steps in enumerate(branches):
                     face = _state_at(states, i)
                     binding.steps.append(Binding("sequence", str(face.get("Title") or ""), "",
@@ -424,7 +436,7 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
         binding.plugin_source = (OBS_STUDIO_OWNER if modern else ELGATO_OBS_OWNER).copy()
         if obs_kind:
             binding.kind, binding.value = obs_kind, ""
-            binding.settings = {"elgato_obs": {"action": action, "settings": settings}}
+            binding.settings = {**obs_settings, "elgato_obs": {"action": action, "settings": settings}}
             binding.title = str(state.get("Title") or "")
             if modern:
                 binding.settings[OBS_STATE_APPEARANCES] = True

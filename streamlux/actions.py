@@ -26,6 +26,8 @@ ACTIONS = {
     "stop_sound": ("Stop soundboard", "media-playback-stop-symbolic", "iris", ""),
     "obs_scene": ("OBS switch scene", "view-grid-symbolic", "iris", "OBS scene name"),
     "obs_mute": ("OBS toggle input mute", "audio-volume-muted-symbolic", "mint", "OBS input name"),
+    "obs_input_mute": ("OBS mute input", "audio-volume-muted-symbolic", "mint", "OBS input name"),
+    "obs_input_unmute": ("OBS unmute input", "audio-volume-high-symbolic", "mint", "OBS input name"),
     "obs_source": ("OBS source visibility", "view-reveal-symbolic", "iris", ""),
     "obs_stream": ("OBS toggle streaming", "network-transmit-symbolic", "iris", ""),
     "obs_stream_start": ("OBS start streaming", "media-playback-start-symbolic", "mint", ""),

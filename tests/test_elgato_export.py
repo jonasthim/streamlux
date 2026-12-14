@@ -265,6 +265,63 @@ class ElgatoExportTests(unittest.TestCase):
             step, = keys["3,0"].steps
             self.assertEqual((step.kind, step.value, step.multi_state), ("plugin", legacy, 1))
 
+    def test_legacy_obs_multi_actions_preserve_explicit_modes_in_windows_exports(self):
+        prefix = "com.elgato.streamdeck.obs"
+        defaults = dict.fromkeys(("sceneCollection", "sceneId", "sceneItemId", "sourceId"), "")
+        scene = {**defaults, "sceneCollection": "Studio", "sceneId": "original-scene"}
+        source = {**scene, "sceneItemId": 5, "sourceId": "original-source"}
+        microphone = {**defaults, "sceneCollection": "Studio", "sourceId": "original-mic"}
+        cases = (
+            ("scene", scene, 0, "obs_scene"),
+            ("mixeraudio", microphone, 0, "obs_input_unmute"),
+            ("mixeraudio", microphone, 1, "obs_input_mute"),
+            ("source", source, 0, "obs_source"),
+            ("source", source, 1, "obs_source"),
+            ("record", defaults, 0, "obs_record_start"),
+            ("record", defaults, 1, "obs_record_stop"),
+            ("stream", defaults, 0, "obs_stream_start"),
+            ("stream", defaults, 1, "obs_stream_stop"),
+        )
+        records = [{"UUID": f"{prefix}.{suffix}", "Settings": settings, "State": state,
+                    "OverrideState": state, "States": [{"Title": "First"}, {"Title": "Second"}]}
+                   for suffix, settings, state, _ in cases]
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            archive = root / "obs.streamDeckProfile"
+            with zipfile.ZipFile(archive, "w") as package:
+                package.writestr("obs.sdProfile/manifest.json", json.dumps({"Name": "OBS", "Actions": {
+                    "0,0": {"UUID": "com.elgato.streamdeck.multiactions.routine",
+                            "Settings": {"Routine": records, "RoutineAlt": []}},
+                }}))
+            profile, = read_profiles(archive)
+            store = Store(root / "workspace.json")
+            store.save(Workspace(profiles=[profile]))
+            profile = store.load().profile
+            steps = profile.page.keys["0,0"].steps
+            self.assertEqual([step.kind for step in steps], [kind for _, _, _, kind in cases])
+            self.assertEqual([step.settings["obs_visibility"] for step in steps[3:5]], ["Show", "Hide"])
+            self.assertEqual([item.steps for item in setup_issues(profile, [profile], None)],
+                             [(index,) for index in range(5)])
+            for step in steps[:5]:
+                step.value = "Local OBS target"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck (2017)")
+            self.assertFalse(plan.omissions)
+            output = root / "windows.streamDeckProfile"
+            plan.save(output)
+            with zipfile.ZipFile(output) as package:
+                actions = [record for path in package.namelist() if path.endswith("/manifest.json")
+                           for controller in json.loads(package.read(path)).get("Controllers", [])
+                           for record in (controller.get("Actions") or {}).values()]
+            multi, = actions
+            restored = multi["Actions"][0]["Actions"]
+            for original, record in zip(records, restored, strict=True):
+                self.assertEqual({key: record[key] for key in original if key != "States"},
+                                 {key: value for key, value in original.items() if key != "States"})
+                self.assertEqual([state["Title"] for state in record["States"]], ["First", "Second"])
+            windows_profile, = read_profiles(output)
+            self.assertEqual([step.kind for step in windows_profile.page.keys["0,0"].steps],
+                             [kind for _, _, _, kind in cases])
+
     def test_windows_profile_application_is_included_only_in_the_reviewed_opt_in_export(self):
         executable = r"C:\Apps\Studio.exe"
         with tempfile.TemporaryDirectory() as work:

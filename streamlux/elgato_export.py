@@ -81,6 +81,7 @@ from .obs_compat import (
     OBS_STUDIO_OWNER,
     OBS_STUDIO_STATES,
     OBS_STUDIO_TAKE_ACTION,
+    legacy_obs_multi_state,
     obs_output_hold,
     original_obs,
 )
@@ -499,16 +500,21 @@ class ActionPackage:
             return record
         if original:
             action, settings = original
-            name = ELGATO_OBS_ACTIONS[action][1]
+            key_kind, name = ELGATO_OBS_ACTIONS[action]
             if obs_output_hold(kind, binding.settings):
                 raise ValueError(f"{name} needs a hold-capable OBS assignment in Windows")
-            if controller != "Keypad" or multi:
+            if controller != "Keypad":
                 raise ValueError(f"{name} can be shared as a standalone Windows OBS key")
+            override = legacy_obs_multi_state(action, kind, binding.settings) if multi else None
+            if multi and override is None or not multi and kind != key_kind:
+                raise ValueError(f"Legacy Windows OBS {name} requires an explicit operation inside a Multi Action")
             states = [self.state(binding.plugin_face(index), include_style_defaults=False)
                       for index in (0, 1)] if binding.plugin_alternate is not None else None
             record = self.record(action, binding, settings, name=name,
                                  plugin=binding.plugin_source or ELGATO_OBS_OWNER, states=states)
-            record["State"] = binding.plugin_initial_state
+            record["State"] = binding.plugin_initial_state if override is None else override
+            if override is not None:
+                record["OverrideState"] = override
             return record
         if kind == "unavailable" and (name := windows_draft_name(value, binding.settings)):
             return self.record(value, binding, binding.settings, name=name)

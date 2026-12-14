@@ -15,9 +15,9 @@ gi.require_version("Soup", "3.0")
 from gi.repository import Gio, GLib, Soup
 
 from .model import atomic_file
-from .obs_compat import OBS_STUDIO_MODES
+from .obs_compat import OBS_INPUT_MUTE_STATES, OBS_STUDIO_MODES
 
-OBS_TARGETS = {"obs_scene": "scene", "obs_preview_scene": "scene", "obs_mute": "input"}
+OBS_TARGETS = {"obs_scene": "scene", "obs_preview_scene": "scene", **dict.fromkeys(OBS_INPUT_MUTE_STATES, "input")}
 OBS_OUTPUT_ACTIONS = {
     "obs_record": "ToggleRecord",
     "obs_record_start": "StartRecord",

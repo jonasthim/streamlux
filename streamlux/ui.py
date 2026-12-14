@@ -159,6 +159,7 @@ from .obs import (
     default_screenshot_folder,
 )
 from .obs_compat import (
+    OBS_INPUT_MUTE_STATES,
     OBS_KEY_STATES,
     OBS_OUTPUT_HOLD,
     OBS_OUTPUT_HOLD_KINDS,
@@ -7298,6 +7299,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def run_obs(self, binding):
         kind, name = binding.kind, binding.value
+        mute_state = OBS_INPUT_MUTE_STATES.get(kind)
         if obs_output_hold(kind, binding.settings):
             raise ValueError("Hold the assigned key for 1 second to run this OBS action")
         if kind in OBS_TARGETS and not name.strip():
@@ -7312,8 +7314,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash(f"OBS Preview is showing {name}")
             elif kind == "obs_studio_take":
                 self.flash(f"OBS took {data['currentProgramSceneName']} live")
-            elif kind == "obs_mute":
-                state = "muted" if data["inputMuted"] else "unmuted"
+            elif kind in OBS_INPUT_MUTE_STATES:
+                muted = data["inputMuted"] if mute_state is None else mute_state
+                state = "muted" if muted else "unmuted"
                 self.flash(f"OBS {state} {name}")
             elif kind == "obs_source":
                 state = "showing" if data["sceneItemEnabled"] else "hiding"
@@ -7346,8 +7349,12 @@ class MainWindow(Gtk.ApplicationWindow):
                                     collection=binding.settings.get(OBS_TARGET_COLLECTION, ""))
         if kind == "obs_studio_take":
             return self.obs.take_preview_live(self.checked_obs_settings(), done)
-        if kind == "obs_mute":
-            return self.request_obs("ToggleInputMute", {"inputName": name}, done,
+        if kind in OBS_INPUT_MUTE_STATES:
+            request = "ToggleInputMute" if mute_state is None else "SetInputMute"
+            arguments = {"inputName": name}
+            if mute_state is not None:
+                arguments["inputMuted"] = mute_state
+            return self.request_obs(request, arguments, done,
                                     collection=binding.settings.get(OBS_TARGET_COLLECTION, ""))
         if kind == "obs_source":
             source = ObsSource.from_binding(binding)
