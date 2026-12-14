@@ -8,6 +8,8 @@ from .text_clipboard import X11Clipboard
 PASTE_LIMIT = 256 * 1024
 PASTE_DELAY_MS = 400
 SNAPSHOT_TIMEOUT_MS = 2500
+TRANSFER_TIMEOUT_MS = 2500
+TRANSFER_POLL_MS = 100
 DEFAULT_PASTE = "Ctrl+V"
 
 
@@ -34,6 +36,9 @@ class PasteDelivery:
         self.cancellable = Gio.Cancellable()
         self.cancelled = False
         self.timeout = GLib.timeout_add(SNAPSHOT_TIMEOUT_MS, self.timed_out)
+        self.delivery_timer = None
+        self.awaiting_transfer = False
+        self.received = False
         GLib.idle_add(self.start)
 
     def start(self):
@@ -69,13 +74,14 @@ class PasteDelivery:
             self.complete(error)
             return
         self.selection = snapshot
-        self.backend.replace(self.content, snapshot, self.prepared)
+        self.backend.replace(self.content, snapshot, self.prepared, transferred=self.transferred)
 
     def prepared(self, error):
         error = error or self.destination_error()
         if error or self.cancelled:
             self.restore(error)
             return
+        self.awaiting_transfer = True
         self.send(self.shortcut, self.pasted)
 
     def send(self, shortcut, done):
@@ -90,12 +96,41 @@ class PasteDelivery:
             delivery.callback = done
 
     def pasted(self, error):
-        if error:
+        if error or self.cancelled:
             self.restore(error)
+        elif self.received:
+            self.delivery_timer = GLib.timeout_add(PASTE_DELAY_MS, self.settled)
         else:
-            GLib.timeout_add(PASTE_DELAY_MS, self.restore, None)
+            deadline = GLib.get_monotonic_time() + TRANSFER_TIMEOUT_MS * 1000
+            self.delivery_timer = GLib.timeout_add(TRANSFER_POLL_MS, self.check_transfer, deadline)
+
+    def settled(self):
+        self.delivery_timer = None
+        self.restore(None)
+        return GLib.SOURCE_REMOVE
+
+    def transferred(self):
+        if self.awaiting_transfer:
+            self.awaiting_transfer = False
+            self.received = True
+            if self.delivery_timer is not None:
+                GLib.source_remove(self.delivery_timer)
+                self.delivery_timer = GLib.timeout_add(PASTE_DELAY_MS, self.settled)
+
+    def check_transfer(self, deadline):
+        error = self.destination_error()
+        if error is None and GLib.get_monotonic_time() < deadline:
+            return GLib.SOURCE_CONTINUE
+        self.delivery_timer = None
+        self.restore(error or "Timed out waiting for the destination to read the paste")
+        return GLib.SOURCE_REMOVE
 
     def restore(self, error):
+        self.awaiting_transfer = False
+        if self.delivery_timer is not None:
+            GLib.source_remove(self.delivery_timer)
+            self.delivery_timer = None
+
         def restored(problem):
             message = problem or error
             if not message and not self.cancelled and self.send_enter:
@@ -107,7 +142,6 @@ class PasteDelivery:
                 self.complete(message)
 
         self.backend.restore(self.selection, restored)
-        return False
 
     def cancel(self):
         self.callback = None
@@ -117,6 +151,8 @@ class PasteDelivery:
             self.timeout = None
             self.cancellable.cancel()
             self.complete(None)
+        elif self.delivery_timer is not None:
+            self.restore(None)
 
     def complete(self, error):
         self.finished(self)

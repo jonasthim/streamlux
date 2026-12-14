@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import gi
 
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib
+from gi.repository import Gdk, Gio, GLib, GObject
 
 try:
     gi.require_version("GioUnix", "2.0")
@@ -27,6 +27,36 @@ TEXT_FORMATS = ("text/plain;charset=utf-8", "text/plain", "UTF8_STRING")
 class Snapshot:
     revision: int
     content: object
+
+
+class PasteContent(GObject.Object):
+    def __init__(self, content, transferred):
+        super().__init__()
+        self.data = content.encode()
+        self.transferred = transferred
+
+
+def serialize_paste(serializer):
+    content = serializer.get_value()
+    stream = serializer.get_output_stream()
+
+    def written(output, result):
+        try:
+            success, count = output.write_all_finish(result)
+            if not success or count != len(content.data):
+                raise GLib.Error.new_literal(Gio.io_error_quark(), "Could not transfer the text clipboard",
+                                             Gio.IOErrorEnum.FAILED)
+        except GLib.Error as error:
+            serializer.return_error(error)
+            return
+        serializer.return_success()
+        content.transferred()
+
+    stream.write_all_async(content.data, serializer.get_priority(), serializer.get_cancellable(), written)
+
+
+for mime_type in TEXT_FORMATS[:2]:
+    Gdk.content_register_serializer(PasteContent, mime_type, serialize_paste)
 
 
 def read_formats(formats, open_stream, cancel, done):
@@ -115,11 +145,11 @@ class X11Clipboard:
 
         read_formats(self.clipboard.get_formats().get_mime_types(), open_stream, cancel, saved)
 
-    def replace(self, content, snapshot, done):
+    def replace(self, content, snapshot, done, *, transferred):
         if self.revision != snapshot.revision:
             done("The clipboard changed before the text could be pasted")
             return
-        self.temporary = Gdk.ContentProvider.new_for_value(content)
+        self.temporary = Gdk.ContentProvider.new_for_value(GObject.Value(PasteContent, PasteContent(content, transferred)))
         success = self.clipboard.set_content(self.temporary)
         done(None if success else "Could not prepare the text clipboard")
 
@@ -157,6 +187,7 @@ class PortalClipboard:
         self.formats = None
         self.contents = {}
         self.owner = False
+        self.paste_transfer = None
         self.watch = bus.signal_subscribe(PORTAL, CLIPBOARD, None, DESKTOP, None,
                                           Gio.DBusSignalFlags.NONE, self.signal)
 
@@ -226,14 +257,16 @@ class PortalClipboard:
 
         self.call("SetSelection", GLib.Variant("(oa{sv})", (self.session, options)), answered)
 
-    def replace(self, content, snapshot, done):
+    def replace(self, content, snapshot, done, *, transferred):
         if self.revision != snapshot.revision:
             done("The clipboard changed before the text could be pasted")
             return
         data = content.encode()
+        self.paste_transfer = transferred
         self.set_selection(dict.fromkeys(TEXT_FORMATS, data), done)
 
     def restore(self, snapshot, done):
+        self.paste_transfer = None
         if self.owner:
             self.set_selection(snapshot.content, done)
         else:
@@ -254,8 +287,19 @@ class PortalClipboard:
             self.transfer(*values)
 
     def transfer(self, mime_type, serial):
+        transferred = self.paste_transfer
+
+        def acknowledged(connection, result):
+            try:
+                connection.call_finish(result)
+            except GLib.Error:
+                return
+            if self.paste_transfer is transferred:
+                transferred()
+
         def done(success):
-            self.call("SelectionWriteDone", GLib.Variant("(oub)", (self.session, serial, success)))
+            self.call("SelectionWriteDone", GLib.Variant("(oub)", (self.session, serial, success)),
+                      acknowledged if success and transferred is not None else None)
 
         data = self.contents.get(mime_type)
         if data is None:

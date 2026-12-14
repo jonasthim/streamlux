@@ -243,6 +243,49 @@ def main():
                 wait_until(lambda: bool(current))
                 assert current == [new], current
                 print(f"{args.desktop}: typed with Shift and symbols, sent Enter, advanced the sequence, and kept the clipboard")
+
+                buffer.set_text("")
+                controller = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+                delayed = []
+                read_paste = True
+
+                def defer_paste(_controller, key, _code, state):
+                    if key == Gdk.KEY_v and state & Gdk.ModifierType.CONTROL_MASK:
+                        if read_paste and not delayed:
+                            def read_clipboard():
+                                view.emit("paste-clipboard")
+                                return GLib.SOURCE_REMOVE
+
+                            delayed.append(GLib.timeout_add(850, read_clipboard))
+                        return True
+                    return False
+
+                controller.connect("key-pressed", defer_paste)
+                view.add_controller(controller)
+                completion = []
+                win.text_paste.start(CONTENT, send_enter=True).callback = completion.append
+                wait_until(lambda: bool(delayed and completion) and buffer.get_char_count() >= len(new))
+                typed_paste = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+                assert typed_paste == CONTENT + "\n", (
+                    f"The delayed recipient did not get the requested text before Enter: {typed_paste!r}, {completion!r}")
+                assert completion == [None]
+                print(f"{args.desktop}: kept the paste available for a delayed recipient and sent Enter after transfer")
+
+                buffer.set_text("")
+                read_paste = False
+                completion.clear()
+                win.text_paste.start(CONTENT, send_enter=True).callback = completion.append
+                wait_until(lambda: bool(completion))
+                assert completion == ["Timed out waiting for the destination to read the paste"]
+                assert not buffer.get_char_count(), "Enter was delivered when the recipient ignored the paste"
+                current.clear()
+                clipboard.read_text_async(None, lambda selection, result: current.append(
+                    selection.read_text_finish(result)))
+                wait_until(lambda: bool(current))
+                assert current == [new], current
+                view.remove_controller(controller)
+                print(f"{args.desktop}: restored the clipboard and skipped Enter when the recipient ignored Paste")
+
                 kde = args.desktop == "wayland" and win.keyboard.kwin_focus is not None
                 if args.desktop == "x11" or kde:
                     def focus(window, widget):
