@@ -3796,7 +3796,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(timer_reset)
         text = TextField(binding.value, binding.settings) if binding.kind in TEXT_ACTIONS else TextField()
         self.editor.append(text)
-        macro = MacroField(binding)
+        macro = MacroField(self, binding)
         self.editor.append(macro)
         scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {},
                              dial_turn=group == "dials" and not wheel and self.dial_mode != "press")

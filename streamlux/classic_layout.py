@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .actions import PASTE_LIMIT, elgato_open_target
 from .image_animation import MAX_IMAGE
-from .key_macro import CLASSIC_MACRO, EVENT_COUNT, KEY_MACRO, classic_macro, macro_settings
+from .key_macro import CLASSIC_MACRO, EVENT_COUNT, KEY_MACRO, classic_macro, macro_settings, saved_macro_lists
 from .model import Binding, KeyAppearance, Page, Profile
 from .obs_compat import (
     CLASSIC_COMMENTARY,
@@ -389,3 +389,29 @@ def read_classic_layout(path, store_image, media, *, name=None):
     profile = Profile(name or Path(path).stem, source_model="20GAA9901")
     classic_pages(layout, profile, profile.page, store_image, media)
     return profile
+
+
+def classic_macro_sources(path):
+    """List usable saved macro events with their locations in an original layout."""
+    profile = read_classic_layout(path, None, {})
+    folders = {}
+    for page in profile.pages:
+        title = page.name if len(page.name) <= 32 else page.name[:31] + "…"
+        folder = folders.get(page.parent, ()) + (title,)
+        folders[page.id] = folder
+        location = " › ".join(folder if len(folder) <= 3 else ("…", *folder[-3:]))
+        macros = []
+        for address, binding in page.keys.items():
+            if binding.kind == KEY_MACRO:
+                column, row = map(int, address.split(","))
+                macros.append((row * KEY_COLUMNS + column + 1, binding))
+        for number, binding in sorted(macros, key=lambda item: item[0]):
+            lists, selected = saved_macro_lists(binding.settings)
+            title = binding.title if len(binding.title) <= 40 else binding.title[:39] + "…"
+            for slot, events in enumerate(lists):
+                if events:
+                    variant = f"List {slot + 1}" if len(lists) == 2 else "Saved list"
+                    if len(lists) == 2 and slot == selected:
+                        variant += " (selected)"
+                    name = f"{location} · Key {number} · {title} · {variant}"
+                    yield name, events

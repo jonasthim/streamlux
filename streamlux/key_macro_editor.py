@@ -1,8 +1,13 @@
 """Review, edit, and record the events played by a keyboard macro."""
 
+import gi
+
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, Gtk
 
-from .key_macro import ALTERNATE_EVENTS, KEY_MACRO, MAX_MACRO_EVENTS, ORIGINAL_SLOT, macro_events, macro_settings
+from .classic_layout import CLASSIC_LAYOUT_EXTENSION, classic_macro_sources
+from .key_macro import KEY_MACRO, MAX_MACRO_EVENTS, macro_events, macro_settings, saved_macro_lists
 from .keyboard import macro_keysyms
 
 
@@ -24,31 +29,18 @@ def read_event_lines(text):
 
 
 class MacroField(Gtk.Box):
-    def __init__(self, binding):
+    def __init__(self, owner, binding):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.owner = owner
         settings = binding.settings if binding.kind == KEY_MACRO else {}
-        try:
-            events = macro_events(settings)
-        except ValueError:
-            events = []
-        self.lists = [events]
-        selected = 0
-        original_slot = settings.get(ORIGINAL_SLOT)
-        if type(original_slot) is int and original_slot in (0, 1) and ALTERNATE_EVENTS in settings:
-            try:
-                alternate = macro_events(settings, ALTERNATE_EVENTS)
-            except ValueError:
-                pass
-            else:
-                self.lists = [events, alternate] if original_slot == 0 else [alternate, events]
-                selected = original_slot
-        self.play = Gtk.DropDown.new_from_strings([f"List {index + 1}" for index in range(len(self.lists))])
+        self.lists, selected = saved_macro_lists(settings)
+        choices = Gtk.StringList.new([f"List {index + 1}" for index in range(len(self.lists))])
+        self.play = Gtk.DropDown(model=choices)
         self.play.set_selected(selected)
-        if len(self.lists) == 2:
-            caption = Gtk.Label(label="List to play", xalign=0, css_classes=["field-label"])
-            self.play.update_property([Gtk.AccessibleProperty.LABEL], [caption.get_text()])
-            self.append(caption)
-            self.append(self.play)
+        self.caption = Gtk.Label(label="List to play", xalign=0, css_classes=["field-label"])
+        self.play.update_property([Gtk.AccessibleProperty.LABEL], [self.caption.get_text()])
+        self.append(self.caption)
+        self.append(self.play)
         self.play.connect("notify::selected", self.update_label)
         self.edit = Gtk.Button(halign=Gtk.Align.START, css_classes=["quiet"])
         self.edit.connect("clicked", self.open_editor)
@@ -56,10 +48,19 @@ class MacroField(Gtk.Box):
         self.record = Gtk.Button(halign=Gtk.Align.START, css_classes=["quiet"])
         self.record.connect("clicked", self.open_recorder)
         self.append(self.record)
+        self.recover = Gtk.Button(label="Add list from Elgato layout…", halign=Gtk.Align.START, css_classes=["quiet"])
+        self.recover.connect("clicked", self.choose_original)
+        self.append(self.recover)
+        self.recovery_error = Gtk.Label(xalign=0, wrap=True, visible=False, css_classes=["macro-event-error"])
+        self.append(self.recovery_error)
         self.update_label()
 
     def update_label(self, *_):
         events = self.lists[self.play.get_selected()]
+        multiple = len(self.lists) == 2
+        self.caption.set_visible(multiple)
+        self.play.set_visible(multiple)
+        self.recover.set_visible(not multiple and bool(events))
         self.edit.set_label(f"Edit key events · {len(events)}" if events else "Enter key events")
         self.record.set_label("Record replacement" if events else "Record keyboard macro")
 
@@ -70,6 +71,59 @@ class MacroField(Gtk.Box):
         if validate and not macro_events(settings):
             raise ValueError("Record or enter key events before saving this keyboard macro")
         return settings
+
+    def choose_original(self, _button):
+        self.recovery_error.set_visible(False)
+        extension = CLASSIC_LAYOUT_EXTENSION
+        self.owner.pick_file("Open original Elgato layout", (f"*{extension}", f"*{extension.upper()}"),
+                             self.review_original, parent=self.get_root())
+
+    def review_original(self, path):
+        parent = self.get_root()
+        if parent is None or len(self.lists) != 1:
+            return
+        self.recovery_error.set_visible(False)
+        try:
+            sources = list(classic_macro_sources(path))
+            if not sources:
+                raise ValueError("This layout has no supported macro event lists")
+        except (OSError, TypeError, ValueError) as error:
+            self.recovery_error.set_text(str(error))
+            self.recovery_error.set_visible(True)
+            return
+        dialog = Gtk.Dialog(title="Choose an original macro list", transient_for=parent, modal=True, default_width=460)
+        dialog.add_css_class("streamlux")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        add = dialog.add_button("Add as List 2", Gtk.ResponseType.OK)
+        add.add_css_class("accent")
+        controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["dialog-body"])
+        dialog.get_content_area().append(controls)
+        choices = Gtk.DropDown.new_from_strings([name for name, _ in sources])
+        choices.set_enable_search(len(sources) > 4)
+        choices.update_property([Gtk.AccessibleProperty.LABEL], ["Original macro event list"])
+        controls.append(choices)
+        preview = Gtk.TextView(editable=False, cursor_visible=False, monospace=True, top_margin=6, bottom_margin=6,
+                               left_margin=8, right_margin=8, css_classes=["macro-events"])
+        preview.update_property([Gtk.AccessibleProperty.LABEL], ["Original key events"])
+        controls.append(Gtk.ScrolledWindow(child=preview, min_content_height=180, vexpand=True,
+                                           css_classes=["macro-event-list"]))
+
+        def update(*_):
+            _, events = sources[choices.get_selected()]
+            preview.get_buffer().set_text("".join(event_line(name, down) for name, down in events))
+
+        def selected(_, response):
+            if response == Gtk.ResponseType.OK and self.get_root() is parent and len(self.lists) == 1:
+                _, events = sources[choices.get_selected()]
+                self.lists.append(events)
+                self.play.get_model().append("List 2")
+                self.update_label()
+            dialog.destroy()
+
+        choices.connect("notify::selected", update)
+        update()
+        dialog.connect("response", selected)
+        dialog.present()
 
     def open_editor(self, _button):
         slot = self.play.get_selected()

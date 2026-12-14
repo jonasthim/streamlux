@@ -128,7 +128,7 @@ class SequenceEditor(Gtk.Dialog):
             row.append(path_buttons)
             text = TextField(binding.value, binding.settings) if binding.kind in TEXT_ACTIONS else TextField()
             row.append(text)
-            macro = MacroField(binding)
+            macro = MacroField(self.owner, binding)
             row.append(macro)
             scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {})
             row.append(scroll)

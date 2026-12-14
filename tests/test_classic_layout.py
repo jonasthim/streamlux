@@ -11,6 +11,7 @@ from PIL import Image
 
 from streamlux.actions import PASTE_LIMIT, switch_next
 from streamlux.backup import export_backup, read_backup
+from streamlux.classic_layout import classic_macro_sources
 from streamlux.clocks import clock_reading
 from streamlux.elgato_export import prepare_elgato_profile
 from streamlux.importer import read_profiles
@@ -274,9 +275,11 @@ class ClassicLayoutTests(unittest.TestCase):
             original["keyActionMap_0"] = action_map(alternate)
             incomplete = key(9, "KAT_MACROKEY", {"MarcoKeyItemCnt": 2})
             invalid_alternate = {**original, "keyIdx": 10, "keyActionMap_0": {"MarcoKeyItemCnt": 2}}
+            folder = key(0, "KAT_FOLDER", {"childMap_0": {**original, "keyIdx": 14}}, face={"text": "Tools"})
             path.write_bytes(layout_file({"keyMap_0": original, "keyMap_1": incomplete,
-                                          "keyMap_2": invalid_alternate}, key_count=3))
+                                          "keyMap_2": invalid_alternate, "keyMap_3": folder}, key_count=4))
             profile, = read_profiles(path)
+            sources = list(classic_macro_sources(path))
         restored = Workspace.from_data(Workspace(profiles=[profile]).to_data()).profile
         binding = restored.page.keys["3,1"]
         self.assertEqual((binding.kind, binding.title), ("key_macro", "Two shortcuts"))
@@ -287,6 +290,13 @@ class ClassicLayoutTests(unittest.TestCase):
         self.assertEqual(binding.settings["macro_original_slot"], 1)
         self.assertEqual(restored.page.keys["4,1"].kind, "unavailable")
         self.assertEqual(restored.page.keys["0,2"].settings, {"macro_events": binding.settings["macro_events"]})
+        self.assertEqual(sources, [
+            ("Home · Key 9 · Two shortcuts · List 1", binding.settings["macro_alternate_events"]),
+            ("Home · Key 9 · Two shortcuts · List 2 (selected)", binding.settings["macro_events"]),
+            ("Home · Key 11 · Two shortcuts · Saved list", binding.settings["macro_events"]),
+            ("Home › Tools · Key 15 · Two shortcuts · List 1", binding.settings["macro_alternate_events"]),
+            ("Home › Tools · Key 15 · Two shortcuts · List 2 (selected)", binding.settings["macro_events"]),
+        ])
 
     def test_legacy_obs_aliases_keep_targets_and_appearances_for_explicit_reassignment(self):
         settings = {"sceneCollectionName": "Show", "sceneName": "Studio", "sourceName": "Fixture", "sourceIdStr": "3"}

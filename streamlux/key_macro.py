@@ -55,6 +55,22 @@ def macro_settings(events, alternate=None, *, original_slot=0):
     return settings
 
 
+def saved_macro_lists(settings):
+    try:
+        events = macro_events(settings)
+    except ValueError:
+        events = []
+    slot = settings.get(ORIGINAL_SLOT)
+    if type(slot) is int and slot in (0, 1) and ALTERNATE_EVENTS in settings:
+        try:
+            alternate = macro_events(settings, ALTERNATE_EVENTS)
+        except ValueError:
+            pass
+        else:
+            return ([events, alternate] if slot == 0 else [alternate, events]), slot
+    return [events], 0
+
+
 def classic_macro(settings):
     count = settings.get(EVENT_COUNT, 0)
     if type(count) is not int or not 0 <= count <= MAX_MACRO_EVENTS:
