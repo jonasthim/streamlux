@@ -143,6 +143,7 @@ from .obs import (
     ObsClient,
     ObsSettings,
     ObsSource,
+    default_screenshot_folder,
 )
 from .obs_compat import original_obs
 from .obs_editor import ObsSourceField
@@ -1767,6 +1768,14 @@ class MainWindow(Gtk.ApplicationWindow):
         password.set_text(self.obs_settings.password)
         password.update_property([Gtk.AccessibleProperty.LABEL], ["OBS WebSocket password"])
         card.append(password)
+        card.append(label("Screenshot folder", "field-label"))
+        folder = Gtk.Entry(placeholder_text=str(default_screenshot_folder()))
+        folder.set_text(self.obs_settings.screenshot_folder)
+        folder.update_property([Gtk.AccessibleProperty.LABEL], ["OBS screenshot folder"])
+        card.append(folder)
+        card.append(button("Choose screenshot folder", lambda _: self.pick_file(
+            "Choose OBS screenshot folder", (), lambda path: folder.set_text(str(path)),
+            folders=True, parent=folder.get_root()), "quiet"))
         controls = box(spacing=8)
         card.append(controls)
         status = label(self.obs_config_error, "subtle")
@@ -1787,7 +1796,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def save_settings(_):
             try:
-                settings = ObsSettings(port.get_value_as_int(), password.get_text())
+                settings = ObsSettings(port.get_value_as_int(), password.get_text(), folder.get_text())
                 settings.save(self.obs_path)
             except (OSError, ValueError) as error:
                 status.set_text(f"Could not save OBS settings. {error}")
@@ -6579,6 +6588,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash(f"OBS replay buffer {state}")
             elif kind == "obs_replay_save":
                 self.flash(f"OBS saved replay to {data['savedReplayPath']}")
+            elif kind == "obs_screenshot":
+                self.flash(f"OBS saved screenshot to {data['savedScreenshotPath']}")
             else:
                 state = "active" if data["outputActive"] else "stopped"
                 self.flash(f"OBS streaming is {state}")
@@ -6591,6 +6602,8 @@ class MainWindow(Gtk.ApplicationWindow):
             source = ObsSource.from_binding(binding)
             return self.obs.set_source_visibility(self.checked_obs_settings(), source,
                                                   binding.settings.get("obs_visibility", "Toggle"), done)
+        if kind == "obs_screenshot":
+            return self.obs.save_program_screenshot(self.checked_obs_settings(), done)
         return self.request_obs(OBS_OUTPUT_ACTIONS[kind], callback=done)
 
     def action_finished(self, process, result, name):

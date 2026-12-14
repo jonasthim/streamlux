@@ -30,6 +30,7 @@ ACTIONS = {
     "obs_replay_start": ("OBS start replay buffer", "media-playback-start-symbolic", "mint", ""),
     "obs_replay_stop": ("OBS stop replay buffer", "media-playback-stop-symbolic", "amber", ""),
     "obs_replay_save": ("OBS save replay", "document-save-symbolic", "iris", ""),
+    "obs_screenshot": ("OBS save scene screenshot", "camera-photo-symbolic", "iris", ""),
     "file": ("Open file", "folder-open-symbolic", "amber", "File or folder path"),
     "play": ("Play / pause", "media-playback-start-symbolic", "iris", ""),
     "next_track": ("Next track", "media-skip-forward-symbolic", "iris", ""),

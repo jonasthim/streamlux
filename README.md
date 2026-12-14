@@ -217,6 +217,8 @@ Use **OBS switch scene**, **OBS toggle input mute**, or **OBS toggle recording**
 
 Enable **Replay Buffer** in the OBS output settings. Use **OBS start replay buffer**, **OBS save replay**, and **OBS stop replay buffer** on keys, dials, or sequence steps. OBS sets the buffer length and recording destination. Streamlux shows the saved file after OBS confirms it and waits for that confirmation before advancing a sequence. **Review profile setup** shows the original duration of imported Game Capture Flashback keys.
 
+Assign **OBS save scene screenshot** to capture the active program scene as a full-size PNG. Streamlux reports the saved file before a sequence continues. Set a destination under **Settings → OBS Studio → Screenshot folder**, or leave it blank to use the **Streamlux** folder in your Linux Pictures directory. For an imported Game Capture Screenshot key, open **Review profile setup** to find and reassign it.
+
 Use **Choose OBS scene source** to select a scene or group and the specific source instance to control. Choose **Toggle**, **Show**, or **Hide**. Open the saved scene collection in OBS before running the action. If you rename or replace the source in OBS, choose it again in Streamlux.
 
 Profiles from Elgato Stream Deck 5.2 can bring their standalone OBS keys into the native integration. Use **Review profile setup** to select local scenes, audio inputs, and scene sources. Recording and streaming use the outputs configured in your local OBS. A Windows profile export keeps the original Elgato OBS action and settings. Reimport the Elgato archive to convert OBS keys imported by an older Streamlux release.

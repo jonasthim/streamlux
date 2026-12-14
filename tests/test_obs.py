@@ -16,13 +16,82 @@ from streamlux.obs import (
 
 class ObsTests(unittest.TestCase):
     def test_password_is_saved_with_user_only_permissions(self):
-        config = ObsSettings(4460, "test-password")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "obs.json"
             self.assertEqual(ObsSettings.load(path), ObsSettings())
+            path.write_text('{"port": 4460, "password": "test-password"}')
+            self.assertEqual(ObsSettings.load(path), ObsSettings(4460, "test-password"))
+            config = ObsSettings(4460, "test-password", directory)
             config.save(path)
             self.assertEqual(ObsSettings.load(path), config)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_screenshot_uses_program_scene_and_returns_only_a_written_file(self):
+        server = Soup.Server()
+        client = ObsClient()
+        self.addCleanup(server.disconnect)
+        self.addCleanup(client.close)
+        loop = GLib.MainLoop()
+        requests, results, sockets = [], [], []
+        scenarios = iter(("saved", "saved", "missing", "no scene", "no folder"))
+
+        def accepted(_server, _message, _path, socket):
+            sockets.append(socket)
+            scenario = next(scenarios)
+
+            def receive(conn, _encoding, message):
+                frame = json.loads(bytes(message.get_data()))
+                data = frame["d"]
+                if frame["op"] == 1:
+                    conn.send_text(json.dumps({"op": 2, "d": {"negotiatedRpcVersion": 1}}))
+                    return
+                name, arguments = data["requestType"], data["requestData"]
+                requests.append((name, arguments))
+                response = {}
+                if name == "GetCurrentProgramScene":
+                    response["currentProgramSceneName"] = None if scenario == "no scene" else "On air"
+                elif scenario == "saved":
+                    Path(arguments["imageFilePath"]).write_bytes(b"fixture")
+                conn.send_text(json.dumps({"op": 7, "d": {
+                    "requestType": name, "requestId": data["requestId"],
+                    "requestStatus": {"code": 100, "result": True}, "responseData": response,
+                }}))
+
+            socket.connect("message", receive)
+            socket.send_text(json.dumps({"op": 0, "d": {"rpcVersion": 1}}))
+
+        def done(data, error):
+            results.append((data, error))
+            loop.quit()
+
+        server.add_websocket_handler("/", None, ["obswebsocket.json"], accepted)
+        server.listen_local(0, Soup.ServerListenOptions.IPV4_ONLY)
+        port = server.get_uris()[0].get_port()
+        with tempfile.TemporaryDirectory() as directory:
+            config = ObsSettings(port, screenshot_folder=directory)
+            absent = ObsSettings(port, screenshot_folder=str(Path(directory) / "missing"))
+            for settings in (config, config, config, config, absent):
+                client.save_program_screenshot(settings, done)
+                loop.run()
+                self.assertIsNone(client.active)
+            self.assertEqual([name for name, _ in requests], [
+                "GetCurrentProgramScene", "SaveSourceScreenshot",
+                "GetCurrentProgramScene", "SaveSourceScreenshot",
+                "GetCurrentProgramScene", "SaveSourceScreenshot",
+                "GetCurrentProgramScene", "GetCurrentProgramScene",
+            ])
+            targets = [args for name, args in requests if name == "SaveSourceScreenshot"]
+            paths = [Path(target["imageFilePath"]) for target in targets]
+            self.assertEqual(len(set(paths)), 3)
+            for target, path in zip(targets, paths):
+                self.assertEqual((target["sourceName"], target["imageFormat"]), ("On air", "png"))
+                self.assertEqual((path.parent, path.suffix), (Path(directory), ".png"))
+            for result, path in zip(results[:2], paths[:2]):
+                self.assertTrue(path.is_file())
+                self.assertEqual(result, ({"savedScreenshotPath": str(path)}, None))
+            self.assertEqual(results[2], (None, f"Could not verify the OBS screenshot at {paths[2]}"))
+            self.assertEqual(results[3], (None, "Received an invalid OBS WebSocket response"))
+            self.assertEqual(results[4], (None, f"Choose an existing OBS screenshot folder. {absent.screenshot_folder} is unavailable."))
 
     def test_authenticated_requests_wait_for_obs_acknowledgment(self):
         server = Soup.Server()

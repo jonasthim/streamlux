@@ -5,6 +5,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -25,7 +26,7 @@ OBS_OUTPUT_ACTIONS = {
     "obs_replay_stop": "StopReplayBuffer",
     "obs_replay_save": "SaveReplayBuffer",
 }
-OBS_ACTIONS = (*OBS_TARGETS, "obs_source", *OBS_OUTPUT_ACTIONS)
+OBS_ACTIONS = (*OBS_TARGETS, "obs_source", "obs_screenshot", *OBS_OUTPUT_ACTIONS)
 VISIBILITY_MODES = ("Toggle", "Show", "Hide")
 REQUEST_TIMEOUT = 8
 REPLAY_SAVE_TIMEOUT = 30
@@ -58,10 +59,14 @@ OUTPUT_NAMES = {
 class ObsSettings:
     port: int = 4455
     password: str = field(default="", repr=False)
+    screenshot_folder: str = ""
 
     def __post_init__(self):
         if type(self.port) is not int or not 1 <= self.port <= 65535 or not isinstance(self.password, str):
             raise ValueError("Invalid OBS settings")
+        folder = self.screenshot_folder
+        if not isinstance(folder, str) or "\0" in folder or (folder and not Path(folder).is_absolute()):
+            raise ValueError("Choose an absolute path for the OBS screenshot folder")
 
     @classmethod
     def load(cls, path):
@@ -73,7 +78,13 @@ class ObsSettings:
 
     def save(self, path):
         with atomic_file(path, "w") as file:
-            json.dump({"port": self.port, "password": self.password}, file)
+            json.dump({"port": self.port, "password": self.password,
+                       "screenshot_folder": self.screenshot_folder}, file)
+
+
+def default_screenshot_folder():
+    pictures = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+    return (Path(pictures) if pictures else Path.home() / "Pictures") / "Streamlux"
 
 
 def authenticate(password, salt, challenge):
@@ -140,6 +151,7 @@ class ObsRequest:
     replay_path: str | None = None
     source: ObsSource | None = None
     visibility: str = "Toggle"
+    screenshot: bool = False
 
     def cancel(self):
         self.callback = None
@@ -158,13 +170,16 @@ class ObsClient:
         return self.request(config, "GetSceneCollectionList", callback=callback, source=source,
                             visibility=visibility)
 
-    def request(self, config, name, arguments=None, callback=None, *, source=None, visibility="Toggle"):
+    def save_program_screenshot(self, config, callback=None):
+        return self.request(config, "GetCurrentProgramScene", callback=callback, screenshot=True)
+
+    def request(self, config, name, arguments=None, callback=None, *, source=None, visibility="Toggle", screenshot=False):
         if self.active:
             raise ValueError("An OBS request is already in progress")
         output_command = name if name in OUTPUT_COMMANDS else None
         operation = OUTPUT_COMMANDS[output_command][0] if output_command else name
         request = ObsRequest(self, config, operation, arguments or {}, callback,
-                             source=source, visibility=visibility, output_command=output_command)
+                             source=source, visibility=visibility, output_command=output_command, screenshot=screenshot)
         self.active = request
         message = Soup.Message.new("GET", f"ws://127.0.0.1:{config.port}")
         timeout = REPLAY_SAVE_TIMEOUT if name == "SaveReplayBuffer" else REQUEST_TIMEOUT
@@ -246,6 +261,8 @@ class ObsClient:
                     raise ValueError("Invalid OBS response data")
                 if request.source is not None:
                     self.source_reply(request, response)
+                elif request.screenshot:
+                    self.screenshot_reply(request, response)
                 elif output:
                     self.output_reply(request, response)
                 else:
@@ -254,6 +271,37 @@ class ObsClient:
                     self.finish(request, data=response)
         except (KeyError, TypeError, ValueError):
             self.finish(request, error="Received an invalid OBS WebSocket response")
+
+    def screenshot_reply(self, request, response):
+        if request.name == "SaveSourceScreenshot":
+            path = request.arguments["imageFilePath"]
+            try:
+                exists = Path(path).is_file()
+            except OSError:
+                exists = False
+            if not exists:
+                self.finish(request, error=f"Could not verify the OBS screenshot at {path}")
+                return
+            self.finish(request, data={"savedScreenshotPath": path})
+            return
+        scene = response.get("currentProgramSceneName")
+        if not isinstance(scene, str) or not scene.strip():
+            raise ValueError("Invalid OBS program scene")
+        folder = request.config.screenshot_folder
+        directory = Path(folder) if folder else default_screenshot_folder()
+        try:
+            if not folder:
+                directory.mkdir(parents=True, exist_ok=True)
+            if not directory.is_dir():
+                self.finish(request, error=f"Choose an existing OBS screenshot folder. {directory} is unavailable.")
+                return
+        except OSError as error:
+            self.finish(request, error=f"Could not open the OBS screenshot folder. {error}")
+            return
+        name = f"OBS {datetime.now():%Y-%m-%d_%H-%M-%S} {uuid4().hex[:12]}.png"
+        request.name = "SaveSourceScreenshot"
+        request.arguments = {"sourceName": scene, "imageFormat": "png", "imageFilePath": str(directory / name)}
+        self.send_request(request)
 
     def source_reply(self, request, response):
         source = request.source

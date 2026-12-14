@@ -156,8 +156,11 @@ class Sequences:
         return False
 
     def obs_done(self, key, run, data, error):
-        if self.active.get(key) is run and not error and data and (path := data.get("savedReplayPath")):
-            self.report(f"OBS saved replay to {path}", False)
+        if self.active.get(key) is run and not error and data:
+            if path := data.get("savedReplayPath"):
+                self.report(f"OBS saved replay to {path}", False)
+            elif path := data.get("savedScreenshotPath"):
+                self.report(f"OBS saved screenshot to {path}", False)
         self.action_done(key, run, error)
 
     def action_done(self, key, run, error):

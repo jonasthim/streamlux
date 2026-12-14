@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from .actions import ACTIONS, APPLICATION_ACTIONS
-from .classic_layout import CLASSIC_FLASHBACK, CLASSIC_FLASHBACK_LENGTHS
+from .classic_layout import CLASSIC_FLASHBACK, CLASSIC_FLASHBACK_LENGTHS, CLASSIC_SCREENSHOT
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
@@ -33,6 +33,8 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             minutes = seconds // 60
             length = f"{seconds} seconds" if not minutes else f"{minutes} minute" + ("s" if minutes > 1 else "")
             return f"Original clip length was {length}. Choose OBS save replay and set the duration in OBS."
+        if binding.value == CLASSIC_SCREENSHOT:
+            return "Choose OBS save scene screenshot to capture the active OBS program scene."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."
