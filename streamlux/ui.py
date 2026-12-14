@@ -56,7 +56,7 @@ from .applications import (
 from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, volume_dial_bindings
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer
-from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title
+from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title, dial_audio_binding
 from .classic_layout import (
     CLASSIC_REPLACEMENTS,
     CLASSIC_LAYOUT_EXTENSION,
@@ -1590,7 +1590,8 @@ class MainWindow(Gtk.ApplicationWindow):
         page = profile.visible_page(page)
         keys = (page.keys.get(layout.key_address_at(index)) for index in range(layout.rows * layout.columns))
         dials = (page.dial_binding(i, mode) for i in range(layout.dials) for mode in DIAL_MODES)
-        return {target for binding in (*keys, *dials) if (target := audio_target(binding))}
+        return ({target for binding in keys if (target := audio_target(binding))}
+                | {target for binding in dials if (target := audio_target(binding, dial=True))})
 
     def update_visible_monitors(self, *_):
         targets, channels, moderation_channels, system = set(), set(), set(), set()
@@ -1653,7 +1654,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_audio_widgets(self):
         for binding, face in self.audio_widgets:
-            reading = audio_reading(binding, self.audio_monitor.readings)
+            reading = audio_reading(binding, self.audio_monitor.readings, dial=True)
             if face.get_text() != reading.lines:
                 face.set_text(reading.lines)
                 face.set_tooltip_text(reading.summary)
@@ -3280,10 +3281,11 @@ class MainWindow(Gtk.ApplicationWindow):
                     dial_text.append(self.clock_widget(binding, text, size=28))
                 elif binding.kind == "countdown":
                     dial_text.append(self.countdown_widget(binding, text))
-                elif binding.kind == "audio_app":
-                    dial_text.append(self.audio_widget(binding))
-                    text.set_text(audio_title(binding))
-                    text.set_visible(binding.show_title)
+                elif ((audio := dial_audio_binding(page.dial_binding(i, mode) for mode in DIAL_MODES))
+                      and audio_reading(audio, self.audio_monitor.readings, dial=True) is not None):
+                    dial_text.append(self.audio_widget(audio))
+                    text.set_text(audio_title(audio))
+                    text.set_visible(audio.show_title)
                 elif face := dial_artwork_face(binding, wheel=bool(stack and stack.wheel)):
                     face_path = self.store.images / face.image
                     if face.image and face_path.is_file():

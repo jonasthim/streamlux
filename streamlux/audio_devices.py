@@ -124,20 +124,39 @@ def node_entries(graph):
             yield entry["id"], info, info.get("props") or {}
 
 
-def list_devices(kind, done):
-    def parse(graph):
-        nodes, duplicates = {}, set()
-        for node, _, props in node_entries(graph):
-            name = props.get("node.name")
-            if props.get("media.class") not in MEDIA_CLASSES[kind] or not isinstance(name, str) or not name:
-                continue
-            if name in nodes:
-                duplicates.add(name)
-            label = props.get("node.description") or props.get("node.nick")
-            nodes[name] = AudioNode(node, label if isinstance(label, str) else name)
-        return {name: node for name, node in nodes.items() if name not in duplicates}
+def audio_nodes(kind, graph):
+    nodes, duplicates = {}, set()
+    for node, _, props in node_entries(graph):
+        name = props.get("node.name")
+        if props.get("media.class") not in MEDIA_CLASSES[kind] or not isinstance(name, str) or not name:
+            continue
+        if name in nodes:
+            duplicates.add(name)
+        label = props.get("node.description") or props.get("node.nick")
+        nodes[name] = AudioNode(node, label if isinstance(label, str) else name)
+    return {name: node for name, node in nodes.items() if name not in duplicates}
 
-    return _read_graph(parse, done, "audio devices")
+
+def list_devices(kind, done):
+    return _read_graph(lambda graph: audio_nodes(kind, graph), done, "audio devices")
+
+
+def read_device_volume(identity, done):
+    def received(output, error):
+        percent, muted = None, False
+        try:
+            label, value, *marker = output.split()
+            scaled = float(value) * 100
+            if not error and label == "Volume:" and marker in ([], ["[MUTED]"]) and isfinite(scaled) and scaled >= 0:
+                percent, muted = round(scaled), bool(marker)
+        except ValueError:
+            pass
+        done(percent, muted)
+
+    try:
+        _process(["wpctl", "get-volume", identity], received)
+    except GLib.Error:
+        done(None, False)
 
 
 def playback_applications(graph):

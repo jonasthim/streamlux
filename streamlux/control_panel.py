@@ -30,7 +30,7 @@ from .actions import (
 )
 from .animated_image import AnimatedImage, artwork_image
 from .audio_mixer import mixer_step_key
-from .audio_monitor import audio_reading, audio_title
+from .audio_monitor import audio_reading, audio_title, dial_audio_binding
 from .folder_exit import can_exit_folder
 from .gestures import HOLD_MS, KeyGestures
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
@@ -975,7 +975,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         if face is not None and face is not binding:
             name = switch_face_title(face)
         readings = self.owner.audio_monitor.readings
-        audio = audio_reading(binding, readings)
+        audio = audio_reading(dial_audio_binding(bindings.values()), readings, dial=True)
         middle = self.buttons[("dials", index)]
         mixer = self.view.mixer is not None
         middle.set_size_request(70 if mixer else -1, 56 if audio and binding.show_title and not mixer else -1)
@@ -1029,7 +1029,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                 detail += f" · {turning.title or ACTIONS[turning.kind][0]}"
             elif rotate := descriptions.get("rotate"):
                 detail += f" · {rotate}"
-            elif status := audio_reading(turning, readings):
+            elif status := audio_reading(turning, readings, dial=True):
                 detail += f" · {audio_title(turning)} · {status.summary}"
             elif turning and turning.dial_keypad:
                 detail += f" · {turning.title or ACTIONS[turning.kind][0]}"

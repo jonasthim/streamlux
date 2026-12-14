@@ -1,9 +1,21 @@
 import json
 import unittest
+from unittest.mock import patch
 
 from streamlux.actions import command
-from streamlux.audio_devices import PlaybackStream, pipewire_graph, playback_applications, volume_dial_bindings
-from streamlux.audio_monitor import AudioReading, audio_title, summarize_application
+from streamlux.audio_devices import PlaybackStream, pipewire_graph, playback_applications, read_device_volume, volume_dial_bindings
+from streamlux.audio_monitor import (
+    CHECKING,
+    CHOOSE_DEVICE,
+    UNAVAILABLE,
+    AudioMonitor,
+    AudioReading,
+    audio_reading,
+    audio_target,
+    audio_title,
+    dial_audio_binding,
+    summarize_application,
+)
 from streamlux.model import Binding
 
 
@@ -76,3 +88,66 @@ class PlaybackApplicationsTest(unittest.TestCase):
 
     def test_audio_title_flattens_multiline_binding_labels(self):
         self.assertEqual(audio_title(Binding("audio_app", "Music\nplayer")), "Music player")
+
+    def test_device_dial_reads_only_the_assigned_target(self):
+        system = Binding("volume")
+        microphone = Binding("audio_device", settings={"audio_kind": "input", "audio_target": "microphone"})
+        self.assertEqual(audio_target(system, dial=True), ("output", ""))
+        self.assertEqual(audio_target(microphone, dial=True), ("input", "microphone"))
+        self.assertIsNone(audio_reading(system, {}))
+        self.assertIsNone(audio_reading(microphone, {}))
+        self.assertIs(dial_audio_binding([microphone, microphone, microphone]), microphone)
+        self.assertIsNone(dial_audio_binding([microphone, system, system]))
+        microphone.settings["audio_reassign"] = True
+        self.assertEqual(audio_reading(microphone, {}, dial=True), CHOOSE_DEVICE)
+
+    def test_monitor_uses_current_device_nodes_and_ignores_stopped_reads(self):
+        monitor = AudioMonitor(lambda: None)
+        default, speakers = ("output", ""), ("output", "speakers")
+        monitor.ready = True
+        monitor.targets = monitor.device_targets = {default, speakers}
+        node = {"id": 41, "type": "PipeWire:Interface:Node",
+                "info": {"props": {"media.class": "Audio/Sink", "node.name": "speakers"}}}
+        metadata = {"id": 42, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"}}
+        requests = {}
+        with patch("streamlux.audio_monitor.GLib.timeout_add", return_value=7) as schedule, patch(
+                "streamlux.audio_monitor.read_device_volume", side_effect=requests.__setitem__):
+            monitor.apply_batch([node, metadata])
+            self.assertEqual(schedule.call_count, 1)
+            monitor.publish_graph()
+            self.assertEqual(monitor.readings, {default: CHECKING, speakers: CHECKING})
+            monitor.read_devices()
+            requests.pop("@DEFAULT_AUDIO_SINK@")(45, False)
+            requests.pop("41")(62, True)
+            self.assertEqual(monitor.readings[default], AudioReading("45%", "mint", level=45))
+            self.assertEqual(monitor.readings[speakers], AudioReading("Muted", "amber", "62%", 62))
+            monitor.poll_defaults()
+            self.assertEqual(set(requests), {"@DEFAULT_AUDIO_SINK@"})
+            requests.pop("@DEFAULT_AUDIO_SINK@")(46, False)
+            self.assertEqual(monitor.readings[default].level, 46)
+            self.assertEqual(monitor.readings[speakers].level, 62)
+            monitor.apply_batch([{"id": 41, "info": None},
+                                 {**metadata, "metadata": [{"key": "default.audio.sink", "value": {"name": "other"}}]}])
+            self.assertEqual(schedule.call_count, 2)
+            monitor.read_devices()
+            self.assertEqual(set(requests), {"@DEFAULT_AUDIO_SINK@"})
+            requests.pop("@DEFAULT_AUDIO_SINK@")(10, False)
+            self.assertEqual(monitor.readings[speakers], UNAVAILABLE)
+            monitor.read_devices()
+            monitor.watch(set())
+            requests["@DEFAULT_AUDIO_SINK@"](55, True)
+            self.assertEqual(monitor.readings, {})
+
+    def test_device_volume_uses_wireplumber_percent_and_mute(self):
+        for output, error, expected in (
+            ("Volume: 0.63", None, (63, False)),
+            ("Volume: 0.00 [MUTED]\n", None, (0, True)),
+            ("Volume: nan", None, (None, False)),
+            ("", "No target", (None, False)),
+        ):
+            with self.subTest(output=output), patch("streamlux.audio_devices._process",
+                                                    side_effect=lambda _, done: done(output, error)) as call:
+                results = []
+                read_device_volume("14", lambda *result: results.append(result))
+                self.assertEqual(call.call_args[0][0], ["wpctl", "get-volume", "14"])
+                self.assertEqual(results, [expected])

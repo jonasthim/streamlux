@@ -6,15 +6,22 @@ from dataclasses import dataclass
 from gi.repository import Gio, GLib
 
 from .audio_devices import (
+    DEFAULT,
+    MEDIA_CLASSES,
     PIPEWIRE_CLIENT,
     PIPEWIRE_NODE,
     PLAYBACK_CLASS,
+    audio_nodes,
     playback_applications,
+    read_device_volume,
 )
 
 FRAME_END = b"\n]\n"
 MAX_FRAME = 16 * 1024 * 1024
 RETRY_SECONDS = 3
+DEVICE_UPDATE_MS = 100
+DEFAULT_REFRESH_SECONDS = 1
+DEVICE_CLASSES = set().union(*MEDIA_CLASSES.values())
 
 
 @dataclass(frozen=True)
@@ -37,27 +44,56 @@ CHECKING = AudioReading("Checking…")
 NO_PLAYBACK = AudioReading("No playback")
 UNAVAILABLE = AudioReading("Audio unavailable")
 UNASSIGNED = AudioReading("Choose app")
+CHOOSE_DEVICE = AudioReading("Choose device")
 
 
-def audio_target(binding):
-    if binding and binding.kind == "audio_app":
-        name = binding.settings.get("audio_target")
-        if isinstance(name, str):
-            return name
-    return ""
-
-
-def audio_reading(binding, readings):
-    if binding and binding.kind == "audio_app":
-        target = audio_target(binding)
-        return readings.get(target, CHECKING) if target else UNASSIGNED
+def audio_target(binding, *, dial=False):
+    if binding is None:
+        return None
+    settings = binding.settings
+    name = settings.get("audio_target")
+    if binding.kind == "audio_app":
+        return name if isinstance(name, str) and name else None
+    if dial:
+        if binding.kind in {"mute", "volume"}:
+            return "output", ""
+        if binding.kind == "audio_device" and settings.get("audio_reassign") is not True:
+            kind = settings.get("audio_kind")
+            if isinstance(kind, str) and kind in DEFAULT and isinstance(name, str):
+                return kind, name
     return None
+
+
+def audio_reading(binding, readings, *, dial=False):
+    if target := audio_target(binding, dial=dial):
+        return readings.get(target, CHECKING)
+    if binding and binding.kind == "audio_app":
+        return UNASSIGNED
+    if dial and binding and binding.kind == "audio_device":
+        return CHOOSE_DEVICE
+    return None
+
+
+def dial_audio_binding(bindings):
+    """Return the dial's face when it describes a single audio target."""
+    bindings = tuple(bindings)
+    face = next((binding for binding in bindings if binding and binding.kind != "empty"), None)
+    target = audio_target(face, dial=True)
+    if target is not None and any(audio_target(binding, dial=True) not in (None, target) for binding in bindings):
+        return None
+    return face
 
 
 def audio_title(binding):
     label = binding.title.strip() or binding.settings.get("audio_label")
     text = " ".join(label.split()) if isinstance(label, str) else ""
-    return text or "Application audio"
+    if text:
+        return text
+    if binding.kind == "audio_app":
+        return "Application audio"
+    if binding.kind in {"mute", "volume"}:
+        return "System volume"
+    return "Input volume" if binding.settings.get("audio_kind") == "input" else "Output volume"
 
 
 def summarize_application(application):
@@ -79,6 +115,16 @@ def summarize_application(application):
     return AudioReading(caption, "mint", level=level) if caption else UNAVAILABLE
 
 
+def device_event(entry):
+    if entry is None:
+        return False
+    kind, info = entry.get("type"), entry.get("info")
+    props = (info or {}).get("props") or {}
+    return ((kind == PIPEWIRE_NODE and props.get("media.class") in DEVICE_CLASSES)
+            or (kind == "PipeWire:Interface:Device" and props.get("media.class") == "Audio/Device")
+            or (kind == "PipeWire:Interface:Metadata" and (entry.get("props") or {}).get("metadata.name") == "default"))
+
+
 class AudioMonitor:
     def __init__(self, changed):
         self.changed = changed
@@ -93,12 +139,24 @@ class AudioMonitor:
         self.retry_source = None
         self.startup_source = None
         self.ready = False
+        self.device_targets = set()
+        self.device_readings = {}
+        self.device_source = None
+        self.default_source = None
+        self.device_batch = None
+        self.device_dirty = False
 
     def watch(self, targets, *, discover=False):
         if targets == self.targets and discover == self.discover:
             return
         self.targets = targets
         self.discover = discover
+        devices = {target for target in targets if isinstance(target, tuple)}
+        if devices != self.device_targets:
+            self.device_targets = devices
+            self.device_readings = {target: value for target, value in self.device_readings.items() if target in devices}
+            self.queue_device_read()
+            self.watch_defaults()
         if not targets and not discover:
             self.stop_process()
             if self.retry_source is not None:
@@ -150,6 +208,8 @@ class AudioMonitor:
                     self.ready = True
                     GLib.source_remove(self.startup_source)
                     self.startup_source = None
+                    self.queue_device_read()
+                    self.watch_defaults()
                     changed = True
             if len(self.buffer) > MAX_FRAME:
                 raise ValueError("PipeWire update exceeded the input budget")
@@ -170,15 +230,84 @@ class AudioMonitor:
                 continue
             # Updates carry a complete snapshot for each changed object. Null info removes it.
             props = (info or {}).get("props") or {}
-            relevant = info is not None and (kind == PIPEWIRE_CLIENT
+            device = device_event(entry)
+            relevant = device or info is not None and (kind == PIPEWIRE_CLIENT
                         or kind == PIPEWIRE_NODE and props.get("media.class") == PLAYBACK_CLASS)
-            if relevant:
-                if self.entries.get(identity) != entry:
-                    self.entries[identity] = entry
-                    changed = True
-            elif self.entries.pop(identity, None) is not None:
+            previous = self.entries.get(identity)
+            current = entry if relevant else None
+            if current != previous:
+                if relevant:
+                    self.entries[identity] = current
+                else:
+                    self.entries.pop(identity, None)
                 changed = True
+                if device or device_event(previous):
+                    self.queue_device_read()
         return changed
+
+    def queue_device_read(self):
+        if self.ready and self.device_targets:
+            self.device_dirty = True
+            if self.device_source is None and self.device_batch is None:
+                self.device_source = GLib.timeout_add(DEVICE_UPDATE_MS, self.read_devices)
+
+    def watch_defaults(self):
+        # Older pw-dump versions can defer default metadata until another graph event.
+        active = self.ready and any(not name for _, name in self.device_targets)
+        if active and self.default_source is None:
+            self.default_source = GLib.timeout_add_seconds(DEFAULT_REFRESH_SECONDS, self.poll_defaults)
+        elif not active and self.default_source is not None:
+            GLib.source_remove(self.default_source)
+            self.default_source = None
+
+    def poll_defaults(self):
+        if self.device_source is None and self.device_batch is None:
+            self.read_devices(defaults_only=True)
+        return GLib.SOURCE_CONTINUE
+
+    def read_devices(self, *, defaults_only=False):
+        self.device_source = None
+        self.device_dirty = False
+        targets = {target for target in self.device_targets if not target[1]} if defaults_only else self.device_targets
+        nodes = {kind: audio_nodes(kind, self.entries.values()) for kind in {kind for kind, name in targets if name}}
+        queries = {}
+        readings = self.device_readings.copy()
+        for target in targets:
+            kind, name = target
+            if not name:
+                queries[target] = DEFAULT[kind]
+            elif node := nodes[kind].get(name):
+                queries[target] = str(node.id)
+            else:
+                readings[target] = UNAVAILABLE
+        pending = set(queries)
+        self.device_batch = pending
+
+        def finish():
+            self.device_batch = None
+            self.device_readings = {target: reading for target, reading in readings.items() if target in self.device_targets}
+            self.publish_graph()
+            if self.device_dirty:
+                self.queue_device_read()
+
+        def received(target, percent, muted):
+            if self.device_batch is not pending:
+                return
+            if percent is None:
+                readings[target] = UNAVAILABLE
+            elif muted:
+                readings[target] = AudioReading("Muted", "amber", f"{percent}%", percent)
+            else:
+                readings[target] = AudioReading(f"{percent}%", "mint", level=percent)
+            pending.remove(target)
+            if not pending:
+                finish()
+
+        if not pending:
+            finish()
+        for target, identity in queries.items():
+            read_device_volume(identity, lambda percent, muted, target=target: received(target, percent, muted))
+        return GLib.SOURCE_REMOVE
 
     def startup_timeout(self):
         self.startup_source = None
@@ -198,6 +327,15 @@ class AudioMonitor:
         if self.startup_source is not None:
             GLib.source_remove(self.startup_source)
             self.startup_source = None
+        if self.device_source is not None:
+            GLib.source_remove(self.device_source)
+            self.device_source = None
+        if self.default_source is not None:
+            GLib.source_remove(self.default_source)
+            self.default_source = None
+        self.device_batch = None
+        self.device_readings.clear()
+        self.device_dirty = False
         self.entries.clear()
         self.buffer.clear()
         self.ready = False
@@ -206,7 +344,9 @@ class AudioMonitor:
         applications = playback_applications(self.entries.values())
         targets = self.targets | applications.keys() if self.discover else self.targets
         roster = {target: (app.label, app.detail) for target, app in applications.items()} if self.discover else {}
-        self.publish({target: summarize_application(applications.get(target)) for target in targets}, roster, None)
+        readings = {target: summarize_application(applications.get(target)) if isinstance(target, str)
+                    else self.device_readings.get(target, CHECKING) for target in targets}
+        self.publish(readings, roster, None)
 
     def publish_status(self, reading):
         self.publish(dict.fromkeys(self.targets, reading), {}, reading)

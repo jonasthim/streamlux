@@ -19,7 +19,7 @@ from .actions import (
     switch_next,
 )
 from .audio_mixer import mixer_step_key
-from .audio_monitor import AudioReading, audio_reading, audio_target, audio_title
+from .audio_monitor import AudioReading, audio_reading, audio_target, audio_title, dial_audio_binding
 from .image_animation import AnimationSample
 from .infobar import INFOBAR_LAYOUT_SIZE
 from .key_macro import KEY_MACRO
@@ -699,8 +699,9 @@ class Hardware:
 
     def sync_dial_lights(self, deck, brightness, dials, readings):
         for index in range(self.layout.dials):
-            targets = {target for mode in ("cw", "ccw") if (target := audio_target(dials.get(f"{index}:{mode}")))}
-            if not targets and (target := audio_target(dials.get(f"{index}:press"))):
+            targets = {target for mode in ("cw", "ccw")
+                       if (target := audio_target(dials.get(f"{index}:{mode}"), dial=True))}
+            if not targets and (target := audio_target(dials.get(f"{index}:press"), dial=True)):
                 targets.add(target)
             reading = readings.get(next(iter(targets))) if len(targets) == 1 else None
             rgb, level = (0, 0, 0), 0
@@ -760,7 +761,7 @@ def paint_galleon_display(size, page, display_dials, image_dir, now, *, timer_fr
             if active and (frame := dial_frames.get(dial)):
                 tile = Image.frombytes("RGB", DIAL_LAYOUT_SIZE, frame).resize(card_size, Image.Resampling.LANCZOS)
             else:
-                audio = audio_reading(binding, audio_frames) if active else None
+                audio = audio_reading(dial_audio_binding(bindings), audio_frames, dial=True) if active else None
                 tile = paint_key(card_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
                                  audio=audio, animation=animation)
             if active:
@@ -819,7 +820,7 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
                 title_width = section - 2 * rail - 8
                 for x, arrow in ((i * section + rail / 2, "‹"), ((i + 1) * section - rail / 2, "›")):
                     draw.text((x, height / 2), arrow, fill="#a1a1aa", font=title_font, anchor="mm")
-        if audio := audio_reading(binding, audio_frames):
+        if audio := audio_reading(dial_audio_binding(bindings), audio_frames, dial=True):
             caption = audio_title(binding)
             words = (audio.text, *(value for value in (audio.detail, caption if binding.show_title else "") if value))
             first = (height - (len(words) - 1) * height * .25) / 2
