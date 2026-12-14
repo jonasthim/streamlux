@@ -2,6 +2,7 @@ import io
 import struct
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from functools import reduce
 from operator import xor
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from streamlux.actions import switch_next
+from streamlux.clocks import clock_reading
 from streamlux.elgato_export import prepare_elgato_profile
 from streamlux.importer import read_profiles
 from streamlux.model import Store, Workspace
@@ -260,3 +262,20 @@ class ClassicLayoutTests(unittest.TestCase):
             self.assertEqual(tweet.settings, {"msg": message})
             issue, = setup_issues(profile, [profile], None)
             self.assertIn("Compose post on X", issue.message)
+
+    def test_imports_all_monitor_indices_and_preserves_a_clock_with_seconds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "Monitor.iic"
+            path.write_bytes(layout_file({
+                f"keyMap_{index}": key(index, "KAT_MONITOR", {"actionIdx": option} if option is not None else {})
+                for index, option in enumerate((0, 1, 2, 3, 4, True, None))
+            }))
+            profile, = read_profiles(path, root / "images")
+            keys = profile.page.keys
+            self.assertEqual([keys[f"{index},0"].kind for index in range(5)],
+                             ["system_cpu", "system_memory", "system_network", "clock", "unavailable"])
+            self.assertEqual(keys["0,1"].kind, "unavailable")
+            self.assertEqual(keys["1,1"].kind, "system_cpu")
+            time = datetime(2026, 12, 14, 11, 6, 8, tzinfo=UTC)
+            self.assertEqual(clock_reading(keys["3,0"], time).text, time.astimezone().strftime("%H:%M:%S"))

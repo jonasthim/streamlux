@@ -11,6 +11,7 @@ from .actions import elgato_open_target
 from .image_animation import MAX_IMAGE
 from .model import Binding, Page, Profile
 from .shortcuts import classic_shortcut
+from .system_monitor import SYSTEM_MONITORS
 from .title_style import TitleStyle
 from .web_links import elgato_website
 
@@ -23,6 +24,8 @@ CLASSIC_RECORD = "KAT_GAME_CAPTURE_TOGGLE_RECORDING"
 CLASSIC_STREAM = "KAT_GAME_CAPTURE_TOGGLE_STREAMING"
 CLASSIC_COMMENTARY = "KAT_GAME_CAPTURE_TOGGLE_LIVE_COMMENTARY"
 CLASSIC_TIPEEE_ELEMENT = "KAT_TIPEEE_STREAM_TOGGLE_SCENE_ELEMENT"
+CLASSIC_MONITOR = "KAT_MONITOR"
+CLASSIC_MONITOR_KINDS = (*SYSTEM_MONITORS, "clock")
 CLASSIC_X_POST = "KAT_POST_TWEET"
 CLASSIC_TWITCH_VIEWERS = "KAT_TWITCH_SHOW_VIEWER"
 CLASSIC_TWITCH_MESSAGE = "KAT_TWITCH_POST_CHAT_MSG"
@@ -36,6 +39,7 @@ CLASSIC_REPLACEMENTS = {
     CLASSIC_STREAM: ("Stream", "obs_stream"),
     CLASSIC_COMMENTARY: ("Live Commentary", "obs_mute"),
     CLASSIC_TIPEEE_ELEMENT: ("Scene Element", "tipeee_trigger"),
+    CLASSIC_MONITOR: ("System Monitor", "system_cpu"),
     CLASSIC_X_POST: ("Tweet", "x_compose"),
     CLASSIC_TWITCH_VIEWERS: ("Viewers", "twitch_viewers"),
     CLASSIC_TWITCH_MESSAGE: ("Chat Message", "twitch_message"),
@@ -263,6 +267,15 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             kind, value = OBS_ACTIONS[action], ""
         elif action == "KAT_HOTKEY":
             kind, value = "hotkey", classic_shortcut(config)
+        elif action == CLASSIC_MONITOR:
+            option = config.get("actionIdx", 0)
+            if type(option) is int and 0 <= option < len(CLASSIC_MONITOR_KINDS):
+                kind, value = CLASSIC_MONITOR_KINDS[option], ""
+                if kind == "clock":
+                    title = title or "Clock"
+                    settings = {"clock_seconds": True}
+            else:
+                title = title or CLASSIC_REPLACEMENTS[action][0]
         elif action == CLASSIC_TIPEEE_ELEMENT:
             title = title or CLASSIC_REPLACEMENTS[action][0]
             for name in ("sceneId", "sourceId"):

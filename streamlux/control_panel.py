@@ -928,6 +928,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         timer = self.owner.countdown_frames.get(id(binding))
         audio = audio_reading(binding, self.owner.audio_monitor.readings)
         viewers = self.owner.twitch.binding_reading(binding)
+        telemetry = self.owner.system_monitor.binding_reading(binding)
         face = binding.steps[switch_next(binding)] if binding and binding.kind in SWITCH_FACE_KINDS else binding
         title = (switch_face_title(face) if face is not binding else
                  (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned")
@@ -939,9 +940,11 @@ class ControlPanel(Gtk.ApplicationWindow):
             title = f"{title} · {viewers.text}"
             if viewers.detail:
                 title += f" · {viewers.detail}"
+        if telemetry:
+            title = f"{title} · {telemetry.summary}"
         enabled = binding is not None and binding.kind != "empty"
         image = paint_key((96, 96), binding, self.owner.store.images, now, timer=timer, audio=audio, viewers=viewers,
-                          animation=animation)
+                          telemetry=telemetry, animation=animation)
         if status is not None:
             paint_status(image, status)
             title = f"{title} · {status.value}"

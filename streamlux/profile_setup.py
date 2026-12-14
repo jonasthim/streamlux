@@ -7,6 +7,7 @@ from .classic_layout import (
     CLASSIC_COMMENTARY,
     CLASSIC_FLASHBACK,
     CLASSIC_FLASHBACK_LENGTHS,
+    CLASSIC_MONITOR,
     CLASSIC_RECORD,
     CLASSIC_SCENE,
     CLASSIC_SCREENSHOT,
@@ -23,6 +24,7 @@ from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 from .sleep_target import sleep_target
+from .system_monitor import SYSTEM_NETWORK, interface_name
 from .twitch import channel_login
 from .twitch_chat import TWITCH_CHAT_ACTIONS, chat_settings
 from .web_links import browser_target, website_url
@@ -78,6 +80,8 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return "Choose Twitch subscriber-only chat and enable chat moderation in Twitch settings."
         if binding.value == CLASSIC_X_POST:
             return "Choose Compose post on X to open the saved draft in a browser."
+        if binding.value == CLASSIC_MONITOR:
+            return "Choose CPU usage, Memory usage, Network traffic, or World clock for the original Monitor key."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."
@@ -118,6 +122,11 @@ def binding_setup(binding, group, profile, available, plugins, panels):
                     return "Choose the X account for this action."
         except ValueError as error:
             return f"{str(error).rstrip('.')}."
+    if kind == SYSTEM_NETWORK:
+        try:
+            interface_name(binding.value)
+        except ValueError as error:
+            return f"{error}."
     if kind == "url":
         try:
             website_url(binding.value, scheme="http")

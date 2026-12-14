@@ -56,6 +56,9 @@ SYMBOLS = {
     "twitch_subscribers": "★",
     "x_compose": "✎",
     "x_publish": "↗",
+    "system_cpu": "▦",
+    "system_memory": "▰",
+    "system_network": "↕",
     "close_app": "×", "tutorial": "?",
     "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "type_text": "T", "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
@@ -190,7 +193,7 @@ def paint_countdown(size, binding, reading):
     return image
 
 
-def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, viewers=None, animation=None):
+def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, viewers=None, telemetry=None, animation=None):
     if not binding:
         return Image.new("RGB", size, "#0d0d0f")
     if binding.kind == "clock":
@@ -214,7 +217,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
         symbol = {"up": "↑", "down": "↓", "left": "←", "right": "→"}.get(binding.value, "↕")
     else:
         symbol = step or SYMBOLS[binding.kind]
-    reading = viewers or audio
+    reading = telemetry or viewers or audio
     background, foreground = COLORS[reading.color if reading else color]
     image = Image.new("RGB", size, background)
     if binding.image:
@@ -231,6 +234,24 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
     draw = ImageDraw.Draw(image)
     caption_box = key_caption_box(height, binding)
     body_top, body_height = key_body(height, caption_box)
+    if telemetry:
+        if not caption_box and binding.show_title:
+            body_height *= .73
+        if binding.image:
+            draw.rectangle((0, body_top, width, body_top + body_height), fill="#111113")
+        lines = telemetry.lines
+        text_size = max(9, round(min(body_height, width) * (.42 if len(lines) == 1 else .27)))
+        face = font(text_size)
+        longest = max(draw.textlength(line, font=face) for line in lines)
+        if longest > width - 7:
+            face = font(max(9, int(text_size * (width - 7) / longest)))
+        for index, line in enumerate(lines):
+            y = body_top + (index + .5) * body_height / len(lines)
+            draw.text((width / 2, y), fit(draw, line, width - 6, face), font=face, fill=foreground, anchor="mm")
+        if binding.show_title:
+            paint_caption(draw, size, binding, binding.title or label, height * .86, max(9, width // 8),
+                          caption_box=caption_box, backdrop=binding.image and caption_box is not None)
+        return image
     if reading:
         if binding.image:
             backdrop = (0, body_top, width, body_top + body_height) if caption_box else (
@@ -267,7 +288,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
     return image
 
 
-def generated_key_state(binding, audio, status, viewers=None):
+def generated_key_state(binding, audio, status, viewers=None, telemetry=None):
     """Snapshot the visible inputs to a text or symbol key."""
     if binding is None:
         return (None, status)
@@ -275,7 +296,8 @@ def generated_key_state(binding, audio, status, viewers=None):
         return None
     return (binding.kind, binding.title, binding.value, binding.show_title, binding.title_style,
             mixer_step_key(binding), binding.settings.get("mixer_message") is True,
-            audio, audio_title(binding) if audio else "", status, viewers)
+            audio, audio_title(binding) if audio else "", status, viewers,
+            (telemetry.lines, telemetry.color) if telemetry else None)
 
 
 def paint_infobar(size, reading):
@@ -543,7 +565,7 @@ class Hardware:
 
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
              infobar=None, dial_frames=None, key_statuses=None, dial_statuses=None, animated_only=False,
-             viewer_reading=None):
+             viewer_reading=None, system_reading=None):
         if self.sleeping:
             self.sync_idle()
             return
@@ -567,14 +589,15 @@ class Hardware:
             binding = page.keys.get(address)
             audio = audio_reading(binding, audio_frames)
             viewers = viewer_reading(binding) if viewer_reading else None
+            telemetry = system_reading(binding) if system_reading else None
             status = key_statuses.get(address)
-            generated_state = generated_key_state(binding, audio, status, viewers)
+            generated_state = generated_key_state(binding, audio, status, viewers, telemetry)
             if generated_state is not None and self.generated_keys.get(index) == generated_state:
                 continue
             self.generated_keys.pop(index, None)
             animation.deadline = None
             image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
-                              audio=audio, viewers=viewers, animation=animation)
+                              audio=audio, viewers=viewers, telemetry=telemetry, animation=animation)
             if animation.deadline is not None:
                 animated_keys.add(index)
             paint_status(image, status)

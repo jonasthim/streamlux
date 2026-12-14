@@ -202,6 +202,7 @@ from .soundboard import Soundboard, local_sound
 from .text_editor import TextField
 from .tipeee import TIPEEE_TRIGGER, TipeeeClient, TipeeeSettings, TipeeeTarget
 from .tipeee_editor import TipeeeElementField
+from .system_monitor import SYSTEM_MONITORS, SYSTEM_NETWORK, SystemMonitor, interface_name, monitor_target
 from .twitch import TWITCH_VIEWERS, TwitchMonitor, channel_login, viewer_channel
 from .twitch_chat import CHAT_PERMISSIONS, TWITCH_CHAT_ACTIONS, TwitchChat
 from .twitch_chat_editor import TwitchChatField
@@ -488,12 +489,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self.dial_layer_selection = None
         self.dial_selection_save = None
         self.clock_widgets = []
+        self.system_widgets = []
         self.editor_infobar = None
         self.editor_dial_feedback = {}
         self.editor_key_status = {}
         self.editor_dial_status = {}
         self.refresh_dial_hint = None
         self.deck_has_clock = False
+        self.deck_has_second_clock = False
         self.clock_source = None
         self.clock_minute = None
         self.countdowns = countdowns.Countdowns()
@@ -516,6 +519,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.twitch_login = None
         self.twitch = TwitchMonitor(self.store.path.with_suffix(".twitch.json"), self.refresh_twitch_feedback)
         self.twitch_chat = TwitchChat(self.twitch)
+        self.system_monitor = SystemMonitor(self.refresh_system_feedback)
         self.x_account = XAccount(self.store.path.with_suffix(".x.json"))
         self.window_actions = WindowActions(self.get_display())
         self.obs = ObsClient()
@@ -551,8 +555,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                   plugin_changed=self.update_sdk_plugin_status)
         self.plugin_redraw = None
         self.list_sdk_plugins()
-        self.connect("notify::visible", self.update_audio_monitor)
-        self.views.connect("notify::visible-child-name", self.update_audio_monitor)
+        self.connect("notify::visible", self.update_visible_monitors)
+        self.views.connect("notify::visible-child-name", self.update_visible_monitors)
         self.configure_session_lock()
         self.system_sleep_watch = SystemSleep(self.system_sleep_changed)
         self.scan()
@@ -1542,8 +1546,11 @@ class MainWindow(Gtk.ApplicationWindow):
             (grid.infobar and shown.infobar is not None and shown.infobar.kind == "clock")
             or any(binding.kind == "clock" for binding in (*shown.keys.values(), *shown.visible_dials().values()))
             for _, shown, grid in (*clock_pages, *additional))
+        self.deck_has_second_clock = any(
+            clocks.show_seconds(binding) for _, shown, _ in (*clock_pages, *additional)
+            for binding in (*shown.keys.values(), *shown.visible_dials().values()))
         self.update_clock_timer()
-        self.update_audio_monitor()
+        self.update_visible_monitors()
         self.update_device_check()
         self.schedule_sync()
 
@@ -1554,17 +1561,20 @@ class MainWindow(Gtk.ApplicationWindow):
         dials = (page.dial_binding(i, mode) for i in range(layout.dials) for mode in DIAL_MODES)
         return {target for binding in (*keys, *dials) if (target := audio_target(binding))}
 
-    def update_audio_monitor(self, *_):
-        targets, channels = set(), set()
+    def update_visible_monitors(self, *_):
+        targets, channels, system = set(), set(), set()
         discover = False
 
         def watch(profile, page, layout):
             targets.update(self.displayed_audio_targets(profile, page, layout))
             keys = profile.visible_page(page).keys
             for index in range(layout.rows * layout.columns):
-                channel = viewer_channel(keys.get(layout.key_address_at(index)))
+                binding = keys.get(layout.key_address_at(index))
+                channel = viewer_channel(binding)
                 if channel is not None:
                     channels.add(channel)
+                if target := monitor_target(binding):
+                    system.add(target)
 
         if not self.app.exiting:
             if self.get_visible() and self.views.get_visible_child_name() == "deck":
@@ -1582,6 +1592,7 @@ class MainWindow(Gtk.ApplicationWindow):
                     discover |= view.mixer is not None
         self.audio_monitor.watch(targets, discover=discover)
         self.twitch.watch(channels)
+        self.system_monitor.watch(system)
 
     def update_mixer_page(self, view=None):
         view = view or self.deck_view
@@ -1635,6 +1646,18 @@ class MainWindow(Gtk.ApplicationWindow):
             self.twitch_disconnect.set_sensitive(account is not None)
         self.schedule_sync()
 
+    def refresh_system_widgets(self):
+        for binding, face in self.system_widgets:
+            reading = self.system_monitor.binding_reading(binding)
+            face.set_text("\n".join(reading.lines))
+            face.set_tooltip_text(reading.summary)
+            face.set_css_classes(["audio-level", reading.color])
+            face.update_property([Gtk.AccessibleProperty.LABEL], [reading.summary])
+
+    def refresh_system_feedback(self):
+        self.refresh_system_widgets()
+        self.schedule_sync()
+
     def update_clock_timer(self):
         bar = self.profile.infobar_source(self.page).infobar
         if self.clock_widgets or self.deck_has_clock or (
@@ -1645,11 +1668,13 @@ class MainWindow(Gtk.ApplicationWindow):
             GLib.source_remove(self.clock_source)
             self.clock_source = None
 
-    def refresh_clock_widgets(self, now=None):
+    def refresh_clock_widgets(self, now=None, *, seconds_only=False):
         now = now or clocks.clock_now()
-        if self.editor_infobar is not None:
+        if self.editor_infobar is not None and not seconds_only:
             self.editor_infobar.sync(self.page_infobar(self.profile, self.page, now))
         for binding, face, caption, size in self.clock_widgets:
+            if seconds_only and not clocks.show_seconds(binding):
+                continue
             reading = clocks.clock_reading(binding, now)
             if isinstance(face, Gtk.Picture):
                 image = paint_clock((size, size), replace(binding, show_title=False), reading)
@@ -1674,11 +1699,12 @@ class MainWindow(Gtk.ApplicationWindow):
     def tick_clocks(self):
         now = clocks.clock_now()
         minute = (int(now.timestamp()) // 60, now.astimezone().utcoffset())
-        if minute != self.clock_minute:
+        minute_changed = minute != self.clock_minute
+        if minute_changed:
             self.clock_minute = minute
-            self.refresh_clock_widgets(now)
-            if self.deck_has_clock:
-                self.schedule_sync()
+        self.refresh_clock_widgets(now, seconds_only=not minute_changed)
+        if self.deck_has_second_clock or (self.deck_has_clock and minute_changed):
+            self.schedule_sync()
         return GLib.SOURCE_CONTINUE
 
     def countdown_widget(self, binding, caption):
@@ -3059,6 +3085,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.countdown_widgets.clear()
         self.audio_widgets.clear()
         self.twitch_widgets.clear()
+        self.system_widgets.clear()
         clear(self.console)
         layout = self.editor_layout
         grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, row_homogeneous=True)
@@ -3159,6 +3186,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_countdown_widgets()
         self.refresh_audio_widgets()
         self.refresh_twitch_widgets()
+        self.refresh_system_widgets()
         self.update_clock_timer()
 
     def make_key(self, binding, group, address, name, *, compact, pinned=False):
@@ -3179,8 +3207,8 @@ class MainWindow(Gtk.ApplicationWindow):
         content = box(True, 7)
         content.set_valign(Gtk.Align.CENTER)
         content.set_halign(Gtk.Align.FILL)
-        if binding.kind not in {"clock", "countdown", "audio_app", TWITCH_VIEWERS} or (
-                binding.kind in {"audio_app", TWITCH_VIEWERS} and binding.image):
+        if binding.kind not in {"clock", "countdown", "audio_app", TWITCH_VIEWERS, *SYSTEM_MONITORS} or (
+                binding.kind in {"audio_app", TWITCH_VIEWERS, *SYSTEM_MONITORS} and binding.image):
             path = self.store.images / binding.image
             if switch_state is not None and not (binding.image and path.is_file()):
                 graphic = label(str(switch_state + 1), "dial-mark", .5)
@@ -3208,6 +3236,12 @@ class MainWindow(Gtk.ApplicationWindow):
             face.set_ellipsize(3)
             face.set_max_width_chars(9)
             self.twitch_widgets.append((binding, face))
+            content.append(face)
+        elif binding.kind in SYSTEM_MONITORS:
+            face = label("", "audio-level", .5)
+            face.set_ellipsize(3)
+            face.set_max_width_chars(12)
+            self.system_widgets.append((binding, face))
             content.append(face)
         position = binding.title_style.position if title is not None and binding.title_style else None
         if title is not None and position is None:
@@ -3629,7 +3663,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(label("Action", "field-label"))
         actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
-                   and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS})
+                   and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS, *SYSTEM_MONITORS})
                    and (group == "keys" or self.dial_mode == "press"
                         or (k not in SWITCH_FACE_KINDS and k not in {"random_action", "audio_mixer"}))]
         if group == "keys" or self.dial_mode == "press":
@@ -3685,6 +3719,14 @@ class MainWindow(Gtk.ApplicationWindow):
         clock_face = Gtk.DropDown.new_from_strings(["24-hour digital", "12-hour digital", "Analog"])
         clock_face.set_selected(clocks.FORMATS.index(clocks.clock_format(binding.settings)))
         self.editor.append(clock_face)
+        clock_seconds = Gtk.CheckButton(label="Show seconds", active=clocks.show_seconds(binding))
+        self.editor.append(clock_seconds)
+        network_label = label("Network interface", "field-label")
+        network_picker = Gtk.DropDown(enable_search=True)
+        network_picker.update_property([Gtk.AccessibleProperty.LABEL], ["Network interface"])
+        self.editor.append(network_label)
+        self.editor.append(network_picker)
+        network_names = []
         timer_caption = label("End alert", "field-label")
         self.editor.append(timer_caption)
         timer_alarm = Gtk.DropDown.new_from_strings(["Chime", "Silent", "Audio file"])
@@ -3987,6 +4029,19 @@ class MainWindow(Gtk.ApplicationWindow):
             path_buttons.set_visible(kind == "file")
             clock_caption.set_visible(kind == "clock")
             clock_face.set_visible(kind == "clock")
+            clock_seconds.set_visible(kind == "clock" and clocks.FORMATS[clock_face.get_selected()] != "analog")
+            network_label.set_visible(kind == SYSTEM_NETWORK)
+            network_picker.set_visible(kind == SYSTEM_NETWORK)
+            if kind == SYSTEM_NETWORK and not network_names:
+                saved = binding.value if binding.kind == SYSTEM_NETWORK else ""
+                available = self.system_monitor.interfaces()
+                network_names.extend(["", *available])
+                labels = ["All except loopback", *available]
+                if saved and saved not in network_names:
+                    network_names.append(saved)
+                    labels.append(f"{saved} (unavailable)")
+                network_picker.set_model(Gtk.StringList.new(labels))
+                network_picker.set_selected(network_names.index(saved))
             timer_caption.set_visible(kind == "countdown")
             timer_alarm.set_visible(kind == "countdown")
             custom_alarm = kind == "countdown" and countdowns.ALARM_MODES[timer_alarm.get_selected()] == "custom"
@@ -4142,6 +4197,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
+            elif kind == SYSTEM_NETWORK:
+                try:
+                    argument = interface_name(network_names[network_picker.get_selected()])
+                except (IndexError, ValueError):
+                    self.flash("Choose a network interface", True)
+                    return
             elif kind in TWITCH_CHAT_ACTIONS:
                 try:
                     argument, action_settings = twitch.read(kind, validate=True)
@@ -4196,6 +4257,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
                 index = binding.settings.get("clock_selected", 0) if argument == binding.value else 0
                 action_settings = {"clock_format": clocks.FORMATS[clock_face.get_selected()], "clock_selected": index}
+                if clock_seconds.get_active() or (binding.kind == "clock" and "clock_seconds" in binding.settings):
+                    action_settings["clock_seconds"] = clock_seconds.get_active()
             elif kind == "countdown":
                 mode = countdowns.ALARM_MODES[timer_alarm.get_selected()]
                 embedded = ""
@@ -4346,6 +4409,7 @@ class MainWindow(Gtk.ApplicationWindow):
             plugin_settings.set_text(json.dumps(binding.settings) if action == binding.value else "{}")
 
         kind_picker.connect("notify::selected", update_draft)
+        clock_face.connect("notify::selected", visibility)
         timer_alarm.connect("notify::selected", visibility)
         title.connect("activate", lambda _: save_binding())
         value.connect("activate", lambda _: save_binding())
@@ -6173,7 +6237,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.wake_button.set_visible(sleeping and not self.session_locked)
         view.key_gestures.cancel()
         view.clear_presses()
-        self.update_audio_monitor()
+        self.update_visible_monitors()
         self.schedule_sync()
         self.flash("Deck asleep" if sleeping else "Deck awake")
 
@@ -6718,6 +6782,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == TWITCH_VIEWERS:
             self.twitch.manual_refresh()
             return None
+        if binding.kind in SYSTEM_MONITORS:
+            self.flash(self.system_monitor.binding_reading(binding).summary)
+            return None
         if binding.kind in TWITCH_CHAT_ACTIONS:
             request = self.twitch_chat.run(binding, lambda message, error: self.flash(error or message, bool(error)))
             return request if wait else None
@@ -7091,6 +7158,7 @@ class MainWindow(Gtk.ApplicationWindow):
             transport.sync(display, brightness, self.store.images, display_dials=display_dials,
                            timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
                            viewer_reading=self.twitch.binding_reading,
+                           system_reading=self.system_monitor.binding_reading,
                            infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,
                            dial_frames={index: self.dial_feedback(page, index, device=view, hardware=True)
                                         for index in range(transport.layout.dials)},
@@ -7171,6 +7239,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.twitch_login.close()
         self.twitch_chat.close()
         self.twitch.close()
+        self.system_monitor.close()
         self.x_settings.close_login()
         self.x_account.close()
         self.deck_view.key_gestures.cancel()

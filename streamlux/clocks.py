@@ -84,6 +84,12 @@ def clock_format(settings):
     return mode if mode in FORMATS else FORMATS[0]
 
 
+def show_seconds(binding):
+    return binding.kind == "clock" and clock_format(binding.settings) != "analog" and (
+        binding.settings.get("clock_seconds") is True
+    )
+
+
 def selected_zone(settings, zones):
     index = settings.get("clock_selected")
     return index if type(index) is int and 0 <= index < len(zones) else 0
@@ -105,11 +111,12 @@ def clock_reading(binding, now=None):
         local = (now or clock_now()).astimezone(None if zone == LOCAL else ZoneInfo(zone))
     except (ValueError, ZoneInfoNotFoundError, OSError):
         return Reading(None, "—", binding.title or "Unknown time zone", mode)
+    seconds = f":{local.second:02d}" if show_seconds(binding) else ""
     if mode == "12h":
         hour = local.hour % 12 or 12
-        text = f"{hour}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'}"
+        text = f"{hour}:{local.minute:02d}{seconds} {'AM' if local.hour < 12 else 'PM'}"
     else:
-        text = f"{local.hour:02d}:{local.minute:02d}"
+        text = f"{local.hour:02d}:{local.minute:02d}{seconds}"
     names = binding.settings.get("customNames")
     alias = names.get(zone) if isinstance(names, dict) else None
     city = alias.strip() if isinstance(alias, str) and alias.strip() else zone.rsplit("/", 1)[-1].replace("_", " ")
