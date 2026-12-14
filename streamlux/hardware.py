@@ -22,6 +22,7 @@ from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_reading, audio_target, audio_title
 from .image_animation import AnimationSample
 from .infobar import INFOBAR_LAYOUT_SIZE
+from .key_macro import KEY_MACRO
 from .layouts import (
     CLASSIC_USB_MODELS,
     PREVIEWS,
@@ -61,7 +62,8 @@ SYMBOLS = {
     "system_memory": "▰",
     "system_network": "↕",
     "close_app": "×", "tutorial": "?",
-    "file": "▰", "play": "▶", "hotkey": "⌨", "paste_text": "T", "type_text": "T", "sound": "♪", "stop_sound": "■",
+    "file": "▰", "play": "▶", "hotkey": "⌨", KEY_MACRO: "⌨", "paste_text": "T", "type_text": "T",
+    "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
     "audio_app": "♪", "audio_mixer": "≋", "toggle_panel": "▦",
     "brightness": "☀", "set_brightness": "☀", "sleep_deck": "☾", "page": "▣", "switch_profile": "▣",

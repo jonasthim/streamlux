@@ -153,6 +153,8 @@ A **Random action** draws one item from an editable list on each key press or di
 
 **Launch application** lets you search the applications in your desktop menu, select one, and save it on a key or dial. It is also available in action sequences and key gestures. **Run program** takes an executable and arguments, with shell-style quoting for spaces. File and website actions use `xdg-open`. Volume and mute use WirePlumber's `wpctl`.
 
+Use **Keyboard macro** to record key presses and releases in the editor. A macro preserves held modifiers across multiple keys, and you can assign it to a key, dial, gesture, or sequence step. Streamlux imports the active event list from an Elgato Stream Deck 1.0.0.708 Macro Key. On Wayland, allow keyboard control in Settings before running a macro.
+
 **Play / pause**, **Next track**, **Previous track**, and **Stop playback** control MPRIS players directly over the session bus. Choose a player for a key, dial, gesture, or sequence step, or leave it on **Automatic**. Automatic selection follows a running playerctld session when available, then prefers a playing or recently active player. Keys show the selected player's playing, paused, or stopped status. A Windows profile export uses the standard media action when the binding is set to **Automatic**. [MPRIS player interface](https://specifications.freedesktop.org/mpris/latest/Player_Interface.html)
 
 On a key, enable **Hold to close this app’s windows** to launch on a tap and request a normal window close after a 550 ms hold. You can use it on the hardware or in **On-screen controls**. Elgato Open Application bindings with a normal quit on hold pick up this option, including in existing workspaces. Choose an installed Linux app if the imported binding is unassigned.

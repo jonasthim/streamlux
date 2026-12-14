@@ -107,6 +107,8 @@ from .icon_library import IconLibrary
 from .image_animation import USB_ARTWORK_TICK_MS
 from .importer import MAX_IMAGE, elgato_archive_profiles, read_profiles, store_image
 from .infobar import INFOBAR_ADDRESS, read_infobar, sibling_pages
+from .key_macro import KEY_MACRO
+from .key_macro_editor import MacroField
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
 from .launcher import repair_native_launcher
@@ -157,7 +159,6 @@ from .obs import (
     default_screenshot_folder,
 )
 from .obs_compat import (
-    CLASSIC_GAME_CAPTURE_STATES,
     OBS_KEY_STATES,
     OBS_STATE_APPEARANCES,
     OBS_TARGET_COLLECTION,
@@ -219,7 +220,7 @@ from .system_monitor import SYSTEM_MONITORS, SYSTEM_NETWORK, SystemMonitor, inte
 from .twitch import TWITCH_VIEWERS, TwitchMonitor, channel_login, viewer_channel
 from .twitch_chat import CHAT_PERMISSIONS, TWITCH_CHAT_ACTIONS, TwitchChat
 from .twitch_chat_editor import TwitchChatField
-from .twitch_compat import CLASSIC_TWITCH_MODES, TWITCH_MODE_STATES
+from .twitch_compat import TWITCH_MODE_STATES
 from .twitch_login import CALLBACK_PATH, CALLBACK_PORT, TwitchLogin
 from .twitch_moderation import TwitchModeration, moderation_channel
 from .text_paste import DEFAULT_PASTE, TextPaste
@@ -3795,6 +3796,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(timer_reset)
         text = TextField(binding.value, binding.settings) if binding.kind in TEXT_ACTIONS else TextField()
         self.editor.append(text)
+        macro = MacroField(binding)
+        self.editor.append(macro)
         scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {},
                              dial_turn=group == "dials" and not wheel and self.dial_mode != "press")
         self.editor.append(scroll)
@@ -3929,9 +3932,7 @@ class MainWindow(Gtk.ApplicationWindow):
         live_face_drafts = {}
         classic_live_replacement = None
         if binding.kind == "unavailable":
-            classic_live_replacement = (
-                CLASSIC_GAME_CAPTURE_STATES.get(binding.value) or CLASSIC_TWITCH_MODES.get(binding.value)
-            )
+            classic_live_replacement = CLASSIC_REPLACEMENTS.get(binding.value, ("", None))[1]
 
         def shared_live_face():
             return KeyAppearance(title.get_text(), draft_image[0], show_title.get_active(), title_appearance.read())
@@ -4137,6 +4138,7 @@ class MainWindow(Gtk.ApplicationWindow):
             text.set_visible(kind in TEXT_ACTIONS)
             if kind in TEXT_ACTIONS:
                 text.show_mode(kind == "type_text")
+            macro.set_visible(kind == KEY_MACRO)
             scroll.set_visible(kind == "scroll")
             sound.set_visible(kind == "sound")
             audio.set_visible(kind in AUDIO_KINDS)
@@ -4270,6 +4272,12 @@ class MainWindow(Gtk.ApplicationWindow):
                     argument, action_settings = x_post.read(kind, validate=True)
                     if kind == X_COMPOSE:
                         action_settings.update(browser.read(validate=True))
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+            elif kind == KEY_MACRO:
+                try:
+                    argument, action_settings = "", macro.read(validate=True)
                 except ValueError as error:
                     self.flash(str(error), True)
                     return
@@ -6649,7 +6657,7 @@ class MainWindow(Gtk.ApplicationWindow):
         completion = after_action if return_to_parent or dismiss else None
         try:
             wait = ((completion is not None and (
-                binding.kind in TEXT_ACTIONS | {"hotkey", "window_layout", "scroll", "close_app", *PLAYBACK_ACTIONS}
+                binding.kind in TEXT_ACTIONS | {"hotkey", KEY_MACRO, "window_layout", "scroll", "close_app", *PLAYBACK_ACTIONS}
                 or binding.kind == "app" and focus_existing_window(binding.settings)))
                 or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS, TIPEEE_TRIGGER,
                                                              *TWITCH_CHAT_ACTIONS, X_PUBLISH, "sound")))
@@ -6686,6 +6694,8 @@ class MainWindow(Gtk.ApplicationWindow):
         kind = binding.kind
         if kind == "hotkey":
             self.shortcut_finished(error)
+        elif kind == KEY_MACRO:
+            self.macro_finished(error)
         elif kind == "window_layout":
             self.window_placed(error)
         elif kind == "close_app":
@@ -6874,7 +6884,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def dispatch_action(self, binding, direction, *, wait=False, deck=False, slot=None, panel=None, device=None,
                         sequence_key=None, after_shortcut=None, wait_for_sound_end=True):
         view = device or self.deck_view
-        if panel is not None and binding.kind in TEXT_ACTIONS | {"hotkey", "hotkey_switch", "window_layout"}:
+        if panel is not None and binding.kind in TEXT_ACTIONS | {"hotkey", "hotkey_switch", KEY_MACRO, "window_layout"}:
             panel.require_target()
         if binding.kind == "tutorial":
             self.show_tutorial(binding.value, panel)
@@ -6960,6 +6970,18 @@ class MainWindow(Gtk.ApplicationWindow):
             return None
         if binding.kind == "hotkey_switch":
             self.run_shortcut_switch(binding, deck=deck, panel=panel, device=view, completed=after_shortcut)
+            return None
+        if binding.kind == KEY_MACRO:
+            if self.text_paste.active is not None:
+                raise ValueError("Wait for the text paste to finish")
+            available = panel.get_visible if panel is not None else (self.deck_input_guard(view) if deck else None)
+            delivery = self.keyboard.send_macro(binding.settings, available=available)
+            if delivery is None:
+                self.macro_finished(None)
+            elif wait:
+                return delivery
+            else:
+                delivery.callback = self.macro_finished
             return None
         if binding.kind == "hotkey":
             if self.text_paste.active is not None:
@@ -7152,6 +7174,9 @@ class MainWindow(Gtk.ApplicationWindow):
     def report_playback(self, binding, error):
         name = binding.title or ACTIONS[binding.kind][0]
         self.flash(error or f"{name} completed", error is not None)
+
+    def macro_finished(self, error):
+        self.flash(error or "Keyboard macro completed", error is not None)
 
     def action_finished(self, process, result, name):
         process.wait_finish(result)

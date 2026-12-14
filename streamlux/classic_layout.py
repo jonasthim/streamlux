@@ -9,8 +9,16 @@ from pathlib import Path
 
 from .actions import PASTE_LIMIT, elgato_open_target
 from .image_animation import MAX_IMAGE
+from .key_macro import CLASSIC_MACRO, KEY_MACRO, classic_macro
 from .model import Binding, KeyAppearance, Page, Profile
-from .obs_compat import CLASSIC_COMMENTARY, CLASSIC_GAME_CAPTURE_STATES, CLASSIC_RECORD, CLASSIC_STREAM, classic_obs_settings
+from .obs_compat import (
+    CLASSIC_COMMENTARY,
+    CLASSIC_GAME_CAPTURE_STATES,
+    CLASSIC_OBS_REPLACEMENTS,
+    CLASSIC_RECORD,
+    CLASSIC_STREAM,
+    classic_obs_settings,
+)
 from .shortcuts import classic_shortcut
 from .system_monitor import SYSTEM_MONITORS
 from .title_style import TitleStyle
@@ -30,6 +38,7 @@ CLASSIC_X_POST = "KAT_POST_TWEET"
 CLASSIC_TWITCH_VIEWERS = "KAT_TWITCH_SHOW_VIEWER"
 CLASSIC_TWITCH_MESSAGE = "KAT_TWITCH_POST_CHAT_MSG"
 CLASSIC_REPLACEMENTS = {
+    **CLASSIC_OBS_REPLACEMENTS,
     CLASSIC_FLASHBACK: ("Flashback Recording", "obs_replay_save"),
     CLASSIC_SCREENSHOT: ("Screenshot", "obs_screenshot"),
     CLASSIC_SCENE: ("Scene", "obs_scene"),
@@ -39,6 +48,7 @@ CLASSIC_REPLACEMENTS = {
     CLASSIC_TIPEEE_ELEMENT: ("Scene Element", "tipeee_trigger"),
     CLASSIC_MONITOR: ("System Monitor", "system_cpu"),
     CLASSIC_PASTE: ("Paste String", "paste_text"),
+    CLASSIC_MACRO: ("Macro Key", KEY_MACRO),
     CLASSIC_X_POST: ("Tweet", "x_compose"),
     CLASSIC_TWITCH_VIEWERS: ("Viewers", "twitch_viewers"),
     CLASSIC_TWITCH_MESSAGE: ("Chat Message", "twitch_message"),
@@ -256,7 +266,8 @@ def classic_obs_key(record, action, state, store_image):
     if kind is not None:
         binding = Binding(kind, title, image=image, settings=classic_obs_settings(config), title_style=style)
     else:
-        binding = Binding("unavailable", title or default_title, action, image, title_style=style)
+        settings = classic_obs_settings(config) if action in CLASSIC_OBS_REPLACEMENTS else {}
+        binding = Binding("unavailable", title or default_title, action, image, settings, title_style=style)
     classic_alternate(binding, record, state, store_image, default_title)
     if kind is not None and binding.plugin_alternate is not None:
         binding.settings.setdefault("classic_obs", {})
@@ -281,7 +292,7 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
         if action == "KAT_HOTKEY_TOGGLE":
             page.keys[address] = classic_hotkey_switch(record, state, store_image)
             continue
-        if action in OBS_ACTIONS or action in CLASSIC_GAME_CAPTURE_STATES:
+        if action in OBS_ACTIONS or action in CLASSIC_GAME_CAPTURE_STATES or action in CLASSIC_OBS_REPLACEMENTS:
             page.keys[address] = classic_obs_key(record, action, state, store_image)
             continue
         face, config = classic_state(record, state)
@@ -298,6 +309,14 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
             kind, value = "back", ""
         elif action == "KAT_HOTKEY":
             kind, value = "hotkey", classic_shortcut(config)
+        elif action == CLASSIC_MACRO:
+            title = title or CLASSIC_REPLACEMENTS[action][0]
+            try:
+                settings = {"macro_events": classic_macro(config)}
+            except ValueError:
+                pass
+            else:
+                kind, value = KEY_MACRO, ""
         elif action == CLASSIC_PASTE:
             message = config.get("msg", "")
             if isinstance(message, str) and "\x00" not in message:

@@ -22,7 +22,7 @@ from .actions import (
 from .clocks import elgato_clock
 from .countdowns import ELGATO_TIMER, elgato_timer
 from .folder_exit import valid_exit_delay
-from .obs_compat import CLASSIC_GAME_CAPTURE_STATES, obs_state_appearances, original_obs
+from .obs_compat import CLASSIC_GAME_CAPTURE_STATES, CLASSIC_OBS_REPLACEMENTS, obs_state_appearances, original_obs
 from .profile_switch import ELGATO_SWITCH_PROFILE, source_profile_uuid
 from .resource_assets import RESOURCE_DIRECTORY, resource_map, valid_reference
 from .screensaver import SCREENSAVER_DIRECTORY, Screensaver
@@ -147,7 +147,8 @@ class Binding:
                 and not obs_state_appearances(binding.kind, binding.settings)
                 and binding.kind not in TWITCH_MODE_STATES
                 and not (binding.kind == "unavailable"
-                         and (binding.value in CLASSIC_GAME_CAPTURE_STATES or binding.value in CLASSIC_TWITCH_MODES))
+                         and (binding.value in CLASSIC_GAME_CAPTURE_STATES or binding.value in CLASSIC_TWITCH_MODES
+                              or binding.value in CLASSIC_OBS_REPLACEMENTS))
                 or not isinstance(binding.plugin_source, dict)
                 or any(key not in {"UUID", "Name", "Version"} or not isinstance(value, str)
                        for key, value in binding.plugin_source.items())

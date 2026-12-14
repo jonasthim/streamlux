@@ -16,6 +16,8 @@ from .applications import ApplicationField, ApplicationFocusField
 from .audio_devices import AUDIO_KINDS
 from .audio_editor import AudioField
 from .browser_editor import BrowserField
+from .key_macro import KEY_MACRO
+from .key_macro_editor import MacroField
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .media_editor import MediaPlayerField
@@ -126,6 +128,8 @@ class SequenceEditor(Gtk.Dialog):
             row.append(path_buttons)
             text = TextField(binding.value, binding.settings) if binding.kind in TEXT_ACTIONS else TextField()
             row.append(text)
+            macro = MacroField(binding)
+            row.append(macro)
             scroll = ScrollField(binding.value, binding.settings if binding.kind == "scroll" else {})
             row.append(scroll)
             sound = SoundField(self.owner.store.sounds, binding.value if binding.kind == "sound" else "",
@@ -202,7 +206,7 @@ class SequenceEditor(Gtk.Dialog):
                            original_obs_field=obs_original, return_picker=scene_return,
                            recorder=record, tipeee_field=tipeee, twitch_field=twitch, post_field=x_post,
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
-                           text_field=text,
+                           text_field=text, macro_field=macro,
                            browser_field=browser, tutorial_field=tutorial,
                            scroll_field=scroll, sound_field=sound, audio_field=audio, media_field=media,
                            layout_field=layout, files=path_buttons,
@@ -224,6 +228,7 @@ class SequenceEditor(Gtk.Dialog):
                 text_field.set_visible(kind in TEXT_ACTIONS)
                 if kind in TEXT_ACTIONS:
                     text_field.show_mode(kind == "type_text")
+                macro_field.set_visible(kind == KEY_MACRO)
                 scroll_field.set_visible(kind == "scroll")
                 sound_field.set_visible(kind == "sound")
                 audio_field.set_visible(kind in AUDIO_KINDS)
@@ -260,7 +265,7 @@ class SequenceEditor(Gtk.Dialog):
 
             pick.connect("notify::selected", visibility)
             visibility()
-            self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
+            self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, macro, sound, audio,
                                 media, scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post,
                                 profile_switch, browser, tutorial, focus,
                                 sleep_deck, toggle_panel, state_picker, plugin_settings))
@@ -268,7 +273,7 @@ class SequenceEditor(Gtk.Dialog):
 
     def read_steps(self, *, validate=False):
         steps = []
-        for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, media, scroll, layout,
+        for (binding, actions, pick, value, application, target, page_ids, wait, text, macro, sound, audio, media, scroll, layout,
              obs_source, obs_original, scene_return, tipeee, twitch, x_post, profile_switch, browser, tutorial, focus, sleep_deck,
              toggle_panel, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
@@ -297,6 +302,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument = tutorial.read()
             elif kind in TEXT_ACTIONS:
                 argument, action_settings = text.read(validate=validate)
+            elif kind == KEY_MACRO:
+                argument, action_settings = "", macro.read(validate=validate)
             elif kind == "scroll":
                 argument, action_settings = scroll.read()
             elif kind == "sound":

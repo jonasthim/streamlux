@@ -13,11 +13,12 @@ class ClassicObsTargetField(Gtk.Box):
     def __init__(self, owner, binding, entry, source):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.owner = owner
-        self.binding_kind = binding.kind
         self.kind = binding.kind
         self.entry = entry
         self.source = source
         self.target = ClassicObsTarget.from_binding(binding)
+        self.binding_kind = self.target.kind if self.target else binding.kind
+        self.original = binding.settings.get("classic_obs") if self.target else None
         collection = binding.settings.get(OBS_TARGET_COLLECTION)
         self.collection = collection if isinstance(collection, str) else ""
         self.caption = Gtk.Label(xalign=0, wrap=True, css_classes=["muted"])
@@ -76,6 +77,8 @@ class ClassicObsTargetField(Gtk.Box):
             self.match.set_sensitive(False)
 
     def read(self, kind, settings):
+        if kind == self.binding_kind and self.original is not None:
+            settings = {**settings, "classic_obs": self.original}
         if kind in OBS_TARGETS:
             settings = settings.copy()
             settings.pop(OBS_TARGET_COLLECTION, None)

@@ -21,6 +21,11 @@ CLASSIC_GAME_CAPTURE_STATES = {
     CLASSIC_STREAM: "obs_stream",
     CLASSIC_COMMENTARY: "obs_mute",
 }
+CLASSIC_OBS_REPLACEMENTS = {
+    "KAT_OBS_TOGGLE_MIC": ("OBS microphone", "obs_mute"),
+    "KAT_OBS_TOGGLE_AUDIO": ("OBS desktop audio", "obs_mute"),
+    "KAT_OBS_TOGGLE_IMAGE": ("OBS image", "obs_source"),
+}
 OBS_TARGET_COLLECTION = "obs_target_collection"
 OBS_STATE_APPEARANCES = "obs_state_appearances"
 OBS_KEY_OUTPUTS = {
@@ -68,11 +73,14 @@ class ClassicObsTarget:
 
     @classmethod
     def from_binding(cls, binding):
-        if not classic_obs(binding.kind, binding.settings):
+        kind = binding.kind
+        if kind == "unavailable" and (replacement := CLASSIC_OBS_REPLACEMENTS.get(binding.value)):
+            _, kind = replacement
+        if not classic_obs(kind, binding.settings):
             return None
         stored = binding.settings["classic_obs"]
         fields = classic_obs_settings(stored).get("classic_obs", {})
-        target = cls(binding.kind, *(fields.get(field, "") for field in CLASSIC_OBS_FIELDS[:3]))
+        target = cls(kind, *(fields.get(field, "") for field in CLASSIC_OBS_FIELDS[:3]))
         return target if target.description else None
 
     @property

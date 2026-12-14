@@ -2,6 +2,7 @@ import os
 import shlex
 from pathlib import PureWindowsPath
 
+from .key_macro import KEY_MACRO
 from .web_links import website_url
 
 PLAYBACK_ACTIONS = ("play", "prev_track", "next_track", "media_stop")
@@ -16,6 +17,7 @@ ACTIONS = {
     "window_layout": ("Place focused window", "view-restore-symbolic", "mint", "Window placement"),
     "command": ("Run program", "utilities-terminal-symbolic", "mint", "Program and arguments"),
     "hotkey": ("Keyboard shortcut", "input-keyboard-symbolic", "mint", "Shortcut"),
+    KEY_MACRO: ("Keyboard macro", "input-keyboard-symbolic", "mint", ""),
     "hotkey_switch": ("Keyboard shortcut switch", "input-keyboard-symbolic", "mint", "First shortcut"),
     "paste_text": ("Paste text", "edit-paste-symbolic", "mint", "Text"),
     "type_text": ("Type text", "input-keyboard-symbolic", "mint", "Text"),

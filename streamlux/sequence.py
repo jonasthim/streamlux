@@ -10,6 +10,7 @@ from gi.repository import Gio, GLib
 
 from .actions import ACTIONS, PLAYBACK_ACTIONS, TEXT_ACTIONS, focus_existing_window
 from .audio_devices import MIXER_ACTIONS, AudioRequest
+from .key_macro import KEY_MACRO
 from .media_players import MediaRequest
 from .obs import OBS_ACTIONS, ObsRequest
 from .portal_keyboard import InputDelivery
@@ -23,7 +24,7 @@ from .x_post import X_POST_ACTIONS, X_PUBLISH, XPostRequest
 STEP_LIMIT_MS = 30_000
 PLUGIN_CONNECT_TIMEOUT = 5
 MULTI_ACTION_KINDS = {"sequence", "sequence_switch", "random_action"}
-SEQUENCE_KINDS = ("app", "close_app", "window_layout", "command", "hotkey", "paste_text", "type_text", "scroll",
+SEQUENCE_KINDS = ("app", "close_app", "window_layout", "command", "hotkey", KEY_MACRO, "paste_text", "type_text", "scroll",
                   "sound", "stop_sound",
                   "url", "file", "tutorial", "delay",
                   *PLAYBACK_ACTIONS, "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
@@ -113,7 +114,7 @@ class Sequences:
             elif binding.kind in SEQUENCE_KINDS:
                 wait = (binding.kind in MIXER_ACTIONS
                         or binding.kind in (*OBS_ACTIONS, *TEXT_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, X_PUBLISH,
-                                            "hotkey", "sound", "window_layout", "close_app")
+                                            "hotkey", KEY_MACRO, "sound", "window_layout", "close_app")
                         or binding.kind == "app" and focus_existing_window(binding.settings)
                         or binding.settings.get("wait", binding.kind not in {"app", "url", "file"}))
                 options = {"wait": wait, "deck": run.deck, "slot": (key, run.position)}

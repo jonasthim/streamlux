@@ -55,6 +55,15 @@ class TextDelivery(InputDelivery):
         return None
 
 
+@dataclass
+class MacroDelivery(InputDelivery):
+    available: Callable[[], bool] | None = None
+    stopped_error: str | None = None
+
+    def cancel(self):
+        self.release_only()
+
+
 class PortalKeyboard:
     def __init__(self, status, *, connection=None):
         self.bus = connection
@@ -228,6 +237,11 @@ class PortalKeyboard:
         events = deque((key, state) for key in symbols for state in (1, 0))
         return self._deliver(TextDelivery(events, available=available, target_focused=target_focused))
 
+    def send_macro(self, events, *, available=None):
+        if not self.enabled:
+            raise ValueError("Allow keyboard control in Streamlux Settings before running a keyboard macro")
+        return self._deliver(MacroDelivery(deque(events), available=available))
+
     def scroll(self, axis, steps):
         if not self.pointer_enabled:
             raise ValueError("Include mouse wheel control when allowing keyboard control in Streamlux Settings")
@@ -240,14 +254,14 @@ class PortalKeyboard:
     def _deliver(self, delivery):
         self.deliveries.append(delivery)
         if len(self.deliveries) == 1:
-            if isinstance(delivery, TextDelivery):
+            if isinstance(delivery, (TextDelivery, MacroDelivery)):
                 # Let the caller set its completion callback before checking availability.
-                GLib.idle_add(self._start_text, delivery)
+                GLib.idle_add(self._start_delivery, delivery)
             else:
                 self._send_event()
         return delivery
 
-    def _start_text(self, delivery):
+    def _start_delivery(self, delivery):
         if self.deliveries and self.deliveries[0] is delivery:
             self._send_event()
         return GLib.SOURCE_REMOVE
@@ -262,6 +276,14 @@ class PortalKeyboard:
         if (isinstance(delivery, TextDelivery) and not delivery.pressed and (error := delivery.destination_error())):
             self._finish_delivery(delivery, error)
             return
+        if (isinstance(delivery, MacroDelivery) and delivery.events[0][1]
+                and delivery.available is not None and not delivery.available()):
+            delivery.stopped_error = "The source control is no longer available for the keyboard macro"
+            delivery.events.clear()
+            delivery.events.extend((key, 0) for key in reversed(delivery.pressed))
+            if not delivery.events:
+                self._finish_delivery(delivery, delivery.stopped_error)
+                return
         delivery.started = True
         first, second = delivery.events.popleft()
         if not delivery.scroll:
@@ -275,7 +297,9 @@ class PortalKeyboard:
                 bus.call_finish(result)
             except GLib.Error as error:
                 if self.session == session:
-                    action = "text" if isinstance(delivery, TextDelivery) else "mouse wheel event" if delivery.scroll else "shortcut"
+                    action = ("text" if isinstance(delivery, TextDelivery) else
+                              "keyboard macro" if isinstance(delivery, MacroDelivery) else
+                              "mouse wheel event" if delivery.scroll else "shortcut")
                     self.disable(f"Could not send {action}. {error.message}")
                 return
             if self.session != session:
@@ -284,7 +308,8 @@ class PortalKeyboard:
             if delivery.events:
                 self._send_event()
                 return
-            self._finish_delivery(delivery)
+            error = delivery.stopped_error if isinstance(delivery, MacroDelivery) else None
+            self._finish_delivery(delivery, error)
 
         method, signature = (("NotifyPointerAxisDiscrete", "(oa{sv}ui)") if delivery.scroll
                              else ("NotifyKeyboardKeysym", "(oa{sv}iu)"))

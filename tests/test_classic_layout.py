@@ -257,6 +257,47 @@ class ClassicLayoutTests(unittest.TestCase):
                 self.assertEqual(binding.plugin_initial_state, 1)
                 self.assertEqual([binding.plugin_face(state).title for state in (0, 1)], [suffix.title(), "Idle"])
 
+    def test_imports_original_macros_in_recorded_order_using_the_selected_face(self):
+        events = ((0x01000021, 0xA3, True), (0x0100003C, 0x7C, True), (0x0100003C, 0x7C, False),
+                  (0x0100003D, 0x7D, True), (0x0100003D, 0x7D, False), (0x01000021, 0xA3, False))
+        macro = {"MarcoKeyItemCnt": len(events), **{
+            f"MarcoKeyItem_{index}": {"qtKeyCode": qt, "nativeKeyCode": vk, "isPress": down}
+            for index, (qt, vk, down) in enumerate(events)
+        }}
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "Macro.iic"
+            original = key(8, "KAT_MACROKEY", macro, face={"text": "Two shortcuts"})
+            incomplete = key(9, "KAT_MACROKEY", {"MarcoKeyItemCnt": 2})
+            path.write_bytes(layout_file({"keyMap_0": original, "keyMap_1": incomplete}, key_count=2))
+            profile, = read_profiles(path)
+        restored = Workspace.from_data(Workspace(profiles=[profile]).to_data()).profile
+        binding = restored.page.keys["3,1"]
+        self.assertEqual((binding.kind, binding.title), ("key_macro", "Two shortcuts"))
+        self.assertEqual(binding.settings["macro_events"], [
+            ["Control_R", True], ["F13", True], ["F13", False], ["F14", True], ["F14", False], ["Control_R", False],
+        ])
+        self.assertEqual(restored.page.keys["4,1"].kind, "unavailable")
+
+    def test_legacy_obs_aliases_keep_targets_and_appearances_for_explicit_reassignment(self):
+        settings = {"sceneCollectionName": "Show", "sceneName": "Studio", "sourceName": "Fixture", "sourceIdStr": "3"}
+        aliases = ("KAT_OBS_TOGGLE_MIC", "KAT_OBS_TOGGLE_AUDIO", "KAT_OBS_TOGGLE_IMAGE")
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "Legacy OBS.iic"
+            path.write_bytes(layout_file({
+                f"keyMap_{i}": key(i, alias, settings, face={"text": "Disabled"})
+                for i, alias in enumerate(aliases)
+            }, key_count=3))
+            profile, = read_profiles(path)
+        restored = Workspace.from_data(Workspace(profiles=[profile]).to_data()).profile
+        for address, alias in zip(("0,0", "1,0", "2,0"), aliases, strict=True):
+            binding = restored.page.keys[address]
+            self.assertEqual((binding.kind, binding.value), ("unavailable", alias))
+            self.assertEqual(binding.settings, {"classic_obs": settings})
+            self.assertEqual((binding.plugin_face(0).title, binding.plugin_face(1).title), ("Other face", "Disabled"))
+        issues = list(setup_issues(restored, [restored], None))
+        self.assertTrue(all("Show · Studio · Fixture" in issue.message for issue in issues))
+        self.assertEqual(len(issues), 3)
+
     def test_rejects_bad_checksum_invalid_version_duplicate_keys_and_invalid_image(self):
         keys = {"keyMap_0": key(0, "KAT_OBS_SECLECT_SCENE")}
         valid = layout_file(keys)

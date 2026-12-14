@@ -9,6 +9,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib
 
 from .foreground import watch_text_focus
+from .key_macro import macro_events
 from .portal_keyboard import PortalKeyboard
 from .shortcuts import KEY_NAMES, MODIFIERS, PUNCTUATION
 from .x11 import X11Session
@@ -168,6 +169,32 @@ def type_x11(display, symbols):
             tap_x11_keys(xtest, connection, keys[symbol])
 
 
+def send_macro_x11(display, events):
+    with x11_input(display) as (x11, xtest, connection):
+        state, level_three, held = x11_current_keys(x11, connection)
+        codes = {symbol: x11_keycodes(display, (symbol,), state.group, state.locked_modifiers, level_three)[-1]
+                 for symbol in dict.fromkeys(symbol for symbol, _ in events)}
+        if any(held[code // 8] & (1 << (code % 8)) for code in codes.values()):
+            raise ValueError("Release the keys used by this macro before running it")
+        if len(set(codes.values())) != len(codes):
+            raise ValueError("Two macro keys share a keycode in the active X11 keyboard layout")
+        pressed = {}
+        send_key = xtest.XTestFakeKeyEvent
+        send_key.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+        try:
+            for symbol, down in events:
+                code = codes[symbol]
+                if not send_key(connection, code, down, 0):
+                    raise ValueError("X11 could not send the keyboard macro")
+                if down:
+                    pressed[code] = None
+                else:
+                    pressed.pop(code)
+        finally:
+            for code in reversed(pressed):
+                send_key(connection, code, 0, 0)
+
+
 def scroll_x11(display, axis, steps):
     with x11_input(display) as (_x11, xtest, connection):
         send_button = xtest.XTestFakeButtonEvent
@@ -244,6 +271,28 @@ class Keyboard:
         if "x11" not in type(self.display).__name__.casefold():
             raise ValueError("Keyboard shortcuts require an X11 or Wayland display")
         send_x11(self.display, symbols, repeat)
+        return None
+
+    def send_macro(self, settings, *, available=None):
+        stored = macro_events(settings)
+        if not stored:
+            raise ValueError("Record keys before running this keyboard macro")
+        symbols = {}
+        for name in dict.fromkeys(name for name, _ in stored):
+            symbol = Gdk.keyval_from_name(name)
+            if symbol in {0, Gdk.KEY_VoidSymbol}:
+                raise ValueError(f"Unknown macro key {name}")
+            symbols[name] = symbol
+        if len(set(symbols.values())) != len(symbols):
+            raise ValueError("Two macro key names refer to the same key")
+        events = [(symbols[name], down) for name, down in stored]
+        if available is not None and not available():
+            raise ValueError("The source control is no longer available for the keyboard macro")
+        if self.portal is not None:
+            return self.portal.send_macro(events, available=available)
+        if "x11" not in type(self.display).__name__.casefold():
+            raise ValueError("Keyboard macros require an X11 or Wayland display")
+        send_macro_x11(self.display, events)
         return None
 
     def close(self):

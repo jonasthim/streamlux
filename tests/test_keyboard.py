@@ -191,6 +191,23 @@ class KeyboardTest(unittest.TestCase):
         wait_until(lambda: not portal.deliveries)
         events = [args for name, args in received[offset:] if name == "NotifyKeyboardKeysym"]
         self.assertEqual(events, [(session, {}, Gdk.KEY_a, 1), (session, {}, Gdk.KEY_a, 0)])
+
+        offset = len(received)
+        macro = [(Gdk.KEY_Control_L, 1), (Gdk.KEY_F13, 1), (Gdk.KEY_F13, 0),
+                 (Gdk.KEY_F14, 1), (Gdk.KEY_F14, 0), (Gdk.KEY_Control_L, 0)]
+        portal.send_macro(macro).callback = errors.append
+        wait_until(lambda: len(errors) == 7)
+        self.assertIsNone(errors[-1])
+        self.assertEqual([args for name, args in received[offset:] if name == "NotifyKeyboardKeysym"],
+                         [(session, {}, key, state) for key, state in macro])
+
+        offset = len(received)
+        portal.send_macro(macro, available=lambda: len(received) == offset).callback = errors.append
+        wait_until(lambda: len(errors) == 8)
+        self.assertIn("no longer available for the keyboard macro", errors[-1])
+        self.assertEqual([args for name, args in received[offset:] if name == "NotifyKeyboardKeysym"],
+                         [(session, {}, Gdk.KEY_Control_L, 1), (session, {}, Gdk.KEY_Control_L, 0)])
+
         service.emit_signal(client.get_unique_name(), session, SESSION, "Closed", GLib.Variant("(a{sv})", ({},)))
         wait_until(lambda: statuses[-1] == "Desktop keyboard control ended")
         self.assertFalse(portal.enabled)

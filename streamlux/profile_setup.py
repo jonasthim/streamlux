@@ -21,7 +21,8 @@ from .classic_layout import (
     CLASSIC_X_POST,
     classic_scene_number,
 )
-from .obs_compat import ClassicObsTarget
+from .key_macro import CLASSIC_MACRO, KEY_MACRO, macro_events
+from .obs_compat import CLASSIC_OBS_REPLACEMENTS, ClassicObsTarget
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .profile_controls import ControlLocation, profile_controls
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
@@ -87,6 +88,13 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return "Choose CPU usage, Memory usage, Network traffic, or World clock for the original Monitor key."
         if binding.value == CLASSIC_PASTE:
             return "Choose Paste text and enter the text for this key."
+        if binding.value == CLASSIC_MACRO:
+            return "Choose Keyboard macro and record the keys for this assignment."
+        if replacement := CLASSIC_OBS_REPLACEMENTS.get(binding.value):
+            _, kind = replacement
+            hint = ClassicObsTarget.from_binding(binding)
+            source = f"Original OBS target · {hint.description}. " if hint else ""
+            return f"{source}Choose {ACTIONS[kind][0]} and confirm the target in OBS."
         return "Choose a Linux action for this assignment."
     if kind in APPLICATION_ACTIONS and not binding.value:
         return "Choose an installed Linux application."
@@ -98,6 +106,12 @@ def binding_setup(binding, group, profile, available, plugins, panels):
         return "Choose a Linux audio device."
     if kind == "hotkey" and not binding.value:
         return "Choose a keyboard shortcut."
+    if kind == KEY_MACRO:
+        try:
+            if not macro_events(settings):
+                return "Record keys for this keyboard macro."
+        except ValueError as error:
+            return f"{str(error).rstrip('.')}."
     if kind == "paste_text":
         try:
             validate_text(binding.value, settings.get("paste_shortcut", DEFAULT_PASTE))
