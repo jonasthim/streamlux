@@ -15,7 +15,12 @@ TARGET_FIELDS = {"sceneCollection", "sceneId", "sceneItemId", "sourceId"}
 CLASSIC_OBS_FIELDS = ("sceneCollectionName", "sceneName", "sourceName", "sourceIdStr")
 CLASSIC_RECORD = "KAT_GAME_CAPTURE_TOGGLE_RECORDING"
 CLASSIC_STREAM = "KAT_GAME_CAPTURE_TOGGLE_STREAMING"
-CLASSIC_OUTPUT_ACTIONS = {CLASSIC_RECORD: "obs_record", CLASSIC_STREAM: "obs_stream"}
+CLASSIC_COMMENTARY = "KAT_GAME_CAPTURE_TOGGLE_LIVE_COMMENTARY"
+CLASSIC_GAME_CAPTURE_STATES = {
+    CLASSIC_RECORD: "obs_record",
+    CLASSIC_STREAM: "obs_stream",
+    CLASSIC_COMMENTARY: "obs_mute",
+}
 OBS_TARGET_COLLECTION = "obs_target_collection"
 OBS_STATE_APPEARANCES = "obs_state_appearances"
 OBS_KEY_OUTPUTS = {

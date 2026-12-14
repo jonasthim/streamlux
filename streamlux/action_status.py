@@ -52,18 +52,34 @@ class TwitchStatus(Enum):
             return self in (TwitchStatus.SLOW_ON, TwitchStatus.SUBSCRIBERS_ON)
 
 
+class PlaybackStatus(Enum):
+    PLAYING = "Media playing"
+    PAUSED = "Media paused"
+    STOPPED = "Media stopped"
+    UNAVAILABLE = "Media action unavailable"
+
+    @property
+    def active(self):
+        if self is not PlaybackStatus.UNAVAILABLE:
+            return self is PlaybackStatus.PLAYING
+
+
+LIVE_STATUSES = (ObsStatus, TwitchStatus, PlaybackStatus)
+
+
 @lru_cache(maxsize=32)
 def status_badge(status, size):
     image = Image.new("RGBA", (64, 64))
     draw = ImageDraw.Draw(image)
-    active = status.active if isinstance(status, (ObsStatus, TwitchStatus)) else None
+    active = status.active if isinstance(status, LIVE_STATUSES) else None
     transitional = status in (ObsStatus.OUTPUT_STARTING, ObsStatus.OUTPUT_STOPPING, ObsStatus.STREAM_RECONNECTING)
-    if transitional or status is ObsStatus.RECORDING_PAUSED:
+    paused = status in (ObsStatus.RECORDING_PAUSED, PlaybackStatus.PAUSED)
+    if transitional or paused:
         color = "#ffc465"
     else:
         color = "#82e1be" if active or status is ActionStatus.OK else "#c2c6cd" if active is False else "#ffc465"
     draw.rounded_rectangle((1, 1, 62, 62), radius=16, fill="#131619", outline=color, width=4)
-    if status is ObsStatus.RECORDING_PAUSED:
+    if paused:
         for x in (21, 35):
             draw.rounded_rectangle((x, 18, x + 7, 45), radius=2, fill=color)
     elif transitional:

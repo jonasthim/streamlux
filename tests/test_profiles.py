@@ -661,7 +661,7 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(music.parent, "")
         self.assertEqual(main.keys["0,0"].value, music.id)
         self.assertEqual((main.keys["1,0"].kind, main.keys["1,0"].value), ("unavailable", PAGE + "goto"))
-        self.assertEqual(command(main.keys["2,0"], 1), ["playerctl", "stop"])
+        self.assertEqual((main.keys["2,0"].kind, main.keys["2,0"].value), ("media_stop", ""))
         self.assertEqual([(step.kind, step.value) for step in main.keys["3,0"].steps],
                          [("page", music.id), ("play", "")])
         self.assertEqual([(step.kind, step.value) for step in main.keys["4,0"].steps],

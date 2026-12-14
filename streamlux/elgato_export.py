@@ -495,6 +495,8 @@ class ActionPackage:
         if kind in PRESET_ACTIONS:
             return self.record(PRESET_ACTIONS[kind], binding)
         if (kind, value) in MEDIA.values():
+            if binding.settings.get("media_player"):
+                raise ValueError("Choose Automatic before exporting this media action to Windows")
             operation = next(index for index, pair in MEDIA.items() if pair == (kind, value))
             return self.record(SYSTEM + "multimedia", binding, {"actionIdx": operation})
         if (kind, value) in ELGATO_BRIGHTNESS_OPERATIONS.values():

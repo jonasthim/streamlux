@@ -7,6 +7,7 @@ from gi.repository import Gtk
 from .actions import (
     ACTIONS,
     APPLICATION_ACTIONS,
+    PLAYBACK_ACTIONS,
     TEXT_ACTIONS,
     brightness_percent,
     signed_step,
@@ -17,6 +18,7 @@ from .audio_editor import AudioField
 from .browser_editor import BrowserField
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
+from .media_editor import MediaPlayerField
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .obs import OBS_TARGETS
 from .obs_editor import ClassicObsTargetField, ObsSceneReturnField, ObsSourceField
@@ -132,6 +134,8 @@ class SequenceEditor(Gtk.Dialog):
             audio = (AudioField(binding.value, binding.settings, application=binding.kind == "audio_app")
                      if binding.kind in AUDIO_KINDS else AudioField())
             row.append(audio)
+            media = MediaPlayerField(self.owner.media, binding.settings)
+            row.append(media)
             layout = WindowLayoutPicker(binding.value)
             row.append(layout)
             obs_source = ObsSourceField(self.owner, binding)
@@ -200,7 +204,8 @@ class SequenceEditor(Gtk.Dialog):
                            app=application, focus_field=focus, destination=target, checkbox=wait, available=actions,
                            text_field=text,
                            browser_field=browser, tutorial_field=tutorial,
-                           scroll_field=scroll, sound_field=sound, audio_field=audio, layout_field=layout, files=path_buttons,
+                           scroll_field=scroll, sound_field=sound, audio_field=audio, media_field=media,
+                           layout_field=layout, files=path_buttons,
                            source_caption=original_caption, source=original, switch=profile_switch, sleep=sleep_deck,
                            panel=toggle_panel,
                            plugin_box=plugin_fields, plugin_input=plugin_settings, previous=binding,
@@ -224,6 +229,7 @@ class SequenceEditor(Gtk.Dialog):
                 audio_field.set_visible(kind in AUDIO_KINDS)
                 if kind in AUDIO_KINDS:
                     audio_field.set_application(kind == "audio_app")
+                media_field.set_visible(kind in PLAYBACK_ACTIONS)
                 layout_field.set_visible(kind == "window_layout")
                 source_picker.set_visible(kind == "obs_source")
                 obs_picker.set_visible(kind in OBS_TARGETS)
@@ -255,14 +261,14 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio,
-                                scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post,
+                                media, scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post,
                                 profile_switch, browser, tutorial, focus,
                                 sleep_deck, toggle_panel, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, scroll, layout,
+        for (binding, actions, pick, value, application, target, page_ids, wait, text, sound, audio, media, scroll, layout,
              obs_source, obs_original, scene_return, tipeee, twitch, x_post, profile_switch, browser, tutorial, focus, sleep_deck,
              toggle_panel, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
@@ -297,6 +303,8 @@ class SequenceEditor(Gtk.Dialog):
                 argument, action_settings = sound.read(validate=validate)
             elif kind in AUDIO_KINDS:
                 argument, action_settings = audio.read(validate=validate)
+            elif kind in PLAYBACK_ACTIONS:
+                argument, action_settings = "", media.read()
             elif kind == "window_layout":
                 argument = layout.read(validate=validate)
             elif kind == "obs_source":

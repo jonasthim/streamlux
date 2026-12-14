@@ -4,6 +4,8 @@ from pathlib import PureWindowsPath
 
 from .web_links import website_url
 
+PLAYBACK_ACTIONS = ("play", "prev_track", "next_track", "media_stop")
+
 # label, icon, color, value label
 ACTIONS = {
     "empty": ("Unassigned", "list-add-symbolic", "neutral", ""),
@@ -264,7 +266,5 @@ def command(binding, direction):
         args = ["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@",
                 f"{abs(volume)}%{'+' if volume > 0 else '-'}"]
     else:
-        verbs = {"play": "play-pause", "next_track": "next", "prev_track": "previous",
-                 "media_stop": "stop"}
-        args = ["playerctl", verbs[kind]]
+        raise ValueError(f"No command for {kind}")
     return args

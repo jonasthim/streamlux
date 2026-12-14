@@ -8,8 +8,9 @@ from time import monotonic
 
 from gi.repository import Gio, GLib
 
-from .actions import ACTIONS, TEXT_ACTIONS, focus_existing_window
+from .actions import ACTIONS, PLAYBACK_ACTIONS, TEXT_ACTIONS, focus_existing_window
 from .audio_devices import MIXER_ACTIONS, AudioRequest
+from .media_players import MediaRequest
 from .obs import OBS_ACTIONS, ObsRequest
 from .portal_keyboard import InputDelivery
 from .soundboard import SoundDelivery
@@ -25,8 +26,7 @@ MULTI_ACTION_KINDS = {"sequence", "sequence_switch", "random_action"}
 SEQUENCE_KINDS = ("app", "close_app", "window_layout", "command", "hotkey", "paste_text", "type_text", "scroll",
                   "sound", "stop_sound",
                   "url", "file", "tutorial", "delay",
-                  "play", "prev_track", "next_track",
-                  "media_stop", "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
+                  *PLAYBACK_ACTIONS, "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
                   "sleep_deck", "toggle_panel",
                   "page", "next", "previous", "back", "switch_profile",
                   *OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, *X_POST_ACTIONS)
@@ -61,7 +61,7 @@ class Run:
     source: int | None = None
     process: Gio.Subprocess | None = None
     pending: (ObsRequest | TipeeeRequest | TwitchChatRequest | XPostRequest | InputDelivery | PasteDelivery
-              | SoundDelivery | AudioRequest | WindowRequest | None) = None
+              | SoundDelivery | AudioRequest | MediaRequest | WindowRequest | None) = None
 
 
 class Sequences:
@@ -133,7 +133,8 @@ class Sequences:
                 elif isinstance(result, (TwitchChatRequest, XPostRequest)):
                     run.pending = result
                     result.callback = lambda message, error: self.service_done(key, run, message, error)
-                elif isinstance(result, (InputDelivery, PasteDelivery, SoundDelivery, AudioRequest, WindowRequest)):
+                elif isinstance(result, (InputDelivery, PasteDelivery, SoundDelivery, AudioRequest,
+                                         MediaRequest, WindowRequest)):
                     run.pending = result
                     result.callback = lambda error: self.action_done(key, run, error)
                 elif result:

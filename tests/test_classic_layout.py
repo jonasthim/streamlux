@@ -238,19 +238,20 @@ class ClassicLayoutTests(unittest.TestCase):
             self.assertEqual(simple.title, "Only face")
             self.assertIsNone(simple.plugin_alternate)
 
-    def test_original_game_capture_output_appearances_wait_for_reassignment(self):
+    def test_original_game_capture_appearances_wait_for_reassignment(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             source = root / "Game Capture.iic"
             entries = {}
-            for index, suffix in enumerate(("RECORDING", "STREAMING")):
+            actions = ("RECORDING", "STREAMING", "LIVE_COMMENTARY")
+            for index, suffix in enumerate(actions):
                 record = key(index, f"KAT_GAME_CAPTURE_TOGGLE_{suffix}", face={"text": "Idle"})
                 record["keyRenderMap_0"] = {"text": suffix.title()}
                 entries[f"keyMap_{index}"] = record
-            source.write_bytes(layout_file(entries, key_count=2))
+            source.write_bytes(layout_file(entries, key_count=len(actions)))
             profile, = read_profiles(source, root / "images")
             restored = Workspace.from_data(Workspace(profiles=[profile]).to_data()).profile
-            for index, suffix in enumerate(("RECORDING", "STREAMING")):
+            for index, suffix in enumerate(actions):
                 binding = restored.page.keys[f"{index},0"]
                 self.assertEqual((binding.kind, binding.value), ("unavailable", f"KAT_GAME_CAPTURE_TOGGLE_{suffix}"))
                 self.assertEqual(binding.plugin_initial_state, 1)

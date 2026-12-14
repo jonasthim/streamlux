@@ -26,12 +26,13 @@ from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
-from .action_status import ObsStatus, TwitchStatus
+from .action_status import LIVE_STATUSES
 from .action_sharing import ACTION_EXTENSION, export_action, prepare_action
 from .actions import (
     ACTIONS,
     APPLICATION_ACTIONS,
     OPEN_APPLICATION_HINTS,
+    PLAYBACK_ACTIONS,
     SWITCH_FACE_KINDS,
     TEXT_ACTIONS,
     brightness_percent,
@@ -144,6 +145,8 @@ from .model import (
     Workspace,
     uid,
 )
+from .media_editor import MediaPlayerField
+from .media_players import MediaPlayers
 from .obs import (
     OBS_ACTIONS,
     OBS_OUTPUT_ACTIONS,
@@ -154,7 +157,7 @@ from .obs import (
     default_screenshot_folder,
 )
 from .obs_compat import (
-    CLASSIC_OUTPUT_ACTIONS,
+    CLASSIC_GAME_CAPTURE_STATES,
     OBS_KEY_STATES,
     OBS_STATE_APPEARANCES,
     OBS_TARGET_COLLECTION,
@@ -524,6 +527,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.paste_from_deck = None
         self.soundboard = Soundboard(self.store.sounds, self.flash, self.update_soundboard)
         self.audio_devices = AudioDevices()
+        self.media = MediaPlayers(self.refresh_live_key_feedback)
         self.audio_widgets = []
         self.audio_monitor = AudioMonitor(self.refresh_audio_feedback)
         self.twitch_widgets = []
@@ -577,6 +581,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.scan()
         self.refresh()
         self.twitch.start()
+        self.media.start()
         self.tick_source = GLib.timeout_add_seconds(2, self.scan) if not app.args.preview else None
         self.connect("close-request", self.close_window)
         if self.panel_shortcut is not None:
@@ -3141,7 +3146,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 name = layout.pedal_label(col, row) or f"Key {row * layout.columns + col + 1}"
                 item = self.make_key(binding, "keys", coordinate, name,
                                      compact=layout.columns > 5, pinned=inherited)
-                if binding.kind == "plugin" or binding.kind in OBS_KEY_STATES or binding.kind in TWITCH_MODE_STATES:
+                if (binding.kind == "plugin" or binding.kind in OBS_KEY_STATES
+                        or binding.kind in TWITCH_MODE_STATES or binding.kind in PLAYBACK_ACTIONS):
                     content = item.get_child()
                     item.set_child(None)
                     overlay = StatusOverlay(content)
@@ -3798,6 +3804,8 @@ class MainWindow(Gtk.ApplicationWindow):
         audio = (AudioField(binding.value, binding.settings, application=binding.kind == "audio_app")
                  if binding.kind in AUDIO_KINDS else AudioField())
         self.editor.append(audio)
+        media = MediaPlayerField(self.media, binding.settings)
+        self.editor.append(media)
         layout_picker = WindowLayoutPicker(binding.value)
         self.editor.append(layout_picker)
         obs_source = ObsSourceField(self, binding)
@@ -3922,7 +3930,7 @@ class MainWindow(Gtk.ApplicationWindow):
         classic_live_replacement = None
         if binding.kind == "unavailable":
             classic_live_replacement = (
-                CLASSIC_OUTPUT_ACTIONS.get(binding.value) or CLASSIC_TWITCH_MODES.get(binding.value)
+                CLASSIC_GAME_CAPTURE_STATES.get(binding.value) or CLASSIC_TWITCH_MODES.get(binding.value)
             )
 
         def shared_live_face():
@@ -4134,6 +4142,7 @@ class MainWindow(Gtk.ApplicationWindow):
             audio.set_visible(kind in AUDIO_KINDS)
             if kind in AUDIO_KINDS:
                 audio.set_application(kind == "audio_app")
+            media.set_visible(kind in PLAYBACK_ACTIONS)
             layout_picker.set_visible(kind == "window_layout")
             obs_source.set_visible(kind == "obs_source")
             value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "hotkey_switch": "Ctrl+Shift+S",
@@ -4286,6 +4295,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
                 if kind == "audio_app":
                     display_title = display_title or action_settings["audio_label"]
+            elif kind in PLAYBACK_ACTIONS:
+                argument, action_settings = "", media.read()
             elif kind == "window_layout":
                 try:
                     argument = layout_picker.read(validate=True)
@@ -6638,11 +6649,10 @@ class MainWindow(Gtk.ApplicationWindow):
         completion = after_action if return_to_parent or dismiss else None
         try:
             wait = ((completion is not None and (
-                binding.kind in TEXT_ACTIONS | {"hotkey", "window_layout", "scroll", "close_app"}
+                binding.kind in TEXT_ACTIONS | {"hotkey", "window_layout", "scroll", "close_app", *PLAYBACK_ACTIONS}
                 or binding.kind == "app" and focus_existing_window(binding.settings)))
                 or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS, TIPEEE_TRIGGER,
-                                                             *TWITCH_CHAT_ACTIONS, X_PUBLISH,
-                                                             "play", "next_track", "prev_track", "media_stop", "sound")))
+                                                             *TWITCH_CHAT_ACTIONS, X_PUBLISH, "sound")))
             delivery = self.dispatch_action(binding, direction, deck=deck, slot=key, panel=panel, device=view,
                                             wait=wait, after_shortcut=completion, wait_for_sound_end=False)
         except (OSError, ValueError, GLib.Error) as error:
@@ -6687,6 +6697,8 @@ class MainWindow(Gtk.ApplicationWindow):
         elif kind in MIXER_ACTIONS:
             name = binding.title or ACTIONS[kind][0]
             self.flash(error or f"{name} applied", error is not None)
+        elif kind in PLAYBACK_ACTIONS:
+            self.report_playback(binding, error)
         elif kind == "sound":
             self.flash(error or "Sound started", error is not None)
         else:
@@ -7020,6 +7032,12 @@ class MainWindow(Gtk.ApplicationWindow):
             name = binding.title or ACTIONS[binding.kind][0]
             request.callback = lambda error: self.flash(error or f"{name} applied", error is not None)
             return None
+        if binding.kind in PLAYBACK_ACTIONS:
+            request = self.media.run(binding)
+            if wait:
+                return request
+            request.callback = lambda error: self.report_playback(binding, error)
+            return None
         if binding.kind == "app":
             app = desktop_application(binding.value)
             if app is None:
@@ -7131,6 +7149,10 @@ class MainWindow(Gtk.ApplicationWindow):
             return self.obs.save_program_screenshot(self.checked_obs_settings(), done)
         return self.request_obs(OBS_OUTPUT_ACTIONS[kind], callback=done)
 
+    def report_playback(self, binding, error):
+        name = binding.title or ACTIONS[binding.kind][0]
+        self.flash(error or f"{name} completed", error is not None)
+
     def action_finished(self, process, result, name):
         process.wait_finish(result)
         if process.get_successful():
@@ -7223,7 +7245,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_dial_hint()
 
     def key_status(self, address, binding, *, view=None):
-        return (self.obs_monitor.status(binding) or self.twitch_modes.status(binding)
+        return (self.obs_monitor.status(binding) or self.twitch_modes.status(binding) or self.media.status(binding)
                 or self.plugins.key_status(address, binding, view=view))
 
     def live_key_alternate(self, binding):
@@ -7249,11 +7271,11 @@ class MainWindow(Gtk.ApplicationWindow):
             if status is not overlay.status:
                 previous = overlay.status
                 overlay.sync(status)
-                if isinstance(status, (ObsStatus, TwitchStatus)) or isinstance(previous, (ObsStatus, TwitchStatus)):
+                if isinstance(status, LIVE_STATUSES) or isinstance(previous, LIVE_STATUSES):
                     tooltip = widget.get_tooltip_text()
-                    if isinstance(previous, (ObsStatus, TwitchStatus)):
+                    if isinstance(previous, LIVE_STATUSES):
                         tooltip = tooltip.removesuffix(f" · {previous.value}")
-                    if isinstance(status, (ObsStatus, TwitchStatus)):
+                    if isinstance(status, LIVE_STATUSES):
                         tooltip = f"{tooltip} · {status.value}"
                     widget.set_tooltip_text(tooltip)
                 if status is None:
@@ -7416,6 +7438,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.twitch_chat.close()
         self.twitch_modes.close()
         self.twitch.close()
+        self.media.close()
         self.system_monitor.close()
         self.x_settings.close_login()
         self.x_account.close()
