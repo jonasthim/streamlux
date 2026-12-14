@@ -54,6 +54,39 @@ from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
 
 
 class ElgatoExportTests(unittest.TestCase):
+    def test_modern_obs_transition_round_trips_as_a_key_and_multi_step(self):
+        identity = "com.elgato.obsstudio.transitionstudio"
+        transition = {"UUID": identity, "Settings": {}, "State": 1,
+                      "States": [{"Title": "Take live"}, {"Title": "Enable Studio Mode"}]}
+        routine = {"UUID": "com.elgato.streamdeck.multiactions.routine",
+                   "Actions": [{"Actions": [transition]}]}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source = root / "transition.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("transition.sdProfile/manifest.json", json.dumps({
+                    "Name": "Studio Transition", "Actions": {"0,0": transition, "1,0": routine},
+                }))
+            profile, = read_profiles(source)
+            workspace = Workspace.from_data(Workspace(profiles=[profile]).to_data())
+            keys = workspace.profile.pages[0].keys
+            for binding in (keys["0,0"], keys["1,0"].steps[0]):
+                self.assertEqual(binding.kind, "obs_studio_take")
+                self.assertIs(binding.settings[OBS_STATE_APPEARANCES], True)
+                self.assertEqual(binding.plugin_face(0).title, "Take live")
+                self.assertEqual(binding.plugin_face(1).title, "Enable Studio Mode")
+            output = root / "windows.streamDeckProfile"
+            plan = prepare_elgato_profile(Store(root / "workspace.json"), workspace.profile, "Stream Deck MK.2")
+            self.assertEqual(plan.omissions, [])
+            plan.save(output)
+            with zipfile.ZipFile(output) as archive:
+                actions = {address: record for path in archive.namelist() if path.endswith("/manifest.json")
+                           for controller in json.loads(archive.read(path)).get("Controllers", [])
+                           if controller["Type"] == "Keypad" for address, record in (controller["Actions"] or {}).items()}
+            for record in (actions["0,0"], actions["1,0"]["Actions"][0]["Actions"][0]):
+                self.assertEqual((record["UUID"], record["State"]), (identity, 1))
+                self.assertEqual([state["Title"] for state in record["States"]], ["Take live", "Enable Studio Mode"])
+
     def test_modern_obs_studio_mode_preserves_windows_toggle_and_explicit_multi_states(self):
         studio_mode = "com.elgato.obsstudio.studiomode"
         studio = {"UUID": studio_mode, "Settings": {}, "OverrideState": -1,

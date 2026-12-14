@@ -76,6 +76,8 @@ The OBS Studio Marketplace plugin 3.0.2.30 ships the `com.elgato.obsstudio.studi
 
 Native actions use `GetStudioModeEnabled` and `SetStudioModeEnabled`, and the displays refresh on `StudioModeStateChanged`. An explicit Enable or Disable finishes immediately if OBS is already in that state. Streamlux confirms changes over obs-websocket before advancing a sequence. [OBS WebSocket 5.3.4 protocol](https://github.com/obsproject/obs-websocket/blob/5.3.4/docs/generated/protocol.md)
 
+The Marketplace **Transition** key uses `com.elgato.obsstudio.transitionstudio` to take Preview live with the current OBS transition. Streamlux imports and exports it on keys and inside Multi Actions, including its enabled and disabled appearances. A native take checks for an active transition before triggering, then waits for the transition cursor to finish and confirms the expected Program scene. Use **OBS select Preview scene** to stage a scene by name on Linux. Windows export review lists those local Preview scene assignments for reassignment. [Elgato OBS Studio integration](https://help.elgato.com/hc/en-us/articles/360028239431-Elgato-Stream-Deck-OBS-Studio-Integration) · [OBS WebSocket 5.3.4 protocol](https://github.com/obsproject/obs-websocket/blob/5.3.4/docs/generated/protocol.md)
+
 ## Stream Deck 8.0 release
 
 The current profile and SDK work uses Stream Deck for Windows 8.0.0.24582, published by Elgato on December 8, 2026. The extracted `StreamDeck.exe` is an x86-64 PE executable. Its imports include Qt 6 Widgets, WebSockets, and WebEngine, as well as Windows HID, libusb, and Win32 libraries. [Elgato release notes](https://help.elgato.com/hc/en-us/articles/53867545882385-Elgato-Stream-Deck-8-0-Release-Notes)

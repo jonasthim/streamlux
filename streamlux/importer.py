@@ -53,6 +53,7 @@ from .obs_compat import (
     OBS_STUDIO_MODE_ACTION,
     OBS_STUDIO_OWNER,
     OBS_STUDIO_STATES,
+    OBS_STUDIO_TAKE_ACTION,
     elgato_obs_kind,
 )
 from .panel_target import PANEL_PROFILE, panel_profile
@@ -267,12 +268,11 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
     if not raw.get("Resources") and raw.get("OverrideState") in (None, -1):
         if keypad and not child:
             obs_kind = elgato_obs_kind(action, settings)
-        if (action == OBS_STUDIO_MODE_ACTION and not settings and type(index) is int and index in (0, 1)
-                and len(states) <= 2):
-            if multi:
-                obs_kind = OBS_STUDIO_STATES[index]
-            elif keypad and not child:
-                obs_kind = "obs_studio_mode"
+        if not settings and type(index) is int and index in (0, 1) and len(states) <= 2 and (multi or keypad and not child):
+            if action == OBS_STUDIO_MODE_ACTION:
+                obs_kind = OBS_STUDIO_STATES[index] if multi else "obs_studio_mode"
+            elif action == OBS_STUDIO_TAKE_ACTION:
+                obs_kind = "obs_studio_take"
     if action == ELGATO_WEBSITE and (website := elgato_website(settings)):
         binding.kind, binding.value, binding.settings = website
         if binding.kind == "app":
@@ -413,14 +413,14 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.steps = branches[0]
     elif action == MULTI + "delay" and child and type(settings.get("delay")) is int:
         binding.kind, binding.value = "delay", str(settings["delay"])
-    elif action in ELGATO_OBS_ACTIONS or action == OBS_STUDIO_MODE_ACTION:
-        studio_mode = action == OBS_STUDIO_MODE_ACTION
-        binding.plugin_source = (OBS_STUDIO_OWNER if studio_mode else ELGATO_OBS_OWNER).copy()
+    elif action in ELGATO_OBS_ACTIONS or action in {OBS_STUDIO_MODE_ACTION, OBS_STUDIO_TAKE_ACTION}:
+        modern = action in {OBS_STUDIO_MODE_ACTION, OBS_STUDIO_TAKE_ACTION}
+        binding.plugin_source = (OBS_STUDIO_OWNER if modern else ELGATO_OBS_OWNER).copy()
         if obs_kind:
             binding.kind, binding.value = obs_kind, ""
             binding.settings = {"elgato_obs": {"action": action, "settings": settings}}
             binding.title = str(state.get("Title") or "")
-            if studio_mode:
+            if modern:
                 binding.settings[OBS_STATE_APPEARANCES] = True
     elif action.startswith("com.elgato.streamdeck."):
         binding.kind = "unavailable"

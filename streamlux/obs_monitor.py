@@ -26,6 +26,11 @@ SCENES = ("GetSceneList", "")
 COLLECTION = ("GetSceneCollectionList", "")
 STUDIO_MODE = "studio_mode"
 SCENE_EVENTS = {"CurrentProgramSceneChanged", "SceneListChanged", "SceneNameChanged", "SceneCreated", "SceneRemoved"}
+PREVIEW_SCENE_EVENTS = SCENE_EVENTS | {"CurrentPreviewSceneChanged", "StudioModeStateChanged"}
+SCENE_FEEDBACK = {
+    "obs_scene": ("currentProgramSceneName", ObsStatus.ON_AIR, ObsStatus.OFF_AIR),
+    "obs_preview_scene": ("currentPreviewSceneName", ObsStatus.IN_PREVIEW, ObsStatus.OUTSIDE_PREVIEW),
+}
 INPUT_EVENTS = {"InputMuteStateChanged", "InputNameChanged", "InputCreated", "InputRemoved"}
 ITEM_EVENTS = {"SceneItemEnableStateChanged", "SceneItemCreated", "SceneItemRemoved"}
 OUTPUT_FEEDBACK = {
@@ -59,7 +64,7 @@ class ObsFeedbackTarget:
             return None
         if output := OBS_KEY_OUTPUTS.get(binding.kind):
             return cls(output)
-        if binding.kind in OBS_STUDIO_MODES:
+        if binding.kind in OBS_STUDIO_MODES or binding.kind == "obs_studio_take":
             return cls(STUDIO_MODE)
         if not binding.value.strip():
             return None
@@ -89,7 +94,7 @@ class ObsFeedbackTarget:
             return GET_STUDIO_MODE, ""
         if self.source:
             return self.source.list_request, self.source.container
-        return SCENES if self.kind == "obs_scene" else ("GetInputMute", self.name)
+        return SCENES if self.kind in SCENE_FEEDBACK else ("GetInputMute", self.name)
 
     def reading(self, collection, data):
         if self.output:
@@ -107,12 +112,13 @@ class ObsFeedbackTarget:
                 if (isinstance(item, dict) and item.get("sceneItemId") == self.source.item_id
                         and item.get("sourceName") == self.name and type(item.get("sceneItemEnabled")) is bool):
                     return ObsStatus.SHOWN if item["sceneItemEnabled"] else ObsStatus.HIDDEN
-        elif self.kind == "obs_scene":
+        elif self.kind in SCENE_FEEDBACK:
+            field, active, inactive = SCENE_FEEDBACK[self.kind]
             scenes = data.get("scenes", [])
-            program = data.get("currentProgramSceneName")
-            if isinstance(program, str) and isinstance(scenes, list) and any(
+            visible = data.get(field)
+            if isinstance(visible, str) and isinstance(scenes, list) and any(
                     isinstance(scene, dict) and scene.get("sceneName") == self.name for scene in scenes):
-                return ObsStatus.ON_AIR if self.name == program else ObsStatus.OFF_AIR
+                return active if self.name == visible else inactive
         elif type(data.get("inputMuted")) is bool:
             return ObsStatus.MUTED if data["inputMuted"] else ObsStatus.LIVE
         return ObsStatus.UNAVAILABLE
@@ -147,6 +153,8 @@ class ObsFeedbackTarget:
                     or event in ITEM_EVENTS and self.source.container == details.get("sceneName"))
         if self.kind == "obs_scene":
             return event in SCENE_EVENTS
+        if self.kind == "obs_preview_scene":
+            return event in PREVIEW_SCENE_EVENTS
         return (self.kind == "obs_mute" and event in INPUT_EVENTS
                 and self.name in (details.get("inputName"), details.get("oldInputName")))
 

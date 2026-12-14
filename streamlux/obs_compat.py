@@ -12,6 +12,7 @@ ELGATO_OBS_ACTIONS = {
     f"{ELGATO_OBS}.stream": ("obs_stream", "Stream"),
 }
 OBS_STUDIO_MODE_ACTION = "com.elgato.obsstudio.studiomode"
+OBS_STUDIO_TAKE_ACTION = "com.elgato.obsstudio.transitionstudio"
 OBS_STUDIO_OWNER = {"UUID": "com.elgato.obsstudio", "Name": "OBS Studio", "Version": "3.0.2.30"}
 OBS_STUDIO_MODES = {"obs_studio_mode": None, "obs_studio_enable": True, "obs_studio_disable": False}
 OBS_STUDIO_STATES = ("obs_studio_enable", "obs_studio_disable")
@@ -48,10 +49,12 @@ OUTPUT_KEY_STATES = {
 }
 OBS_KEY_STATES = {
     "obs_scene": ("On air", "Off air"),
+    "obs_preview_scene": ("In Preview", "Outside Preview"),
     "obs_mute": ("Unmuted", "Muted"),
     "obs_source": ("Visible", "Hidden"),
     **{kind: OUTPUT_KEY_STATES[output] for kind, output in OBS_KEY_OUTPUTS.items()},
     **{kind: ("Studio mode on", "Studio mode off") for kind in OBS_STUDIO_MODES},
+    "obs_studio_take": ("Studio mode on", "Studio mode off"),
 }
 
 
@@ -121,6 +124,8 @@ def original_obs(kind, settings):
     if isinstance(original, dict):
         action, source = original.get("action"), original.get("settings")
         if kind in OBS_STUDIO_MODES and action == OBS_STUDIO_MODE_ACTION and source == {}:
+            return action, source
+        if kind == "obs_studio_take" and action == OBS_STUDIO_TAKE_ACTION and source == {}:
             return action, source
         if elgato_obs_kind(action, source) == kind:
             return action, source

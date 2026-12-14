@@ -14,6 +14,8 @@ class ActionStatus(Enum):
 class ObsStatus(Enum):
     ON_AIR = "OBS scene on air"
     OFF_AIR = "OBS scene off air"
+    IN_PREVIEW = "OBS scene in Preview"
+    OUTSIDE_PREVIEW = "OBS scene outside Preview"
     MUTED = "OBS input muted"
     LIVE = "OBS input unmuted"
     SHOWN = "OBS source visible"
@@ -35,7 +37,7 @@ class ObsStatus(Enum):
     @property
     def active(self):
         if self is not ObsStatus.UNAVAILABLE:
-            return self in (ObsStatus.ON_AIR, ObsStatus.LIVE, ObsStatus.SHOWN,
+            return self in (ObsStatus.ON_AIR, ObsStatus.IN_PREVIEW, ObsStatus.LIVE, ObsStatus.SHOWN,
                             ObsStatus.RECORDING, ObsStatus.RECORDING_PAUSED,
                             ObsStatus.STREAMING, ObsStatus.STREAM_RECONNECTING,
                             ObsStatus.REPLAY_ACTIVE, ObsStatus.STUDIO_MODE_ON, ObsStatus.OUTPUT_STOPPING)

@@ -38,6 +38,8 @@ ACTIONS = {
     "obs_studio_mode": ("OBS toggle Studio Mode", "view-dual-symbolic", "iris", ""),
     "obs_studio_enable": ("OBS enable Studio Mode", "view-dual-symbolic", "mint", ""),
     "obs_studio_disable": ("OBS disable Studio Mode", "view-dual-symbolic", "amber", ""),
+    "obs_preview_scene": ("OBS select Preview scene", "view-grid-symbolic", "iris", "OBS scene name"),
+    "obs_studio_take": ("OBS take Preview live", "go-next-symbolic", "mint", ""),
     "tipeee_trigger": ("TipeeeStream scene element", "view-reveal-symbolic", "iris", ""),
     "twitch_viewers": ("Twitch viewers", "view-reveal-symbolic", "iris", "Twitch channel"),
     "twitch_message": ("Twitch chat message", "mail-send-symbolic", "iris", ""),

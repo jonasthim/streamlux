@@ -7238,6 +7238,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash(error, True)
             elif kind == "obs_scene":
                 self.flash(f"OBS switched to {data.get('sceneName', name)}")
+            elif kind == "obs_preview_scene":
+                self.flash(f"OBS Preview is showing {name}")
+            elif kind == "obs_studio_take":
+                self.flash(f"OBS took {data['currentProgramSceneName']} live")
             elif kind == "obs_mute":
                 state = "muted" if data["inputMuted"] else "unmuted"
                 self.flash(f"OBS {state} {name}")
@@ -7267,6 +7271,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 return self.obs.switch_program_scene(self.checked_obs_settings(), name, target, done,
                                                      collection=collection)
             return self.request_obs("SetCurrentProgramScene", {"sceneName": name}, done, collection=collection)
+        if kind == "obs_preview_scene":
+            return self.request_obs("SetCurrentPreviewScene", {"sceneName": name}, done,
+                                    collection=binding.settings.get(OBS_TARGET_COLLECTION, ""))
+        if kind == "obs_studio_take":
+            return self.obs.take_preview_live(self.checked_obs_settings(), done)
         if kind == "obs_mute":
             return self.request_obs("ToggleInputMute", {"inputName": name}, done,
                                     collection=binding.settings.get(OBS_TARGET_COLLECTION, ""))

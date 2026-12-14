@@ -16,6 +16,61 @@ from streamlux.obs_compat import ClassicObsTarget
 
 
 class ObsTests(unittest.TestCase):
+    def test_studio_take_waits_for_the_cursor_after_program_changes(self):
+        server = Soup.Server()
+        client = ObsClient()
+        self.addCleanup(server.disconnect)
+        self.addCleanup(client.close)
+        loop = GLib.MainLoop()
+        sockets, operations, results = [], [], []
+        cursor_values = iter((1, 0.1, 0.9, 1, 0.5))
+
+        def accepted(_server, _message, _path, socket):
+            sockets.append(socket)
+
+            def receive(conn, _encoding, message):
+                frame = json.loads(bytes(message.get_data()))
+                request = frame["d"]
+                if frame["op"] == 1:
+                    conn.send_text(json.dumps({"op": 2, "d": {"negotiatedRpcVersion": 1}}))
+                    return
+                name = request["requestType"]
+                operations.append(name)
+                response = {
+                    "GetStudioModeEnabled": {"studioModeEnabled": True},
+                    "GetCurrentPreviewScene": {"currentPreviewSceneName": "Interview"},
+                    "GetCurrentProgramScene": {"currentProgramSceneName": "Interview"},
+                }.get(name, {})
+                if name == "GetCurrentSceneTransitionCursor":
+                    response["transitionCursor"] = next(cursor_values)
+                conn.send_text(json.dumps({"op": 7, "d": {
+                    "requestType": name, "requestId": request["requestId"],
+                    "requestStatus": {"code": 100, "result": True}, "responseData": response,
+                }}))
+
+            socket.connect("message", receive)
+            socket.send_text(json.dumps({"op": 0, "d": {"rpcVersion": 1}}))
+
+        def done(data, error):
+            results.append((data, error))
+            loop.quit()
+
+        server.add_websocket_handler("/", None, ["obswebsocket.json"], accepted)
+        server.listen_local(0, Soup.ServerListenOptions.IPV4_ONLY)
+        config = ObsSettings(server.get_uris()[0].get_port())
+        cursor_request = "GetCurrentSceneTransitionCursor"
+        for _ in range(2):
+            client.take_preview_live(config, done)
+            loop.run()
+            self.assertIsNone(client.active)
+        preflight = ["GetStudioModeEnabled", "GetCurrentPreviewScene", cursor_request]
+        self.assertEqual(operations, [
+            *preflight, "TriggerStudioModeTransition", *([cursor_request] * 3), "GetCurrentProgramScene", *preflight,
+        ])
+        self.assertEqual(results, [
+            ({"currentProgramSceneName": "Interview"}, None), (None, "Wait for the current OBS transition to finish"),
+        ])
+
     def test_password_is_saved_with_user_only_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "obs.json"

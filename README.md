@@ -229,6 +229,8 @@ Use **OBS switch scene**, **OBS toggle input mute**, or **OBS toggle recording**
 
 Use **OBS toggle Studio Mode** to switch between the standard OBS view and its separate Preview and Program views. **OBS enable Studio Mode** and **OBS disable Studio Mode** set a specific state. On keys, the live badge and optional separate appearances follow changes made in OBS itself. A sequence waits for OBS to confirm the new state before continuing.
 
+In Studio Mode, use **OBS select Preview scene** to prepare a scene, then **OBS take Preview live** to send it to Program with the current transition. The Preview key shows which scene is staged. A sequence waits until the transition finishes and OBS confirms the expected scene is on Program.
+
 Set **Return scene when already active** on an **OBS switch scene** action to use a second scene. The key picks the return scene when its main scene is already on air. It selects the main scene from every other scene. The same setting works on dials and sequence steps.
 
 Enable **Replay Buffer** in the OBS output settings. Use **OBS start replay buffer**, **OBS save replay**, and **OBS stop replay buffer** on keys, dials, or sequence steps. OBS sets the buffer length and recording destination. Streamlux shows the saved file after OBS confirms it and waits for that confirmation before advancing a sequence. **Review profile setup** shows the original duration of imported Game Capture Flashback keys.

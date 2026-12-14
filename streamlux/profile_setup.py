@@ -119,8 +119,9 @@ def binding_setup(binding, group, profile, available, plugins, panels):
             return f"{str(error).rstrip('.')}."
     if kind == "window_layout" and not binding.value:
         return "Choose a window layout."
-    if kind in {"obs_scene", "obs_mute", "obs_source"} and not binding.value:
-        target = {"obs_scene": "scene", "obs_mute": "audio input", "obs_source": "scene source"}[kind]
+    if kind in {"obs_scene", "obs_preview_scene", "obs_mute", "obs_source"} and not binding.value:
+        target = {"obs_scene": "scene", "obs_preview_scene": "Preview scene",
+                  "obs_mute": "audio input", "obs_source": "scene source"}[kind]
         if hint := ClassicObsTarget.from_binding(binding):
             instruction = "Match it in OBS or choose" if hint.can_match else "Choose"
             return f"Original OBS target · {hint.description}. {instruction} a local {target}."

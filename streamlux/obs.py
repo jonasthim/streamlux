@@ -17,7 +17,7 @@ from gi.repository import Gio, GLib, Soup
 from .model import atomic_file
 from .obs_compat import OBS_STUDIO_MODES
 
-OBS_TARGETS = {"obs_scene": "scene", "obs_mute": "input"}
+OBS_TARGETS = {"obs_scene": "scene", "obs_preview_scene": "scene", "obs_mute": "input"}
 OBS_OUTPUT_ACTIONS = {
     "obs_record": "ToggleRecord",
     "obs_stream": "ToggleStream",
@@ -27,16 +27,20 @@ OBS_OUTPUT_ACTIONS = {
     "obs_replay_stop": "StopReplayBuffer",
     "obs_replay_save": "SaveReplayBuffer",
 }
-OBS_ACTIONS = (*OBS_TARGETS, "obs_source", "obs_screenshot", *OBS_OUTPUT_ACTIONS, *OBS_STUDIO_MODES)
+OBS_ACTIONS = (*OBS_TARGETS, "obs_source", "obs_screenshot", *OBS_OUTPUT_ACTIONS, *OBS_STUDIO_MODES, "obs_studio_take")
 VISIBILITY_MODES = ("Toggle", "Show", "Hide")
 REQUEST_TIMEOUT = 8
 REPLAY_SAVE_TIMEOUT = 30
+STUDIO_TAKE_TIMEOUT = 30
+STUDIO_TAKE_POLL_MS = 80
 CONFIG_EVENTS = 1 << 1
 COLLECTION_EVENTS = {"CurrentSceneCollectionChanging", "CurrentSceneCollectionChanged"}
 OUTPUT_EVENTS = 1 << 6
 UI_EVENTS = 1 << 10
 GET_STUDIO_MODE = "GetStudioModeEnabled"
 SET_STUDIO_MODE = "SetStudioModeEnabled"
+GET_TRANSITION_CURSOR = "GetCurrentSceneTransitionCursor"
+TRIGGER_STUDIO_TRANSITION = "TriggerStudioModeTransition"
 OUTPUT_STATES = {"OBS_WEBSOCKET_OUTPUT_STARTED": True, "OBS_WEBSOCKET_OUTPUT_STOPPED": False}
 OUTPUT_NOTIFICATIONS = {
     "ToggleRecord": "RecordStateChanged",
@@ -168,6 +172,13 @@ class StudioModeChange:
 
 
 @dataclass
+class StudioTake:
+    preview: str = ""
+    triggered: bool = False
+    poll: int | None = None
+
+
+@dataclass
 class ObsRequest:
     client: "ObsClient"
     config: ObsSettings
@@ -189,6 +200,7 @@ class ObsRequest:
     screenshot: bool = False
     scene_pair: tuple[str, str] | None = None
     studio_mode: StudioModeChange | None = None
+    studio_take: StudioTake | None = None
     collection: str = ""
     next_operation: tuple[str, dict] | None = None
 
@@ -213,6 +225,9 @@ class ObsClient:
 
     def set_studio_mode(self, config, desired, callback=None):
         return self.request(config, GET_STUDIO_MODE, callback=callback, studio_mode=StudioModeChange(desired))
+
+    def take_preview_live(self, config, callback=None):
+        return self.request(config, GET_STUDIO_MODE, callback=callback, studio_take=StudioTake())
 
     def switch_program_scene(self, config, scene, return_scene, callback=None, *, collection=""):
         return self.request(config, "GetCurrentProgramScene", callback=callback, scene_pair=(scene, return_scene),
@@ -257,7 +272,8 @@ class ObsClient:
         return self.request(config, operation, arguments, matched, collection=target.collection)
 
     def request(self, config, name, arguments=None, callback=None, *,
-                source=None, visibility="Toggle", screenshot=False, scene_pair=None, studio_mode=None, collection=""):
+                source=None, visibility="Toggle", screenshot=False, scene_pair=None,
+                studio_mode=None, studio_take=None, collection=""):
         if self.active:
             raise ValueError("An OBS request is already in progress")
         if not isinstance(collection, str) or "\0" in collection:
@@ -271,11 +287,16 @@ class ObsClient:
             operation, arguments = "GetSceneCollectionList", {}
         request = ObsRequest(self, config, operation, arguments, callback,
                              source=source, visibility=visibility, output_command=output_command,
-                             screenshot=screenshot, scene_pair=scene_pair, studio_mode=studio_mode, collection=collection,
+                             screenshot=screenshot, scene_pair=scene_pair, studio_mode=studio_mode,
+                             studio_take=studio_take, collection=collection,
                              next_operation=next_operation)
         self.active = request
         message = Soup.Message.new("GET", f"ws://127.0.0.1:{config.port}")
-        timeout = REPLAY_SAVE_TIMEOUT if name == "SaveReplayBuffer" else REQUEST_TIMEOUT
+        timeout = REQUEST_TIMEOUT
+        if name == "SaveReplayBuffer":
+            timeout = REPLAY_SAVE_TIMEOUT
+        elif studio_take is not None:
+            timeout = STUDIO_TAKE_TIMEOUT
         request.timer = GLib.timeout_add_seconds(timeout, self.timed_out, request)
         self.session.websocket_connect_async(message, None, ["obswebsocket.json"], GLib.PRIORITY_DEFAULT,
                                              request.cancellable, self.connected, request)
@@ -364,6 +385,8 @@ class ObsClient:
                     self.scene_switch_reply(request, response)
                 elif request.studio_mode is not None:
                     self.studio_mode_reply(request, response)
+                elif request.studio_take is not None:
+                    self.studio_take_reply(request, response)
                 elif output:
                     self.output_reply(request, response)
                 else:
@@ -372,6 +395,54 @@ class ObsClient:
                     self.finish(request, data=response)
         except (KeyError, TypeError, ValueError):
             self.finish(request, error="Received an invalid OBS WebSocket response")
+
+    def studio_take_reply(self, request, response):
+        take = request.studio_take
+        if request.name == GET_STUDIO_MODE:
+            enabled = response.get("studioModeEnabled")
+            if type(enabled) is not bool:
+                raise ValueError("Invalid OBS Studio Mode state")
+            if not enabled:
+                self.finish(request, error="Enable OBS Studio Mode before taking Preview live")
+                return
+            request.name = "GetCurrentPreviewScene"
+        elif request.name == "GetCurrentPreviewScene":
+            preview = response.get("currentPreviewSceneName")
+            if not isinstance(preview, str) or not preview.strip():
+                raise ValueError("Invalid OBS Preview scene")
+            take.preview = preview
+            request.name = GET_TRANSITION_CURSOR
+        elif request.name == GET_TRANSITION_CURSOR:
+            cursor = response.get("transitionCursor")
+            if type(cursor) not in (int, float) or not 0 <= cursor <= 1:
+                raise ValueError("Invalid OBS scene transition cursor")
+            if not take.triggered:
+                if cursor < 1:
+                    self.finish(request, error="Wait for the current OBS transition to finish")
+                    return
+                request.name = TRIGGER_STUDIO_TRANSITION
+            elif cursor < 1:
+                take.poll = GLib.timeout_add(STUDIO_TAKE_POLL_MS, self.poll_studio_take, request)
+                return
+            else:
+                request.name = "GetCurrentProgramScene"
+        elif request.name == TRIGGER_STUDIO_TRANSITION:
+            take.triggered = True
+            request.name = GET_TRANSITION_CURSOR
+        else:
+            scene = program_scene(response)
+            if scene == take.preview:
+                self.finish(request, data=response)
+            else:
+                self.finish(request, error=f"OBS ended the transition with {scene} on Program")
+            return
+        self.send_request(request)
+
+    def poll_studio_take(self, request):
+        request.studio_take.poll = None
+        if self.active is request:
+            self.send_request(request)
+        return GLib.SOURCE_REMOVE
 
     def studio_mode_reply(self, request, response):
         change = request.studio_mode
@@ -511,6 +582,8 @@ class ObsClient:
             detail = f"OBS did not confirm the {output} state"
         elif request.replay_acknowledged:
             detail = "OBS did not confirm that the replay was saved"
+        elif request.studio_take and request.studio_take.triggered:
+            detail = "OBS did not confirm that the transition finished"
         self.finish(request, error=detail)
         return False
 
@@ -527,6 +600,9 @@ class ObsClient:
         if request.timer is not None:
             GLib.source_remove(request.timer)
             request.timer = None
+        if request.studio_take and request.studio_take.poll is not None:
+            GLib.source_remove(request.studio_take.poll)
+            request.studio_take.poll = None
         request.cancellable.cancel()
         if request.socket and request.socket.get_state() == Soup.WebsocketState.OPEN:
             request.socket.close(Soup.WebsocketCloseCode.NORMAL, None)
