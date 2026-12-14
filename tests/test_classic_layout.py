@@ -257,18 +257,25 @@ class ClassicLayoutTests(unittest.TestCase):
                 self.assertEqual(binding.plugin_initial_state, 1)
                 self.assertEqual([binding.plugin_face(state).title for state in (0, 1)], [suffix.title(), "Idle"])
 
-    def test_imports_original_macros_in_recorded_order_using_the_selected_face(self):
+    def test_imports_both_original_macro_lists_and_uses_the_selected_one_for_playback(self):
         events = ((0x01000021, 0xA3, True), (0x0100003C, 0x7C, True), (0x0100003C, 0x7C, False),
                   (0x0100003D, 0x7D, True), (0x0100003D, 0x7D, False), (0x01000021, 0xA3, False))
-        macro = {"MarcoKeyItemCnt": len(events), **{
-            f"MarcoKeyItem_{index}": {"qtKeyCode": qt, "nativeKeyCode": vk, "isPress": down}
-            for index, (qt, vk, down) in enumerate(events)
-        }}
+        alternate = ((77, 77, True), (77, 77, False))
+
+        def action_map(items):
+            return {"MarcoKeyItemCnt": len(items), **{
+                f"MarcoKeyItem_{index}": {"qtKeyCode": qt, "nativeKeyCode": vk, "isPress": down}
+                for index, (qt, vk, down) in enumerate(items)
+            }}
+
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "Macro.iic"
-            original = key(8, "KAT_MACROKEY", macro, face={"text": "Two shortcuts"})
+            original = key(8, "KAT_MACROKEY", action_map(events), face={"text": "Two shortcuts"})
+            original["keyActionMap_0"] = action_map(alternate)
             incomplete = key(9, "KAT_MACROKEY", {"MarcoKeyItemCnt": 2})
-            path.write_bytes(layout_file({"keyMap_0": original, "keyMap_1": incomplete}, key_count=2))
+            invalid_alternate = {**original, "keyIdx": 10, "keyActionMap_0": {"MarcoKeyItemCnt": 2}}
+            path.write_bytes(layout_file({"keyMap_0": original, "keyMap_1": incomplete,
+                                          "keyMap_2": invalid_alternate}, key_count=3))
             profile, = read_profiles(path)
         restored = Workspace.from_data(Workspace(profiles=[profile]).to_data()).profile
         binding = restored.page.keys["3,1"]
@@ -276,7 +283,10 @@ class ClassicLayoutTests(unittest.TestCase):
         self.assertEqual(binding.settings["macro_events"], [
             ["Control_R", True], ["F13", True], ["F13", False], ["F14", True], ["F14", False], ["Control_R", False],
         ])
+        self.assertEqual(binding.settings["macro_alternate_events"], [["m", True], ["m", False]])
+        self.assertEqual(binding.settings["macro_original_slot"], 1)
         self.assertEqual(restored.page.keys["4,1"].kind, "unavailable")
+        self.assertEqual(restored.page.keys["0,2"].settings, {"macro_events": binding.settings["macro_events"]})
 
     def test_legacy_obs_aliases_keep_targets_and_appearances_for_explicit_reassignment(self):
         settings = {"sceneCollectionName": "Show", "sceneName": "Studio", "sourceName": "Fixture", "sourceIdStr": "3"}

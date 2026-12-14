@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .actions import PASTE_LIMIT, elgato_open_target
 from .image_animation import MAX_IMAGE
-from .key_macro import CLASSIC_MACRO, KEY_MACRO, classic_macro
+from .key_macro import CLASSIC_MACRO, EVENT_COUNT, KEY_MACRO, classic_macro, macro_settings
 from .model import Binding, KeyAppearance, Page, Profile
 from .obs_compat import (
     CLASSIC_COMMENTARY,
@@ -312,10 +312,18 @@ def classic_pages(layout, profile, page, store_image, media, *, prefix="keyMap_"
         elif action == CLASSIC_MACRO:
             title = title or CLASSIC_REPLACEMENTS[action][0]
             try:
-                settings = {"macro_events": classic_macro(config)}
+                events = classic_macro(config)
             except ValueError:
                 pass
             else:
+                other = record.get(f"keyActionMap_{1 - state}")
+                alternate = None
+                if isinstance(other, dict) and EVENT_COUNT in other:
+                    try:
+                        alternate = classic_macro(other)
+                    except ValueError:
+                        pass
+                settings = macro_settings(events, alternate, original_slot=state)
                 kind, value = KEY_MACRO, ""
         elif action == CLASSIC_PASTE:
             message = config.get("msg", "")

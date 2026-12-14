@@ -81,6 +81,18 @@ def captured_shortcut(key, state):
     return "+".join((*(modifier for mask, modifier in CAPTURE_MASKS if state & mask), name))
 
 
+def macro_keysyms(events):
+    symbols = {}
+    for name in dict.fromkeys(name for name, _ in events):
+        symbol = Gdk.keyval_from_name(name)
+        if symbol in {0, Gdk.KEY_VoidSymbol}:
+            raise ValueError(f"Unknown macro key {name}")
+        symbols[name] = symbol
+    if len(set(symbols.values())) != len(symbols):
+        raise ValueError("Two macro key names refer to the same key")
+    return [(symbols[name], down) for name, down in events]
+
+
 class XkbState(ctypes.Structure):
     # XkbStateRec from XKBstr.h.
     _fields_ = [
@@ -277,15 +289,7 @@ class Keyboard:
         stored = macro_events(settings)
         if not stored:
             raise ValueError("Record keys before running this keyboard macro")
-        symbols = {}
-        for name in dict.fromkeys(name for name, _ in stored):
-            symbol = Gdk.keyval_from_name(name)
-            if symbol in {0, Gdk.KEY_VoidSymbol}:
-                raise ValueError(f"Unknown macro key {name}")
-            symbols[name] = symbol
-        if len(set(symbols.values())) != len(symbols):
-            raise ValueError("Two macro key names refer to the same key")
-        events = [(symbols[name], down) for name, down in stored]
+        events = macro_keysyms(stored)
         if available is not None and not available():
             raise ValueError("The source control is no longer available for the keyboard macro")
         if self.portal is not None:

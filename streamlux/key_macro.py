@@ -9,6 +9,8 @@ CLASSIC_MACRO = "KAT_MACROKEY"
 # An original action map can contain up to 1024 fields, including its event count.
 MAX_MACRO_EVENTS = 1023
 EVENT_COUNT = "MarcoKeyItemCnt"
+ALTERNATE_EVENTS = "macro_alternate_events"
+ORIGINAL_SLOT = "macro_original_slot"
 WINDOWS_KEYS = {virtual: name for name, (_, virtual, _) in WINDOWS_SPECIAL_KEYS.items()} | {
     virtual: PUNCTUATION[chr(code)] for (code, _), virtual in WINDOWS_LEGACY_KEY_FLAGS.items()
     if code < 128 and chr(code) in PUNCTUATION
@@ -24,8 +26,8 @@ WINDOWS_KEYS = {virtual: name for name, (_, virtual, _) in WINDOWS_SPECIAL_KEYS.
 } | {key: chr(key).lower() for key in (*range(0x30, 0x3A), *range(0x41, 0x5B))}
 
 
-def macro_events(settings):
-    events = settings.get("macro_events", [])
+def macro_events(settings, field="macro_events"):
+    events = settings.get(field, [])
     if not isinstance(events, list) or len(events) > MAX_MACRO_EVENTS:
         raise ValueError(f"A keyboard macro can contain up to {MAX_MACRO_EVENTS} key events")
     pressed = set()
@@ -44,6 +46,13 @@ def macro_events(settings):
     if pressed:
         raise ValueError("Every pressed macro key needs a release")
     return events
+
+
+def macro_settings(events, alternate=None, *, original_slot=0):
+    settings = {"macro_events": events}
+    if alternate is not None:
+        settings.update({ALTERNATE_EVENTS: alternate, ORIGINAL_SLOT: original_slot})
+    return settings
 
 
 def classic_macro(settings):
@@ -65,4 +74,4 @@ def classic_macro(settings):
             if name is None and 32 <= qt_key < 127:
                 name = PUNCTUATION.get(chr(qt_key), chr(qt_key).lower())
         events.append([name, item.get("isPress")])
-    return macro_events({"macro_events": events})
+    return macro_events(macro_settings(events))
