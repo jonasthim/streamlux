@@ -1,6 +1,6 @@
 import unittest
 
-from streamlux.keyboard import Gdk, captured_shortcut, parse, typing_symbols
+from streamlux.keyboard import Gdk, captured_shortcut, parse, typing_symbols, x11_macro_key_events
 from streamlux.model import Binding
 from streamlux.portal_keyboard import (
     DESKTOP,
@@ -62,6 +62,29 @@ class KeyboardTest(unittest.TestCase):
         for value in ("", "Ctrl++", "Caps+S", "Ctrl+LeftCtrl+S", "Ctrl+LeftCtrl", "Ctrl+Shift_L", "Ctrl+unknown"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 parse(value)
+
+    def test_x11_macro_adds_and_releases_only_required_layout_modifiers(self):
+        shift, digit = 50, 10
+        codes = {Gdk.KEY_1: [digit], Gdk.KEY_exclam: [shift, digit]}
+        events = [(Gdk.KEY_1, True), (Gdk.KEY_1, False), (Gdk.KEY_exclam, True), (Gdk.KEY_exclam, False)]
+        self.assertEqual(x11_macro_key_events(events, codes, bytes(32)), [
+            (digit, True), (digit, False), (shift, True), (digit, True), (digit, False), (shift, False),
+        ])
+        explicit = {**codes, Gdk.KEY_Shift_L: [shift], Gdk.KEY_quotedbl: [shift, 11]}
+        chord = [(Gdk.KEY_Shift_L, True), (Gdk.KEY_exclam, True), (Gdk.KEY_quotedbl, True),
+                 (Gdk.KEY_Shift_L, False), (Gdk.KEY_exclam, False), (Gdk.KEY_quotedbl, False)]
+        self.assertEqual(x11_macro_key_events(chord, explicit, bytes(32)), [
+            (shift, True), (digit, True), (11, True), (digit, False), (11, False), (shift, False),
+        ])
+        held = bytearray(32)
+        held[shift // 8] = 1 << (shift % 8)
+        self.assertEqual(x11_macro_key_events(events[-2:], {Gdk.KEY_exclam: codes[Gdk.KEY_exclam]}, held),
+                         [(digit, True), (digit, False)])
+        held[digit // 8] |= 1 << (digit % 8)
+        with self.assertRaisesRegex(ValueError, "Release the keys"):
+            x11_macro_key_events(events, codes, held)
+        with self.assertRaisesRegex(ValueError, "simultaneous macro keys"):
+            x11_macro_key_events([events[0], events[2], events[3], events[1]], codes, bytes(32))
 
     def test_portal_requests_permission_and_releases_keys_in_order(self):
         test_bus = Gio.TestDBus.new(Gio.TestDBusFlags.NONE)

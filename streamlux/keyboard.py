@@ -1,6 +1,7 @@
 """Send shortcuts and mouse wheel events through the desktop input session."""
 
 import ctypes
+from collections import Counter
 from contextlib import contextmanager
 
 import gi
@@ -181,21 +182,50 @@ def type_x11(display, symbols):
             tap_x11_keys(xtest, connection, keys[symbol])
 
 
+def x11_macro_key_events(events, codes, held):
+    def held_before_macro(code):
+        return held[code // 8] & (1 << (code % 8))
+
+    if any(held_before_macro(keys[-1]) for keys in codes.values()):
+        raise ValueError("Release the keys used by this macro before running it")
+    # A modifier can be held by the macro itself or needed to produce one or more symbols.
+    owners = Counter()
+    active = {}
+    planned = []
+    for symbol, down in events:
+        keys = codes[symbol]
+        main = keys[-1]
+        if down:
+            if main in active:
+                if active[main] != symbol:
+                    raise ValueError("Two simultaneous macro keys share a keycode in the active X11 keyboard layout")
+                planned.append((main, True))
+                continue
+            active[main] = symbol
+            for code in keys:
+                if owners[code] == 0 and not held_before_macro(code):
+                    planned.append((code, True))
+                owners[code] += 1
+        else:
+            del active[main]
+            for code in reversed(keys):
+                owners[code] -= 1
+                if owners[code] == 0 and not held_before_macro(code):
+                    planned.append((code, False))
+    return planned
+
+
 def send_macro_x11(display, events):
     with x11_input(display) as (x11, xtest, connection):
         state, level_three, held = x11_current_keys(x11, connection)
-        codes = {symbol: x11_keycodes(display, (symbol,), state.group, state.locked_modifiers, level_three)[-1]
+        codes = {symbol: x11_keycodes(display, (symbol,), state.group, state.locked_modifiers, level_three)
                  for symbol in dict.fromkeys(symbol for symbol, _ in events)}
-        if any(held[code // 8] & (1 << (code % 8)) for code in codes.values()):
-            raise ValueError("Release the keys used by this macro before running it")
-        if len(set(codes.values())) != len(codes):
-            raise ValueError("Two macro keys share a keycode in the active X11 keyboard layout")
+        planned = x11_macro_key_events(events, codes, held)
         pressed = {}
         send_key = xtest.XTestFakeKeyEvent
         send_key.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
         try:
-            for symbol, down in events:
-                code = codes[symbol]
+            for code, down in planned:
                 if not send_key(connection, code, down, 0):
                     raise ValueError("X11 could not send the keyboard macro")
                 if down:
