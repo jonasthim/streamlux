@@ -16,12 +16,25 @@ from gi.repository import Gio, GLib, Soup
 from .model import atomic_file
 
 OBS_TARGETS = {"obs_scene": "scene", "obs_mute": "input"}
-OBS_ACTIONS = (*OBS_TARGETS, "obs_source", "obs_record")
+OBS_OUTPUT_ACTIONS = {
+    "obs_record": "ToggleRecord",
+    "obs_stream": "ToggleStream",
+    "obs_stream_start": "StartStream",
+    "obs_stream_stop": "StopStream",
+}
+OBS_ACTIONS = (*OBS_TARGETS, "obs_source", *OBS_OUTPUT_ACTIONS)
 VISIBILITY_MODES = ("Toggle", "Show", "Hide")
 REQUEST_TIMEOUT = 8
 CONFIG_EVENTS = 1 << 1
 OUTPUT_EVENTS = 1 << 6
-RECORDING_STATES = {"OBS_WEBSOCKET_OUTPUT_STARTED": True, "OBS_WEBSOCKET_OUTPUT_STOPPED": False}
+OUTPUT_STATES = {"OBS_WEBSOCKET_OUTPUT_STARTED": True, "OBS_WEBSOCKET_OUTPUT_STOPPED": False}
+OUTPUT_NOTIFICATIONS = {
+    "ToggleRecord": "RecordStateChanged",
+    "ToggleStream": "StreamStateChanged",
+    "StartStream": "StreamStateChanged",
+    "StopStream": "StreamStateChanged",
+}
+STREAM_STATES = {"StartStream": True, "StopStream": False}
 
 
 @dataclass(frozen=True)
@@ -103,8 +116,9 @@ class ObsRequest:
     timer: int | None = None
     socket: Soup.WebsocketConnection | None = None
     expected: int = 0
-    requested_recording: bool | None = None
-    observed_recording: bool | None = None
+    requested_output: bool | None = None
+    observed_output: bool | None = None
+    stream_command: str | None = None
     source: ObsSource | None = None
     visibility: str = "Toggle"
 
@@ -128,7 +142,9 @@ class ObsClient:
     def request(self, config, name, arguments=None, callback=None, *, source=None, visibility="Toggle"):
         if self.active:
             raise ValueError("An OBS request is already in progress")
-        request = ObsRequest(self, config, name, arguments or {}, callback, source=source, visibility=visibility)
+        stream_command = name if name in STREAM_STATES else None
+        request = ObsRequest(self, config, "GetStreamStatus" if stream_command else name, arguments or {}, callback,
+                             source=source, visibility=visibility, stream_command=stream_command)
         self.active = request
         message = Soup.Message.new("GET", f"ws://127.0.0.1:{config.port}")
         request.timer = GLib.timeout_add_seconds(REQUEST_TIMEOUT, self.timed_out, request)
@@ -167,9 +183,10 @@ class ObsClient:
             opcode, data = frame["op"], frame["d"]
             if not isinstance(data, dict):
                 raise TypeError("Invalid OBS message data")
-            if opcode == 5 and request.expected == 7 and (request.source is not None or request.name == "ToggleRecord"):
-                if request.name == "ToggleRecord":
-                    self.recording_changed(request, data)
+            output = request.name in OUTPUT_NOTIFICATIONS or request.stream_command is not None
+            if opcode == 5 and request.expected == 7 and (request.source is not None or output):
+                if output:
+                    self.output_changed(request, data)
                 elif request.source is not None and data.get("eventType") in {
                     "CurrentSceneCollectionChanging", "CurrentSceneCollectionChanged",
                 }:
@@ -180,8 +197,7 @@ class ObsClient:
             if opcode == 0:
                 if data.get("rpcVersion", 0) < 1:
                     raise ValueError("OBS WebSocket 5 or later is required")
-                events = CONFIG_EVENTS if request.source is not None else (
-                    OUTPUT_EVENTS if request.name == "ToggleRecord" else 0)
+                events = CONFIG_EVENTS if request.source is not None else (OUTPUT_EVENTS if output else 0)
                 identity = {"rpcVersion": 1, "eventSubscriptions": events}
                 if auth := data.get("authentication"):
                     if not request.config.password:
@@ -206,12 +222,8 @@ class ObsClient:
                     raise ValueError("Invalid OBS response data")
                 if request.source is not None:
                     self.source_reply(request, response)
-                elif request.name == "ToggleRecord":
-                    desired = response["outputActive"]
-                    if type(desired) is not bool:
-                        raise ValueError("Invalid OBS recording state")
-                    request.requested_recording = desired
-                    self.confirm_recording(request)
+                elif output:
+                    self.output_reply(request, response)
                 else:
                     if request.name == "ToggleInputMute" and type(response.get("inputMuted")) is not bool:
                         raise ValueError("Invalid OBS input mute state")
@@ -241,22 +253,41 @@ class ObsClient:
             return
         self.send_request(request)
 
-    def recording_changed(self, request, data):
-        if data.get("eventType") != "RecordStateChanged":
+    def output_reply(self, request, response):
+        state = STREAM_STATES[request.name] if request.name in STREAM_STATES else response["outputActive"]
+        if type(state) is not bool:
+            raise TypeError("Invalid OBS output state")
+        if request.name == "GetStreamStatus":
+            if state is STREAM_STATES[request.stream_command]:
+                self.finish(request, data={"outputActive": state})
+            else:
+                request.name = request.stream_command
+                self.send_request(request)
             return
-        state = data["eventData"].get("outputState")
-        if state in RECORDING_STATES:
-            request.observed_recording = RECORDING_STATES[state]
-            self.confirm_recording(request)
+        request.requested_output = state
+        self.confirm_output(request)
 
-    def confirm_recording(self, request):
-        desired = request.requested_recording
-        if desired is not None and request.observed_recording is desired:
+    def output_changed(self, request, data):
+        notification = OUTPUT_NOTIFICATIONS.get(request.name)
+        if notification is None or data.get("eventType") != notification:
+            return
+        event = data["eventData"]
+        if not isinstance(event, dict):
+            raise TypeError("Invalid OBS output event")
+        state = event.get("outputState")
+        if state in OUTPUT_STATES:
+            request.observed_output = OUTPUT_STATES[state]
+            self.confirm_output(request)
+
+    def confirm_output(self, request):
+        desired = request.requested_output
+        if desired is not None and request.observed_output is desired:
             self.finish(request, data={"outputActive": desired})
 
     def timed_out(self, request):
         request.timer = None
-        detail = "OBS did not confirm the recording state" if request.requested_recording is not None else (
+        output = "recording" if request.name == "ToggleRecord" else "stream"
+        detail = f"OBS did not confirm the {output} state" if request.requested_output is not None else (
             "OBS did not answer in time")
         self.finish(request, error=detail)
         return False

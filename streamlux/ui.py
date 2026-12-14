@@ -135,7 +135,14 @@ from .model import (
     Workspace,
     uid,
 )
-from .obs import OBS_ACTIONS, OBS_TARGETS, ObsClient, ObsSettings, ObsSource
+from .obs import (
+    OBS_ACTIONS,
+    OBS_OUTPUT_ACTIONS,
+    OBS_TARGETS,
+    ObsClient,
+    ObsSettings,
+    ObsSource,
+)
 from .obs_editor import ObsSourceField
 from .panel_shortcut import SHORTCUT, PanelShortcut
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
@@ -6556,12 +6563,12 @@ class MainWindow(Gtk.ApplicationWindow):
             elif kind == "obs_source":
                 state = "showing" if data["sceneItemEnabled"] else "hiding"
                 self.flash(f"OBS is {state} {name}")
-            elif data.get("outputActive") is True:
-                self.flash("OBS recording started")
-            elif data.get("outputActive") is False:
-                self.flash("OBS recording stopped")
+            elif kind == "obs_record":
+                state = "started" if data["outputActive"] else "stopped"
+                self.flash(f"OBS recording {state}")
             else:
-                self.flash("OBS acknowledged the recording toggle")
+                state = "active" if data["outputActive"] else "stopped"
+                self.flash(f"OBS streaming is {state}")
 
         if kind == "obs_scene":
             return self.request_obs("SetCurrentProgramScene", {"sceneName": name}, done)
@@ -6571,7 +6578,7 @@ class MainWindow(Gtk.ApplicationWindow):
             source = ObsSource.from_binding(binding)
             return self.obs.set_source_visibility(self.checked_obs_settings(), source,
                                                   binding.settings.get("obs_visibility", "Toggle"), done)
-        return self.request_obs("ToggleRecord", callback=done)
+        return self.request_obs(OBS_OUTPUT_ACTIONS[kind], callback=done)
 
     def action_finished(self, process, result, name):
         process.wait_finish(result)

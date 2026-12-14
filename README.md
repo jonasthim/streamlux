@@ -211,7 +211,9 @@ Enable **Start when the session locks** to start the screensaver or blank the co
 
 After Linux resumes from suspend or hibernation, Streamlux refreshes the deck displays and keeps sleeping decks asleep. Connected SDK plugins receive a wake event and an appearance update for each active action. A key held through suspend can run again after you release it and press it again.
 
-**OBS switch scene**, **OBS toggle input mute**, **OBS source visibility**, and **OBS toggle recording** control local OBS Studio through obs-websocket 5. In OBS, open **Tools → WebSocket Server Settings** and enable the server. In Streamlux, open **Settings → OBS Studio**, enter the port and password, test the connection, and save. A sequence waits for OBS to acknowledge the action or confirm the new recording state. Streamlux keeps connection settings in a user-only file outside the workspace archive.
+In OBS, open **Tools → WebSocket Server Settings** and enable the server. In Streamlux, open **Settings → OBS Studio**, enter the port and password, test the connection, and save. Streamlux keeps connection settings in a user-only file outside the workspace archive.
+
+Use **OBS switch scene**, **OBS toggle input mute**, or **OBS toggle recording** to control the local OBS session. Assign **OBS start streaming** and **OBS stop streaming** to separate controls, or use **OBS toggle streaming** on one control. Start and Stop leave OBS alone when it is already in the requested state. OBS manages the destination in its own streaming settings. A sequence waits for OBS to confirm stream and recording changes before advancing.
 
 Use **Choose OBS scene source** to select a scene or group and the specific source instance to control. Choose **Toggle**, **Show**, or **Hide**. Open the saved scene collection in OBS before running the action. If you rename or replace the source in OBS, choose it again in Streamlux.
 

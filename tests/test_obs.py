@@ -173,3 +173,78 @@ class ObsTests(unittest.TestCase):
         self.assertEqual([data for operation, data in requests if operation == "SetSceneItemEnabled"], [
             {"sceneName": "Overlays", "sceneItemId": 3, "sceneItemEnabled": False},
         ])
+
+    def test_stream_controls_wait_for_the_stream_and_skip_redundant_commands(self):
+        server = Soup.Server()
+        client = ObsClient()
+        self.addCleanup(server.disconnect)
+        self.addCleanup(client.close)
+        loop = GLib.MainLoop()
+        sockets, commands, subscriptions, terminal, results = [], [], [], [], []
+        active = False
+
+        def accepted(_server, _message, _path, socket):
+            sockets.append(socket)
+
+            def receive(conn, _encoding, message):
+                nonlocal active
+                frame = json.loads(bytes(message.get_data()))
+                data = frame["d"]
+                if frame["op"] == 1:
+                    subscriptions.append(data["eventSubscriptions"])
+                    conn.send_text(json.dumps({"op": 2, "d": {"negotiatedRpcVersion": 1}}))
+                    return
+
+                def event(event_type, state):
+                    conn.send_text(json.dumps({"op": 5, "d": {
+                        "eventType": event_type, "eventData": {"outputState": f"OBS_WEBSOCKET_OUTPUT_{state}"},
+                    }}))
+
+                command = data["requestType"]
+                commands.append(command)
+                if command != "GetStreamStatus":
+                    active = command == "StartStream" or (command == "ToggleStream" and not active)
+                    event("StreamStateChanged", "STARTING" if active else "STOPPING")
+                    event("RecordStateChanged", "STARTED" if active else "STOPPED")
+                    if active:
+                        terminal.append(True)
+                        event("StreamStateChanged", "STARTED")
+                    else:
+                        def stopped():
+                            terminal.append(False)
+                            event("StreamStateChanged", "STOPPED")
+                            return GLib.SOURCE_REMOVE
+
+                        GLib.timeout_add(25, stopped)
+                conn.send_text(json.dumps({"op": 7, "d": {
+                    "requestType": command, "requestId": data["requestId"],
+                    "requestStatus": {"code": 100, "result": True},
+                    "responseData": {"outputActive": active} if command in {"GetStreamStatus", "ToggleStream"} else {},
+                }}))
+
+            socket.connect("message", receive)
+            socket.send_text(json.dumps({"op": 0, "d": {"rpcVersion": 1}}))
+
+        def completed(data, error):
+            results.append((data, error, terminal[:]))
+            loop.quit()
+
+        server.add_websocket_handler("/", None, ["obswebsocket.json"], accepted)
+        server.listen_local(0, Soup.ServerListenOptions.IPV4_ONLY)
+        config = ObsSettings(server.get_uris()[0].get_port())
+        cases = [
+            ("StartStream", True, ["GetStreamStatus", "StartStream"], [True]),
+            ("StartStream", True, ["GetStreamStatus"], [True]),
+            ("ToggleStream", False, ["ToggleStream"], [True, False]),
+            ("StopStream", False, ["GetStreamStatus"], [True, False]),
+            ("ToggleStream", True, ["ToggleStream"], [True, False, True]),
+            ("StopStream", False, ["GetStreamStatus", "StopStream"], [True, False, True, False]),
+        ]
+        for operation, active_result, expected_commands, events in cases:
+            commands.clear()
+            client.request(config, operation, callback=completed)
+            loop.run()
+            self.assertEqual(commands, expected_commands)
+            self.assertEqual(results[-1], ({"outputActive": active_result}, None, events))
+            self.assertIsNone(client.active)
+        self.assertEqual(subscriptions, [OUTPUT_EVENTS] * len(cases))
