@@ -56,6 +56,12 @@ A separate Plus XL profile exported by the 1.0.0 build used the built-in Multime
 
 A custom seven-point Plus XL dial used Volume Controller 2.0.0.25. After Elgato downloaded its Node.js 20 runtime, one clockwise detent raised the Windows output from 50% to 57%, and one counterclockwise detent returned it to 50%. Pressing muted the output and tapping the strip unmuted it. Elgato's profile export preserved the setting. The packaged Streamlux 1.0.0 importer ran both seven-point turns and both mute inputs from that archive against a private WirePlumber output. [Elgato plugin runtime](https://docs.elgato.com/streamdeck/sdk/introduction/plugin-environment/)
 
+### Action Trigger volume preset
+
+Stream Deck 8.0.0.24582 imported and re-exported a profile from the local 1.0.0 candidate at `f4a25ddc2f2dc82e82f911ca816a283c888df046`. The Windows export retained the System target, a nine-point change per detent in each direction, and a separate 45% preset. Streamlux's Debian package on X11 and AppImage on Wayland ran that exact export with simulated Plus XL USB. The private output went from 50% to 59%, back to 50%, then to 45% on press. Another clockwise turn raised it to 54%, and a strip tap restored 45%. Editing the imported dial to eleven points changed both turns and kept the preset.
+
+On the Windows guest, Volume Controller 2.0.0.25 ran the seven-point Output Device Control dial. The Action Trigger profile declared Volume Controller 2.0.3.187 and opened a missing-plugin prompt. After import, both turns, the press, and the strip tap left the Windows endpoint at 50%. A diagnostic copy declaring 2.0.0.25 imported directly. Its clockwise turn also left the endpoint at 50%. Running the Action Trigger preset with the current Marketplace plugin remains open. [Elgato Volume Controller](https://marketplace.elgato.com/product/volume-controller-34d9aa59-a41a-4a4c-a853-202ca91409e1)
+
 Hands-on checks of the current build with physical hardware remain open.
 
 ## Generate profiles from source
