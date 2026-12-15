@@ -515,6 +515,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.system_widgets = []
         self.editor_infobar = None
         self.editor_dial_feedback = {}
+        self.editor_dial_triggers = {}
         self.editor_key_status = {}
         self.editor_live_faces = {}
         self.editor_dial_status = {}
@@ -3225,6 +3226,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.clock_widgets.clear()
         self.editor_infobar = None
         self.editor_dial_feedback.clear()
+        self.editor_dial_triggers.clear()
         self.editor_key_status.clear()
         self.editor_live_faces.clear()
         self.editor_dial_status.clear()
@@ -3277,9 +3279,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 mode, binding = next(((mode, b) for mode, b in bindings.items() if b.kind != "empty"),
                                      ("press", Binding()))
                 slots = independent_dial_actions(bindings, stack)
-                dial = button("", lambda _, index=i: self.choose_dial(index), "dial")
+                layer = stack.selected if stack else None
+                selected_dial = self.selection[0] == "dials" and self.dial_index == i
+                if slots:
+                    dial = Gtk.Frame(css_classes=["dial", "dial-triggers"])
+                else:
+                    dial = button("", lambda widget, index=i, trigger=mode, layer=layer:
+                                  self.choose_dial(index, trigger, layer=layer, control=widget), "dial")
                 dial.set_hexpand(True)
-                dial_text = box(True, 5)
+                dial_text = box(True, 2 if slots else 5)
                 name = stack.layer_title(stack.selected) if stack else f"Dial {i + 1}"
                 text = label(binding.title or name, None, .5)
                 text.set_ellipsize(3)
@@ -3287,8 +3295,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 if slots:
                     audio = dial_audio_binding(bindings.values())
                     shared_reading = audio_reading(audio, self.audio_monitor.readings)
+                    tap = stack and not stack.routed
+                    trigger_names = {"ccw": "counterclockwise turn", "press": "strip tap" if tap else "press",
+                                     "cw": "clockwise turn"}
                     for trigger, action in slots.items():
-                        mark = "Tap" if trigger == "press" and stack and not stack.routed else DIAL_TRIGGER_MARKS[trigger]
+                        mark = "Tap" if trigger == "press" and tap else DIAL_TRIGGER_MARKS[trigger]
                         row = box(spacing=4)
                         row.append(label(mark, "subtle"))
                         caption = label(dial_trigger_label(action, trigger))
@@ -3309,7 +3320,18 @@ class MainWindow(Gtk.ApplicationWindow):
                         if shared_reading is None and audio_reading(action, self.audio_monitor.readings) is not None:
                             caption.set_hexpand(True)
                             row.append(self.audio_widget(action, compact=True))
-                        dial_text.append(row)
+                        edit = button("", lambda widget, index=i, trigger=trigger, layer=layer:
+                                      self.choose_dial(index, trigger, layer=layer, control=widget), "dial-trigger")
+                        edit.set_child(row)
+                        detail = f"Edit dial {i + 1} {trigger_names[trigger]} · {dial_trigger_label(action, trigger)}"
+                        edit.set_tooltip_text(detail)
+                        edit.update_property([Gtk.AccessibleProperty.LABEL], [detail])
+                        if selected_dial and self.dial_mode == trigger and (
+                                stack is None or self.editing_layer(stack) == layer):
+                            edit.add_css_class("selected")
+                            edit.update_property([Gtk.AccessibleProperty.DESCRIPTION], ["Selected trigger"])
+                        self.editor_dial_triggers[i, trigger] = edit
+                        dial_text.append(edit)
                     if shared_reading is not None:
                         dial_text.append(self.audio_widget(audio))
                     text.set_visible(False)
@@ -3364,7 +3386,7 @@ class MainWindow(Gtk.ApplicationWindow):
                         tooltip += action_line
                 dial.set_tooltip_text(tooltip)
                 dial.update_property([Gtk.AccessibleProperty.LABEL], [details])
-                if self.selection[0] == "dials" and self.dial_index == i:
+                if selected_dial:
                     dial.add_css_class("selected")
                 self.accept_action_drop(dial, "dials", f"{i}:press")
                 strip.append(dial)
@@ -3607,6 +3629,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def select_dial_layer(self, index):
         self.remember_dial_layer(index)
+        self.build_console()
         self.build_editor()
 
     def add_dial_layer(self, _, *, wheel=False, routed=False):
@@ -4845,8 +4868,15 @@ class MainWindow(Gtk.ApplicationWindow):
         self.build_console()
         self.build_editor(setup_steps=setup_steps)
 
-    def choose_dial(self, index):
-        self.pick("dials", f"{index}:{self.dial_mode}")
+    def choose_dial(self, index, trigger=None, *, layer=None, control=None):
+        trigger = trigger or self.dial_mode
+        focused = control is not None and self.get_focus() is control
+        if layer is not None:
+            self.dial_layer_selection = (self.profile.id, self.page.id, index, layer)
+        self.pick("dials", f"{index}:{trigger}")
+        if focused:
+            replacement = self.editor_dial_triggers.get((index, trigger), self.editor_dial_status[index][0])
+            replacement.grab_focus()
 
     def edit_infobar(self):
         profile, page = self.profile, self.page

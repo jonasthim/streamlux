@@ -67,6 +67,8 @@ Select **Pin to profile** on a key or folder on a top-level page. The binding fi
 
 Select a key or dial, assign an action, and choose **Save binding**. Select an empty key to create a folder. Dials support independent press, clockwise, and counterclockwise bindings for native actions. On Stream Deck +, the touch strip shows dial labels, taps activate the underlying dial binding, and swipes switch pages. Choose **Load sample profile** for a working layout.
 
+When a dial shows separate actions, click a row in the deck editor to edit that turn or press. The highlighted row matches the **Trigger** field. On a dial stack, the row opens the trigger from the layer shown in the preview.
+
 Open **Title appearance** in the key editor to set its font family, style, underline, outline, position, size, and color. Shortcut switches, sequence switches, and two-state SDK keys can style each face independently. Streamlux keeps the requested font name in action shares, backups, and Windows exports, and uses an installed substitute if the family is missing on Linux. Reimport the Elgato profile to recover appearance settings from earlier imports.
 
 Drag keys to rearrange them, or copy a binding and paste it onto another control. Use **Ctrl Z** and **Ctrl Shift Z** to undo and redo profile edits, including after restarting the app. Use **Ctrl K** to find pages and actions across the workspace. Search by an action name, a folder in its path, or a shortcut such as `Ctrl+Shift+F11`. Choosing an action opens its editor, including pinned controls, dial layers, Infobar assignments, and steps inside sequences. On **Activity**, enable **Monitor deck input** to see key, dial and touch events. The monitor lasts for the current session.

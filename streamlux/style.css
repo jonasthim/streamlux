@@ -137,7 +137,7 @@ button.selected, button.key.selected { border-color: #d2f65a; }
   border-radius: 13px;
   padding: 4px;
 }
-button.dial {
+.dial {
   color: #c3c3cc;
   background: transparent;
   border: 1px solid transparent;
@@ -147,6 +147,23 @@ button.dial {
   font-size: 11px;
 }
 button.dial:hover, button.dial.selected { border-color: #889a3c; background: #242817; }
+frame.dial-triggers > border { border: 0; }
+frame.dial-triggers.selected { border-color: #535b35; }
+button.dial-trigger {
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 1px 3px;
+  min-width: 0;
+  min-height: 0;
+  box-shadow: none;
+}
+button.dial-trigger:hover { background: #222226; }
+button.dial-trigger.selected, button.dial-trigger:focus-visible {
+  border-color: #889a3c;
+  background: #242817;
+}
 .dial-mark { color: #d2f65a; font-size: 18px; }
 .panel-body { padding: 11px; }
 .panel-appearance-scale trough { min-height: 4px; border-color: #3b3b40; }

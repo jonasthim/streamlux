@@ -445,9 +445,44 @@ def exercise(directory, desktop, compact):
     assert win.workspace.brightness == 25
     print(f"{desktop}: edited brightness presets, set zero on a key and applied a fixed level on dial turn")
 
+    def trigger_control(index, name):
+        dial, _ = win.editor_dial_status[index]
+        pending = [dial]
+        while pending:
+            widget = pending.pop()
+            if isinstance(widget, Gtk.Button) and (widget.get_tooltip_text() or "").startswith(name):
+                return widget
+            child = widget.get_first_child()
+            while child is not None:
+                pending.append(child)
+                child = child.get_next_sibling()
+        raise AssertionError(f"Missing editor control for {name}")
+
+    win.deck_page.dials["0:press"] = Binding("set_brightness", "Night", "15")
+    win.deck_page.dials["0:cw"] = Binding("brightness", "Raise", "1")
+    win.deck_page.dials["0:ccw"] = Binding("brightness", "Lower", "3")
+    win.pick("dials", "0:press")
+    clockwise = trigger_control(0, "Edit dial 1 clockwise turn")
+    assert clockwise.grab_focus()
+    assert clockwise.activate()
+    wait_until(lambda: win.selection == ("dials", "0:cw"))
+    assert win.get_focus() is trigger_control(0, "Edit dial 1 clockwise turn")
+    _, amount, *_ = editor_fields(Gtk.Entry)
+    amount.set_text("7")
+    editor_button("Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert [saved[f"0:{mode}"].value for mode in ("ccw", "press", "cw")] == ["3", "15", "7"]
+    trigger_control(0, "Edit dial 1 counterclockwise turn").emit("clicked")
+    assert win.selection == ("dials", "0:ccw") and win.workspace.brightness == 25
+    win.deck_page.dials["1:cw"] = Binding("brightness", "Single turn", "2")
+    win.build_console()
+    win.editor_dial_status[1][0].emit("clicked")
+    assert win.selection == ("dials", "1:cw")
+    win.deck_page.dials.pop("1:cw")
+    win.deck_page.dials.pop("0:ccw")
     win.deck_page.dials["0:press"] = Binding("set_brightness", "Night", "15")
     win.deck_page.dials["0:cw"] = Binding("brightness", value="1")
-    win.choose_dial(0)
+    win.pick("dials", "0:press")
     editor_button("Create dial stack").emit("clicked")
     stack = win.deck_page.dial_stacks["0"]
     assert "0:press" not in win.deck_page.dials and stack.layers[0]["press"].title == "Night"
@@ -467,6 +502,7 @@ def exercise(directory, desktop, compact):
 
     _, layer, *_ = editor_fields(Gtk.DropDown)
     layer.set_selected(0)
+    assert not trigger_control(0, "Edit dial 1 clockwise turn").has_css_class("selected")
     _, draft, *_ = editor_fields(Gtk.Entry)
     draft.set_text("9")
     wait_until(lambda: ("strip", 800, 100) in other.writes)
@@ -477,6 +513,9 @@ def exercise(directory, desktop, compact):
     wait_until(lambda: stack.selected == 1 and other.strip != first_strip)
     assert win.workspace.brightness == 25
     assert win.editing_layer(stack) == 0 and draft.get_text() == "9"
+    trigger_control(0, "Edit dial 1 clockwise turn").emit("clicked")
+    assert win.editing_layer(stack) == stack.selected == 1 and win.selection == ("dials", "0:cw")
+    assert trigger_control(0, "Edit dial 1 clockwise turn").has_css_class("selected")
     other.dial_callback(other, 0, SimpleNamespace(name="TURN"), 2)
     wait_until(lambda: win.hardware.last_brightness == 33)
     other.touch_callback(other, SimpleNamespace(name="SHORT"), {"x": 99, "y": 45})
@@ -487,6 +526,7 @@ def exercise(directory, desktop, compact):
     other.touch_callback(other, SimpleNamespace(name="SHORT"), {"x": 99, "y": 45})
     wait_until(lambda: stack.selected == 0 and win.hardware.last_brightness == 15)
 
+    trigger_control(0, "Edit dial 1 clockwise turn").emit("clicked")
     editor_button("Move layer later").emit("clicked")
     assert stack.selected == 1 and stack.active["press"].title == "Night"
     backup = directory / "dial-stack.streamlux"
@@ -505,6 +545,7 @@ def exercise(directory, desktop, compact):
     editor_button("Add layer").emit("clicked")
     assert win.deck_page.dial_stacks["1"].layers == [{}, {}]
     print(f"{desktop}: created, edited, cycled and reordered dial layers, tapped the active layer and restored the stack")
+    print(f"{desktop}: selected an independent dial trigger directly, kept keyboard focus and edited its displayed layer")
 
     win.choose_dial(2)
     editor_button("Create action wheel").emit("clicked")
