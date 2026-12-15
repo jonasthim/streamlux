@@ -2340,7 +2340,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.sequences.stop(deck_only=True, device=view)
             if self.text_paste.active is not None and self.paste_from_deck is view:
                 self.text_paste.active.cancel()
-            self.plugins.release_usb_input(view.sdk_id)
+            self.plugins.release_input_source(None, view=view.sdk_id)
             self.restore_sleeping_deck(view)
             self.arm_deck_idle(view)
             self.flash(f"{view.hardware.layout.name} · USB actions paused for input testing")
@@ -6743,11 +6743,11 @@ class MainWindow(Gtk.ApplicationWindow):
             turn = "cw" if value > 0 else "ccw"
             address = f"{index}:{turn}"
             binding = page.dial_binding(index, turn)
-            held_dial = panel is None and index in view.hardware.held_dials
+            held_dial = index in (view.hardware.held_dials if panel is None else panel.held_dials)
             if binding is None or binding.kind == "empty":
                 address = f"{index}:press"
                 rotation = {"ticks": value}
-                if panel is None:
+                if panel is None or held_dial:
                     rotation["pressed"] = held_dial
                 if self.plugins.event(group, address, "dialRotate", source=panel, view=sdk_id, **rotation):
                     return

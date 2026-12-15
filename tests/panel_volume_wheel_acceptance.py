@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,7 +16,8 @@ from dial_feedback_acceptance import install_fixture
 from sound_acceptance import create_sink, isolated_pipewire
 
 
-def mouse(panel, widget, wait_for_pointer, *buttons):
+@contextmanager
+def pointer_at(panel, widget, wait_for_pointer):
     found, bounds = widget.compute_bounds(panel)
     assert found and bounds.get_width() > 0 and bounds.get_height() > 0
     x = int(bounds.get_x() + bounds.get_width() / 2)
@@ -31,15 +33,25 @@ def mouse(panel, widget, wait_for_pointer, *buttons):
     xtest.XTestFakeButtonEvent.argtypes = [display_type, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
     display = libx11.XOpenDisplay(None)
     assert display, "The private Xvfb display is unavailable"
+
+    def button(number, pressed):
+        assert xtest.XTestFakeButtonEvent(display, number, pressed, 0)
+        libx11.XFlush(display)
+
     try:
         assert xtest.XTestFakeMotionEvent(display, -1, x, y, 0)
         libx11.XFlush(display)
         wait_for_pointer(x, y)
-        for button in buttons:
-            assert xtest.XTestFakeButtonEvent(display, button, 1, 0)
-            assert xtest.XTestFakeButtonEvent(display, button, 0, 0)
+        yield button
     finally:
         libx11.XCloseDisplay(display)
+
+
+def mouse(panel, widget, wait_for_pointer, *buttons):
+    with pointer_at(panel, widget, wait_for_pointer) as button:
+        for number in buttons:
+            button(number, True)
+            button(number, False)
 
 
 def wpctl(*args):
@@ -154,6 +166,27 @@ def exercise(work, runtime, payload):
         assert encoder.settings["pressed"] is False
         assert "Scroll to turn" in sdk_dial.get_tooltip_text()
         print("Wayland wheel events sent both turn directions to a pinned SDK encoder.")
+
+        with pointer_at(panel, sdk_dial, wait_for_pointer) as button:
+            button(1, True)
+            try:
+                wait_until(lambda: encoder.settings.get("downs") == 1, "The SDK encoder did not receive mouse-down")
+                button(4, True)
+                button(4, False)
+                wait_until(lambda: encoder.settings["level"] == 37 and encoder.settings["pressed"] is True,
+                           "The SDK encoder did not receive a held clockwise turn")
+                button(5, True)
+                button(5, False)
+                wait_until(lambda: encoder.settings["level"] == 36 and encoder.settings["pressed"] is True,
+                           "The SDK encoder did not receive a held counterclockwise turn")
+            finally:
+                button(1, False)
+        wait_until(lambda: encoder.settings.get("ups") == 1, "The SDK encoder did not receive mouse-up")
+        mouse(panel, sdk_dial, wait_for_pointer, 4)
+        wait_until(lambda: encoder.settings["level"] == 37 and encoder.settings["pressed"] is False,
+                   "The SDK encoder remained held after mouse-up")
+        assert encoder.settings["downs"] == encoder.settings["ups"] == 1
+        print("Wayland mouse press, wheel and release reported held and ordinary SDK turns.")
 
         panel.controls.append(Gtk.Box(height_request=1000))
         adjustment = panel.scroller.get_vadjustment()

@@ -207,6 +207,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.rendered = {}
         self.animated_keys = {}
         self.held = set()
+        self.held_dials = set()
         self.countdown_presses = {}
         self.gestures = KeyGestures(
             lambda *args: owner.trigger(*args, deck=True, panel=self, device=self.view),
@@ -543,7 +544,8 @@ class ControlPanel(Gtk.ApplicationWindow):
                    if pointer_left else self.settings.panel_hide_after_action)
         allowed = (enabled and owner.has_control_panel(self) and self.get_visible()
                    and not (owner.input_paused or owner.app.exiting))
-        if allowed and (self.held or self.feedback_presses or self.gestures.pending or owner.panel_input_pending(self)):
+        if allowed and (self.held or self.held_dials or self.feedback_presses or self.gestures.pending
+                        or owner.panel_input_pending(self)):
             return GLib.SOURCE_CONTINUE
         if pointer_left:
             self.pointer_leave_source = None
@@ -766,6 +768,12 @@ class ControlPanel(Gtk.ApplicationWindow):
                 middle = self.button(f"Press dial {i + 1}", lambda i=i: self.tap("dials", i))
                 middle.set_hexpand(True)
                 middle.set_child(DialButtonContent())
+                gesture = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+                gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                gesture.connect("pressed", self.dial_pressed, i)
+                gesture.connect("released", self.dial_released, i)
+                gesture.connect("cancel", lambda *_: self.cancel_inputs())
+                dial.add_controller(gesture)
                 right = self.button(f"Turn dial {i + 1} right",
                                     lambda i=i: self.tap("dials", i, "turn", 1), "go-next-symbolic")
                 for mode, turn in (("ccw", left), ("cw", right)):
@@ -824,12 +832,38 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.held.remove(index)
             self.owner.on_panel_input(self, "keys", index, "press", False)
 
+    def dial_pressed(self, gesture, _count, x, y, index):
+        if self.context != self.current_context:
+            return
+        middle = self.buttons["dials", index]
+        target = gesture.get_widget().pick(x, y, Gtk.PickFlags.DEFAULT)
+        if target is None or (target is not middle and not target.is_ancestor(middle)):
+            return
+        profile, page = self.owner.deck_position(self.view)
+        source = profile.dial_source(page, index)
+        stack = source.dial_stacks.get(str(index))
+        if stack is not None:
+            if stack.wheel or stack.routed:
+                return
+        elif not self.owner.plugins.is_active_encoder(f"{index}:press", source.dial_binding(index, "press"),
+                                                      view=self.view.sdk_id):
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        if self.owner.on_panel_input(self, "dials", index, "press", True):
+            self.held_dials.add(index)
+
+    def dial_released(self, _gesture, _count, _x, _y, index):
+        if index in self.held_dials:
+            self.held_dials.remove(index)
+            self.owner.on_panel_input(self, "dials", index, "press", False)
+
     def cancel_inputs(self):
         self.feedback_presses.clear()
         self.gestures.cancel()
-        self.owner.plugins.cancel_pending_input(source=self)
+        self.owner.plugins.release_input_source(self)
         self.countdown_presses.clear()
         self.held.clear()
+        self.held_dials.clear()
 
     def queue_sync(self):
         if self.update_source is None:

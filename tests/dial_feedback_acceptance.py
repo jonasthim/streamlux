@@ -70,7 +70,8 @@ def install_fixture(store):
                 }
                 if (event === 'willAppear' && payload.controller === 'Encoder') {
                     states.set(context, {level: payload.settings.level ?? 35,
-                        column: payload.coordinates.column, mode: 'meter', touchOnly: payload.settings.touchOnly});
+                        column: payload.coordinates.column, mode: 'meter', sdkContext: context,
+                        touchOnly: payload.settings.touchOnly});
                 }
                 const state = states.get(context);
                 if (!state) return;
@@ -86,11 +87,17 @@ def install_fixture(store):
                     state.level += payload.ticks;
                     state.pressed = payload.pressed;
                 }
+                if (event === 'dialDown') {
+                    state.downs = (state.downs ?? 0) + 1;
+                }
                 if (event === 'dialUp') {
+                    state.ups = (state.ups ?? 0) + 1;
                     state.mode = 'wide';
-                    send('setFeedbackLayout', context, {layout: 'alternate.json'});
-                    send('setTriggerDescription', context, {rotate: 'Fine adjustment', push: 'Toggle view',
-                                                            touch: 'Show meter details'});
+                    if (!state.touchOnly) {
+                        send('setFeedbackLayout', context, {layout: 'alternate.json'});
+                        send('setTriggerDescription', context, {rotate: 'Fine adjustment', push: 'Toggle view',
+                                                                touch: 'Show meter details'});
+                    }
                 }
                 if (event === 'touchTap') {
                     if (payload.tapPos[0] === 18) {
@@ -130,6 +137,49 @@ def action_share(path, controller, action):
 
 def automation(trigger, state=0):
     return {"UUID": "fixture.dial.automation", "Settings": {"trigger": trigger}, "State": state}
+
+
+def panel_dial_gesture(panel, index):
+    from streamlux.ui import Gtk
+
+    middle = panel.buttons["dials", index]
+    dial = middle.get_parent()
+    gesture = next(item for item in dial.observe_controllers() if isinstance(item, Gtk.GestureClick))
+    found, bounds = middle.compute_bounds(dial)
+    assert found and bounds.get_width() > 0 and bounds.get_height() > 0
+    return gesture, (bounds.get_x() + bounds.get_width() / 2, bounds.get_y() + bounds.get_height() / 2)
+
+
+def exercise_panel_dial_hold(win, transport, wait_until, dial):
+    panel = win.panel
+    address = f"{dial}:press"
+    encoder = win.deck_page.dial_binding(dial, "press")
+    slot = win.plugins.slots["dials", address]
+    wait_until(lambda: encoder.settings.get("sdkContext") == slot.context)
+    gesture, point = panel_dial_gesture(panel, dial)
+    initial_downs = encoder.settings.get("downs", 0)
+    initial_ups = encoder.settings.get("ups", 0)
+
+    gesture.emit("pressed", 1, *point)
+    wait_until(lambda: encoder.settings.get("downs") == initial_downs + 1)
+    win.hide_control_panel(panel)
+    wait_until(lambda: encoder.settings.get("ups") == initial_ups + 1)
+    assert not panel.held_dials
+    gesture.emit("released", 1, *point)
+    win.open_control_panel()
+    gesture, point = panel_dial_gesture(panel, dial)
+
+    transport.press(dial, True)
+    wait_until(lambda: encoder.settings.get("downs") == initial_downs + 2)
+    gesture.emit("pressed", 1, *point)
+    assert slot.pressed_by == {None, panel}
+    win.hide_control_panel(panel)
+    assert slot.pressed_by == {None}
+    transport.press(dial, False)
+    wait_until(lambda: encoder.settings.get("ups") == initial_ups + 2)
+    assert not slot.pressed_by and encoder.settings.get("downs") == initial_downs + 2
+    win.open_control_panel()
+    print("Hiding the panel released its SDK dial hold and preserved an overlapping physical press.")
 
 
 def exercise_mixed_dial(win, transport, wait_until, dial):
@@ -197,6 +247,18 @@ def exercise_mixed_dial(win, transport, wait_until, dial):
     transport.turn(dial, 1)
     wait_until(lambda: next_encoder.settings["level"] == 44 and next_encoder.settings["pressed"] is False)
     assert next_encoder.settings["mode"] == "meter", "The stack press belongs to layer switching"
+    win.activate_dial_layer(stack, 0)
+    gesture, point = panel_dial_gesture(win.panel, dial)
+    gesture.emit("pressed", 1, *point)
+    wait_until(lambda: stack.selected == 1 and next_encoder.settings.get("mode") == "meter")
+    level = next_encoder.settings["level"]
+    assert wheel.emit("scroll", 0.0, -1.0)
+    wait_until(lambda: next_encoder.settings["level"] == level + 1 and next_encoder.settings["pressed"] is True)
+    gesture.emit("released", 1, *point)
+    assert wheel.emit("scroll", 0.0, 1.0)
+    wait_until(lambda: next_encoder.settings["level"] == level and next_encoder.settings["pressed"] is False)
+    assert next_encoder.settings["mode"] == "meter", "An on-screen stack press only switches layers"
+    print("Holding an on-screen stack preserved the turn gesture across its layer change.")
     page.dial_stacks.pop(str(dial))
     page.dials[f"{dial}:press"] = encoder
     win.refresh()
@@ -987,6 +1049,7 @@ def exercise(path, desktop, compact, xl):
         assert panel.buttons["cw", dial].get_tooltip_text().endswith("Adjust meter")
         exercise_touch_without_layout(win, transport, wait_until, dial, left)
         exercise_mixed_dial(win, transport, wait_until, dial)
+        exercise_panel_dial_hold(win, transport, wait_until, dial)
 
         share = path.parent / "triggers.streamDeckAction"
         action_share(share, "Encoder", {"UUID": "com.elgato.streamdeck.keys.adaptor",

@@ -1456,13 +1456,14 @@ class PluginHost:
         for slot in self._slots.values():
             self._release(slot)
 
-    def release_usb_input(self, view):
+    def release_input_source(self, source, *, view=None):
         for plugin in self.installed.values():
-            self._filter_pending_input(plugin, lambda pending: pending.slot.view == view and pending.source is None)
+            self._filter_pending_input(plugin, lambda pending: pending.source is source
+                                       and (view is None or pending.slot.view == view))
         for slot in self._slots.values():
-            if slot.view == view and None in slot.pressed_by:
+            if source in slot.pressed_by and (view is None or slot.view == view):
                 event = "keyUp" if slot.controller == "Keypad" else "dialUp"
-                self._deliver_input(slot, event, None, False, None)
+                self._deliver_input(slot, event, source, False, None)
 
     def visible_contexts(self):
         return {slot.context for address, slot in self._slots.items() if address in self._visible and slot.plugin.connected}
