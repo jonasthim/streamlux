@@ -24,7 +24,14 @@ from streamlux.model import (
 from streamlux.resource_assets import store_resource
 from streamlux.screensaver import Screensaver, store_artwork
 from streamlux.sound_assets import store_sound
-from streamlux.volume_controller import ELGATO_MANUAL_VOLUME, VOLUME_AUTO, VOLUME_MANUAL, VOLUME_PLUGIN
+from streamlux.volume_controller import (
+    ELGATO_MANUAL_VOLUME,
+    ELGATO_VOLUME_ACTION,
+    VOLUME_AUTO,
+    VOLUME_MANUAL,
+    VOLUME_OUTPUT,
+    VOLUME_PLUGIN,
+)
 
 
 class HistoryTests(unittest.TestCase):
@@ -61,6 +68,50 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(loaded.page.keys["3,0"], page.keys["3,0"])
         self.assertEqual(loaded.page.keys["4,0"], page.keys["4,0"])
         self.assertEqual(loaded.page.infobar, auto)
+
+    def test_upgrades_saved_device_volume_presets_and_dial_turns(self):
+        workspace = Workspace()
+        page = workspace.profile.page
+        owner = {"UUID": VOLUME_PLUGIN, "Name": "Volume Controller", "Version": "2.0.0.25"}
+
+        def action(title, operation, *, keypad=False, **settings):
+            return Binding("plugin", title, VOLUME_OUTPUT,
+                           settings={"action": operation, "deviceId": "default", **settings},
+                           show_title=False, plugin_source=owner, dial_keypad=keypad)
+
+        keypad = action("Reset", "set", volume="50")
+        clockwise = action("Raise", "adjust", keypad=True, volumeStep="9")
+        counterclockwise = action("Lower", "adjust", keypad=True, volumeStep="-9")
+        preset = action("Night", "set", keypad=True, volume="45", deviceId="Windows output", friendlyName="Monitor")
+        page.keys["0,0"] = keypad
+        page.keys["1,0"] = Binding("sequence", steps=[keypad])
+        page.keys["2,0"] = action("Original plugin setting", "adjust", volumeStep="0")
+        page.dials.update({"0:cw": clockwise, "0:ccw": counterclockwise, "0:press": preset,
+                           "1:press": action("SDK encoder", "adjust", volumeStep="7")})
+        page.dial_stacks["2"] = DialStack([{"cw": clockwise, "ccw": counterclockwise, "press": preset}])
+
+        data = Workspace.from_data(workspace.to_data()).to_data()
+        restored = Workspace.from_data(data)
+        self.assertEqual(restored.to_data(), data)
+        dial = restored.profile.page
+        self.assertEqual((dial.keys["0,0"].kind, dial.keys["0,0"].value), ("audio_device", "50"))
+        self.assertEqual(dial.keys["1,0"].steps[0], keypad)
+        self.assertEqual(dial.keys["2,0"], page.keys["2,0"])
+        self.assertEqual(dial.dials["1:press"], page.dials["1:press"])
+        self.assertNotIn("1:ccw", dial.dials)
+        for mode, value, operation in (("cw", "9", "adjust"), ("ccw", "9", "adjust"), ("press", "45", "set")):
+            binding = dial.dials[f"0:{mode}"]
+            self.assertEqual((binding.kind, binding.value), ("audio_device", value))
+            self.assertEqual(binding.settings["audio_operation"], operation)
+            self.assertEqual(binding.settings[ELGATO_VOLUME_ACTION], VOLUME_OUTPUT)
+            self.assertEqual(binding.plugin_source, owner)
+            self.assertFalse(binding.dial_keypad)
+            self.assertFalse(binding.show_title)
+            self.assertEqual(dial.dial_stacks["2"].active[mode], binding)
+        self.assertEqual(dial.dials["0:ccw"].settings["volumeStep"], "9")
+        self.assertEqual(dial.dials["0:press"].settings["deviceId"], "Windows output")
+        self.assertEqual(dial.dials["0:press"].settings["friendlyName"], "Monitor")
+        self.assertTrue(dial.dials["0:press"].settings["audio_reassign"])
 
     def test_upgrades_saved_manual_encoders_without_overriding_dial_turns(self):
         workspace = Workspace()

@@ -39,10 +39,13 @@ from .tutorials import elgato_tutorial
 from .twitch_compat import CLASSIC_TWITCH_MODES, TWITCH_MODE_STATES
 from .volume_controller import (
     VOLUME_AUTO,
+    VOLUME_CONTROLLER,
     VOLUME_MANUAL,
     VOLUME_PLUGIN,
     auto_volume_settings,
+    import_device_volume,
     import_manual_volume,
+    reverse_volume_step,
     volume_encoder_press,
 )
 from .web_links import elgato_website
@@ -125,6 +128,13 @@ class Binding:
                 and self.plugin_alternate is None and self.multi_state == 0
                 and self.plugin_source.get("UUID", VOLUME_PLUGIN) == VOLUME_PLUGIN)
 
+    def saved_keypad_volume(self):
+        if self.saved_volume_plugin(VOLUME_MANUAL):
+            return import_manual_volume(self.settings, encoder=False)
+        if self.value in VOLUME_CONTROLLER and self.saved_volume_plugin(self.value):
+            return import_device_volume(self.value, self.settings, encoder=False, keypad=True)
+        return None
+
     @classmethod
     def from_data(cls, data, *, child=False, sequence_face=False, dial=False, counterclockwise=False):
         if not isinstance(data, dict):
@@ -200,12 +210,11 @@ class Binding:
             binding.dial_keypad = False
         elif not child and not dial and binding.saved_volume_plugin(VOLUME_AUTO) and not binding.settings:
             binding.kind, binding.value, binding.settings = "audio_mixer", "", auto_volume_settings()
-        elif (not child and (not dial or binding.dial_keypad) and binding.saved_volume_plugin(VOLUME_MANUAL)
-              and (volume := import_manual_volume(binding.settings, encoder=False))):
+        elif not child and (not dial or binding.dial_keypad) and (volume := binding.saved_keypad_volume()):
             binding.kind, binding.value, binding.settings = volume
             binding.dial_keypad = False
             if counterclockwise and binding.settings["audio_operation"] == "adjust":
-                binding.value = str(-int(binding.value))
+                reverse_volume_step(binding)
         elif (binding.kind == "unavailable" and binding.value == ELGATO_CLOSE
               and (config := elgato_close_settings(binding.settings))):
             binding.kind, binding.value, binding.settings = "close_app", "", config

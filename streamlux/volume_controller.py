@@ -62,6 +62,12 @@ def volume_encoder_press(binding):
     return replace(binding, value="", settings={**binding.settings, "audio_operation": "toggle"})
 
 
+def reverse_volume_step(binding):
+    binding.value = str(-int(binding.value))
+    if ELGATO_VOLUME_ACTION in binding.settings:
+        binding.settings["volumeStep"] = binding.value
+
+
 def _volume_amount(value, minimum):
     if not isinstance(value, (str, int)) or not re.fullmatch(r"[+-]?[0-9]{1,3}", str(value).strip()):
         return None

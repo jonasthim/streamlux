@@ -92,6 +92,7 @@ from .volume_controller import (
     auto_volume_settings,
     import_device_volume,
     import_manual_volume,
+    reverse_volume_step,
     volume_encoder_press,
 )
 from .web_links import ELGATO_WEBSITE, elgato_website
@@ -493,13 +494,11 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
             binding = _action(action, parent, root, archive, image_dir, images, resources=resources)
             if binding.kind == "plugin":
                 binding.dial_keypad = True
-            elif mode == "ccw" and (
-                binding.kind in {"brightness", "volume"}
-                or binding.kind in {"audio_app", "audio_device"} and binding.settings.get("audio_operation") == "adjust"
-            ):
+            elif mode == "ccw" and binding.kind in {"brightness", "volume"}:
                 binding.value = str(-int(binding.value))
-                if action.get("UUID") in VOLUME_CONTROLLER:
-                    binding.settings["volumeStep"] = binding.value
+            elif (mode == "ccw" and binding.kind in {"audio_app", "audio_device"}
+                  and binding.settings.get("audio_operation") == "adjust"):
+                reverse_volume_step(binding)
             yield mode, binding
         return
     binding = _action(raw, parent, root, archive, image_dir, images, encoder=True, resources=resources)
