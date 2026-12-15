@@ -48,9 +48,9 @@ from .x11 import X11Session
 POINTER_LEAVE_MS = 250
 
 
-def can_scroll_volume(binding):
-    if binding is None:
-        return False
+def can_scroll_turn(binding, *, encoder):
+    if binding is None or binding.kind == "empty":
+        return encoder
     return binding.kind == "volume" or (
         binding.kind in AUDIO_KINDS and binding.settings.get("audio_operation") == "adjust"
         and binding.settings.get("audio_reassign") is not True and audio_target(binding) is not None)
@@ -678,12 +678,16 @@ class ControlPanel(Gtk.ApplicationWindow):
         if mode == "press":
             self.owner.on_panel_input(self, group, index, mode, False)
 
-    def scroll_volume(self, _controller, _dx, dy, index):
+    def scroll_dial(self, _controller, _dx, dy, index):
         ticks = -int(dy)
         if not ticks:
             return False
         mode = "cw" if ticks > 0 else "ccw"
-        if not can_scroll_volume(self.owner.deck_dial_binding(index, mode, device=self.view)):
+        profile, page = self.owner.deck_position(self.view)
+        source = profile.dial_source(page, index)
+        encoder = self.owner.plugins.is_active_encoder(
+            f"{index}:press", source.dial_binding(index, "press"), view=self.view.sdk_id)
+        if not can_scroll_turn(source.dial_binding(index, mode), encoder=encoder):
             return False
         return self.owner.on_panel_input(self, "dials", index, "turn", ticks)
 
@@ -755,7 +759,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                 dial = Gtk.Box(spacing=3, hexpand=True)
                 wheel = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL
                                                        | Gtk.EventControllerScrollFlags.DISCRETE)
-                wheel.connect("scroll", self.scroll_volume, i)
+                wheel.connect("scroll", self.scroll_dial, i)
                 dial.add_controller(wheel)
                 left = self.button(f"Turn dial {i + 1} left",
                                    lambda i=i: self.tap("dials", i, "turn", -1), "go-previous-symbolic")
@@ -891,13 +895,13 @@ class ControlPanel(Gtk.ApplicationWindow):
             address = f"{index}:press"
             binding = controls.dial_binding(index, "press")
             descriptions = owner.plugins.dial_trigger_descriptions(address, binding, view=view.sdk_id)
+            encoder = owner.plugins.is_active_encoder(address, binding, view=view.sdk_id)
             status = owner.plugins.dial_status(controls, index, view=view.sdk_id)
             self.dial_status[index].sync(status)
-            self.update_dial(index, controls, descriptions, status)
+            self.update_dial(index, controls, descriptions, status, encoder=encoder)
             feedback, preview = self.dial_feedback[index]
             frame = owner.dial_feedback(controls, index, device=view)
             preview.sync(frame)
-            encoder = owner.plugins.dial_accepts_touch(address, binding, view=view.sdk_id)
             tap = controls.dial_strip_action(index)
             touch = format_trigger_descriptions(descriptions, ("touch", "longTouch"))
             name = f"Touch strip above dial {index + 1}"
@@ -1033,7 +1037,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         picture.set_pixel_size(size)
         picture.set_from_paintable(texture)
 
-    def update_dial(self, index, page, descriptions, result=None):
+    def update_dial(self, index, page, descriptions, result=None, *, encoder):
         stack = page.dial_stacks.get(str(index))
         bindings = {mode: self.owner.plugins.display("dials", f"{index}:{mode}", binding, view=self.view.sdk_id)
                     for mode in DIAL_MODES if (binding := page.dial_binding(index, mode)) is not None}
@@ -1092,9 +1096,11 @@ class ControlPanel(Gtk.ApplicationWindow):
             press_name += f" · {layer}"
         if result is not None:
             press_name += f" · {result.value}"
-        scroll_hint = ("\nScroll to adjust volume" if any(can_scroll_volume(bindings.get(mode))
-                                                        for mode in ("cw", "ccw")) else "")
-        middle.set_tooltip_text(press_name + scroll_hint)
+        if any(can_scroll_turn(bindings.get(mode), encoder=encoder) for mode in ("cw", "ccw")):
+            scroll_hint = "Scroll to turn" if encoder else "Scroll to adjust volume"
+            middle.set_tooltip_text(f"{press_name}\n{scroll_hint}")
+        else:
+            middle.set_tooltip_text(press_name)
         middle.update_property([Gtk.AccessibleProperty.LABEL], [press_name])
         route = self.dial_routes[index]
         routed = bool(stack and stack.routed and len(stack.layers) > 1)

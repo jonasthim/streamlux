@@ -1155,7 +1155,7 @@ class PluginHost:
         options = slot.plugin.actions[slot.binding.value].get("Encoder")
         return options if slot.controller == "Encoder" and isinstance(options, dict) else {}
 
-    def dial_accepts_touch(self, address, binding, *, view=None):
+    def is_active_encoder(self, address, binding, *, view=None):
         slot = self._slot("dials", address, view)
         return bool(slot and slot.binding is binding and slot.controller == "Encoder")
 

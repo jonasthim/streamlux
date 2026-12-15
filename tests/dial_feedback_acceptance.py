@@ -136,9 +136,19 @@ def exercise_mixed_dial(win, transport, wait_until, dial):
     from copy import deepcopy
 
     from streamlux.model import Binding, DialStack
+    from streamlux.ui import Gtk
 
     page = win.deck_page
     encoder = page.dial_binding(dial, "press")
+    panel_dial = win.panel.buttons["dials", dial]
+    wheel = next(item for item in panel_dial.get_parent().observe_controllers()
+                 if isinstance(item, Gtk.EventControllerScroll))
+    level = encoder.settings["level"]
+    assert wheel.emit("scroll", 0.0, -2.0)
+    wait_until(lambda: encoder.settings["level"] == level + 2 and encoder.settings["pressed"] is False)
+    assert wheel.emit("scroll", 0.0, 2.0)
+    wait_until(lambda: encoder.settings["level"] == level and encoder.settings["pressed"] is False)
+    print("Both wheel directions reached the active SDK encoder from the floating panel.")
     cw, ccw = f"{dial}:cw", f"{dial}:ccw"
     left = win.panel.buttons["ccw", dial]
     right = win.panel.buttons["cw", dial]
@@ -211,7 +221,7 @@ def exercise_touch_without_layout(win, transport, wait_until, dial, left):
     touch_only = Binding("plugin", "Touch only", "fixture.dial.touch-only", settings={"touchOnly": True})
     page.dials[address] = touch_only
     win.refresh()
-    wait_until(lambda: panel.buttons["dials", dial].get_tooltip_text().endswith("Touch only"))
+    wait_until(lambda: panel.buttons["dials", dial].get_tooltip_text().splitlines()[0].endswith("Touch only"))
     transport.touch(left + 62, 39)
     wait_until(lambda: touch_only.settings.get("tap") == [62, 39])
     strip, preview = panel.dial_feedback[dial]
@@ -879,7 +889,7 @@ def exercise(path, desktop, compact, xl):
                     and child.get_text().startswith("Turn · Adjust meter"))
         assert hint.get_visible() and "Hold strip · Reset meter" in hint.get_text()
         assert turn.get_tooltip_text() == f"Turn dial {dial + 1} right · Adjust meter"
-        assert press.get_tooltip_text() == f"Press dial {dial + 1} · Switch display"
+        assert press.get_tooltip_text() == f"Press dial {dial + 1} · Switch display\nScroll to turn"
         assert "Tap strip · Read value" in strip.get_tooltip_text()
         assert "Hold strip · Reset meter" in strip.get_tooltip_text()
         initial = image()
@@ -939,7 +949,7 @@ def exercise(path, desktop, compact, xl):
         wait_until(lambda: hint.get_text().startswith("Turn · Fine adjustment")
                    and turn.get_tooltip_text().endswith("Fine adjustment"))
         assert hint.get_parent() is win.editor and "Hold strip" not in hint.get_text()
-        assert press.get_tooltip_text().endswith("Toggle view")
+        assert press.get_tooltip_text().splitlines()[0].endswith("Toggle view")
         assert strip.get_tooltip_text().endswith("Tap strip · Show meter details")
 
         transport.touch(left + 123, 43)

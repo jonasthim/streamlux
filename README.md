@@ -315,7 +315,7 @@ Choose **Open Streamlux help** and a topic to put a short guide on a key or dial
 
 Select an SDK dial action in the editor to see the plugin’s descriptions for turning, pressing, tapping, and holding the strip. The same descriptions appear in the **On-screen controls** tooltips and accessibility labels. The active dial can update them as the plugin’s state changes. Pressing a dial stack moves to its next layer.
 
-A clockwise or counterclockwise binding runs for its own direction. An SDK dial action receives turns in directions left unassigned, plus its press and strip input. The editor and **On-screen controls** show which action handles each turn. The Windows export review flags dials that combine an SDK Encoder with separate turn assignments.
+A clockwise or counterclockwise binding runs for its own direction. An SDK dial action receives turns in directions left unassigned, plus its press and strip input. In **On-screen controls**, scroll up over the dial to turn it clockwise or down to turn it counterclockwise. The arrows also let you run individual turn assignments. The editor and controls show which action handles each turn. The Windows export review flags dials that combine an SDK Encoder with separate turn assignments.
 
 SDK keys and dials show a temporary check or warning when the plugin reports an outcome. The badge appears on the deck, in the editor, and in **On-screen controls**. **Activity** keeps the result after the badge clears.
 

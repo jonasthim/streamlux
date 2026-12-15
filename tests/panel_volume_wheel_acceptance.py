@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from dial_feedback_acceptance import install_fixture
 from sound_acceptance import create_sink, isolated_pipewire
 
 
@@ -86,7 +87,10 @@ def exercise(work, runtime, payload):
                                                ("ccw", "Lower 3", "3", "adjust"),
                                                ("press", "Preset 45", "45", "set"))
     })
+    workspace.profile.pinned.dials["1:press"] = Binding(
+        "plugin", "Touch only", "fixture.dial.touch-only", settings={"touchOnly": True})
     store.save(workspace)
+    install_fixture(store)
     app = Application(SimpleNamespace(config=config, preview=True, background=False))
     app.register(None)
     app.activate()
@@ -139,6 +143,17 @@ def exercise(work, runtime, payload):
         assert not dial.get_sensitive()
         mouse(panel, dial, wait_for_pointer, 4)
         expect_volume(52)
+
+        encoder = window.deck_dial_binding(1, "press")
+        wait_until(lambda: encoder.settings.get("level") == 35, "The SDK encoder did not connect")
+        sdk_dial = panel.buttons[("dials", 1)]
+        mouse(panel, sdk_dial, wait_for_pointer, 4, 4)
+        wait_until(lambda: encoder.settings.get("level") == 37, "Clockwise wheel turns did not reach the SDK encoder")
+        mouse(panel, sdk_dial, wait_for_pointer, 5)
+        wait_until(lambda: encoder.settings.get("level") == 36, "Counterclockwise wheel turns did not reach the SDK encoder")
+        assert encoder.settings["pressed"] is False
+        assert "Scroll to turn" in sdk_dial.get_tooltip_text()
+        print("Wayland wheel events sent both turn directions to a pinned SDK encoder.")
 
         panel.controls.append(Gtk.Box(height_request=1000))
         adjustment = panel.scroller.get_vadjustment()
