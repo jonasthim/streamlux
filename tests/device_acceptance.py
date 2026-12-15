@@ -621,9 +621,11 @@ def exercise(directory, desktop, compact):
     assert win.workspace.brightness == 25
     print(f"{desktop}: edited brightness presets, set zero on a key and applied a fixed level on dial turn")
 
-    win.choose_dial(2, "press")
+    win.editor_dial_status[2][0].emit("clicked")
+    editor_button("Set up volume dial").emit("clicked")
+    assert win.selection == ("dials", "2:cw") and not win.deck_page.has_dial(2)
     _, action, *_ = editor_fields(Gtk.DropDown)
-    select_action(action, "Adjust volume")
+    assert action.get_selected_item().get_string() == "Adjust volume"
     editor_button("Save binding").emit("clicked")
     saved = Store(win.store.path).load().profile.page.dials
     assert [saved[f"2:{mode}"].value for mode in ("ccw", "cw")] == ["5", "5"]
@@ -647,8 +649,22 @@ def exercise(directory, desktop, compact):
 
     night = Binding("set_brightness", "Night", "15")
     turn = Binding("volume", "System volume", "6")
-    win.deck_page.dials.update({"2:press": night, "2:cw": turn})
+    win.deck_page.dials["2:press"] = night
+    win.choose_dial(2, "press")
+    editor_button("Set up volume dial").emit("clicked")
+    _, step, *_ = editor_fields(Gtk.Entry)
+    step.set_text("6")
+    editor_button("Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert saved["2:press"] == night
+    assert [saved[f"2:{mode}"].value for mode in ("ccw", "cw")] == ["6", "6"]
+    win.change_history(True)
+    assert win.deck_page.dials["2:press"] == night
+    assert all(f"2:{mode}" not in win.deck_page.dials for mode in ("ccw", "cw"))
+
+    win.deck_page.dials["2:cw"] = turn
     win.choose_dial(2, "cw")
+    assert not any(widget.get_label() == "Set up volume dial" for widget in editor_fields(Gtk.Button))
     linked_volume = next(toggle for toggle in editor_fields(Gtk.CheckButton)
                          if toggle.get_label() == "Use both volume turns")
     assert linked_volume.get_visible() and not linked_volume.get_active()

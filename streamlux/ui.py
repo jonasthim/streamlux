@@ -3974,7 +3974,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         return fields, read
 
-    def build_editor(self, *, setup_steps=()):
+    def build_editor(self, *, setup_steps=(), draft_kind=None):
         clear(self.editor)
         self.refresh_dial_hint = None
         group, address = self.selection
@@ -3992,6 +3992,12 @@ class MainWindow(Gtk.ApplicationWindow):
         dial_slots = {}
         if group == "dials" and not wheel:
             dial_slots = {mode: mode if stack is not None else f"{self.dial_index}:{mode}" for mode in DIAL_MODES}
+        existing = {mode: source[slot] for mode, slot in dial_slots.items()
+                    if slot in source and source[slot].kind != "empty"}
+        free_volume_turns = bool(dial_slots) and existing.keys() <= {"press"}
+        press_binding = existing.get("press")
+        owns_rotation = press_binding and (press_binding.kind == "clock" or (
+            press_binding.kind == "plugin" and not press_binding.dial_keypad))
         inherited = source is self.profile.pinned_keys
         if group == "keys":
             x, y = map(int, address.split(","))
@@ -4016,6 +4022,11 @@ class MainWindow(Gtk.ApplicationWindow):
             elif not self.page.parent and binding.kind != "empty":
                 self.editor.append(button("Pin to profile", lambda _: self.set_key_pinned(True), "quiet"))
         if group == "dials" and not wheel:
+            if free_volume_turns and not owns_rotation and not self.profile.readonly and draft_kind is None:
+                setup = button("Set up volume dial", lambda _: self.pick(
+                    "dials", f"{self.dial_index}:cw", draft_kind="volume"), "quiet")
+                setup.set_tooltip_text("Set one volume step for both turn directions")
+                self.editor.append(setup)
             self.editor.append(label("Trigger", "field-label"))
             layout = self.editor_layout
             model = layout.model_name or layout.name
@@ -4062,6 +4073,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if current not in [item[:3] for item in actions]:
             plugin_name = self.plugins.action_name(binding.value) if binding.kind == "plugin" else None
             actions.append((*current, plugin_name or ACTIONS[binding.kind][0]))
+        if draft_kind is not None:
+            current = (draft_kind, "", False)
         kind_picker = Gtk.DropDown.new_from_strings([item[3] for item in actions])
         kind_picker.set_selected([item[:3] for item in actions].index(current))
         self.editor.append(kind_picker)
@@ -4161,8 +4174,6 @@ class MainWindow(Gtk.ApplicationWindow):
         mixer_options.append(step_row)
         self.editor.append(mixer_options)
         linked_turn = None
-        existing = {mode: source[slot] for mode, slot in dial_slots.items()
-                    if slot in source and source[slot].kind != "empty"}
         shared_volume = shared_volume_turn(existing)
         paired_volume = volume_turns_match(existing)
         keep_volume_press = (self.dial_mode != "press" and shared_volume is None
@@ -4176,7 +4187,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 linked_turn = shared_volume
                 volume_dial_label = "Use this target for both turns and mute"
         if keep_volume_press:
-            use_volume_dial = paired_volume
+            use_volume_dial = paired_volume or (free_volume_turns and not owns_rotation)
             volume_dial_label = "Use both volume turns"
         volume_dial = Gtk.CheckButton(label=volume_dial_label, active=use_volume_dial)
         volume_dial.set_tooltip_text("Use the same volume step in both directions and keep the press binding"
@@ -5006,6 +5017,8 @@ class MainWindow(Gtk.ApplicationWindow):
         second_shortcut.connect("activate", lambda _: save_binding())
         self.refresh_binding_controls = visibility
         visibility()
+        if draft_kind == "volume":
+            value.grab_focus()
 
         if setup_steps:
             if binding.kind == "sequence_switch" and len(setup_steps) == 2:
@@ -5038,13 +5051,13 @@ class MainWindow(Gtk.ApplicationWindow):
         add.set_tooltip_text("Use the saved volume step and target for this turn")
         self.editor.append(add)
 
-    def pick(self, group, address, *, setup_steps=()):
+    def pick(self, group, address, *, setup_steps=(), draft_kind=None):
         self.selection = (group, address)
         if group == "dials":
             index, self.dial_mode = address.split(":")
             self.dial_index = int(index)
         self.build_console()
-        self.build_editor(setup_steps=setup_steps)
+        self.build_editor(setup_steps=setup_steps, draft_kind=draft_kind)
 
     def choose_dial(self, index, trigger=None, *, layer=None, control=None):
         trigger = trigger or self.dial_mode
