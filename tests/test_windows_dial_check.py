@@ -130,6 +130,19 @@ class WindowsDialCheckTests(unittest.TestCase):
                 reviewed = self.command("verify", target, self.rewrite(profile, rename_folders), fitted=True)
                 self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
 
+    def test_windows_profile_copy_name_does_not_affect_verification(self):
+        def append_copy(manifest):
+            if "Device" in manifest:
+                manifest["Name"] += " copy"
+
+        for fitted in (False, True):
+            with self.subTest(fitted=fitted):
+                profile = self.directory / f"plus-{fitted}.streamDeckProfile"
+                created = self.command("create", "plus", profile, fitted=fitted)
+                self.assertEqual(created.returncode, 0, created.stderr)
+                reviewed = self.command("verify", "plus", self.rewrite(profile, append_copy), fitted=fitted)
+                self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+
     def test_fitted_profile_rejects_missing_pin_override_navigation_and_dial(self):
         profile = self.directory / "plus-fitted.streamDeckProfile"
         created = self.command("create", "plus", profile, fitted=True)

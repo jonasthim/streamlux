@@ -115,8 +115,8 @@ def verify(path, target, *, fitted=False, marker=None):
     marker = build_marker() if marker is None else marker
     expected = fitted_fixture(target, expected=True, marker=marker) if fitted else fixture(target, marker=marker)
     profiles = read_profiles(path)
-    if len(profiles) != 1 or profiles[0].name != expected.name:
-        raise ValueError(f"Expected one profile named {expected.name}.")
+    if len(profiles) != 1:
+        raise ValueError(f"Expected one test profile for {TARGETS[target]}.")
     profile, = profiles
     if ELGATO_LAYOUTS.get(profile.source_model.upper()) != PREVIEW_MODELS[TARGETS[target]]:
         raise ValueError(f"Expected {TARGETS[target]}. The archive records {profile.source_model or 'no device model'}.")

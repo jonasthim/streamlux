@@ -4,6 +4,8 @@ These checks use the Stream Deck Plus or Plus XL as the import target in Elgato 
 
 Download the Windows dial check ZIP from the Streamlux release under review and extract it on Windows. The included README records the Streamlux version and source commit. Record the Elgato Stream Deck version and which model you use.
 
+Use the newly imported profile if Elgato adds a copy suffix to its name. The verifier identifies the export by its device model, source marker, pages, and assignments.
+
 ## Standard profile
 
 1. Connect the matching deck and select it in Elgato Stream Deck. Open `plus.streamDeckProfile` for a Plus or `plus-xl.streamDeckProfile` for a Plus XL and complete installation on that deck. Select **Dial check** in the imported profile.
