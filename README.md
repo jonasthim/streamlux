@@ -201,7 +201,7 @@ A volume dial shows its current level and mute state in the editor, on-screen co
 
 Imported Elgato **Manual Software Detection** volume dials and keys use the native Linux audio controls. To link an imported dial to a Linux playback application, open its press binding, choose the application, and save with **Use this target for both turns and mute** enabled. The picker updates as applications start or stop playback. Imported **System** volume actions use the default Linux playback output.
 
-Rapid turns on the same volume control can combine pending steps in the same direction. Changing direction or toggling mute keeps those actions in the order you entered them.
+Rapid turns on the same volume control share a queue entry while the audio service catches up. Consecutive steps in one direction combine. Reversals, mute, and preset presses are applied in order, even when a turn reaches 0% or 100%.
 
 **Control audio device** adjusts volume, sets a percentage, or changes mute for a playback output or recording input. Choose a named device to keep controlling it when the system default changes. If a named device is offline, Streamlux reports it in Activity. Audio device controls use WirePlumber.
 

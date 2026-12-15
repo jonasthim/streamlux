@@ -4,7 +4,7 @@ import json
 from collections import deque
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import cbrt, isfinite
 
 from gi.repository import Gio, GLib
@@ -19,6 +19,7 @@ MIXER_ACTIONS = AUDIO_KINDS | SYSTEM_VOLUME_ACTIONS
 PIPEWIRE_NODE = "PipeWire:Interface:Node"
 PIPEWIRE_CLIENT = "PipeWire:Interface:Client"
 PLAYBACK_CLASS = "Stream/Output/Audio"
+MAX_VOLUME_RUNS = 64
 OPERATIONS = {
     "adjust": "Adjust by a step",
     "set": "Set volume",
@@ -262,22 +263,36 @@ class AudioRequest:
     callback: Callable[[str | None], None] | None = None
     canceled: bool = False
     turn_group: tuple | None = None
-    adjustment: int = 0
-    additional: int = 0
+    turns: list[tuple[int, int]] = field(default_factory=list)
 
     def cancel(self):
         self.callback = None
         self.canceled = True
 
+    def append_turn(self, amount):
+        first, rest = self.turns[-1]
+        if (first > 0) == (amount > 0):
+            self.turns[-1] = first, max(-100, min(100, rest + amount))
+        elif len(self.turns) < MAX_VOLUME_RUNS:
+            self.turns.append((amount, 0))
+        else:
+            return False
+        return True
+
     def commands_for(self, identity):
-        first = self.args(identity)
-        if not self.additional:
-            return [first]
-        if self.adjustment > 0:
-            amount = min(self.adjustment + self.additional, 100)
-            return [first[:-1] + [relative_volume_argument(amount)]]
-        # A first decrease can clamp externally amplified volume before the remaining decreases.
-        return [first, first[:-1] + [relative_volume_argument(self.additional)]]
+        command = self.args(identity)
+        if not self.turns:
+            return [command]
+        commands = []
+        for first, rest in self.turns:
+            if first > 0:
+                commands.append(command[:-1] + [relative_volume_argument(min(first + rest, 100))])
+            else:
+                # The first decrease can clamp externally amplified volume before the next decrease.
+                commands.append(command[:-1] + [relative_volume_argument(first)])
+                if rest:
+                    commands.append(command[:-1] + [relative_volume_argument(rest)])
+        return commands
 
 
 class AudioDevices:
@@ -324,15 +339,16 @@ class AudioDevices:
                            adjustment=adjustment)
 
     def submit(self, kind, target, args, *, label="", group_toggle=False, turn_group=None, adjustment=0):
-        group = (turn_group, kind, target, adjustment > 0) if turn_group is not None and adjustment else None
+        group = (turn_group, kind, target) if turn_group is not None and adjustment else None
         if group is not None and self.queue:
             previous = self.queue[-1]
-            if not previous.canceled and previous.turn_group == group:
-                previous.additional = max(-100, min(100, previous.additional + adjustment))
+            if not previous.canceled and previous.turn_group == group and previous.append_turn(adjustment):
                 return previous
         if len(self.queue) >= 32:
             raise ValueError("Too many pending audio controls")
-        request = AudioRequest(kind, target, args, label, group_toggle, turn_group=group, adjustment=adjustment)
+        request = AudioRequest(kind, target, args, label, group_toggle, turn_group=group)
+        if group is not None:
+            request.turns.append((adjustment, 0))
         self.queue.append(request)
         self.schedule()
         return request
@@ -346,6 +362,10 @@ class AudioDevices:
         while self.queue:
             request = self.queue.popleft()
             if not request.canceled:
+                if len(request.turns) > 1 and request.target:
+                    # Rediscover named targets between runs because their PipeWire IDs can change.
+                    self.queue.appendleft(replace(request, turns=request.turns[1:]))
+                    request.turns = request.turns[:1]
                 self.active = request
                 if request.kind == "application":
                     self.process = list_applications(self.resolved_app)
@@ -396,7 +416,8 @@ class AudioDevices:
             result = self.errors[0] if self.errors else None
             if result and self.command_count > 1:
                 applied = self.command_count - len(self.errors)
-                if self.active.additional:
+                turns = self.active.turns
+                if turns and (len(turns) > 1 or turns[0][1]):
                     result = f"Applied {applied} of {self.command_count} volume updates. {result}"
                 else:
                     result = f"Changed {applied} of {self.command_count} playback streams. {result}"

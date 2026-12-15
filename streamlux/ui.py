@@ -6915,7 +6915,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                  panel=panel, device=view)
             return
         completion = after_action if return_to_parent or dismiss else None
-        turn_group = (key if deck and completion is None and location and location[0] == "dials"
+        turn_group = ((*key[:-1], location[1].partition(":")[0])
+                      if deck and completion is None and location and location[0] == "dials"
                       and location[1].endswith((":cw", ":ccw")) else None)
         try:
             wait = ((completion is not None and (

@@ -5,6 +5,7 @@ from unittest.mock import patch
 from streamlux.actions import command
 from streamlux.audio_devices import (
     AudioDevices,
+    AudioNode,
     PlaybackStream,
     missing_volume_turn,
     pipewire_graph,
@@ -210,9 +211,9 @@ class PlaybackApplicationsTest(unittest.TestCase):
                 self.assertEqual(results, [expected])
 
     @patch("streamlux.audio_devices.GLib.idle_add", return_value=7)
-    def test_adjacent_turns_batch_without_crossing_mute_reversal_or_action_boundaries(self, schedule):
+    def test_adjacent_turns_keep_reversals_in_order_without_crossing_other_actions(self, schedule):
         controls = AudioDevices()
-        dial = ("deck", "profile", "0:cw")
+        dial = ("deck", "profile", "0")
         volume = Binding("volume", value="1")
         first = controls.control(volume, 1, turn_group=dial)
         for _ in range(63):
@@ -220,20 +221,54 @@ class PlaybackApplicationsTest(unittest.TestCase):
         mute = controls.control(Binding("mute"), 1)
         increase = controls.control(volume, 1, turn_group=dial)
         decrease = controls.control(volume, -1, turn_group=dial)
-        other_dial = controls.control(volume, -1, turn_group=("deck", "profile", "1:ccw"))
+        other_dial = controls.control(volume, -1, turn_group=("deck", "profile", "1"))
         sequence_step = controls.control(volume, -1)
         named = Binding("audio_device", value="1", settings={"audio_kind": "output", "audio_target": "speaker",
                                                              "audio_operation": "adjust"})
         first_target = controls.control(named, 1, turn_group=dial)
         named.settings["audio_target"] = "headphones"
         second_target = controls.control(named, 1, turn_group=dial)
+        self.assertIs(increase, decrease)
         self.assertEqual(list(controls.queue),
-                         [first, mute, increase, decrease, other_dial, sequence_step, first_target, second_target])
+                         [first, mute, increase, other_dial, sequence_step, first_target, second_target])
         self.assertEqual((first_target.target, second_target.target), ("speaker", "headphones"))
         self.assertEqual(first.commands_for("output")[0][-1], "64%+")
-        self.assertEqual([mute.commands_for("output")[0][1], decrease.commands_for("output")[0][-1]],
-                         ["set-mute", "1%-"])
+        self.assertEqual(mute.commands_for("output")[0][1], "set-mute")
+        self.assertEqual([command[-1] for command in increase.commands_for("output")], ["1%+", "1%-"])
         schedule.assert_called_once()
+
+    @patch("streamlux.audio_devices.GLib.idle_add", return_value=7)
+    def test_rapid_reversals_keep_order_and_allow_an_absolute_press(self, _schedule):
+        controls = AudioDevices()
+        dial = ("deck", "profile", "0")
+        clockwise = Binding("volume", value="7")
+        counterclockwise = Binding("volume", value="3")
+        for _ in range(40):
+            controls.control(clockwise, 1, turn_group=dial)
+            controls.control(counterclockwise, -3, turn_group=dial)
+        absolute = Binding("audio_device", value="45", settings={"audio_kind": "output", "audio_target": "",
+                                                                  "audio_operation": "set"})
+        controls.control(absolute, 1)
+        controls.control(counterclockwise, -1, turn_group=dial)
+        self.assertEqual(len(controls.queue), 4)
+        amounts = [command[-1] for request in controls.queue for command in request.commands_for("output")]
+        self.assertEqual(amounts, ["7%+", "9%-"] * 40 + ["45%", "3%-"])
+
+    @patch("streamlux.audio_devices.GLib.idle_add", return_value=7)
+    def test_named_target_is_resolved_again_on_reversal(self, _schedule):
+        controls = AudioDevices()
+        volume = Binding("audio_device", value="5", settings={"audio_kind": "output", "audio_target": "speaker",
+                                                             "audio_operation": "adjust"})
+        for ticks in (2, -1):
+            controls.control(volume, ticks, turn_group=("deck", "profile", "0"))
+        with patch("streamlux.audio_devices.list_devices") as discover, patch.object(controls, "run") as run:
+            for identity, amount in ((14, "10%+"), (27, "5%-")):
+                controls.advance()
+                discover.call_args.args[1]({"speaker": AudioNode(identity, "Speaker")}, None)
+                self.assertEqual(run.call_args.args[0][0][-2:], [str(identity), amount])
+                controls.finished(None)
+        self.assertEqual(discover.call_count, 2)
+        self.assertFalse(controls.queue)
 
     @patch("streamlux.audio_devices.GLib.idle_add", return_value=7)
     def test_batched_device_and_application_decreases_preserve_the_first_limit(self, _schedule):
