@@ -100,6 +100,26 @@ class DialFeedbackPicture(Gtk.Picture):
         return (int(x), int(y)) if 0 <= x < width and 0 <= y < height else None
 
 
+class DialStripPreview(Gtk.Overlay):
+    def __init__(self):
+        super().__init__()
+        self.picture = DialFeedbackPicture()
+        self.set_child(self.picture)
+        self.placeholder = Gtk.Label(label="Tap strip", can_target=False)
+        self.add_overlay(self.placeholder)
+
+    @property
+    def frame(self):
+        return self.picture.frame
+
+    def sync(self, frame):
+        self.picture.sync(frame)
+        self.placeholder.set_visible(frame is None)
+
+    def position(self, x, y):
+        return self.picture.position(x, y)
+
+
 class DialButtonContent(Gtk.Box):
     def __init__(self):
         super().__init__(spacing=5, halign=Gtk.Align.CENTER)
@@ -719,19 +739,19 @@ class ControlPanel(Gtk.ApplicationWindow):
                 overlay.set_valign(Gtk.Align.END)
                 strip.append(overlay)
                 self.dial_status[i] = overlay
-                picture = DialFeedbackPicture()
+                preview = DialStripPreview()
                 feedback = self.button(f"Tap touch strip above dial {i + 1}",
                                        lambda i=i: self.dial_touch(i, (100, 50)))
-                feedback.set_child(picture)
+                feedback.set_child(preview)
                 feedback.set_visible(False)
                 gesture = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
                 gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
                 gesture.connect("pressed", self.feedback_pressed, i)
                 gesture.connect("released", self.feedback_released, i)
                 gesture.connect("cancel", lambda *_args, i=i: self.feedback_presses.pop(i, None))
-                picture.add_controller(gesture)
+                preview.add_controller(gesture)
                 column.append(feedback)
-                self.dial_feedback[i] = (feedback, picture)
+                self.dial_feedback[i] = (feedback, preview)
                 dial = Gtk.Box(spacing=3, hexpand=True)
                 wheel = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL
                                                        | Gtk.EventControllerScrollFlags.DISCRETE)
@@ -780,8 +800,8 @@ class ControlPanel(Gtk.ApplicationWindow):
     def feedback_released(self, _gesture, _count, x, y, index):
         press = self.feedback_presses.pop(index, None)
         if press and press[0] == self.context and press[1] is self.owner.deck_dial_binding(index, "press", device=self.view):
-            _, picture = self.dial_feedback[index]
-            if position := picture.position(x, y):
+            _, preview = self.dial_feedback[index]
+            if position := preview.position(x, y):
                 self.dial_touch(index, position, hold=self.owner.countdowns.clock() - press[2] >= HOLD_MS / 1000)
 
     def key_pressed(self, gesture, _count, _x, _y, index):
@@ -869,21 +889,22 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.paint_keys(controls, now)
         for index in range(layout.dials):
             address = f"{index}:press"
-            descriptions = owner.plugins.dial_trigger_descriptions(address, controls.dial_binding(index, "press"),
-                                                                  view=view.sdk_id)
+            binding = controls.dial_binding(index, "press")
+            descriptions = owner.plugins.dial_trigger_descriptions(address, binding, view=view.sdk_id)
             status = owner.plugins.dial_status(controls, index, view=view.sdk_id)
             self.dial_status[index].sync(status)
             self.update_dial(index, controls, descriptions, status)
-            feedback, picture = self.dial_feedback[index]
+            feedback, preview = self.dial_feedback[index]
             frame = owner.dial_feedback(controls, index, device=view)
-            picture.sync(frame)
+            preview.sync(frame)
+            encoder = owner.plugins.dial_accepts_touch(address, binding, view=view.sdk_id)
             tap = controls.dial_strip_action(index)
             touch = format_trigger_descriptions(descriptions, ("touch", "longTouch"))
             name = f"Touch strip above dial {index + 1}"
             description = f"{name}\n{touch}" if touch else f"Tap {name.lower()}"
-            if frame is not None:
-                if feedback.get_child() is not picture:
-                    feedback.set_child(picture)
+            if encoder:
+                if feedback.get_child() is not preview:
+                    feedback.set_child(preview)
             elif tap is not None:
                 operation = ACTIONS[tap.kind][0]
                 label = "Tap strip"
@@ -901,7 +922,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             if feedback.get_tooltip_text() != description:
                 feedback.set_tooltip_text(description)
                 feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
-            feedback.set_visible(frame is not None or tap is not None)
+            feedback.set_visible(encoder or tap is not None)
         self.schedule_artwork()
         return GLib.SOURCE_REMOVE
 

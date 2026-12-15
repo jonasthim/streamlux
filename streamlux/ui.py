@@ -6685,9 +6685,10 @@ class MainWindow(Gtk.ApplicationWindow):
         view = panel.view
         profile, page = self.deck_position(view)
         source = profile.dial_source(page, index)
-        if source.dial_strip_action(index) is not None or self.dial_feedback(source, index, device=view) is not None:
-            self.tap_dial_strip(index, position, source.dial_binding(index, "press"),
-                                hold=hold, panel=panel, device=view)
+        binding = source.dial_binding(index, "press")
+        if source.dial_strip_action(index) is not None or self.plugins.dial_accepts_touch(
+                f"{index}:press", binding, view=view.sdk_id):
+            self.tap_dial_strip(index, position, binding, hold=hold, panel=panel, device=view)
 
     def tap_dial_strip(self, index, position, binding, *, hold, device, panel=None):
         if self.plugin_dial_touch(index, position, hold=hold, panel=panel, device=device) or not binding:

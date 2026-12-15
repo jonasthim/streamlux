@@ -30,6 +30,9 @@ def install_fixture(store):
                          "Encoder": {"layout": "$B1", "Icon": "meter", "background": "backdrop",
                                      "TriggerDescription": {"Rotate": "Adjust meter", "Push": "Switch display",
                                                             "Touch": "Read value", "LongTouch": "Reset meter"}}},
+                        {"Name": "Touch only", "UUID": "fixture.dial.touch-only", "Controllers": ["Encoder"],
+                         "States": [{"Image": "meter"}],
+                         "Encoder": {"TriggerDescription": {"Touch": "Read value", "LongTouch": "Reset meter"}}},
                         {"Name": "Automation", "UUID": "fixture.dial.automation", "Controllers": ["Keypad"],
                          "States": [{"Name": "Off"}, {"Name": "On"}]},
                         {"Name": "Standalone", "UUID": "fixture.dial.standalone", "Controllers": ["Keypad"],
@@ -67,7 +70,7 @@ def install_fixture(store):
                 }
                 if (event === 'willAppear' && payload.controller === 'Encoder') {
                     states.set(context, {level: payload.settings.level ?? 35,
-                        column: payload.coordinates.column, mode: 'meter'});
+                        column: payload.coordinates.column, mode: 'meter', touchOnly: payload.settings.touchOnly});
                 }
                 const state = states.get(context);
                 if (!state) return;
@@ -98,6 +101,10 @@ def install_fixture(store):
                     state.hold = payload.hold;
                     state.taps = (state.taps ?? 0) + 1;
                     if (payload.hold) send('setTriggerDescription', context, {});
+                }
+                if (state.touchOnly) {
+                    send('setSettings', context, state);
+                    return;
                 }
                 if (state.mode === 'wide') {
                     send('setFeedback', context, {pattern: 'alternate.svg', title: 'Alternate view'});
@@ -191,6 +198,41 @@ def controls(container):
     while child is not None:
         yield child
         child = child.get_next_sibling()
+
+
+def exercise_touch_without_layout(win, transport, wait_until, dial, left):
+    from streamlux.model import Binding
+    from streamlux.ui import Gtk
+
+    panel = win.panel
+    address = f"{dial}:press"
+    page = win.deck_page
+    original = page.dials[address]
+    touch_only = Binding("plugin", "Touch only", "fixture.dial.touch-only", settings={"touchOnly": True})
+    page.dials[address] = touch_only
+    win.refresh()
+    wait_until(lambda: panel.buttons["dials", dial].get_tooltip_text().endswith("Touch only"))
+    transport.touch(left + 62, 39)
+    wait_until(lambda: touch_only.settings.get("tap") == [62, 39])
+    strip, preview = panel.dial_feedback[dial]
+    assert preview.frame is None
+    assert strip.get_visible(), "The on-screen touch strip is missing for the SDK encoder with no layout"
+    assert preview.placeholder.get_visible() and preview.placeholder.get_text() == "Tap strip"
+    strip.emit("clicked")
+    wait_until(lambda: touch_only.settings.get("tap") == [100, 50] and not touch_only.settings["hold"])
+
+    wait_until(lambda: preview.get_mapped() and preview.get_width() > 0)
+    gesture = next(item for item in preview.observe_controllers() if isinstance(item, Gtk.GestureClick))
+    x, y = preview.get_width() / 2, preview.get_height() / 2
+    with patch.object(win.countdowns, "clock", side_effect=[100.0, 101.0]):
+        gesture.emit("pressed", 1, x, y)
+        gesture.emit("released", 1, x, y)
+    wait_until(lambda: touch_only.settings.get("tap") == [100, 50] and touch_only.settings["hold"])
+    assert touch_only.settings["taps"] == 3
+    assert preview.frame is None and strip.get_visible()
+    page.dials[address] = original
+    win.refresh()
+    print("The on-screen strip delivered a tap and hold to an SDK encoder with no feedback layout.")
 
 
 def exercise_gestures(win, store, transport, wait_until, events):
@@ -933,6 +975,7 @@ def exercise(path, desktop, compact, xl):
         assert panel.dial_feedback[dial][1].frame is not None
         assert panel.dial_status[dial].status is None and win.editor_dial_status[dial][1].status is None
         assert panel.buttons["cw", dial].get_tooltip_text().endswith("Adjust meter")
+        exercise_touch_without_layout(win, transport, wait_until, dial, left)
         exercise_mixed_dial(win, transport, wait_until, dial)
 
         share = path.parent / "triggers.streamDeckAction"
