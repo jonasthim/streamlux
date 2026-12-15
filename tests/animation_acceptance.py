@@ -102,10 +102,12 @@ def exercise(config, desktop, compact):
         icon, = descendants(window.pages, AnimatedImage)
         window.open_control_panel()
         panel = window.panel
-        content = panel.buttons["dials", 0].get_child()
+        dial_button = panel.buttons["dials", 0]
+        content = dial_button.get_child()
         dial_artwork = content.artwork
         assert isinstance(dial_artwork, AnimatedImage)
         assert content.path.name == image and not content.caption.get_visible()
+        assert "Action 1 of 2" in dial_button.get_tooltip_text()
         observe_playback([key, icon, dial, dial_artwork], panel)
         assert dial.get_width() >= 26 and dial_artwork.get_width() >= 26
         assert panel.artwork_source is not None
@@ -119,7 +121,7 @@ def exercise(config, desktop, compact):
         observe_playback([dial_artwork], panel)
         panel.buttons["cw", 0].emit("clicked")
         assert wait_until(lambda: content.path and content.path.name == alternate)
-        assert content.caption.get_visible() and content.caption.get_label() == "Static"
+        assert content.caption.get_visible() and content.caption.get_label() == "Static\nAction 2 of 2"
         assert dial_artwork.source is None
         assert content.artwork.get_paintable() is not None and not isinstance(content.artwork, AnimatedImage)
         assert wait_until(lambda: any(widget.get_paintable() is not None

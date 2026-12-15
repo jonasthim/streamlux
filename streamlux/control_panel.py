@@ -1133,15 +1133,12 @@ class ControlPanel(Gtk.ApplicationWindow):
         else:
             caption = name
             dial_label.set_css_classes([])
-        position = ""
-        if wheel_moves:
-            position = f"Action {stack.selected + 1} of {len(stack.layers)}"
-        elif stack and stack.layer_position:
-            position = f"Layer {stack.layer_position}"
+        layer = f"Layer {stack.layer_position}" if stack and stack.layer_position else ""
+        position = f"Action {stack.selected + 1} of {len(stack.layers)}" if wheel_moves else layer
         if position:
             caption = f"{caption}\n{position}" if show_caption or press_audio else position
         dial_label.set_label(caption)
-        dial_label.set_visible(show_caption or bool(position) or bool(press_audio) or brightness_level is not None)
+        dial_label.set_visible(show_caption or bool(layer) or bool(press_audio) or brightness_level is not None)
         rotates_layers = stack and not stack.wheel and not stack.routed
         press_assigned = bool(press and press.kind != "empty")
         middle.set_sensitive(press_assigned or bool(rotates_layers) or fine_brightness)
