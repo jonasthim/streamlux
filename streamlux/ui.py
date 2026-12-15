@@ -55,7 +55,7 @@ from .applications import (
 )
 from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, missing_volume_turn, volume_dial_bindings
 from .audio_editor import AudioField
-from .audio_mixer import ApplicationMixer
+from .audio_mixer import ApplicationMixer, mixer_step
 from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title, dial_audio_binding
 from .classic_layout import (
     CLASSIC_REPLACEMENTS,
@@ -1029,10 +1029,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 and not (self.workspace.keep_running or getattr(self.app.args, "background", False))):
             self.app.close_application()
 
-    def set_application_mixer(self, enabled, *, show_panel=False, device=None):
+    def set_application_mixer(self, enabled, *, show_panel=False, device=None, settings=None):
         view = device or self.deck_view
         if enabled != (view.mixer is not None):
-            view.mixer = ApplicationMixer() if enabled else None
+            options = settings or {}
+            view.mixer = (ApplicationMixer(include_system=options.get("mixer_include_system") is True,
+                                           step=mixer_step(options)) if enabled else None)
             view.key_gestures.cancel()
             view.clear_presses()
             self.sequences.stop(deck_only=True, device=view)
@@ -3924,6 +3926,18 @@ class MainWindow(Gtk.ApplicationWindow):
         audio = (AudioField(binding.value, binding.settings, application=binding.kind == "audio_app")
                  if binding.kind in AUDIO_KINDS else AudioField())
         self.editor.append(audio)
+        mixer_options = box(True, 8)
+        mixer_system = Gtk.CheckButton(label="Include system volume",
+                                       active=binding.settings.get("mixer_include_system") is True)
+        mixer_options.append(mixer_system)
+        step_row = box(spacing=8)
+        step_row.append(label("Volume step (%)"))
+        mixer_amount = Gtk.SpinButton.new_with_range(1, 25, 1)
+        mixer_amount.set_value(mixer_step(binding.settings))
+        mixer_amount.update_property([Gtk.AccessibleProperty.LABEL], ["Volume step (%)"])
+        step_row.append(mixer_amount)
+        mixer_options.append(step_row)
+        self.editor.append(mixer_options)
         linked_turn = None
         use_volume_dial = False
         volume_dial_label = "Use both turns and press to mute"
@@ -4278,6 +4292,7 @@ class MainWindow(Gtk.ApplicationWindow):
             scroll.set_visible(kind == "scroll")
             sound.set_visible(kind == "sound")
             audio.set_visible(kind in AUDIO_KINDS)
+            mixer_options.set_visible(kind == "audio_mixer")
             if kind in AUDIO_KINDS:
                 audio.set_application(kind == "audio_app")
             operation = audio.operations[audio.operation.get_selected()]
@@ -4444,6 +4459,10 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
                 if kind == "audio_app":
                     display_title = display_title or action_settings["audio_label"]
+            elif kind == "audio_mixer":
+                mixer_amount.update()
+                action_settings = {"mixer_include_system": mixer_system.get_active(),
+                                   "mixer_step": mixer_amount.get_value_as_int()}
             elif kind in PLAYBACK_ACTIONS:
                 argument, action_settings = "", media.read()
             elif kind == "window_layout":
@@ -7119,7 +7138,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.sleep_decks(binding, view)
             return None
         if binding.kind == "audio_mixer":
-            self.set_application_mixer(True, device=view)
+            self.set_application_mixer(True, device=view, settings=binding.settings)
             return None
         if binding.kind == "toggle_panel":
             target = panel_target(binding.settings)

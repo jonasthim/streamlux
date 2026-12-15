@@ -122,7 +122,9 @@ from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
 from .storage import atomic_file
 from .title_style import TitleStyle
 from .volume_controller import (
+    ELGATO_AUTO_VOLUME,
     ELGATO_MANUAL_VOLUME,
+    VOLUME_AUTO,
     VOLUME_CONTROLLER,
     VOLUME_MANUAL,
     VOLUME_OUTPUT,
@@ -162,7 +164,7 @@ ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROO
                       ELGATO_PANEL_TOGGLE: PLUGIN_ROOT + "vsdtoggle",
                       ELGATO_WHEEL: SYSTEM + "mouse",
                       WINDOW_LAYOUT: WINDOW_MOVER, WINDOW_MAXIMIZE: WINDOW_MOVER,
-                      **{action: VOLUME_PLUGIN for action in (*VOLUME_CONTROLLER, VOLUME_MANUAL)}})
+                      **{action: VOLUME_PLUGIN for action in (*VOLUME_CONTROLLER, VOLUME_AUTO, VOLUME_MANUAL)}})
 PLUGIN_METADATA = {WINDOW_MOVER: ("Window Mover", "1.1.1.80"), CLOCKS: ("Clocks", "1.2.0.44"),
                    ELGATO_OPEN_APP: ("Open Application", "1.0"),
                    VOLUME_PLUGIN: ("Volume Controller", "2.0.3.187")}
@@ -550,6 +552,11 @@ class ActionPackage:
                 return self.record(WINDOW_LAYOUT, binding, binding.settings)
         if kind in {"audio_app", "audio_device"} and (settings := export_manual_volume(binding)):
             return self.record(VOLUME_MANUAL, binding, settings, name="Manual Software Detection")
+        if kind == "audio_mixer" and binding.settings.get(ELGATO_AUTO_VOLUME) is True:
+            if controller != "Keypad" or multi or not key_hold:
+                raise ValueError("Windows Auto Software Detection needs a standalone key")
+            owner = binding.plugin_source if binding.plugin_source.get("UUID") == VOLUME_PLUGIN else None
+            return self.record(VOLUME_AUTO, binding, name="Auto Software Detection", plugin=owner)
         if kind == "audio_device":
             volume = windows_volume_control(binding)
             if volume and binding.settings.get("audio_operation") == "toggle":

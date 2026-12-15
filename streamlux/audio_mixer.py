@@ -5,15 +5,25 @@ from collections import Counter
 from .model import Binding, Page, Profile
 
 MIXER_TITLE = "Application mixer"
+DEFAULT_MIXER_STEP = 5
+SYSTEM_VOLUME = "System volume"
+
+
+def mixer_step(settings):
+    step = settings.get("mixer_step")
+    return step if type(step) is int and 1 <= step <= 25 else DEFAULT_MIXER_STEP
 
 
 def mixer_binding(target, title, operation, amount=""):
+    if target is None:
+        return Binding("audio_device", title, amount, settings={"audio_kind": "output", "audio_target": "",
+                                                                "audio_operation": operation, "mixer_system": True})
     return Binding("audio_app", title, amount, settings={"audio_target": target, "audio_label": title,
                                                          "audio_operation": operation})
 
 
 def mixer_step_key(binding):
-    if binding and binding.kind == "audio_app" and binding.settings.get("mixer_step_key") is True:
+    if binding and binding.kind in {"audio_app", "audio_device"} and binding.settings.get("mixer_step_key") is True:
         return "−" if binding.value.startswith("-") else "+"
     return ""
 
@@ -29,11 +39,13 @@ def key_groups(layout):
 
 
 class ApplicationMixer:
-    def __init__(self):
+    def __init__(self, *, include_system=False, step=DEFAULT_MIXER_STEP):
         self.profile = Profile(MIXER_TITLE)
         self.layout = None
         self.roster = {}
         self.status = None
+        self.include_system = include_system
+        self.step = str(step)
 
     def update(self, layout, applications, status):
         # A slot keeps its app throughout the mixer session, including playback interruptions.
@@ -67,6 +79,8 @@ class ApplicationMixer:
         labels = Counter(label for label, _ in self.roster.values())
         applications = [(identity, f"{label} · {detail}" if labels[label] > 1 else label)
                         for identity, (label, detail) in self.roster.items()]
+        if self.include_system:
+            applications.insert(0, (None, SYSTEM_VOLUME))
         total = max(1, (len(applications) + capacity - 1) // capacity)
         pages = []
         for position in range(total):
@@ -79,10 +93,10 @@ class ApplicationMixer:
             if compact and apps:
                 identity, name = apps[0]
                 self.set_key(page, 0, Binding("key_gestures", "Lower · hold to exit", steps=[
-                    mixer_binding(identity, name, "adjust", "-5"), previous, back]))
+                    mixer_binding(identity, name, "adjust", f"-{self.step}"), previous, back]))
                 self.set_key(page, 1, mixer_binding(identity, name, "toggle"))
                 self.set_key(page, 2, Binding("key_gestures", "Raise · hold to exit", steps=[
-                    mixer_binding(identity, name, "adjust", "5"), following, back]))
+                    mixer_binding(identity, name, "adjust", self.step), following, back]))
             else:
                 for index, (keys, (identity, name)) in enumerate(zip(groups, apps)):
                     mute = mixer_binding(identity, name, "toggle")
@@ -90,9 +104,9 @@ class ApplicationMixer:
                         self.set_key(page, keys[0], mute)
                         page.dials[f"{index}:press"] = mute
                         for mode in ("cw", "ccw"):
-                            page.dials[f"{index}:{mode}"] = mixer_binding(identity, name, "adjust", "5")
+                            page.dials[f"{index}:{mode}"] = mixer_binding(identity, name, "adjust", self.step)
                     else:
-                        for key, amount in ((keys[0], "-5"), (keys[2], "5")):
+                        for key, amount in ((keys[0], f"-{self.step}"), (keys[2], self.step)):
                             binding = mixer_binding(identity, name, "adjust", amount)
                             binding.settings["mixer_step_key"] = True
                             self.set_key(page, key, binding)

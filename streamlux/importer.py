@@ -86,8 +86,10 @@ from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 from .title_style import TitleStyle
 from .tutorials import TUTORIALS, elgato_tutorial
 from .volume_controller import (
+    ELGATO_AUTO_VOLUME,
     ELGATO_MANUAL_VOLUME,
     ELGATO_VOLUME_ACTION,
+    VOLUME_AUTO,
     VOLUME_CONTROLLER,
     VOLUME_MANUAL,
     import_manual_volume,
@@ -346,6 +348,12 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
             binding.settings = {**settings, "elgato_resource": resources["file"]}
     elif action == SOUNDBOARD + "stopaudioplay":
         binding.kind, binding.value = "stop_sound", ""
+    elif (action == VOLUME_AUTO and keypad and not child and not settings and not raw.get("Resources")
+          and not raw.get("Actions") and len(states) <= 1 and index == 0 and raw.get("OverrideState") in (None, -1, 0)):
+        binding.kind, binding.value = "audio_mixer", ""
+        binding.title = str(state.get("Title") or "")
+        binding.settings = {ELGATO_AUTO_VOLUME: True, "mixer_include_system": True}
+        binding.plugin_source = Binding.plugin_owner(raw.get("Plugin"))
     elif (action == VOLUME_MANUAL and not raw.get("Resources") and len(states) <= 1
           and raw.get("OverrideState") in (None, -1, 0) and (volume := import_manual_volume(settings, encoder=encoder))):
         binding.kind, binding.value, binding.settings = volume

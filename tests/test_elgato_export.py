@@ -52,7 +52,7 @@ from streamlux.shortcuts import ELGATO_HOTKEY, ELGATO_UNASSIGNED_HOTKEY, elgato_
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP
 from streamlux.title_style import TitleStyle
 from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
-from streamlux.volume_controller import ELGATO_MANUAL_VOLUME, ELGATO_VOLUME_ACTION, VOLUME_MANUAL
+from streamlux.volume_controller import ELGATO_MANUAL_VOLUME, ELGATO_VOLUME_ACTION, VOLUME_AUTO, VOLUME_MANUAL
 
 
 class ElgatoExportTests(unittest.TestCase):
@@ -1414,6 +1414,42 @@ class ElgatoExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "default audio device"):
                 export_elgato_action(output, store, profile, profile.page, "dials", "2:press")
             self.assertEqual(output.read_bytes(), original)
+
+    def test_auto_volume_controller_round_trips_the_standalone_launcher(self):
+        owner = {"UUID": "com.elgato.volume-controller", "Name": "Volume Controller", "Version": "2.0.0.25"}
+        launcher = {"UUID": VOLUME_AUTO, "Name": "Auto Software Detection", "Plugin": owner, "Settings": {},
+                    "States": [{"Title": "Mixer"}]}
+        invalid = {**launcher, "Settings": {"unknown": True}}
+        child = {**launcher, "UUID": owner["UUID"] + ".back-to-profile"}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            source = root / "auto.streamDeckProfile"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("auto.sdProfile/manifest.json", json.dumps({"Name": "Auto volume", "Controllers": [
+                    {"Type": "Keypad", "Actions": {"0,0": launcher, "1,0": invalid, "2,0": child}},
+                    {"Type": "Encoder", "Actions": {"0,0": {"UUID": ADAPTOR, "Actions": [None, launcher, None]}}},
+                ]}))
+            profile, = read_profiles(source)
+            binding = profile.page.keys["0,0"]
+            self.assertEqual((binding.kind, binding.title, binding.plugin_source), ("audio_mixer", "Mixer", owner))
+            self.assertIs(binding.settings["mixer_include_system"], True)
+            self.assertEqual(profile.page.keys.pop("1,0").kind, "plugin")
+            self.assertEqual(profile.page.keys.pop("2,0").kind, "plugin")
+            self.assertTrue(profile.page.dials.pop("0:press").dial_keypad)
+            binding.settings["mixer_step"] = 7
+
+            output = root / "windows.streamDeckProfile"
+            plan = prepare_elgato_profile(Store(root / "workspace.json"), profile, "Stream Deck +")
+            self.assertFalse(plan.omissions)
+            plan.save(output)
+            with zipfile.ZipFile(output) as archive:
+                pages = (json.loads(archive.read(path)) for path in archive.namelist()
+                         if "/Profiles/" in path and path.endswith("manifest.json"))
+                record = next(controller["Actions"]["0,0"] for page in pages for controller in page["Controllers"]
+                              if controller["Type"] == "Keypad" and "0,0" in (controller.get("Actions") or {}))
+            self.assertEqual((record["UUID"], record["Plugin"], record["Settings"]), (VOLUME_AUTO, owner, {}))
+            restored, = read_profiles(output)
+            self.assertEqual(restored.page.keys["0,0"].kind, "audio_mixer")
 
     def test_manual_volume_controller_round_trips_app_keys_and_dials(self):
         app = {"executableFile": r"C:\Apps\Player.exe", "displayName": "Windows Player"}

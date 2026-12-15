@@ -1,11 +1,30 @@
 import unittest
 
 from streamlux.audio_mixer import ApplicationMixer, mixer_step_key
+from streamlux.audio_monitor import audio_target
 from streamlux.hardware import PREVIEWS, Layout
 from streamlux.infobar import read_infobar
 
 
 class ApplicationMixerTest(unittest.TestCase):
+    def test_system_volume_has_its_own_stable_slot_and_uses_the_mixer_step(self):
+        mixer = ApplicationMixer(include_system=True, step=7)
+        mixer.update(PREVIEWS[0], {}, "No apps playing audio")
+        page = mixer.profile.page
+        self.assertEqual(audio_target(page.keys["0,0"]), ("output", ""))
+        self.assertEqual(page.dial_binding(0, "press").settings["audio_operation"], "toggle")
+        self.assertEqual([page.dial_binding(0, mode).value for mode in ("cw", "ccw")], ["7", "7"])
+
+        mixer.update(PREVIEWS[0], {"Music": ("Music", "org.example.music")}, None)
+        self.assertEqual(mixer.profile.page.dial_binding(0, "cw"), page.dial_binding(0, "cw"))
+        self.assertEqual(audio_target(mixer.profile.page.dial_binding(1, "cw")), "Music")
+        self.assertEqual(mixer.profile.page.dial_binding(1, "ccw").value, "7")
+        mixer.update(PREVIEWS[2], {}, None)
+        keys = mixer.profile.page.keys
+        self.assertEqual(audio_target(keys["1,0"]), ("output", ""))
+        self.assertEqual([(keys[f"{col},0"].value, mixer_step_key(keys[f"{col},0"])) for col in (0, 2)],
+                         [("-7", "−"), ("7", "+")])
+
     def test_keeps_app_slots_for_the_session_and_reflows_on_device_change(self):
         mixer = ApplicationMixer()
         applications = {name: (name, f"org.streamlux.{name}") for name in ("Browser", "Calls", "Game", "Music", "Video")}

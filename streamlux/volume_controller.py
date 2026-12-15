@@ -5,6 +5,8 @@ from pathlib import PureWindowsPath
 
 ELGATO_VOLUME_ACTION = "elgato_volume_action"
 ELGATO_MANUAL_VOLUME = "elgato_manual_volume"
+ELGATO_AUTO_VOLUME = "elgato_auto_volume"
+VOLUME_AUTO = "com.elgato.volume-controller.auto-detection"
 VOLUME_MANUAL = "com.elgato.volume-controller.manual-detection"
 VOLUME_OUTPUT = "com.elgato.volume-controller.output-device-control"
 VOLUME_CONTROLLER = {

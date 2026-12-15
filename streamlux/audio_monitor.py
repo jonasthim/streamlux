@@ -54,7 +54,7 @@ def audio_target(binding, *, dial=False):
     name = settings.get("audio_target")
     if binding.kind == "audio_app":
         return name if isinstance(name, str) and name else None
-    if dial:
+    if dial or (binding.kind == "audio_device" and settings.get("mixer_system") is True):
         if binding.kind in {"mute", "volume"}:
             return "output", ""
         if binding.kind == "audio_device" and settings.get("audio_reassign") is not True:
