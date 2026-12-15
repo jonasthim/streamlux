@@ -201,6 +201,8 @@ When a dial uses several audio targets, each action shows its own level or mute 
 
 A named audio device keeps the name shown in the picker when you save its binding. Open an older binding and select the device in the picker to replace a PipeWire ID with its display name. You can also give the action a custom title.
 
+The audio device picker updates as inputs and outputs connect or disconnect. Devices with the same display name include their PipeWire IDs, and a saved device shows as unavailable until it returns.
+
 A volume dial shows its current level and mute state in the editor, on-screen controls, and the Stream Deck + strip. A default-device dial follows the current Linux input or output. A dial assigned to a named device follows that device when it returns after disconnecting. When the actions address different audio targets, each turn shows its own target and state in the on-screen tooltip.
 
 Imported Elgato **Manual Software Detection** volume dials and keys use the native Linux audio controls. To link an imported dial to a Linux playback application, open its press binding, choose the application, and save with **Use this target for both turns and mute** enabled. The picker updates as applications start or stop playback. Imported **System** volume actions use the default Linux playback output.

@@ -1,4 +1,4 @@
-"""Track playback mixer changes for the controls currently on display."""
+"""Track PipeWire devices and playback for the controls currently on display."""
 
 import json
 from dataclasses import dataclass
@@ -156,7 +156,9 @@ class AudioMonitor:
         self.changed = changed
         self.targets = set()
         self.discover = False
+        self.device_kind = None
         self.applications = {}
+        self.devices = {}
         self.playing = frozenset()
         self.status = None
         self.readings = {}
@@ -173,18 +175,19 @@ class AudioMonitor:
         self.device_batch = None
         self.device_dirty = False
 
-    def watch(self, targets, *, discover=False):
-        if targets == self.targets and discover == self.discover:
+    def watch(self, targets, *, discover=False, device_kind=None):
+        if (targets, discover, device_kind) == (self.targets, self.discover, self.device_kind):
             return
         self.targets = targets
         self.discover = discover
+        self.device_kind = device_kind
         devices = {target for target in targets if isinstance(target, tuple)}
         if devices != self.device_targets:
             self.device_targets = devices
             self.device_readings = {target: value for target, value in self.device_readings.items() if target in devices}
             self.queue_device_read()
             self.watch_defaults()
-        if not targets and not discover:
+        if not targets and not discover and device_kind is None:
             self.stop_process()
             if self.retry_source is not None:
                 GLib.source_remove(self.retry_source)
@@ -344,7 +347,7 @@ class AudioMonitor:
     def disconnected(self):
         self.stop_process()
         self.publish_status(UNAVAILABLE)
-        if self.targets or self.discover:
+        if self.targets or self.discover or self.device_kind is not None:
             self.retry_source = GLib.timeout_add_seconds(RETRY_SECONDS, self.start)
 
     def stop_process(self):
@@ -374,13 +377,18 @@ class AudioMonitor:
         playing = frozenset(target for target in roster if applications[target].playing)
         readings = {target: summarize_application(applications.get(target)) if isinstance(target, str)
                     else self.device_readings.get(target, CHECKING) for target in targets}
-        self.publish(readings, roster, None, playing=playing)
+        devices = audio_nodes(self.device_kind, self.entries.values()) if self.device_kind is not None else None
+        self.publish(readings, roster, None, playing=playing, devices=devices)
 
     def publish_status(self, reading):
         self.publish(dict.fromkeys(self.targets, reading), {}, reading)
 
-    def publish(self, readings, applications, status, *, playing=frozenset()):
-        if (readings, applications, status, playing) != (self.readings, self.applications, self.status, self.playing):
+    def publish(self, readings, applications, status, *, playing=frozenset(), devices=None):
+        devices = devices or {}
+        if (readings, applications, status, playing, devices) != (
+            self.readings, self.applications, self.status, self.playing, self.devices,
+        ):
             self.readings, self.applications, self.status = readings, applications, status
             self.playing = playing
+            self.devices = devices
             self.changed()

@@ -8,7 +8,6 @@ from .audio_devices import (
     MEDIA_CLASSES,
     OPERATIONS,
     audio_adjustment,
-    list_devices,
 )
 from .audio_monitor import AudioMonitor, CHECKING
 from .volume_controller import ELGATO_VOLUME_ACTION, manual_volume_name, original_volume_action
@@ -41,8 +40,9 @@ class AudioTarget(Gtk.Button):
         owner = self.get_root()
         if owner is None:
             return
-        application = self.kind == "application"
-        title = "Choose playback application" if application else f"Choose audio {self.kind}"
+        kind = self.kind
+        application = kind == "application"
+        title = "Choose playback application" if application else f"Choose audio {kind}"
         dialog = Gtk.Dialog(title=title, modal=True, transient_for=owner, destroy_with_parent=True, default_width=390)
         dialog.add_css_class("streamlux")
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
@@ -103,25 +103,24 @@ class AudioTarget(Gtk.Button):
         dialog.connect("response", selected)
         owner_unmapped = owner.connect("unmap", lambda _: dialog.destroy())
         dialog.connect("unmap", lambda _: owner.disconnect(owner_unmapped))
-        if application:
-            last_result = None
+        last_result = None
 
-            def playback_changed():
-                nonlocal last_result
-                result = monitor.applications, monitor.status
-                if monitor.discover and result != last_result:
-                    last_result = result
-                    message = ("Reading PipeWire audio…" if monitor.status == CHECKING
-                               else monitor.status.text if monitor.status else "")
-                    received(monitor.applications, message)
+        def choices_changed():
+            nonlocal last_result
+            if monitor.status == CHECKING or not (monitor.discover or monitor.device_kind):
+                return
+            choices = monitor.applications if application else {
+                name: (node.label, name) for name, node in monitor.devices.items()
+            }
+            result = choices, monitor.status
+            if result != last_result:
+                last_result = result
+                received(choices, monitor.status.text if monitor.status else "")
 
-            monitor = AudioMonitor(playback_changed)
-            dialog.connect("map", lambda _: monitor.watch(set(), discover=True))
-            dialog.connect("unmap", lambda _: monitor.watch(set()))
+        monitor = AudioMonitor(choices_changed)
+        dialog.connect("map", lambda _: monitor.watch(set(), discover=application, device_kind=None if application else kind))
+        dialog.connect("unmap", lambda _: monitor.watch(set()))
         dialog.present()
-        if not application:
-            list_devices(self.kind, lambda choices, error: received(
-                {name: (node.label, name) for name, node in choices.items()}, error))
 
 
 class AudioField(Gtk.Box):

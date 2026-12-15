@@ -143,12 +143,11 @@ def exercise(work, runtime, desktop, compact):
         raise RuntimeError(f"Soundboard acceptance timed out. {win.activity[-6:] if win else ''}")
 
     wait_until(lambda: (runtime / "pipewire-0").is_socket())
-    create_sink(TARGET, "FixtureCapture")
     create_sink(OTHER, "FixtureOther")
     outputs = []
     list_devices("output", lambda choices, error: outputs.append(({name: node.label for name, node in choices.items()}, error)))
     wait_until(lambda: bool(outputs))
-    assert outputs == [({TARGET: "FixtureCapture", OTHER: "FixtureOther"}, None)], outputs
+    assert outputs == [({OTHER: "FixtureOther"}, None)], outputs
     medium = tone(work / "Clip with spaces.wav", 1.65)
     short = tone(work / "Short.wav", .28)
     workspace = work / "workspace.json"
@@ -179,6 +178,8 @@ def exercise(work, runtime, desktop, compact):
     dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Choose audio output")
     controls = dialog.get_content_area().get_first_child()
     picker = next(children(controls, Gtk.DropDown))
+    wait_until(lambda: picker.get_model().get_n_items() == 2)
+    create_sink(TARGET, "FixtureCapture")
     wait_until(lambda: picker.get_model().get_n_items() == 3)
     choices = picker.get_model()
     picker.set_selected([choices.get_string(i) for i in range(3)].index("FixtureCapture"))
@@ -202,6 +203,7 @@ def exercise(work, runtime, desktop, compact):
         wait_until(lambda: not win.soundboard.clips)
     recorded = [peak(path) for path in captures]
     assert recorded[0] in range(3400, 3801) and recorded[1] == 0, recorded
+    print("The open soundboard picker listed the newly connected output.")
     print("Selected output and gain verified from recorded samples", recorded)
 
     countdown = Binding("countdown", "Tea", "1")
@@ -337,7 +339,17 @@ def exercise_devices(win, wait_until, children):
     kinds = combo.get_model()
     combo.set_selected([kinds.get_string(i) for i in range(kinds.get_n_items())].index("Control audio device"))
     audio = next(children(win.editor, AudioField))
-    choose_output(audio, "FixtureCapture")
+    dialog, picker = output_picker(audio)
+    picker.set_selected([item.get_string() for item in picker.get_model()].index("FixtureCapture"))
+    duplicate = "streamlux-test-a-duplicate"
+    create_sink(duplicate, "FixtureCapture")
+    wait_until(lambda: picker.get_model().get_n_items() == 4)
+    assert picker.get_selected_item().get_string() == f"FixtureCapture · {TARGET}"
+    duplicate_id = list_nodes("output")[duplicate]
+    subprocess.run(["pw-cli", "destroy", duplicate_id], check=True, capture_output=True, timeout=5)
+    wait_until(lambda: picker.get_model().get_n_items() == 3)
+    assert picker.get_selected_item().get_string() == "FixtureCapture"
+    dialog.response(Gtk.ResponseType.OK)
     audio.operation.set_selected(1)
     audio.amount.set_value(32)
     saved = save_device_key()
@@ -392,18 +404,20 @@ def exercise_devices(win, wait_until, children):
     subprocess.run(["pw-cli", "destroy", ids[TARGET]], check=True, capture_output=True, timeout=5)
     dialog, picker = output_picker(next(children(win.editor, AudioField)))
     assert picker.get_selected_item().get_string() == "FixtureCapture (unavailable)"
-    dialog.response(Gtk.ResponseType.CANCEL)
     win.trigger(binding("mute"), 1)
     wait_until(settled)
     assert any(error and f"Audio device {TARGET} is unavailable" in message
                for message, error in win.activity), win.activity[-4:]
     assert value(OTHER) == "Volume: 0.80" and value(mic) == "Volume: 0.45 [MUTED]"
     create_sink(TARGET, "FixtureCapture")
+    wait_until(lambda: picker.get_selected_item().get_string() == "FixtureCapture")
+    dialog.response(Gtk.ResponseType.CANCEL)
     ids.update(list_nodes("output"))
     win.trigger(binding("set", amount="27"), 1)
     wait_until(settled)
     assert value(TARGET).startswith("Volume: 0.27"), value(TARGET)
     print("The named device survived save and reopen, fallback to default, and temporary unavailability.")
+    print("The open device picker followed connections, disambiguated duplicate names, and kept its selection.")
     print("Audio device editor, counted dial turns, microphone isolation, missing device, and reconnection passed")
 
 
