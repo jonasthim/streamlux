@@ -230,6 +230,98 @@ def exercise_dial_arrangement(win, wait_until):
     assert win.workspace.brightness == initial_brightness
 
 
+def exercise_dial_clipboard(win):
+    from PIL import Image
+
+    from streamlux.importer import store_image
+    from streamlux.model import Binding, DialStack, Page, Profile, Store
+    from streamlux.ui import Gtk
+
+    source = Profile("Source dials", preview_model="Stream Deck +")
+    root = source.page
+    folder = Page("Cue folder", parent=root.id)
+    nested = Page("Notes", parent=folder.id)
+    other = Page("Unrelated page")
+    same_profile_target = Page("Other deck page")
+    source.pages.extend((folder, nested, other, same_profile_target))
+    folder.keys.update({"0,0": Binding("back"), "1,0": Binding("page", value=nested.id)})
+    nested.keys["0,0"] = Binding("page", "Return to deck", root.id)
+    pixels = io.BytesIO()
+    Image.new("RGB", (4, 4), "navy").save(pixels, format="PNG")
+    image = store_image(win.store.images, pixels.getvalue())
+    stack = DialStack([
+        {"press": Binding("page", "Open cue folder", folder.id, image),
+         "cw": Binding("volume", "Raise", "7"), "ccw": Binding("volume", "Lower", "3")},
+        {"press": Binding("page", "Unrelated page", other.id)},
+    ], selected=1, show_indicator=False)
+    source.pinned.dial_stacks["0"] = stack
+
+    recipient = Profile("Recipient dials", preview_model="Stream Deck +")
+    target = recipient.page
+    recipient.pinned.dials["3:press"] = Binding("mute", "Pinned output")
+    win.workspace.profiles.extend((source, recipient))
+
+    def select_profile(profile):
+        win.workspace.profile_id = profile.id
+        win.refresh()
+
+    def sharing_button(index, name):
+        win.pick("dials", f"{index}:press")
+        child = win.editor.get_first_child()
+        while child is not None and not (
+                isinstance(child, Gtk.MenuButton) and child.get_label() == "Share action"):
+            child = child.get_next_sibling()
+        assert child is not None
+        item = child.get_popover().get_child().get_first_child()
+        while item is not None:
+            if isinstance(item, Gtk.Button) and item.get_label() == name:
+                return item
+            item = item.get_next_sibling()
+        raise AssertionError(f"Missing {name} in the dial editor")
+
+    select_profile(source)
+    sharing_button(0, "Copy dial").emit("clicked")
+    stack.layers[0]["cw"].value = "99"
+    folder.name = "Changed after copying"
+    win.choose_page(same_profile_target)
+    sharing_button(2, "Paste dial").emit("clicked")
+    assert win.page.dial_stacks["2"].layers[1]["press"].value == other.id
+    assert win.activity[-1][0] == "Pasted dial 3"
+    select_profile(recipient)
+    assert not sharing_button(3, "Paste dial").get_sensitive()
+    sharing_button(1, "Paste dial").emit("clicked")
+    assert win.selection == ("dials", "1:press")
+    assert not sharing_button(1, "Paste dial").get_sensitive()
+
+    copied = target.dial_stacks["1"]
+    assert copied.selected == 1 and not copied.show_indicator
+    assert (copied.layers[0]["cw"].value, copied.layers[0]["ccw"].value) == ("7", "3")
+    assert copied.layers[0]["press"].image == image
+    assert copied.layers[1]["press"].value == other.id
+    assert "page shortcut" in win.activity[-1][0]
+    new_folder = next(page for page in recipient.pages if page.id == copied.layers[0]["press"].value)
+    new_nested = next(page for page in recipient.pages if page.id == new_folder.keys["1,0"].value)
+    assert new_folder.name == "Cue folder"
+    assert (new_folder.parent, new_nested.parent) == (target.id, new_folder.id)
+    assert new_nested.keys["0,0"].value == target.id
+    assert new_folder.id != folder.id and new_nested.id != nested.id
+    win.trigger(copied.layers[0]["press"], 1)
+    assert win.page.id == new_folder.id
+    win.trigger(new_folder.keys["0,0"], 1)
+    assert win.page.id == target.id
+
+    sharing_button(2, "Paste dial").emit("clicked")
+    second_folder = target.dial_stacks["2"].layers[0]["press"].value
+    assert second_folder != new_folder.id
+    win.change_history(True)
+    assert not win.page.has_dial(2) and all(page.id != second_folder for page in win.profile.pages)
+    win.change_history(False)
+    saved = Store(win.store.path).load().profile
+    assert saved.page.dial_stacks["2"].layers[0]["press"].value == second_folder
+    assert any(page.id == second_folder and page.parent == target.id for page in saved.pages)
+    assert saved.pinned.dials["3:press"].title == "Pinned output"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", type=Path, required=True)
@@ -991,6 +1083,8 @@ def exercise(directory, desktop, compact):
         assert forced.deck_assignments[moved.identity.sdk_id].brightness == 33
         exercise_dial_arrangement(win, wait_until)
         print(f"{desktop}: duplicated a dial and stack, swapped complete controls, undid and redid, and preserved pins")
+        exercise_dial_clipboard(win)
+        print(f"{desktop}: copied a complete dial between profiles, rebased nested folders and restored the paste through undo and redo")
     finally:
         app.close_application()
     print(f"{desktop}: restored USB profile, page and brightness per device across restart, relocation and backup")

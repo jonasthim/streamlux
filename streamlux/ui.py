@@ -27,7 +27,7 @@ from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
 from .action_status import LIVE_STATUSES
-from .action_sharing import ACTION_EXTENSION, copy_control, export_action, prepare_action
+from .action_sharing import ACTION_EXTENSION, copy_control, copy_folders, export_action, prepare_action
 from .actions import (
     ACTIONS,
     APPLICATION_ACTIONS,
@@ -497,6 +497,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.usb_artwork_source = None
         self.note_source = None
         self.clipboard = None
+        self.dial_clipboard = None
         self.drag_token = uid()
         self.activity = []
         self.monitor_input = False
@@ -3570,12 +3571,15 @@ class MainWindow(Gtk.ApplicationWindow):
             description = "swap dials" if occupied else "move dial"
             message = (f"Swapped dials {source + 1} and {target + 1}" if occupied
                        else f"Moved dial {source + 1} to dial {target + 1}")
+        self.select_arranged_dial(target)
+        return self.commit_edit(description, before, message)
+
+    def select_arranged_dial(self, target):
         self.dial_index = target
         self.dial_mode = next((mode for mode in DIAL_MODES
                               if (binding := self.page.dial_binding(target, mode)) and binding.kind != "empty"), "press")
         self.selection = ("dials", f"{target}:{self.dial_mode}")
         self.dial_layer_selection = None
-        return self.commit_edit(description, before, message)
 
     def dial_arrangement_targets(self, source):
         return [index for index in range(self.editor_layout.dials)
@@ -3626,6 +3630,42 @@ class MainWindow(Gtk.ApplicationWindow):
             self.clipboard = deepcopy(binding)
             self.flash("Binding copied")
             self.build_editor()
+
+    def copy_complete_dial(self, profile, page, index):
+        source = profile.dial_source(page, index)
+        if not source.has_dial_actions(index):
+            return
+        control = Page(page.name)
+        copy_control(source, "dials", f"{index}:press", control, "0:press")
+        self.dial_clipboard = Profile(control.name, pages=[control, *copy_folders(profile, page, control)])
+        self.flash(f"Copied dial {index + 1}")
+        self.build_editor()
+
+    def can_paste_dial(self, profile, page, index):
+        return (self.dial_clipboard is not None and profile is self.profile and page is self.page
+                and not profile.readonly and 0 <= index < self.editor_layout.dials
+                and not page.has_dial(index) and not profile.pinned.has_dial(index))
+
+    def paste_complete_dial(self, profile, page, index):
+        if not self.can_paste_dial(profile, page, index):
+            return
+        clip = self.dial_clipboard
+        staged = Page(page.name, id=page.id)
+        copy_control(clip.page, "dials", "0:press", staged, f"{index}:press")
+        folders = copy_folders(clip, clip.page, staged)
+        page_ids = {item.id for item in (*profile.pages, *folders)}
+        missing = sum(step.kind == "page" and step.value not in page_ids
+                      for item in (staged, *folders) for binding in item.bindings() for step in binding.walk())
+        before = self.workspace.snapshot()
+        page.dials.update(staged.dials)
+        page.dial_stacks.update(staged.dial_stacks)
+        profile.pages.extend(folders)
+        self.select_arranged_dial(index)
+        message = f"Pasted dial {index + 1}"
+        if missing:
+            message += ". Reassign page shortcuts to pages in this profile" if missing > 1 else (
+                ". One page shortcut needs a destination in this profile")
+        self.commit_edit("paste dial", before, message)
 
     def paste_binding(self):
         if not self.clipboard:
@@ -5768,6 +5808,20 @@ class MainWindow(Gtk.ApplicationWindow):
         popover.set_child(options)
         menu.set_popover(popover)
 
+        if group == "dials":
+            index = int(address.partition(":")[0])
+
+            def use_clipboard(action):
+                popover.popdown()
+                action(profile, page, index)
+
+            copy = button("Copy dial", lambda _: use_clipboard(self.copy_complete_dial), "quiet")
+            copy.set_sensitive(profile.dial_source(page, index).has_dial_actions(index))
+            options.append(copy)
+            paste = button("Paste dial", lambda _: use_clipboard(self.paste_complete_dial), "quiet")
+            paste.set_sensitive(self.can_paste_dial(profile, page, index))
+            options.append(paste)
+
         def choose_export(extension, title, exporter):
             popover.popdown()
 
@@ -5795,7 +5849,7 @@ class MainWindow(Gtk.ApplicationWindow):
             binding = profile.key_binding(page, address)
             can_export = binding is not None and binding.kind != "empty"
         else:
-            can_export = self.editor_dial_source().has_dial(self.dial_index)
+            can_export = profile.dial_source(page, index).has_dial_actions(index)
         export = button("Export action", lambda _: choose_export(ACTION_EXTENSION, "Export action", export_action),
                         "quiet")
         export.set_sensitive(can_export)
