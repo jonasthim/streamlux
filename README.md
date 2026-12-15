@@ -18,7 +18,9 @@ For the Arch `makepkg -si` workflow, download the **`streamlux-bin-…-aur.tar.g
 
 For the AppImage, make the file executable and run it with `--install-desktop`. For the `-linux.tar.gz` portable build, unpack it into its own directory and run `./usr/bin/streamlux --install-desktop` there. Both add **Streamlux (Portable)** and use the host's Python and desktop libraries. Keep the registered executable at that location. If you pinned a previous portable entry, pin **Streamlux (Portable)** after registering it.
 
-When the installed app starts, it restores the native menu entry if an older Streamlux launcher overrides it. The recognized old entry is kept under `$XDG_DATA_HOME/streamlux/launcher-backups`. Quit any running copy with **Ctrl Q** before opening a newly installed version. If the menu still opens the old copy, start `/usr/bin/streamlux` from your terminal. [Release verification](docs/releases.md)
+When the installed app starts, it restores the native menu entry if an older Streamlux launcher overrides it. The recognized old entry is kept under `$XDG_DATA_HOME/streamlux/launcher-backups`.
+
+If Streamlux is running during an upgrade, opening it from the menu brings that instance forward. Use **Ctrl Q** in the editor or **Quit Streamlux** from the tray, then reopen **Streamlux** to start the installed version. From a terminal in the same desktop session, `gapplication action dev.streamlux.Streamlux quit` also closes the running instance. If the menu still opens an older copy after quitting, run `/usr/bin/streamlux` to open the system package directly. [Release verification](docs/releases.md)
 
 Run `streamlux --doctor` to see which copy your shell and app menu find, which supported USB decks are detected, and whether your user has read and write permission on each USB device node. The same option works with the AppImage and portable launcher and can run from a terminal without a display.
 
@@ -361,6 +363,8 @@ Streamlux writes its workspace, imported media, and installed plugins under `$XD
 
 To check a connected Stream Deck + or + XL, open **Activity → USB device check**. Follow the prompts for a key press, both dial directions, a dial press, and a short touch-strip tap. The two columns show which controls registered before and after reconnect. Confirm **CHECK 1** on the deck, unplug it, and wait for Streamlux to ask you to reconnect it. Confirm **CHECK 2** and repeat the inputs after reconnecting. Check that the keys and touch strip show your profile at the brightness displayed in Activity. **Save test report** exports both input passes and the display confirmations as JSON. After reopening the app, use **Save last completed check** to export the most recent completed report.
 
-Stream Deck + hardware verification covers USB writes to the keys, touch strip, and brightness. The packaged desktop tests simulate HID input and reconnect on the + and + XL. Hands-on input and physical reconnect verification remain open. A fixture using Elgato's Node SDK 3.0.8 exercises registration, key and dial events, settings, and title updates. See [the compatibility notes](docs/compatibility.md) for the Stream Deck 8.0 analysis.
+An earlier Stream Deck + hands-on run verified both dial directions, key and strip input, physical reconnect, and brightness recovery. The packaged desktop tests simulate HID input and reconnect on the + and + XL. Hands-on testing of the current build remains open. [Hardware acceptance](docs/releases.md#acceptance)
+
+A fixture using Elgato's Node SDK 3.0.8 exercises registration, key and dial events, settings, and title updates. [Stream Deck compatibility](docs/compatibility.md)
 
 Original code is available under the [MIT license](LICENSE). The bundled Inter and JetBrains Mono fonts retain their OFL notices.
