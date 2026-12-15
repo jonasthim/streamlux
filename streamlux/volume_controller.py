@@ -4,6 +4,8 @@ import re
 from dataclasses import replace
 from pathlib import PureWindowsPath
 
+from .actions import signed_step
+
 ELGATO_VOLUME_ACTION = "elgato_volume_action"
 ELGATO_MANUAL_VOLUME = "elgato_manual_volume"
 ELGATO_AUTO_VOLUME = "elgato_auto_volume"
@@ -95,16 +97,27 @@ def import_manual_volume(source, *, encoder):
 
 
 def export_manual_volume(binding, *, dial_step=None):
-    if binding.kind not in {"audio_app", "audio_device"} or not (source := original_manual_volume(binding.settings)):
+    kind, settings = binding.kind, binding.settings
+    if kind not in {"volume", "audio_app", "audio_device"}:
         return None
+    mode = "adjust" if kind == "volume" else settings.get("audio_operation")
+    source = original_manual_volume(settings)
+    if source is None:
+        default_output = (kind == "audio_device" and settings.get("audio_kind") == "output"
+                          and settings.get("audio_target") == "" and not settings.get("audio_reassign")
+                          and settings.get("deviceId", "default") == "default" and mode in {"adjust", "set"})
+        if dial_step is not None or not (kind == "volume" or default_output):
+            return None
+        source = {"application": {"executableFile": "System", "originalExecutableFile": "System",
+                                  "displayName": "System"}}
     if dial_step is not None:
         step = _volume_amount(dial_step, 1)
         return {**source, "controller": "Encoder", "volumeStep": step} if step is not None else None
-    mode = binding.settings.get("audio_operation")
     if mode == "toggle":
         return {**source, "controller": "Keypad", "volumeChange": "mute"}
-    if mode == "adjust" and (step := _volume_amount(binding.value, -100)) not in (None, "0"):
+    value = str(signed_step(binding.value)) if kind == "volume" else binding.value
+    if mode == "adjust" and (step := _volume_amount(value, -100)) not in (None, "0"):
         return {**source, "controller": "Keypad", "volumeChange": mode, "volumeStep": step}
-    if mode == "set" and (amount := _volume_amount(binding.value, 0)) is not None:
+    if mode == "set" and (amount := _volume_amount(value, 0)) is not None:
         return {**source, "controller": "Keypad", "volumeChange": mode, "volume": amount}
     return None

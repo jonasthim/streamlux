@@ -123,7 +123,6 @@ from .storage import atomic_file
 from .title_style import TitleStyle
 from .volume_controller import (
     ELGATO_AUTO_VOLUME,
-    ELGATO_MANUAL_VOLUME,
     VOLUME_AUTO,
     VOLUME_CONTROLLER,
     VOLUME_MANUAL,
@@ -576,7 +575,7 @@ class ActionPackage:
             operation = next(index for index, pair in MEDIA.items() if pair == (kind, value))
             return self.record(SYSTEM + "multimedia", binding, {"actionIdx": operation})
         if kind == "volume":
-            raise ValueError("Custom volume steps require matching turns and a mute press on a Windows dial")
+            return self.record(VOLUME_MANUAL, binding, export_manual_volume(binding), name="Manual Software Detection")
         if (kind, value) in ELGATO_BRIGHTNESS_OPERATIONS.values():
             operation = next(index for index, pair in ELGATO_BRIGHTNESS_OPERATIONS.items() if pair == (kind, value))
             return self.record(ELGATO_BRIGHTNESS, binding, {"actionIdx": operation})
@@ -751,7 +750,7 @@ class ActionPackage:
                 binding = replace(binding, value=str(-step if mode == "ccw" else step))
             if binding and mode == "ccw" and binding.kind == "brightness":
                 binding = replace(binding, value=str(-int(binding.value)))
-            if (binding and mode == "ccw" and ELGATO_MANUAL_VOLUME in binding.settings
+            if (binding and mode == "ccw" and binding.kind in {"audio_app", "audio_device"}
                     and binding.settings.get("audio_operation") == "adjust" and export_manual_volume(binding)):
                 binding = replace(binding, value=str(-int(binding.value)))
             children.append(self.action(binding, current, key_hold=False) if binding else None)

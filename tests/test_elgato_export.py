@@ -1621,8 +1621,55 @@ class ElgatoExportTests(unittest.TestCase):
             self.assertEqual(placement.dials["2:press"].settings["audio_operation"], "toggle")
             self.assertEqual([placement.dials[f"2:{mode}"].value for mode in ("cw", "ccw")], ["7", "7"])
             profile.page.dials["1:ccw"].value = "3"
-            with self.assertRaisesRegex(ValueError, "matching turns and a mute press"):
-                export_elgato_action(share, store, profile, profile.page, "dials", "1:press")
+            export_elgato_action(share, store, profile, profile.page, "dials", "1:press")
+            placement, _, _ = prepare_action(share, Page("Recipient"), "dials", "2:press")
+            self.assertEqual(placement.dials["2:press"].kind, "mute")
+            self.assertEqual([placement.dials[f"2:{mode}"].value for mode in ("cw", "ccw")], ["7", "3"])
+
+    def test_default_playback_actions_keep_asymmetric_turns_and_custom_press(self):
+        output = {"audio_kind": "output", "audio_target": ""}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = Store(root / "workspace.json")
+            profile = Profile("Asymmetric volume")
+            page = profile.page
+            page.dials["0:ccw"] = Binding("audio_device", "Lower 3", "3", settings={
+                **output, "audio_operation": "adjust"})
+            page.dials["0:press"] = Binding("audio_device", "Reset to 45", "45", settings={
+                **output, "audio_operation": "set"})
+            page.dials["0:cw"] = Binding("volume", "Raise 7", "7")
+            page.keys["0,0"] = Binding("volume", "Lower 8", "-8")
+            page.keys["1,0"] = Binding("audio_device", "Default input", "7", settings={
+                "audio_kind": "input", "audio_target": "", "audio_operation": "adjust"})
+            page.keys["2,0"] = Binding("audio_device", "Named output", "7", settings={
+                **output, "audio_target": "test.named.output", "audio_operation": "adjust"})
+
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertEqual(len(plan.omissions), 2)
+            destination = root / "Volume.streamDeckProfile"
+            plan.save(destination, compatible_only=True)
+            with zipfile.ZipFile(destination) as archive:
+                actions = next(controller["Actions"] for path in archive.namelist()
+                               if path.endswith("/manifest.json")
+                               for controller in json.loads(archive.read(path)).get("Controllers", [])
+                               if controller["Type"] == "Encoder" and controller.get("Actions"))
+            dial = actions["0,0"]
+            self.assertEqual(dial["UUID"], ADAPTOR)
+            for record, (mode, field, value) in zip(dial["Actions"],
+                                                     (("adjust", "volumeStep", "-3"),
+                                                      ("set", "volume", "45"),
+                                                      ("adjust", "volumeStep", "7")), strict=True):
+                settings = record["Settings"]
+                self.assertEqual((record["UUID"], settings["controller"]), (VOLUME_MANUAL, "Keypad"))
+                self.assertEqual(settings["application"]["executableFile"], "System")
+                self.assertEqual((settings["volumeChange"], settings[field]), (mode, value))
+            restored, = read_profiles(destination)
+            for mode, operation, value in (("press", "set", "45"), ("cw", "adjust", "7"), ("ccw", "adjust", "3")):
+                binding = restored.page.dial_binding(0, mode)
+                self.assertEqual((binding.kind, binding.value), ("audio_device", value))
+                self.assertEqual(binding.settings["audio_operation"], operation)
+                self.assertEqual({key: binding.settings[key] for key in output}, output)
+            self.assertEqual(restored.page.keys["0,0"].value, "-8")
 
     def test_action_recovers_omitted_plugin_owner_from_archive_dependencies(self):
         with tempfile.TemporaryDirectory() as temporary:
