@@ -109,6 +109,21 @@ class PlaybackApplicationsTest(unittest.TestCase):
         reading = summarize_application(playback_applications(graph)["id:org.streamlux.Player"])
         self.assertEqual(reading, AudioReading("Some muted", "amber", "50–70%", 70))
 
+    def test_monitor_reports_running_playback_even_when_muted(self):
+        changes = []
+        monitor = AudioMonitor(lambda: changes.append(monitor.playing))
+        monitor.discover = True
+        props = {"media.class": "Stream/Output/Audio", "application.id": "org.streamlux.Player"}
+        node = {"id": 10, "type": "PipeWire:Interface:Node",
+                "info": {"props": props, "state": "running", "params": {"Props": [{"mute": True}]}}}
+        monitor.apply_batch([node])
+        monitor.publish_graph()
+        self.assertEqual(monitor.playing, {"id:org.streamlux.Player"})
+        monitor.apply_batch([{**node, "info": {**node["info"], "state": "idle"}}])
+        monitor.publish_graph()
+        self.assertEqual(changes, [{"id:org.streamlux.Player"}, set()])
+        self.assertIn("id:org.streamlux.Player", monitor.applications)
+
     def test_audio_title_flattens_multiline_binding_labels(self):
         self.assertEqual(audio_title(Binding("audio_app", "Music\nplayer")), "Music player")
 

@@ -39,19 +39,25 @@ def key_groups(layout):
 
 
 class ApplicationMixer:
-    def __init__(self, *, include_system=False, step=DEFAULT_MIXER_STEP):
+    def __init__(self, *, include_system=False, step=DEFAULT_MIXER_STEP, active_only=False):
         self.profile = Profile(MIXER_TITLE)
         self.layout = None
         self.roster = {}
         self.status = None
         self.include_system = include_system
         self.step = str(step)
+        self.active_only = active_only
+        self.playing = frozenset() if active_only else None
 
-    def update(self, layout, applications, status):
+    def update(self, layout, applications, status, *, playing=()):
         # A slot keeps its app throughout the mixer session, including playback interruptions.
+        playing = frozenset(playing) if self.active_only else None
+        if playing is not None:
+            applications = {key: info for key, info in applications.items() if key in playing}
         entries = sorted(applications.items(), key=lambda item: (item[1][0].casefold(), item[0]))
-        changed = layout != self.layout or any(self.roster.get(key) != info for key, info in entries)
-        if not changed and (self.roster or status == self.status):
+        changed = (layout != self.layout or playing != self.playing
+                   or any(self.roster.get(key) != info for key, info in entries))
+        if not changed and (status == self.status or self.roster and not self.active_only):
             return False
         old_pages = self.profile.pages
         position = old_pages.index(self.profile.page)
@@ -59,6 +65,7 @@ class ApplicationMixer:
             anchor = position * (len(key_groups(self.layout)) or 1)
             position = anchor // (len(key_groups(layout)) or 1)
         self.layout, self.status = layout, status
+        self.playing = playing
         self.roster.update(entries)
         pages = self.build_pages()
         for index, page in enumerate(pages):
@@ -77,20 +84,24 @@ class ApplicationMixer:
         count = layout.rows * layout.columns
         compact = not groups and count >= 3
         labels = Counter(label for label, _ in self.roster.values())
-        applications = [(identity, f"{label} · {detail}" if labels[label] > 1 else label)
-                        for identity, (label, detail) in self.roster.items()]
+        applications = [
+            (identity, f"{label} · {detail}" if labels[label] > 1 else label)
+            if self.playing is None or identity in self.playing else None
+            for identity, (label, detail) in self.roster.items()
+        ]
         if self.include_system:
             applications.insert(0, (None, SYSTEM_VOLUME))
         total = max(1, (len(applications) + capacity - 1) // capacity)
+        empty_page = self.status or ("No apps playing on this page" if any(applications) else "No apps playing audio")
         pages = []
         for position in range(total):
-            title = f"{position + 1} of {total}" if applications else self.status or "No apps playing audio"
-            page = Page(title)
             apps = applications[position * capacity:(position + 1) * capacity]
+            has_apps = any(apps)
+            page = Page(f"{position + 1} of {total}" if has_apps else empty_page)
             previous = Binding("previous", "Previous apps") if position else Binding()
             following = Binding("next", "Next apps") if position + 1 < total else Binding()
             back = Binding("back", "Exit mixer")
-            if compact and apps:
+            if compact and has_apps:
                 identity, name = apps[0]
                 self.set_key(page, 0, Binding("key_gestures", "Lower · hold to exit", steps=[
                     mixer_binding(identity, name, "adjust", f"-{self.step}"), previous, back]))
@@ -98,7 +109,10 @@ class ApplicationMixer:
                 self.set_key(page, 2, Binding("key_gestures", "Raise · hold to exit", steps=[
                     mixer_binding(identity, name, "adjust", self.step), following, back]))
             else:
-                for index, (keys, (identity, name)) in enumerate(zip(groups, apps)):
+                for index, (keys, app) in enumerate(zip(groups, apps)):
+                    if app is None:
+                        continue
+                    identity, name = app
                     mute = mixer_binding(identity, name, "toggle")
                     if layout.dials:
                         self.set_key(page, keys[0], mute)
@@ -115,7 +129,7 @@ class ApplicationMixer:
                     for key, binding in zip(range(max(0, count - 3), count), (previous, back, following)):
                         if binding.kind != "empty":
                             self.set_key(page, key, binding)
-                if not apps and count >= 3:
+                if not has_apps and count >= 3:
                     message = self.status or "Play audio"
                     key = 0 if count > 3 else 2
                     self.set_key(page, key, Binding("empty", message, show_title=False,

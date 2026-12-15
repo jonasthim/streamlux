@@ -45,6 +45,26 @@ class ApplicationMixerTest(unittest.TestCase):
         self.assertEqual(mixer.profile.page.keys["1,0"].settings["audio_target"], "Video")
         self.assertEqual([mixer_step_key(mixer.profile.page.keys[f"{column},0"]) for column in (0, 2)], ["−", "+"])
 
+    def test_active_only_reserves_the_slots_of_stopped_apps(self):
+        mixer = ApplicationMixer(active_only=True, include_system=True)
+        layout = PREVIEWS[0]
+        apps = {"Browser": ("Browser", "org.example.browser"), "Music": ("Music", "org.example.music"),
+                "Idle": ("Idle", "org.example.idle")}
+
+        def targets():
+            return [audio_target(mixer.profile.page.dial_binding(index, "press")) for index in range(4)]
+
+        mixer.update(layout, apps, None, playing={"Browser", "Music"})
+        self.assertEqual(targets(), [("output", ""), "Browser", "Music", None])
+        self.assertTrue(mixer.update(layout, apps, None, playing={"Music"}))
+        self.assertEqual(targets(), [("output", ""), None, "Music", None])
+        apps["Call"] = ("Call", "org.example.call")
+        self.assertTrue(mixer.update(layout, apps, None, playing={"Music", "Call"}))
+        self.assertEqual(targets(), [("output", ""), None, "Music", "Call"])
+        self.assertTrue(mixer.update(layout, apps, None, playing={"Browser", "Music", "Call"}))
+        self.assertEqual(targets(), [("output", ""), "Browser", "Music", "Call"])
+        self.assertFalse(mixer.update(layout, apps, None, playing={"Browser", "Music", "Call"}))
+
     def test_pedal_has_volume_mute_navigation_and_exit(self):
         mixer = ApplicationMixer()
         mixer.update(Layout("Pedal", 1, 3), {"One": ("One", "app.One"), "Two": ("Two", "app.Two")}, None)

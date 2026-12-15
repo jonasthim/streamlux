@@ -46,6 +46,7 @@ class AudioApplication:
     label: str
     detail: str
     streams: list[PlaybackStream]
+    playing: bool = False
 
 
 def _process(args, done):
@@ -185,6 +186,7 @@ def playback_applications(graph):
         percent = round(100 * cbrt(max(0, volume))) if type(volume) in {int, float} and isfinite(volume) else None
         application = applications.setdefault(identity, AudioApplication(name or app_id or binary, app_id or binary, []))
         application.streams.append(PlaybackStream(node, mixer.get("mute"), percent))
+        application.playing |= info.get("state") == "running"
     return applications
 
 

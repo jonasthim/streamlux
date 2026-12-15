@@ -1035,7 +1035,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if enabled != (view.mixer is not None):
             options = settings or {}
             view.mixer = (ApplicationMixer(include_system=options.get("mixer_include_system") is True,
-                                           step=mixer_step(options)) if enabled else None)
+                                           step=mixer_step(options),
+                                           active_only=options.get("mixer_active_only") is True) if enabled else None)
             view.key_gestures.cancel()
             view.clear_presses()
             self.sequences.stop(deck_only=True, device=view)
@@ -1643,7 +1644,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         monitor = self.audio_monitor
         status = monitor.status.text if monitor.status else None
-        changed = view.mixer.update(self.deck_layout(view), monitor.applications, status)
+        changed = view.mixer.update(self.deck_layout(view), monitor.applications, status, playing=monitor.playing)
         if changed:
             view.key_gestures.cancel()
         return changed
@@ -3965,6 +3966,10 @@ class MainWindow(Gtk.ApplicationWindow):
         mixer_system = Gtk.CheckButton(label="Include system volume",
                                        active=binding.settings.get("mixer_include_system") is True)
         mixer_options.append(mixer_system)
+        mixer_active = Gtk.CheckButton(label="Show only apps with active playback",
+                                       active=binding.settings.get("mixer_active_only") is True)
+        mixer_active.set_tooltip_text("Each app keeps its slot until you exit the mixer.")
+        mixer_options.append(mixer_active)
         step_row = box(spacing=8)
         step_row.append(label("Volume step (%)"))
         mixer_amount = Gtk.SpinButton.new_with_range(1, 25, 1)
@@ -4498,6 +4503,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 mixer_amount.update()
                 action_settings = {"mixer_include_system": mixer_system.get_active(),
                                    "mixer_step": mixer_amount.get_value_as_int()}
+                if mixer_active.get_active():
+                    action_settings["mixer_active_only"] = True
             elif kind in PLAYBACK_ACTIONS:
                 argument, action_settings = "", media.read()
             elif kind == "window_layout":

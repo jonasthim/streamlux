@@ -151,6 +151,7 @@ class AudioMonitor:
         self.targets = set()
         self.discover = False
         self.applications = {}
+        self.playing = frozenset()
         self.status = None
         self.readings = {}
         self.entries = {}
@@ -364,14 +365,16 @@ class AudioMonitor:
         applications = playback_applications(self.entries.values())
         targets = self.targets | applications.keys() if self.discover else self.targets
         roster = {target: (app.label, app.detail) for target, app in applications.items()} if self.discover else {}
+        playing = frozenset(target for target in roster if applications[target].playing)
         readings = {target: summarize_application(applications.get(target)) if isinstance(target, str)
                     else self.device_readings.get(target, CHECKING) for target in targets}
-        self.publish(readings, roster, None)
+        self.publish(readings, roster, None, playing=playing)
 
     def publish_status(self, reading):
         self.publish(dict.fromkeys(self.targets, reading), {}, reading)
 
-    def publish(self, readings, applications, status):
-        if (readings, applications, status) != (self.readings, self.applications, self.status):
+    def publish(self, readings, applications, status, *, playing=frozenset()):
+        if (readings, applications, status, playing) != (self.readings, self.applications, self.status, self.playing):
             self.readings, self.applications, self.status = readings, applications, status
+            self.playing = playing
             self.changed()

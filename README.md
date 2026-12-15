@@ -213,6 +213,8 @@ Application audio faces show live volume and mute status in the editor, on-scree
 
 Open the **Application mixer** from the toolbar, the desktop launcher, or a key or dial assigned to **Open application mixer**. It finds apps with active playback streams and gives each a volume control and a mute control. On a device with dials, turn to adjust volume by five percentage points and press or tap to toggle mute. On keys-only decks, use **−**, the app key, and **+**. On a three-key Pedal, tap an outer pedal to adjust volume, double-tap it to change pages, or hold it to exit. App positions stay fixed until you exit the mixer, even if playback stops. **Exit mixer** returns to the current profile.
 
+Enable **Show only apps with active playback** on a mixer key or dial to hide controls for apps with no running playback stream. Each app keeps its slot until you exit the mixer. Its controls return to that slot when playback resumes.
+
 **Place focused window** moves the active window to the left half or right half of its monitor, or maximizes it. It works on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland. On GNOME, use **Settings → Application profiles → Install GNOME integration**, then sign out and back in to load the installed extension.
 
 **Dial stacks** let one dial control several things. Select a dial and choose **Create dial stack**. Add layers and assign clockwise, counterclockwise, and tap actions to each. Press the physical dial or the on-screen dial to switch layers. Tap the physical strip or use the action button above the on-screen dial to run the active layer's tap action. **Show layer position** displays the active layer on the strip and in the on-screen controls alongside live readings or plugin artwork.
