@@ -10,7 +10,15 @@ from unittest.mock import patch
 from streamlux.elgato_export import prepare_elgato_profile
 from streamlux.importer import read_profiles
 from streamlux.model import Store
-from streamlux.windows_dial_check import TARGETS, build_marker, fitted_fixture, fixture, verify_exports
+from streamlux.windows_dial_check import (
+    TARGETS,
+    build_marker,
+    fitted_fixture,
+    fixture,
+    verify,
+    verify_exports,
+    volume_fixture,
+)
 
 CHECK = Path(__file__).resolve().parents[1] / "scripts/windows_dial_check.py"
 
@@ -19,8 +27,8 @@ class WindowsDialCheckTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
 
-    def command(self, operation, target, path, *, fitted=False):
-        options = ["--fitted"] if fitted else []
+    def command(self, operation, target, path, *, fitted=False, volume=False):
+        options = ["--fitted"] if fitted else ["--volume-preset"] if volume else []
         return subprocess.run([sys.executable, "-I", CHECK, *options, operation, target, path],
                               check=False, capture_output=True, text=True)
 
@@ -65,6 +73,49 @@ class WindowsDialCheckTests(unittest.TestCase):
         observed = self.command("verify", "plus", self.rewrite(profile, reassign))
         self.assertNotEqual(observed.returncode, 0)
         self.assertIn("Dial check · dials · 1:ccw", observed.stderr)
+
+    def test_application_verifies_the_optional_volume_preset_for_each_model(self):
+        source = "a" * 40
+        store = Store(self.directory / "workspace.json")
+        for target in TARGETS:
+            with self.subTest(target=target):
+                profile = self.directory / f"{target}-volume-preset.streamDeckProfile"
+                created = self.command("create", target, profile, volume=True)
+                self.assertEqual(created.returncode, 0, created.stderr)
+                args = [sys.executable, "-m", "streamlux", "--verify-windows-volume-check", target, profile]
+                reviewed = subprocess.run(args, cwd=CHECK.parents[1], check=False, capture_output=True, text=True)
+                self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+                self.assertIn("the 45% press preset, and the 50% reset key", reviewed.stdout)
+
+                marked = profile.with_stem(profile.stem + "-marked")
+                with patch("streamlux.windows_dial_check.release_source", return_value=source):
+                    source_profile = volume_fixture(target, marker=build_marker())
+                    prepare_elgato_profile(store, source_profile, TARGETS[target]).save(marked)
+                    self.assertIn(f"Verified [source {source}]", verify(marked, target, volume=True))
+                    with self.assertRaisesRegex(ValueError, f"source {source}"):
+                        verify(profile, target, volume=True)
+
+    def test_volume_preset_rejects_a_changed_direction_operation_or_endpoint(self):
+        profile = self.directory / "plus-volume-preset.streamDeckProfile"
+        created = self.command("create", "plus", profile, volume=True)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        for index, field, value, mode in (
+            (0, "volumeStep", "9", "ccw"),
+            (1, "action", "adjust", "press"),
+            (2, "deviceId", "Different Windows device", "cw"),
+        ):
+            with self.subTest(mode=mode):
+                def change(manifest):
+                    if manifest.get("Name") == "Volume preset check" and "Controllers" in manifest:
+                        encoder = next(control for control in manifest["Controllers"] if control["Type"] == "Encoder")
+                        settings = encoder["Actions"]["0,0"]["Actions"][index]["Settings"]
+                        settings[field] = value
+                        if field == "action":
+                            settings["volumeStep"] = settings["volume"]
+
+                observed = self.command("verify", "plus", self.rewrite(profile, change), volume=True)
+                self.assertNotEqual(observed.returncode, 0)
+                self.assertIn(f"Volume preset check · dials · 0:{mode}", observed.stderr)
 
     def test_application_command_verifies_both_exports_before_reporting_success(self):
         standard = self.directory / "Windows export.streamDeckProfile"

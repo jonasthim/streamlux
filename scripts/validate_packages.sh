@@ -340,6 +340,7 @@ grep -Fq "https://github.com/jonasthim/streamlux/releases/download/$tag/$windows
 windows_profiles="$scratch/windows-dial-check"
 mkdir "$windows_profiles"
 diff -u <(printf '%s\n' README.md plus-fitted.streamDeckProfile plus-xl-fitted.streamDeckProfile \
+    plus-volume-preset.streamDeckProfile plus-xl-volume-preset.streamDeckProfile \
     plus-xl.streamDeckProfile plus.streamDeckProfile | LC_ALL=C sort) \
     <(bsdtar -tf "$assets/$windows_bundle" | LC_ALL=C sort)
 bsdtar -xf "$assets/$windows_bundle" -C "$windows_profiles"
@@ -348,8 +349,11 @@ diff -u <(printf 'Streamlux %s\nSource commit %s\n\n' "$tag" "$source_commit"; c
 for model in plus plus-xl; do
     verify=(--verify-windows-dial-check "$model" "$windows_profiles/$model.streamDeckProfile"
         "$windows_profiles/$model-fitted.streamDeckProfile")
+    verify_preset=(--verify-windows-volume-check "$model" "$windows_profiles/$model-volume-preset.streamDeckProfile")
     "$scratch/deb/usr/bin/streamlux" "${verify[@]}"
     "$appimage" --appimage-extract-and-run "${verify[@]}"
+    "$scratch/deb/usr/bin/streamlux" "${verify_preset[@]}"
+    "$appimage" --appimage-extract-and-run "${verify_preset[@]}"
 done
 
 python3 - "$assets" "$source_commit" "$tag" <<'PY'
@@ -519,7 +523,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                               "repair an enabled login entry after moving a portable launcher and start the same hidden editor",
                               "deliver AltGr symbols and standard keyboard shortcuts on a Swedish X11 layout",
                               "register portable and AppImage launchers alongside the native desktop entry",
-                              "verify both Windows dial check profiles for Plus and Plus XL, including volume turns and mute, through the packaged CLI",
+                              "verify the Windows dial check profiles and optional volume presets for Plus and Plus XL through the packaged CLI",
                               "verify saved Plus and Plus XL USB check reports against the exact release source"],
            "physical_events": "outside of hosted desktop tests"}
 (Path(output) / "ACCEPTANCE.json").write_text(json.dumps(receipt, indent=2) + "\n")

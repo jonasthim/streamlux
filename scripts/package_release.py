@@ -78,8 +78,8 @@ After installation, search your app menu for **Streamlux**.
 
 ## Windows dial profile check
 
-The [Windows dial check]({DOWNLOADS}/{WINDOWS_DIAL_CHECK}) contains standard and fitted test profiles
-for the Stream Deck Plus and Plus XL, with instructions for testing them in Elgato Stream Deck for Windows.
+The [Windows dial check]({DOWNLOADS}/{WINDOWS_DIAL_CHECK}) contains standard, fitted, and optional volume
+preset test profiles for the Stream Deck Plus and Plus XL, with instructions for Elgato Stream Deck for Windows.
 """)
     destination.chmod(0o644)
 
@@ -244,7 +244,7 @@ def windows_dial_check(out, payload, build, source):
     script = ROOT / "scripts/windows_dial_check.py"
     lib = payload / "usr/lib/streamlux"
     for model in ("plus", "plus-xl"):
-        for suffix, options in (("", ()), ("-fitted", ("--fitted",))):
+        for suffix, options in (("", ()), ("-fitted", ("--fitted",)), ("-volume-preset", ("--volume-preset",))):
             profile = directory / f"{model}{suffix}.streamDeckProfile"
             run(sys.executable, "-IB", str(script), "--payload", str(lib), *options, "create", model, str(profile))
     with zipfile.ZipFile(out / WINDOWS_DIAL_CHECK, "w", compression=zipfile.ZIP_DEFLATED) as bundle:

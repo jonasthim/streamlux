@@ -19,8 +19,11 @@ def main():
     parser.add_argument("--doctor", action="store_true", help="Report the active launcher, menu entries, and USB access")
     parser.add_argument("--verify-device-check", type=Path, metavar="REPORT",
                         help="Verify a saved USB device check report for this release")
-    parser.add_argument("--verify-windows-dial-check", nargs=3, metavar=("MODEL", "STANDARD", "FITTED"),
-                        help="Verify the two Windows dial check exports for plus or plus-xl")
+    windows_checks = parser.add_mutually_exclusive_group()
+    windows_checks.add_argument("--verify-windows-dial-check", nargs=3, metavar=("MODEL", "STANDARD", "FITTED"),
+                                help="Verify the two Windows dial check exports for plus or plus-xl")
+    windows_checks.add_argument("--verify-windows-volume-check", nargs=2, metavar=("MODEL", "PROFILE"),
+                                help="Verify a Windows volume preset export for plus or plus-xl")
     parser.add_argument("--install-desktop", action="store_true", help="Register this copy in the application menu")
     parser.add_argument("target", nargs="?", help="Review a local profile archive or open a Stream Deck plugin link")
     args = parser.parse_args()
@@ -62,6 +65,16 @@ def main():
         for result in results:
             print(result)
         print(f"Verified both profiles with Streamlux {__version__}.")
+        return 0
+    if args.verify_windows_volume_check is not None:
+        from zipfile import BadZipFile
+
+        from .windows_dial_check import verify
+        model, profile = args.verify_windows_volume_check
+        try:
+            print(verify(Path(profile), model, volume=True))
+        except (BadZipFile, OSError, TypeError, ValueError) as error:
+            parser.exit(1, f"Could not verify the Windows volume preset. {Path(profile).name} · {error}\n")
         return 0
     from .ui import Application
     options = [flag for flag, enabled in (("--panel", args.panel), ("--toggle-panel", args.toggle_panel),

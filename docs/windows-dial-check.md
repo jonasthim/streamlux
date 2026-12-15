@@ -1,6 +1,6 @@
 # Windows dial profile check
 
-These checks use the Stream Deck Plus or Plus XL as the import target in Elgato Stream Deck for Windows. Both use built-in actions. Open a blank text document in Notepad for the text checks and the Windows volume flyout or Sound settings for the volume check.
+These checks use the Stream Deck Plus or Plus XL as the import target in Elgato Stream Deck for Windows. The standard and fitted profiles use built-in actions. The optional volume preset profile uses Elgato's Volume Controller plugin. Open a blank text document in Notepad for the text checks and the Windows volume flyout or Sound settings for the volume check.
 
 Download the Windows dial check ZIP from the Streamlux release under review and extract it on Windows. The included README records the Streamlux version and source commit. Record the Elgato Stream Deck version and which model you use.
 
@@ -36,6 +36,22 @@ streamlux --verify-windows-dial-check plus windows-reexport.streamDeckProfile wi
 ```
 
 The standard verifier checks the saved device model, page order, both volume turns and mute, and the text actions. The fitted verifier follows folder shortcuts and checks the Back keys, pin, override, and fitted dial. The packaged verifier checks the source marker in each export against its own source commit. Use the README from the same ZIP as the profiles. Record both results alongside the Windows observations.
+
+## Optional volume preset profile
+
+Import `plus-volume-preset.streamDeckProfile` for a Plus or `plus-xl-volume-preset.streamDeckProfile` for a Plus XL. Select **Volume preset check** and install Elgato's Volume Controller plugin if prompted. [Elgato Volume Controller](https://marketplace.elgato.com/product/volume-controller-34d9aa59-a41a-4a4c-a853-202ca91409e1)
+
+1. Focus a blank document in Notepad and press the first key. Check that `[volume check]` is followed by the source marker in the release README.
+2. Record your default Windows output volume and mute state. Unmute it, press **Reset to 50%**, and check that Windows shows 50%.
+3. Turn dial one clockwise by one detent. Windows should show 59%. Turn it counterclockwise by one detent to return to 50%, then press it to set 45%.
+4. Turn dial one clockwise again to reach 54%. Tap the strip above it to return to 45%. Press **Reset to 50%** and confirm 50%. Restore your original volume and mute state after recording the results.
+5. Export the installed profile as `windows-volume-preset-reexport.streamDeckProfile`. On Linux, run the matching release's verifier. Substitute `plus-xl` if you tested the Plus XL.
+
+```sh
+streamlux --verify-windows-volume-check plus windows-volume-preset-reexport.streamDeckProfile
+```
+
+The verifier checks the model, release marker, default output, signed step for each turn, and the 45% and 50% presets. Keep the Windows volume readings with the archive and verifier output.
 
 ## RC 217 import and export results
 
@@ -84,4 +100,5 @@ For development builds, run the source script with the model and a new output pa
 ```sh
 python3 scripts/windows_dial_check.py create plus plus.streamDeckProfile
 python3 scripts/windows_dial_check.py --fitted create plus plus-fitted.streamDeckProfile
+python3 scripts/windows_dial_check.py --volume-preset create plus plus-volume-preset.streamDeckProfile
 ```

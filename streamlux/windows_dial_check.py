@@ -3,6 +3,7 @@
 from zipfile import BadZipFile
 
 from .device_check import release_source
+from .volume_controller import ELGATO_VOLUME_ACTION, VOLUME_OUTPUT
 
 TARGETS = {"plus": "Stream Deck +", "plus-xl": "Stream Deck + XL"}
 
@@ -36,6 +37,27 @@ def fixture(target, *, marker=""):
     })
     name = "Streamlux Plus dial check" if target == "plus" else "Streamlux Plus XL dial check"
     return Profile(name, pages=[home, second])
+
+
+def volume_fixture(target, *, expected=False, marker=""):
+    from .model import Binding, Page, Profile
+
+    output = {"audio_kind": "output", "audio_target": ""}
+    if expected:
+        output.update({"deviceId": "default", ELGATO_VOLUME_ACTION: VOLUME_OUTPUT})
+        turn = Binding("audio_device", "Volume step", "9", settings={**output, "audio_operation": "adjust"})
+    else:
+        turn = Binding("volume", "Volume step", "9")
+    preset = {**output, "audio_operation": "set"}
+    page = Page("Volume preset check", keys={
+        "0,0": Binding("paste_text", "Source marker", f"[volume check]{marker}"),
+        "1,0": Binding("audio_device", "Reset to 50%", "50", settings=preset),
+    }, dials={
+        "0:cw": turn,
+        "0:ccw": turn,
+        "0:press": Binding("audio_device", "Set 45%", "45", settings=preset),
+    })
+    return Profile(f"Streamlux {TARGETS[target]} volume preset check", pages=[page])
 
 
 def fitted_fixture(target, *, expected=False, marker=""):
@@ -108,12 +130,32 @@ def ordered_fitted_pages(profile, target):
     return pages
 
 
-def verify(path, target, *, fitted=False, marker=None):
+def action_signature(binding, value):
+    signature = (binding.kind, value)
+    if binding.kind == "audio_device":
+        settings = binding.settings
+        signature += tuple(settings.get(field) for field in (
+            "audio_kind", "audio_operation", "audio_target", "deviceId", ELGATO_VOLUME_ACTION,
+        ))
+    return signature
+
+
+def verify(path, target, *, fitted=False, volume=False, marker=None):
     from .importer import read_profiles
     from .layouts import ELGATO_LAYOUTS, PREVIEW_MODELS
 
+    if target not in TARGETS:
+        raise ValueError("Choose plus or plus-xl for the deck model.")
     marker = build_marker() if marker is None else marker
-    expected = fitted_fixture(target, expected=True, marker=marker) if fitted else fixture(target, marker=marker)
+    if fitted:
+        expected = fitted_fixture(target, expected=True, marker=marker)
+        scope = "the folder links, Back keys, pin, override, and fitted dial"
+    elif volume:
+        expected = volume_fixture(target, expected=True, marker=marker)
+        scope = "the default output, both nine-point turns, the 45% press preset, and the 50% reset key"
+    else:
+        expected = fixture(target, marker=marker)
+        scope = "both pages and all test bindings"
     profiles = read_profiles(path)
     if len(profiles) != 1:
         raise ValueError(f"Expected one test profile for {TARGETS[target]}.")
@@ -132,9 +174,11 @@ def verify(path, target, *, fitted=False, marker=None):
         if actual.dial_stacks:
             raise ValueError(f"{wanted.name} has an unexpected dial stack.")
         for field in ("keys", "dials"):
-            expected_actions = {slot: (binding.kind, ids[binding.value] if binding.kind == "page" else binding.value)
-                                for slot, binding in getattr(wanted, field).items()}
-            actions = {slot: (binding.kind, binding.value) for slot, binding in getattr(actual, field).items()
+            expected_actions = {
+                slot: action_signature(binding, ids[binding.value] if binding.kind == "page" else binding.value)
+                for slot, binding in getattr(wanted, field).items()
+            }
+            actions = {slot: action_signature(binding, binding.value) for slot, binding in getattr(actual, field).items()
                        if binding.kind != "empty"}
             for slot in sorted(expected_actions.keys() | actions.keys()):
                 expected_action = expected_actions.get(slot)
@@ -145,7 +189,6 @@ def verify(path, target, *, fitted=False, marker=None):
                     raise ValueError(f"{location} needs the test action with {marker}. Use the Windows dial check ZIP "
                                      "from this build.")
                 raise ValueError(f"{location} differs from the test profile.")
-    scope = "the folder links, Back keys, pin, override, and fitted dial" if fitted else "both pages and all test bindings"
     report = f"{path.name} preserved the {TARGETS[target]} model, {scope}."
     return f"{report} Verified {marker}." if marker else report
 
