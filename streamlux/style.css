@@ -170,7 +170,8 @@ button.dial-trigger.selected, button.dial-trigger:focus-visible {
 .panel-appearance-scale highlight { min-width: 4px; min-height: 4px; border: 0; }
 .panel-appearance-scale value { color: #ececef; }
 button.quiet.panel-color-preset { padding: 5px; }
-popover.panel-color-chooser > contents, popover.panel-color-chooser > arrow {
+popover.panel-color-chooser > contents, popover.panel-color-chooser > arrow,
+popover.action-sharing > contents, popover.action-sharing > arrow {
   background: #19191c;
   color: #ececef;
   border-color: #323238;

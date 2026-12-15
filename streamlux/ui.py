@@ -5804,6 +5804,7 @@ class MainWindow(Gtk.ApplicationWindow):
         menu = Gtk.MenuButton(label="Share action")
         menu.add_css_class("quiet")
         popover = Gtk.Popover()
+        popover.add_css_class("action-sharing")
         options = box(True, 4)
         popover.set_child(options)
         menu.set_popover(popover)
