@@ -48,6 +48,12 @@ The fitted profile produced the global cue, local override, nested cue, and all 
 
 The same Windows build also ran the RC 239 Plus XL profiles using simulated USB. The standard profile exercised the first and sixth dials and tapped the strip above the sixth dial. The fitted profile exercised the bottom-right pin and override, nested Back steps, and the relocated dial. Elgato exported both profiles from **Preferences → Profiles**, and the packaged RC 239 verifier accepted both exports. The RC 239 Debian payload on X11 and AppImage payload on KDE Wayland imported those exact exports and ran the same key, dial, strip, and navigation checks, including clipboard restoration. [Elgato Plus XL input reports](https://docs.elgato.com/streamdeck/hid/stream-deck-plus-xl/)
 
+## Local 1.0.0 Windows runtime results
+
+Elgato Stream Deck 8.0.0.24582 in Windows 11 ran all four profiles bundled with the local 1.0.0 rehearsal from `624e805cca30eb74cd436eebeb7834973ac34c06`. The guest verified each file's SHA-256 before import. On both simulated Plus models, the standard profile recorded both turn directions, dial presses, the strip tap, and both page changes. The fitted profiles recorded the expected folder navigation, relocated dial, pin, and override.
+
+A separate Plus XL profile exported by the 1.0.0 build used the built-in Multimedia volume action. Windows reported 50%, 52% after one clockwise detent, and 50% after one counterclockwise detent. A dial press muted the endpoint and a strip tap unmuted it. The built-in export uses the Windows volume increment. [Windows endpoint volume API](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudioendpointvolume-getmastervolumelevelscalar)
+
 Hands-on checks of the current build with physical hardware remain open.
 
 ## Generate profiles from source
