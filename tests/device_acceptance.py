@@ -641,6 +641,44 @@ def exercise(directory, desktop, compact):
     win.change_history(True)
     print(f"{desktop}: assigned a whole volume dial and edited both turns directly from its card")
 
+    win.choose_dial(2, "press")
+    _, action, *_ = editor_fields(Gtk.DropDown)
+    select_action(action, "Adjust brightness")
+    linked_brightness = next(toggle for toggle in editor_fields(Gtk.CheckButton) if toggle.get_label() == "Use both turns")
+    assert linked_brightness.get_visible() and linked_brightness.get_active()
+    _, amount, *_ = editor_fields(Gtk.Entry)
+    amount.set_text("7")
+    editor_button("Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert saved["2:cw"] == saved["2:ccw"] == Binding("brightness", value="7")
+    assert "2:press" not in saved
+    dial = win.editor_dial_status[2][0]
+    assert "Left · −7%" in dial.get_tooltip_text() and "Right · +7%" in dial.get_tooltip_text()
+    other.dial_callback(other, 2, SimpleNamespace(name="TURN"), 2)
+    wait_until(lambda: win.hardware.last_brightness == 39)
+    other.dial_callback(other, 2, SimpleNamespace(name="TURN"), -2)
+    wait_until(lambda: win.hardware.last_brightness == 25)
+
+    # An imported brightness dial retains its fine turns at five points and accepts a custom step.
+    imported_turn = Binding("brightness", "Brightness", "5", settings={"elgato_brightness_dial": True})
+    win.deck_page.dials["2:cw"] = imported_turn
+    win.deck_page.dials["2:ccw"] = imported_turn
+    win.build_console()
+    win.editor_dial_status[2][0].emit("clicked")
+    assert win.selection == ("dials", "2:cw")
+    _, amount, *_ = editor_fields(Gtk.Entry)
+    assert amount.get_text() == "5"
+    amount.set_text("8")
+    editor_button("Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert saved["2:cw"] == saved["2:ccw"] == Binding("brightness", "Brightness", "8")
+    other.dial_callback(other, 2, SimpleNamespace(name="TURN"), 1)
+    wait_until(lambda: win.hardware.last_brightness == 33)
+    other.dial_callback(other, 2, SimpleNamespace(name="TURN"), -1)
+    wait_until(lambda: win.hardware.last_brightness == 25)
+    win.deck_page.clear_dial(2)
+    print(f"{desktop}: assigned both brightness turns in one save and used a custom step on an imported dial")
+
     def trigger_control(index, name):
         dial, _ = win.editor_dial_status[index]
         pending = [dial]
@@ -663,6 +701,8 @@ def exercise(directory, desktop, compact):
     assert clockwise.activate()
     wait_until(lambda: win.selection == ("dials", "0:cw"))
     assert win.get_focus() is trigger_control(0, "Edit dial 1 clockwise turn")
+    linked_brightness = next(toggle for toggle in editor_fields(Gtk.CheckButton) if toggle.get_label() == "Use both turns")
+    assert linked_brightness.get_visible() and not linked_brightness.get_active()
     _, amount, *_ = editor_fields(Gtk.Entry)
     amount.set_text("7")
     editor_button("Save binding").emit("clicked")
@@ -670,6 +710,13 @@ def exercise(directory, desktop, compact):
     assert [saved[f"0:{mode}"].value for mode in ("ccw", "press", "cw")] == ["3", "15", "7"]
     trigger_control(0, "Edit dial 1 counterclockwise turn").emit("clicked")
     assert win.selection == ("dials", "0:ccw") and win.workspace.brightness == 25
+    linked_brightness = next(toggle for toggle in editor_fields(Gtk.CheckButton) if toggle.get_label() == "Use both turns")
+    linked_brightness.set_active(True)
+    _, amount, *_ = editor_fields(Gtk.Entry)
+    amount.set_text("6")
+    editor_button("Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert [saved[f"0:{mode}"].value for mode in ("ccw", "press", "cw")] == ["6", "15", "6"]
     win.deck_page.dials["1:cw"] = Binding("brightness", "Single turn", "2")
     win.build_console()
     win.editor_dial_status[1][0].emit("clicked")

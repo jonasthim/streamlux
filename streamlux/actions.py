@@ -240,7 +240,8 @@ def elgato_brightness_action(settings):
 
 
 def is_elgato_brightness_turn(binding):
-    return bool(binding and binding.kind == "brightness" and binding.settings.get("elgato_brightness_dial") is True)
+    return bool(binding and binding.kind == "brightness" and binding.value == "5"
+                and binding.settings.get("elgato_brightness_dial") is True)
 
 
 def brightness_percent(value):

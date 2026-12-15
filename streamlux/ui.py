@@ -86,7 +86,7 @@ from .elgato_export import (
     prepare_elgato_backup,
     prepare_elgato_profile,
 )
-from .dial_presentation import DIAL_TRIGGER_MARKS, dial_trigger_label, independent_dial_actions
+from .dial_presentation import DIAL_TRIGGER_MARKS, dial_trigger_label, independent_dial_actions, shared_brightness_turn
 from .folder_exit import can_exit_folder
 from .folder_exit_editor import FolderExitField
 from .foreground import (
@@ -3283,6 +3283,7 @@ class MainWindow(Gtk.ApplicationWindow):
                             for mode in DIAL_MODES
                             if (binding := page.dial_binding(i, mode)) and binding.kind != "empty"}
                 volume = shared_volume_turn(bindings)
+                brightness = shared_brightness_turn(bindings)
                 mode, binding = ("cw", volume) if volume is not None else next(
                     iter(bindings.items()), ("press", Binding()))
                 slots = independent_dial_actions(bindings, stack)
@@ -3296,6 +3297,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 dial.set_hexpand(True)
                 dial_text = box(True, 2 if slots else 5)
                 name = stack.layer_title(stack.selected) if stack else f"Dial {i + 1}"
+                if brightness is not None and not stack:
+                    name = "Brightness"
                 text = label(audio_title(volume) if volume is not None else binding.title or name, None, .5)
                 text.set_ellipsize(3)
                 text.set_max_width_chars(13)
@@ -3384,14 +3387,15 @@ class MainWindow(Gtk.ApplicationWindow):
                     item_name = "Action" if stack.wheel else "Layer"
                     details += f" · {item_name} {stack.selected + 1} of {len(stack.layers)}"
                 tooltip = f"Edit {details.lower()}"
-                described_slots = bindings if volume is not None else slots
+                describes_shared_turns = volume is not None or (brightness is not None and not slots)
+                described_slots = bindings if describes_shared_turns else slots
                 if described_slots:
                     trigger_names = {"ccw": "Left", "press": "Tap" if stack and not stack.routed else "Press",
                                      "cw": "Right"}
                     for trigger in DIAL_TRIGGER_MARKS:
                         if (action := described_slots.get(trigger)) is None:
                             continue
-                        if volume is not None:
+                        if describes_shared_turns:
                             action = replace(action, title="")
                         action_line = f"\n{trigger_names[trigger]} · {dial_trigger_label(action, trigger)}"
                         details += action_line
@@ -4156,13 +4160,12 @@ class MainWindow(Gtk.ApplicationWindow):
         mixer_options.append(step_row)
         self.editor.append(mixer_options)
         linked_turn = None
-        use_volume_dial = False
+        existing = {mode: source[slot] for mode, slot in dial_slots.items()
+                    if slot in source and source[slot].kind != "empty"}
+        shared_volume = shared_volume_turn(existing)
+        use_volume_dial = bool(dial_slots) and (existing.keys() <= {self.dial_mode} or shared_volume is not None)
         volume_dial_label = "Use both turns and press to mute"
         if dial_slots:
-            existing = {mode: source[slot] for mode, slot in dial_slots.items()
-                        if slot in source and source[slot].kind != "empty"}
-            shared_volume = shared_volume_turn(existing)
-            use_volume_dial = existing.keys() <= {self.dial_mode} or shared_volume is not None
             if press == "Tap strip":
                 volume_dial_label = "Use both turns and tap the strip to mute"
             if shared_volume is not None and self.dial_mode == "press" and binding.kind in AUDIO_KINDS:
@@ -4171,6 +4174,11 @@ class MainWindow(Gtk.ApplicationWindow):
         volume_dial = Gtk.CheckButton(label=volume_dial_label, active=use_volume_dial)
         volume_dial.set_tooltip_text("Replace the turn and mute assignments for the selected dial layer")
         self.editor.append(volume_dial)
+        use_brightness_dial = (not ({"cw", "ccw", self.dial_mode} & existing.keys())
+                               or (self.dial_mode != "press" and shared_brightness_turn(existing) is not None))
+        brightness_dial = Gtk.CheckButton(label="Use both turns", active=use_brightness_dial)
+        brightness_dial.set_tooltip_text("Replace the clockwise and counterclockwise assignments for this dial layer")
+        self.editor.append(brightness_dial)
         media = MediaPlayerField(self.media, binding.settings)
         self.editor.append(media)
         layout_picker = WindowLayoutPicker(binding.value)
@@ -4516,10 +4524,12 @@ class MainWindow(Gtk.ApplicationWindow):
             volume_dial.set_visible(bool(dial_slots) and (
                 kind == "volume" or kind in AUDIO_KINDS and (
                     operation == "adjust" or operation == "toggle" and linked_turn is not None and kind == binding.kind)))
+            brightness_dial.set_visible(bool(dial_slots) and kind == "brightness")
             media.set_visible(kind in PLAYBACK_ACTIONS)
             layout_picker.set_visible(kind == "window_layout")
             obs_source.set_visible(kind == "obs_source")
             value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "hotkey_switch": "Ctrl+Shift+S", "volume": "5",
+                                        "brightness": "5",
                                         "clock": "Local, Europe/Stockholm",
                                         "file": "Choose a local file or folder",
                                         TWITCH_VIEWERS: "My Twitch channel"}.get(kind))
@@ -4917,19 +4927,25 @@ class MainWindow(Gtk.ApplicationWindow):
                                   steps, resources=resources, folder_exit_ms=exit_delay, plugin_source=origin,
                                   dial_keypad=dial_keypad, title_style=appearance.title_style,
                                   plugin_alternate=alternate, plugin_initial_state=initial)
+                dial_actions = {}
                 if volume_dial.get_visible() and volume_dial.get_active():
                     adjustment = updated
                     if linked_turn is not None and updated.settings.get("audio_operation") == "toggle":
                         adjustment = replace(updated, value=linked_turn.value,
                                              settings={**updated.settings, "audio_operation": "adjust"})
-                    dial_updates = {dial_slots[mode]: action
-                                    for mode, action in volume_dial_bindings(adjustment).items()}
+                    dial_actions = volume_dial_bindings(adjustment)
+                    dial_action = "volume"
+                elif brightness_dial.get_visible() and brightness_dial.get_active():
+                    dial_actions = {mode: deepcopy(updated) for mode in ("cw", "ccw")}
+                    dial_action = "brightness"
+                if dial_actions:
+                    dial_updates = {dial_slots[mode]: action for mode, action in dial_actions.items()}
                     if all(source.get(slot) == action for slot, action in dial_updates.items()):
                         return
                     source.update(dial_updates)
                     self.dial_mode = "cw"
                     self.selection = group, f"{self.dial_index}:cw"
-                    self.commit_edit("set volume dial", before, f"{name} volume saved")
+                    self.commit_edit(f"set {dial_action} dial", before, f"{name} {dial_action} saved")
                     return
                 if updated == binding:
                     return

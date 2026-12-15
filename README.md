@@ -243,7 +243,9 @@ Assign **CPU usage**, **Memory usage**, or **Network traffic** to keep an eye on
 
 **Countdown timer** shows the time left on a key or the touch strip. Tap to start, pause, or resume. Hold the control or choose **Reset timer** to clear the run. Set a chime, a local audio file, or a silent alert. Timers keep running across page changes and while Streamlux is hidden. Editing a binding resets its timer. Workspaces and backups keep timer settings, and each run lasts for the current Streamlux session.
 
-**Set deck brightness** applies a whole percentage from 0 to 100. Assign it to a key, a dial trigger, a key gesture, or a step in an action sequence. **Adjust brightness** changes the current level by a step. Use the mouse wheel over a brightness dial in **On-screen controls** to change its displayed level. For an imported Elgato Brightness dial, scrolling moves to the next 5% increment, and holding the center while scrolling adjusts by one percentage point.
+**Set deck brightness** applies a whole percentage from 0 to 100. Assign it to a key, a dial trigger, a key gesture, or a step in an action sequence. To adjust brightness in both directions, assign **Adjust brightness** to a dial and save with **Use both turns** enabled. A positive step raises brightness clockwise and lowers it counterclockwise. The dial’s press assignment stays in place. Use the mouse wheel over a brightness dial in **On-screen controls** to turn it.
+
+An imported Elgato Brightness dial moves to the next 5% increment, and holding the center while turning adjusts by one percentage point. Save a custom step with **Use both turns** enabled to use fixed increments in both directions.
 
 **Sleep deck** shows the configured screensaver or blanks the display. Choose **This deck**, **All connected decks**, or a specific deck. Sleep actions imported from Elgato can sleep all decks or be assigned to a local deck. The first key press, dial input, or touch wakes that deck and restores its brightness and layout without running a binding. You can also use **Wake deck** in the editor.
 

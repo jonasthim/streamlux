@@ -1,10 +1,17 @@
 """Labels and grouping for a dial's displayed actions."""
 
-from .actions import ACTIONS, dial_artwork_face, signed_step, switch_face_title
+from .actions import ACTIONS, dial_artwork_face, is_elgato_brightness_turn, signed_step, switch_face_title
 from .audio_devices import AUDIO_KINDS, shared_volume_turn
 from .audio_monitor import audio_title
 
 DIAL_TRIGGER_MARKS = {"ccw": "‹", "press": "●", "cw": "›"}
+
+
+def shared_brightness_turn(bindings):
+    clockwise = bindings.get("cw")
+    if clockwise is not None and clockwise.kind == "brightness" and clockwise == bindings.get("ccw"):
+        return clockwise
+    return None
 
 
 def independent_dial_actions(bindings, stack=None):
@@ -36,18 +43,22 @@ def dial_trigger_label(binding, mode):
         return title
     if binding.kind == "mute":
         return "Mute"
-    if binding.kind in AUDIO_KINDS or binding.kind == "volume":
+    if mode != "press" and is_elgato_brightness_turn(binding):
+        return "Previous 5% increment" if mode == "ccw" else "Next 5% increment"
+    uses_signed_step = binding.kind in {"volume", "brightness"}
+    if uses_signed_step or binding.kind in AUDIO_KINDS:
+        title = "Brightness" if binding.kind == "brightness" else audio_title(binding)
         operation = binding.settings.get("audio_operation")
         try:
-            if binding.kind == "volume" or operation == "adjust":
-                amount = signed_step(binding.value) if binding.kind == "volume" else int(binding.value)
+            if uses_signed_step or operation == "adjust":
+                amount = signed_step(binding.value) if uses_signed_step else int(binding.value)
                 step = -amount if mode == "ccw" else amount
                 sign = "−" if step < 0 else "+"
-                return f"{sign}{abs(step)}% · {audio_title(binding)}"
+                return f"{sign}{abs(step)}% · {title}"
             if operation == "set":
-                return f"Set {int(binding.value)}% · {audio_title(binding)}"
+                return f"Set {int(binding.value)}% · {title}"
         except ValueError:
-            return audio_title(binding)
+            return title
         if operation in ("toggle", "mute", "unmute"):
-            return f"{'Unmute' if operation == 'unmute' else 'Mute'} · {audio_title(binding)}"
+            return f"{'Unmute' if operation == 'unmute' else 'Mute'} · {title}"
     return ACTIONS[binding.kind][0]
