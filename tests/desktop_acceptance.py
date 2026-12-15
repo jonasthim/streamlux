@@ -917,6 +917,49 @@ def main():
             win.change_history(True)
             assert win.page.keys["1,1"].title == "Elgato SDK"
 
+            original = win.profile
+            mixer = Profile("Windows volume setup", preview_model="Stream Deck +")
+            for mode in ("cw", "ccw"):
+                mixer.page.dials[f"0:{mode}"] = Binding("volume", value="9")
+            mixer.page.dials["0:press"] = Binding("audio_device", "Preset 45", "45", settings={
+                "audio_kind": "output", "audio_target": "", "audio_operation": "set",
+            })
+            win.workspace.profiles.append(mixer)
+            win.choose_profile(mixer)
+
+            def window(title):
+                return next(item for item in Gtk.Window.list_toplevels() if item.get_title() == title)
+
+            def check_setup(title):
+                review = window(title)
+                details = next(descendants(review, Gtk.TextView)).get_buffer()
+                content = details.get_text(details.get_start_iter(), details.get_end_iter(), True)
+                assert content.count("Install or update Volume Controller") == 1, content
+                assert "Version in this export · 2.0.3.187" in content
+                return review
+
+            win.export_profile()
+            window("Export Elgato profile").response(Gtk.ResponseType.OK)
+            check_setup("Review profile export").response(Gtk.ResponseType.CANCEL)
+            win.choose_elgato_backup()
+            window("Export Elgato backup").response(Gtk.ResponseType.OK)
+            check_setup("Review Elgato backup").response(Gtk.ResponseType.CANCEL)
+
+            win.pick("dials", "0:press")
+            windows = directory / "volume.streamDeckAction"
+            with patch.object(win, "pick_file", side_effect=choose_windows):
+                share_menu("Export for Elgato on Windows")
+                assert not windows.exists()
+                check_setup("Review Elgato action").response(Gtk.ResponseType.OK)
+            with zipfile.ZipFile(windows) as package:
+                requirements = json.loads(package.read("package.json"))["RequiredPlugins"]
+                assert requirements.count("com.elgato.volume-controller") == 1
+            win.choose_profile(original)
+            win.workspace.profiles.remove(mixer)
+            win.save()
+            win.refresh()
+            print(f"{args.desktop}: reviewed the Volume Controller requirement before saving Windows exports")
+
         def check_original(parent, target):
             assert any(entry.get_visible() and not entry.get_editable() and entry.get_text() == target
                        for entry in descendants(parent, Gtk.Entry))

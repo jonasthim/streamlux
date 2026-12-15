@@ -83,7 +83,7 @@ from .elgato_export import (
     ELGATO_BACKUP_EXTENSION,
     ELGATO_PROFILE_EXTENSION,
     EXPORT_TARGETS,
-    export_elgato_action,
+    prepare_elgato_action,
     prepare_elgato_backup,
     prepare_elgato_profile,
 )
@@ -5724,7 +5724,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash(f"Elgato backup export failed. {error}", True)
                 return
             profiles = "\n".join(f"{name} · {model}" for name, model in archive.profiles)
-            changes = [f"Profiles in this backup\n{profiles}", *archive.adjustments, *archive.omissions]
+            changes = [f"Profiles in this backup\n{profiles}", *archive.setup_notes, *archive.adjustments,
+                       *archive.omissions]
             caption = "Save compatible backup" if archive.omissions else "Save backup"
             self.review_profile_changes("Review Elgato backup",
                                         "Restoring this backup in Elgato Stream Deck replaces its existing profiles.",
@@ -5783,7 +5784,7 @@ class MainWindow(Gtk.ApplicationWindow):
             except (OSError, ValueError, TypeError) as error:
                 self.flash(f"Profile export failed. {error}", True)
                 return
-            if archive.omissions or archive.adjustments:
+            if archive.omissions or archive.adjustments or archive.setup_notes:
                 self.review_profile_export(archive)
             else:
                 self.save_profile_export(archive)
@@ -5793,8 +5794,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def review_profile_export(self, archive):
         caption = "Export compatible controls" if archive.omissions else "Save profile"
-        self.review_profile_changes("Review profile export", "Review the changes for this Windows profile",
-                                    [*archive.adjustments, *archive.omissions], caption,
+        self.review_profile_changes("Review profile export", "Review this export before saving the Windows profile.",
+                                    [*archive.setup_notes, *archive.adjustments, *archive.omissions], caption,
                                     lambda: self.save_profile_export(archive, compatible_only=True))
 
     def review_profile_changes(self, title, heading, changes, caption, finish, *, cleanup=None):
@@ -5864,20 +5865,40 @@ class MainWindow(Gtk.ApplicationWindow):
             options.append(paste)
 
         def choose_export(extension, title, exporter):
-            popover.popdown()
-
             def write(path):
                 if path.suffix.casefold() != extension.casefold():
                     self.flash(f"Use the {extension} extension to save a shared action", True)
                     return
                 try:
-                    exporter(path, self.store, profile, page, group, address)
+                    exporter(path)
                 except (OSError, ValueError, TypeError) as error:
                     self.flash(f"Action export failed. {error}", True)
                 else:
                     self.flash(f"Action exported to {path}")
 
             self.pick_file(title, [f"*{extension}"], write, save_name=f"shared{extension}")
+
+        def choose_native_export(_):
+            popover.popdown()
+            choose_export(ACTION_EXTENSION, "Export action",
+                          lambda path: export_action(path, self.store, profile, page, group, address))
+
+        def choose_windows_export(_):
+            popover.popdown()
+            try:
+                archive = prepare_elgato_action(self.store, profile, page, group, address, plugins=self.plugins.actions)
+            except (OSError, ValueError, TypeError) as error:
+                self.flash(f"Action export failed. {error}", True)
+                return
+
+            def save():
+                choose_export(ELGATO_ACTION_EXTENSION, "Export for Elgato on Windows", archive.save)
+
+            if notes := archive.setup_notes:
+                self.review_profile_changes("Review Elgato action", "Set up this action on Windows.",
+                                            notes, "Save action", save)
+            else:
+                save()
 
         def choose_import(_):
             popover.popdown()
@@ -5891,13 +5912,10 @@ class MainWindow(Gtk.ApplicationWindow):
             can_export = binding is not None and binding.kind != "empty"
         else:
             can_export = profile.dial_source(page, index).has_dial_actions(index)
-        export = button("Export action", lambda _: choose_export(ACTION_EXTENSION, "Export action", export_action),
-                        "quiet")
+        export = button("Export action", choose_native_export, "quiet")
         export.set_sensitive(can_export)
         options.append(export)
-        windows = button("Export for Elgato on Windows", lambda _: choose_export(
-            ELGATO_ACTION_EXTENSION, "Export for Elgato on Windows",
-            lambda *args: export_elgato_action(*args, plugins=self.plugins.actions)), "quiet")
+        windows = button("Export for Elgato on Windows", choose_windows_export, "quiet")
         windows.set_sensitive(can_export)
         options.append(windows)
         return menu

@@ -347,6 +347,10 @@ class ActionPackage:
         self.resources = {}
         self.required_plugins = set()
 
+    @property
+    def setup_notes(self):
+        return volume_controller_setup(self.required_plugins)
+
     def probe_key(self, page, binding):
         return self.probe_control(page, self.action, binding, page)
 
@@ -418,7 +422,8 @@ class ActionPackage:
             owner = ACTION_OWNERS.get(action, action)
             plugin_name, version = PLUGIN_METADATA.get(owner, (title, "1.0"))
             plugin = {"UUID": owner, "Name": plugin_name, "Version": version}
-        self.required_plugins.add(plugin["UUID"])
+        version = plugin.get("Version")
+        self.required_plugins.add((plugin["UUID"], version if isinstance(version, str) else ""))
         record = {"ActionID": uid(), "UUID": action, "Name": title, "Plugin": plugin,
                   "Settings": settings or {}, "States": states if states is not None else [self.state(binding)],
                   "State": switch_next(binding) if states is not None else 0, "LinkedTitle": True,
@@ -970,7 +975,7 @@ class ActionPackage:
         self.add_json(self.root / "manifest.json", manifest)
         self.add_json("package.json", {"FormatVersion": 1, "AppVersion": "8.0.0.24582", "DeviceModel": self.target_model,
                       "DeviceSettings": None, "OSType": "Windows", "OSVersion": "",
-                      "RequiredPlugins": sorted(self.required_plugins)})
+                      "RequiredPlugins": sorted({identifier for identifier, _ in self.required_plugins})})
         if self.resources:
             self.add_json("Resources/manifest.json", {"resources": self.resources})
         return self
@@ -986,13 +991,27 @@ class ActionPackage:
         write_package(path, self.files)
 
 
-def export_elgato_action(path, store, profile, page, group, address, *, plugins=None):
-    if Path(path).resolve() == store.path.resolve():
-        raise ValueError("Choose a path outside the active workspace file")
+def volume_controller_setup(requirements):
+    versions = {version for identifier, version in requirements if identifier == VOLUME_PLUGIN}
+    if not versions:
+        return []
+    note = "Install or update Volume Controller in Elgato Stream Deck on Windows before importing."
+    if declared := ", ".join(sorted(versions - {""})):
+        note += f"\nVersion in this export · {declared}"
+    return [note]
+
+
+def prepare_elgato_action(store, profile, page, group, address, *, plugins=None):
     control = Page("Shared action")
     copy_control(profile.visible_page(page), group, address, control, "0,0" if group == "keys" else "0:press")
     collection = Profile(control.name, pages=[control, *copy_folders(profile, page, control)])
-    ActionPackage(store, collection, plugins or {}).prepare().save(path)
+    return ActionPackage(store, collection, plugins or {}).prepare()
+
+
+def export_elgato_action(path, store, profile, page, group, address, *, plugins=None):
+    if Path(path).resolve() == store.path.resolve():
+        raise ValueError("Choose a path outside the active workspace file")
+    prepare_elgato_action(store, profile, page, group, address, plugins=plugins).save(path)
 
 
 def build_profile_export(store, profile, target, plugins, options, *, fit_keys, fit_dials, pins_first=False):
@@ -1067,6 +1086,7 @@ class ElgatoBackup:
     profiles: list[tuple[str, str]]
     adjustments: list[str]
     omissions: list[str]
+    setup_notes: list[str]
 
     def save(self, destination, *, compatible_only=False):
         path = Path(destination)
@@ -1093,7 +1113,7 @@ def prepare_elgato_backup(store, selections, *, plugins=None, fit_keys=False, fi
         destinations[profile.id] = BackupDestination(profile, uid(), target_device_model(profile, EXPORT_TARGETS[target_name]))
 
     files, resources = {}, {}
-    adjustments, omissions = [], []
+    adjustments, omissions, requirements = [], [], set()
     size, manifests = 0, 1
     for profile, target_name in selections:
         archive = prepare_elgato_profile(store, profile, target_name, plugins=plugins, fit_keys=fit_keys,
@@ -1102,6 +1122,7 @@ def prepare_elgato_backup(store, selections, *, plugins=None, fit_keys=False, fi
                                          backup_destinations=destinations)
         adjustments.extend(f"{profile.name} · {note}" for note in archive.adjustments)
         omissions.extend(f"{profile.name} · {note}" for note in archive.omissions)
+        requirements.update(archive.required_plugins)
         resources.update(archive.resources)
         for name, data in archive.files.items():
             if name in {"package.json", "Resources/manifest.json"}:
@@ -1118,4 +1139,4 @@ def prepare_elgato_backup(store, selections, *, plugins=None, fit_keys=False, fi
         raise ValueError("The selected profiles exceed the Elgato backup size limit")
     files["Resources/manifest.json"] = catalog
     return ElgatoBackup(store.path, files, [(profile.name, model) for profile, model in selections],
-                        adjustments, omissions)
+                        adjustments, omissions, volume_controller_setup(requirements))

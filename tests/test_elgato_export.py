@@ -20,6 +20,7 @@ from streamlux.backup import export_backup, read_backup, store_media
 from streamlux.countdowns import write_chime
 from streamlux.elgato_export import (
     export_elgato_action,
+    prepare_elgato_action,
     prepare_elgato_backup,
     prepare_elgato_profile,
     windows_hotkey,
@@ -1646,9 +1647,21 @@ class ElgatoExportTests(unittest.TestCase):
 
             plan = prepare_elgato_profile(store, profile, "Stream Deck +")
             self.assertEqual(len(plan.omissions), 2)
+            self.assertEqual(len(plan.setup_notes), 1)
+            self.assertIn("Volume Controller", plan.setup_notes[0])
+            self.assertIn("2.0.3.187", plan.setup_notes[0])
+            action = prepare_elgato_action(store, profile, page, "dials", "0:press")
+            self.assertEqual(action.setup_notes, plan.setup_notes)
+
+            other = deepcopy(profile)
+            other.id = Profile("Second mixer").id
+            backup = prepare_elgato_backup(store, [(profile, "Stream Deck +"), (other, "Stream Deck +")])
+            self.assertEqual(backup.setup_notes, plan.setup_notes)
             destination = root / "Volume.streamDeckProfile"
             plan.save(destination, compatible_only=True)
             with zipfile.ZipFile(destination) as archive:
+                requirements = json.loads(archive.read("package.json"))["RequiredPlugins"]
+                self.assertEqual(requirements.count("com.elgato.volume-controller"), 1)
                 actions = next(controller["Actions"] for path in archive.namelist()
                                if path.endswith("/manifest.json")
                                for controller in json.loads(archive.read(path)).get("Controllers", [])
@@ -1670,6 +1683,21 @@ class ElgatoExportTests(unittest.TestCase):
                 self.assertEqual(binding.settings["audio_operation"], operation)
                 self.assertEqual({key: binding.settings[key] for key in output}, output)
             self.assertEqual(restored.page.keys["0,0"].value, "-8")
+
+    def test_setup_note_tracks_only_actions_included_in_the_windows_export(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = Store(Path(temporary) / "workspace.json")
+            profile = Profile("Volume export")
+            profile.page.keys["0,0"] = Binding("sequence", steps=[
+                Binding("volume", value="7"),
+                Binding("command", value="true"),
+            ])
+            profile.page.keys["1,0"] = Binding("mute")
+            plan = prepare_elgato_profile(store, profile, "Stream Deck +")
+            self.assertTrue(plan.omissions)
+            self.assertFalse(plan.setup_notes)
+            self.assertNotIn("com.elgato.volume-controller",
+                             json.loads(plan.files["package.json"])["RequiredPlugins"])
 
     def test_action_recovers_omitted_plugin_owner_from_archive_dependencies(self):
         with tempfile.TemporaryDirectory() as temporary:
