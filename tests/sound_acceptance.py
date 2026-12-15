@@ -394,8 +394,11 @@ def exercise_devices(win, wait_until, children):
         picker.set_selected(choices.index(label))
         dialog.response(Gtk.ResponseType.OK)
 
+    def editor_button(title):
+        return next(w for w in children(win.editor, Gtk.Button) if w.get_label() == title)
+
     def save_device_key():
-        next(w for w in children(win.editor, Gtk.Button) if w.get_label() == "Save binding").emit("clicked")
+        editor_button("Save binding").emit("clicked")
         win.pick("keys", "0,0")
         return Store(win.store.path).load().profile.page.keys["0,0"]
 
@@ -445,7 +448,19 @@ def exercise_devices(win, wait_until, children):
         return Binding("audio_device", value=amount, settings={"audio_operation": operation,
                        "audio_kind": kind, "audio_target": target})
 
-    win.deck_page.dials.update({f"0:{turn}": binding("adjust", amount="5") for turn in ("cw", "ccw")})
+    win.choose_dial(0, "press")
+    editor_button("Set up volume dial").emit("clicked")
+    target = next(children(win.editor, Gtk.DropDown))
+    target.set_selected(1)
+    assert target.get_selected_item().get_string() == "Audio device"
+    audio = next(children(win.editor, AudioField))
+    assert audio.operations == ("adjust",) and not audio.operation.get_visible()
+    choose_output(audio, "FixtureCapture")
+    editor_button("Save binding").emit("clicked")
+    dial = Store(win.store.path).load().profile.page
+    assert dial.dial_binding(0, "cw") == dial.dial_binding(0, "ccw")
+    assert dial.dial_binding(0, "cw").settings["audio_target"] == TARGET
+    assert dial.dial_binding(0, "press").settings["audio_target"] == TARGET
     for ticks in (3, -1, 2):
         win.on_hardware("dials", 0, "turn", ticks)
     wait_until(settled)
@@ -481,6 +496,8 @@ def exercise_devices(win, wait_until, children):
     win.trigger(binding("set", amount="27"), 1)
     wait_until(settled)
     assert value(TARGET).startswith("Volume: 0.27"), value(TARGET)
+    win.deck_page.clear_dial(0)
+    print("Volume dial setup selected a named output and saved both turns and mute for that output.")
     print("The named device survived save and reopen, fallback to default, and temporary unavailability.")
     print("The open device picker followed connections, disambiguated duplicate names, and kept its selection.")
     print("Audio device editor, counted dial turns, microphone isolation, missing device, and reconnection passed")
@@ -533,7 +550,10 @@ def exercise_applications(work, win, wait_until, children):
     combo.set_selected([kinds.get_string(i) for i in range(kinds.get_n_items())].index("Control application audio"))
     audio = next(children(win.editor, AudioField))
     assert not audio.kind.get_visible()
-    save = next(w for w in children(win.editor, Gtk.Button) if w.get_label() == "Save binding")
+    def editor_button(title):
+        return next(w for w in children(win.editor, Gtk.Button) if w.get_label() == title)
+
+    save = editor_button("Save binding")
     save.emit("clicked")
     assert win.page.keys["0,0"].kind != "audio_app"
     audio.target.emit("clicked")
@@ -574,9 +594,45 @@ def exercise_applications(work, win, wait_until, children):
             win.hardware.identify = lambda item: item.identity
             win.hardware.scan()
             win.hardware.open(deck.id())
-            win.deck_page.dials.update({f"0:{mode}": app_binding("adjust", "4") for mode in ("cw", "ccw")})
-            win.deck_page.dials["0:press"] = app_binding("toggle")
-            win.refresh()
+            win.choose_dial(0, "press")
+            editor_button("Set up volume dial").emit("clicked")
+            volume_target = next(children(win.editor, Gtk.DropDown))
+            volume_target.set_selected(2)
+            assert volume_target.get_selected_item().get_string() == "Playback application"
+            audio = next(children(win.editor, AudioField))
+            assert audio.operations == ("adjust",) and not audio.operation.get_visible()
+            audio.amount.set_value(4)
+
+            def choose_playback(identity):
+                audio = next(children(win.editor, AudioField))
+                audio.target.emit("clicked")
+                chooser = next(window for window in Gtk.Window.list_toplevels()
+                               if window.get_title() == "Choose playback application")
+                picker = next(children(chooser.get_content_area().get_first_child(), Gtk.DropDown))
+                wait_until(lambda: picker.get_sensitive() and picker.get_model().get_n_items() == 2)
+                title = f"Fixture Player · {identity}"
+                picker.set_selected(next(i for i, item in enumerate(picker.get_model()) if item.get_string() == title))
+                chooser.response(Gtk.ResponseType.OK)
+
+            choose_playback(app_id)
+            editor_button("Save binding").emit("clicked")
+
+            def assert_volume_target(target_id):
+                dial = Store(win.store.path).load().profile.page
+                for mode in ("cw", "ccw", "press"):
+                    saved = dial.dial_binding(0, mode)
+                    assert saved.kind == "audio_app" and saved.settings["audio_target"] == target_id
+                    assert (saved.settings["audio_operation"], saved.value) == (
+                        ("toggle", "") if mode == "press" else ("adjust", "4"))
+
+            assert_volume_target(target)
+            win.choose_dial(0, "ccw")
+            choose_playback(other_id)
+            editor_button("Save binding").emit("clicked")
+            assert_volume_target(other)
+            win.change_history(True)
+            assert_volume_target(target)
+            print("Volume dial setup and retargeting kept both turns and mute on the selected playback application.")
             win.open_control_panel()
             panel = win.panel
             wait_until(lambda: panel.get_mapped() and panel.buttons.get(("keys", 0)) is not None)

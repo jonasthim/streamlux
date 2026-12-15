@@ -124,12 +124,12 @@ class AudioTarget(Gtk.Button):
 
 
 class AudioField(Gtk.Box):
-    def __init__(self, value="", settings=None, *, application=False):
+    def __init__(self, value="", settings=None, *, application=False, adjust_only=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         settings = settings or {}
         self.has_saved_label = "audio_label" in settings
         self.kinds = tuple(MEDIA_CLASSES)
-        self.operations = tuple(OPERATIONS)
+        self.operations = ("adjust",) if adjust_only else tuple(OPERATIONS)
         kind = settings.get("audio_kind")
         kind = kind if kind in self.kinds else "output"
         operation = settings.get("audio_operation")
@@ -154,9 +154,11 @@ class AudioField(Gtk.Box):
                                           max_width_chars=32, css_classes=["subtle"])
         self.append(self.original_caption)
         self.kind.connect("notify::selected", lambda picker, _: self.target.change_kind(self.kinds[picker.get_selected()]))
-        self.operation = Gtk.DropDown.new_from_strings(tuple(OPERATIONS.values()))
+        self.operation = Gtk.DropDown.new_from_strings([OPERATIONS[key] for key in self.operations])
         self.operation.set_selected(self.operations.index(operation))
-        self.add_field("Operation", self.operation)
+        operation_caption = self.add_field("Operation", self.operation)
+        operation_caption.set_visible(not adjust_only)
+        self.operation.set_visible(not adjust_only)
         self.amount = Gtk.SpinButton.new_with_range(-100, 100, 1)
         self.caption = self.add_field("Volume step (%)", self.amount)
         try:

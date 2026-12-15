@@ -624,8 +624,8 @@ def exercise(directory, desktop, compact):
     win.editor_dial_status[2][0].emit("clicked")
     editor_button("Set up volume dial").emit("clicked")
     assert win.selection == ("dials", "2:cw") and not win.deck_page.has_dial(2)
-    _, action, *_ = editor_fields(Gtk.DropDown)
-    assert action.get_selected_item().get_string() == "Adjust volume"
+    target = next(editor_fields(Gtk.DropDown))
+    assert target.get_selected_item().get_string() == "System volume"
     editor_button("Save binding").emit("clicked")
     saved = Store(win.store.path).load().profile.page.dials
     assert [saved[f"2:{mode}"].value for mode in ("ccw", "cw")] == ["5", "5"]

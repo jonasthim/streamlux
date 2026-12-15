@@ -3974,7 +3974,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         return fields, read
 
-    def build_editor(self, *, setup_steps=(), draft_kind=None):
+    def build_editor(self, *, setup_steps=(), setup_volume=False):
         clear(self.editor)
         self.refresh_dial_hint = None
         group, address = self.selection
@@ -4022,22 +4022,23 @@ class MainWindow(Gtk.ApplicationWindow):
             elif not self.page.parent and binding.kind != "empty":
                 self.editor.append(button("Pin to profile", lambda _: self.set_key_pinned(True), "quiet"))
         if group == "dials" and not wheel:
-            if free_volume_turns and not owns_rotation and not self.profile.readonly and draft_kind is None:
+            if free_volume_turns and not owns_rotation and not self.profile.readonly and not setup_volume:
                 setup = button("Set up volume dial", lambda _: self.pick(
-                    "dials", f"{self.dial_index}:cw", draft_kind="volume"), "quiet")
+                    "dials", f"{self.dial_index}:cw", setup_volume=True), "quiet")
                 setup.set_tooltip_text("Set one volume step for both turn directions")
                 self.editor.append(setup)
-            self.editor.append(label("Trigger", "field-label"))
             layout = self.editor_layout
             model = layout.model_name or layout.name
             press = "Tap strip" if stack else "Press or tap"
             if (stack and stack.routed) or model in {GALLEON_100_NAME, "Stream Deck Studio"}:
                 press = "Press dial"
-            mode_picker = Gtk.DropDown.new_from_strings([press, "Turn clockwise", "Turn counterclockwise"])
-            mode_picker.set_selected(DIAL_MODES.index(self.dial_mode))
-            mode_picker.connect("notify::selected", lambda picker, _: self.pick(
-                "dials", f"{self.dial_index}:{DIAL_MODES[picker.get_selected()]}"))
-            self.editor.append(mode_picker)
+            if not setup_volume:
+                self.editor.append(label("Trigger", "field-label"))
+                mode_picker = Gtk.DropDown.new_from_strings([press, "Turn clockwise", "Turn counterclockwise"])
+                mode_picker.set_selected(DIAL_MODES.index(self.dial_mode))
+                mode_picker.connect("notify::selected", lambda picker, _: self.pick(
+                    "dials", f"{self.dial_index}:{DIAL_MODES[picker.get_selected()]}"))
+                self.editor.append(mode_picker)
         if group == "dials":
             if dial_source is self.profile.pinned:
                 self.editor.append(label("Pinned dial · Edits apply across this profile", "muted"))
@@ -4056,7 +4057,8 @@ class MainWindow(Gtk.ApplicationWindow):
             if dial_slots and not self.profile.readonly:
                 self.offer_missing_volume_turn(source, dial_slots)
 
-        self.editor.append(label("Action", "field-label"))
+        action_label = "Volume target" if setup_volume else "Action"
+        self.editor.append(label(action_label, "field-label"))
         actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
                    and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS, *SYSTEM_MONITORS})
@@ -4070,13 +4072,17 @@ class MainWindow(Gtk.ApplicationWindow):
                            for action, name in self.plugins.choices("keys"))
         current = (binding.kind, binding.value if binding.kind in {"plugin", "unavailable"} else "",
                    binding.dial_keypad and not wheel)
-        if current not in [item[:3] for item in actions]:
+        if setup_volume:
+            actions = [("volume", "", False, "System volume"),
+                       ("audio_device", "", False, "Audio device"),
+                       ("audio_app", "", False, "Playback application")]
+            current = actions[0][:3]
+        elif current not in [item[:3] for item in actions]:
             plugin_name = self.plugins.action_name(binding.value) if binding.kind == "plugin" else None
             actions.append((*current, plugin_name or ACTIONS[binding.kind][0]))
-        if draft_kind is not None:
-            current = (draft_kind, "", False)
         kind_picker = Gtk.DropDown.new_from_strings([item[3] for item in actions])
         kind_picker.set_selected([item[:3] for item in actions].index(current))
+        kind_picker.update_property([Gtk.AccessibleProperty.LABEL], [action_label])
         self.editor.append(kind_picker)
         if group == "dials" and self.dial_mode == "press" and not wheel and binding.kind == "plugin" and not binding.dial_keypad:
             hint = label("", "subtle")
@@ -4155,7 +4161,7 @@ class MainWindow(Gtk.ApplicationWindow):
                            binding.settings if binding.kind == "sound" else None)
         self.editor.append(sound)
         audio = (AudioField(binding.value, binding.settings, application=binding.kind == "audio_app")
-                 if binding.kind in AUDIO_KINDS else AudioField())
+                 if binding.kind in AUDIO_KINDS else AudioField(adjust_only=setup_volume))
         self.editor.append(audio)
         mixer_options = box(True, 8)
         mixer_system = Gtk.CheckButton(label="Include system volume",
@@ -4541,7 +4547,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if kind in AUDIO_KINDS:
                 audio.set_application(kind == "audio_app")
             operation = audio.operations[audio.operation.get_selected()]
-            volume_dial.set_visible(bool(dial_slots) and (
+            volume_dial.set_visible(not setup_volume and bool(dial_slots) and (
                 kind == "volume" or kind in AUDIO_KINDS and (
                     operation == "adjust" or operation == "toggle" and linked_turn is not None and kind == binding.kind)))
             brightness_dial.set_visible(bool(dial_slots) and kind == "brightness")
@@ -4948,7 +4954,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                   dial_keypad=dial_keypad, title_style=appearance.title_style,
                                   plugin_alternate=alternate, plugin_initial_state=initial)
                 dial_actions = {}
-                if volume_dial.get_visible() and volume_dial.get_active():
+                if setup_volume or (volume_dial.get_visible() and volume_dial.get_active()):
                     adjustment = updated
                     if linked_turn is not None and updated.settings.get("audio_operation") == "toggle":
                         adjustment = replace(updated, value=linked_turn.value,
@@ -5017,8 +5023,8 @@ class MainWindow(Gtk.ApplicationWindow):
         second_shortcut.connect("activate", lambda _: save_binding())
         self.refresh_binding_controls = visibility
         visibility()
-        if draft_kind == "volume":
-            value.grab_focus()
+        if setup_volume:
+            kind_picker.grab_focus()
 
         if setup_steps:
             if binding.kind == "sequence_switch" and len(setup_steps) == 2:
@@ -5051,13 +5057,13 @@ class MainWindow(Gtk.ApplicationWindow):
         add.set_tooltip_text("Use the saved volume step and target for this turn")
         self.editor.append(add)
 
-    def pick(self, group, address, *, setup_steps=(), draft_kind=None):
+    def pick(self, group, address, *, setup_steps=(), setup_volume=False):
         self.selection = (group, address)
         if group == "dials":
             index, self.dial_mode = address.split(":")
             self.dial_index = int(index)
         self.build_console()
-        self.build_editor(setup_steps=setup_steps, draft_kind=draft_kind)
+        self.build_editor(setup_steps=setup_steps, setup_volume=setup_volume)
 
     def choose_dial(self, index, trigger=None, *, layer=None, control=None):
         trigger = trigger or self.dial_mode
