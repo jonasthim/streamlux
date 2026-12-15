@@ -339,12 +339,16 @@ def exercise(directory, desktop, compact):
     from test_hardware import Deck
 
     from streamlux.actions import switch_next
+    from streamlux.audio_editor import AudioField
     from streamlux.backup import export_backup, read_backup
+    from streamlux.elgato_export import prepare_elgato_profile
     from streamlux.hardware import IDLE, Hardware
+    from streamlux.importer import read_profiles
     from streamlux.model import Binding, Page, Profile, Store
     from streamlux.title_style import TitleStyle
     from streamlux.title_style_editor import TitleStyleField
     from streamlux.ui import Application, GLib, Gtk
+    from streamlux.volume_controller import ELGATO_MANUAL_VOLUME
 
     original = Deck("usb-1", "fixture-A")
     moved = Deck("usb-3", "fixture-A")
@@ -665,6 +669,50 @@ def exercise(directory, desktop, compact):
     assert saved["2:press"] == night and saved["2:cw"] == saved["2:ccw"] == turn
     win.deck_page.clear_dial(2)
     print(f"{desktop}: completed a one-way volume dial and changed both steps without replacing its press action")
+
+    mixer = Profile("Windows mixer")
+    output = {"audio_kind": "output", "audio_target": ""}
+    for mode in ("cw", "ccw"):
+        mixer.page.dials[f"0:{mode}"] = Binding(
+            "audio_device", "Monitor", "7", settings={**output, "audio_operation": "adjust"})
+    mixer.page.dials["0:press"] = Binding(
+        "audio_device", "Restore level", "45", settings={**output, "audio_operation": "set"})
+    profile_file = directory / "mixer.streamDeckProfile"
+    plan = prepare_elgato_profile(win.store, mixer, "Stream Deck +")
+    assert not plan.omissions
+    plan.save(profile_file)
+    imported, = read_profiles(profile_file)
+    original_turns = {mode: imported.page.dial_binding(0, mode) for mode in ("press", "cw", "ccw")}
+    assert original_turns["ccw"].settings[ELGATO_MANUAL_VOLUME]["volumeStep"] == "-7"
+    assert original_turns["cw"].settings[ELGATO_MANUAL_VOLUME]["volumeStep"] == "7"
+    win.deck_page.dials.update({f"2:{mode}": binding for mode, binding in original_turns.items()})
+    win.choose_dial(2, "ccw")
+    linked_volume = next(toggle for toggle in editor_fields(Gtk.CheckButton)
+                         if toggle.get_label() == "Use both volume turns")
+    assert linked_volume.get_visible() and linked_volume.get_active()
+    audio = next(editor_fields(AudioField))
+    audio.amount.set_value(11)
+    editor_button("Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert saved["2:press"] == original_turns["press"]
+    for mode in ("cw", "ccw"):
+        binding = saved[f"2:{mode}"]
+        assert binding.value == "11" and binding.settings["audio_operation"] == "adjust"
+        assert binding.settings[ELGATO_MANUAL_VOLUME] == original_turns[mode].settings[ELGATO_MANUAL_VOLUME]
+    mixer.page.dials = {f"0:{mode}": saved[f"2:{mode}"] for mode in original_turns}
+    plan = prepare_elgato_profile(win.store, mixer, "Stream Deck +")
+    assert not plan.omissions
+    revised_file = directory / "revised-mixer.streamDeckProfile"
+    plan.save(revised_file)
+    revised, = read_profiles(revised_file)
+    for mode, step in (("cw", "11"), ("ccw", "-11")):
+        assert revised.page.dial_binding(0, mode).settings[ELGATO_MANUAL_VOLUME]["volumeStep"] == step
+    assert revised.page.dial_binding(0, "press").value == "45"
+    win.change_history(True)
+    saved = Store(win.store.path).load().profile.page.dials
+    assert all(saved[f"2:{mode}"] == binding for mode, binding in original_turns.items())
+    win.deck_page.clear_dial(2)
+    print(f"{desktop}: edited both turns of a reimported Windows volume dial and kept the press preset")
 
     win.choose_dial(2, "press")
     _, action, *_ = editor_fields(Gtk.DropDown)

@@ -56,6 +56,7 @@ from .applications import (
 )
 from .audio_devices import (
     AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, missing_volume_turn, shared_volume_turn, volume_dial_bindings,
+    volume_turns_match,
 )
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer, mixer_step
@@ -4163,9 +4164,7 @@ class MainWindow(Gtk.ApplicationWindow):
         existing = {mode: source[slot] for mode, slot in dial_slots.items()
                     if slot in source and source[slot].kind != "empty"}
         shared_volume = shared_volume_turn(existing)
-        clockwise = existing.get("cw")
-        paired_volume = (clockwise is not None and clockwise == existing.get("ccw")
-                         and bool(volume_dial_bindings(clockwise)))
+        paired_volume = volume_turns_match(existing)
         keep_volume_press = (self.dial_mode != "press" and shared_volume is None
                              and ("press" in existing or paired_volume))
         use_volume_dial = bool(dial_slots) and (existing.keys() <= {self.dial_mode} or shared_volume is not None)
@@ -4943,7 +4942,9 @@ class MainWindow(Gtk.ApplicationWindow):
                     if linked_turn is not None and updated.settings.get("audio_operation") == "toggle":
                         adjustment = replace(updated, value=linked_turn.value,
                                              settings={**updated.settings, "audio_operation": "adjust"})
-                    dial_actions = volume_dial_bindings(adjustment)
+                    original_turns = (existing if paired_volume and keep_volume_press and updated.kind == binding.kind
+                                      else None)
+                    dial_actions = volume_dial_bindings(adjustment, original_turns=original_turns)
                     if keep_volume_press:
                         dial_actions.pop("press", None)
                     dial_action = "volume"

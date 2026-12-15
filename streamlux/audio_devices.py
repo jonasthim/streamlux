@@ -10,6 +10,7 @@ from math import cbrt, isfinite
 from gi.repository import Gio, GLib
 
 from .actions import command, signed_step
+from .volume_controller import ELGATO_MANUAL_VOLUME, original_manual_volume
 
 MEDIA_CLASSES = {"output": {"Audio/Sink"}, "input": {"Audio/Source", "Audio/Source/Virtual"}}
 DEFAULT = {"output": "@DEFAULT_AUDIO_SINK@", "input": "@DEFAULT_AUDIO_SOURCE@"}
@@ -218,7 +219,7 @@ def relative_volume_argument(delta):
     return f"{abs(delta)}%{'+' if delta > 0 else '-'}"
 
 
-def volume_dial_bindings(binding):
+def volume_dial_bindings(binding, *, original_turns=None):
     """Translate a shared dial assignment into two turns and a mute press."""
     if binding.kind == "volume":
         mute = replace(deepcopy(binding), kind="mute", value="")
@@ -227,7 +228,12 @@ def volume_dial_bindings(binding):
         mute.settings["audio_operation"] = "toggle"
     else:
         return {}
-    return {"press": mute, "cw": deepcopy(binding), "ccw": deepcopy(binding)}
+    controls = {"press": mute, "cw": deepcopy(binding), "ccw": deepcopy(binding)}
+    if original_turns:
+        for mode in ("cw", "ccw"):
+            if source := original_manual_volume(original_turns[mode].settings):
+                controls[mode].settings[ELGATO_MANUAL_VOLUME] = deepcopy(source)
+    return controls
 
 
 def shared_volume_turn(bindings):
@@ -235,6 +241,28 @@ def shared_volume_turn(bindings):
     if clockwise is not None and volume_dial_bindings(clockwise) == bindings:
         return clockwise
     return None
+
+
+def volume_turns_match(bindings):
+    clockwise = bindings.get("cw")
+    counterclockwise = bindings.get("ccw")
+    if clockwise is None or counterclockwise is None:
+        return False
+    if clockwise.kind != "volume" and (clockwise.kind not in AUDIO_KINDS
+                                       or clockwise.settings.get("audio_operation") != "adjust"):
+        return False
+    if clockwise == counterclockwise:
+        return True
+
+    def without_source_step(binding):
+        source = original_manual_volume(binding.settings)
+        if source is None:
+            return binding
+        # A Windows Action Trigger stores the signed step in each source action.
+        original = {key: value for key, value in source.items() if key != "volumeStep"}
+        return replace(binding, settings={**binding.settings, ELGATO_MANUAL_VOLUME: original})
+
+    return without_source_step(clockwise) == without_source_step(counterclockwise)
 
 
 def missing_volume_turn(bindings):
