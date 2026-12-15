@@ -34,6 +34,10 @@ streamlux --verify-windows-dial-check plus windows-reexport.streamDeckProfile wi
 
 The standard verifier checks the saved device model, page order, and key and dial actions. The fitted verifier follows folder shortcuts and checks the Back keys, pin, override, and fitted dial. The packaged verifier checks the source marker in each export against its own source commit. Record both results alongside the Windows observations.
 
+## RC 217 import and export results
+
+Elgato Stream Deck 8.0.0.24582 on a Windows 11 Pro guest imported the published RC 217 standard and fitted profiles with a physical Stream Deck + attached by USB. Both profiles retained model `20GBD9901`. The packaged RC 217 verifier accepted both files exported from **Preferences → Profiles**, including the source marker, both directions and the press assignment, the fitted folder links, and the pin and override. The hands-on input sequence and the Plus XL run remain open. [Published RC 217 test profiles](https://github.com/jonasthim/streamlux/releases/download/v1.0.0-rc.217/streamlux-windows-dial-check-1.0.0-rc.217.zip) · [Elgato profile export instructions](https://docs.elgato.com/stream-deck/profiles/packaging/)
+
 ## Generate profiles from source
 
 For development builds, run the source script with the model and a new output path for each profile. The script also accepts `verify` in place of `create` to check a single exported profile. To work with source-marked profiles, point `--payload` at the packaged directory that contains the `streamlux` Python package.
