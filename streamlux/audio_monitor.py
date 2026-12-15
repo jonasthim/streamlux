@@ -54,13 +54,12 @@ def audio_target(binding, *, dial=False):
     name = settings.get("audio_target")
     if binding.kind == "audio_app":
         return name if isinstance(name, str) and name else None
-    if dial or (binding.kind == "audio_device" and settings.get("mixer_system") is True):
-        if binding.kind in {"mute", "volume"}:
-            return "output", ""
-        if binding.kind == "audio_device" and settings.get("audio_reassign") is not True:
-            kind = settings.get("audio_kind")
-            if isinstance(kind, str) and kind in DEFAULT and isinstance(name, str):
-                return kind, name
+    if binding.kind == "audio_device" and settings.get("audio_reassign") is not True:
+        kind = settings.get("audio_kind")
+        if isinstance(kind, str) and kind in DEFAULT and isinstance(name, str):
+            return kind, name
+    if dial and binding.kind in {"mute", "volume"}:
+        return "output", ""
     return None
 
 
@@ -69,7 +68,7 @@ def audio_reading(binding, readings, *, dial=False):
         return readings.get(target, CHECKING)
     if binding and binding.kind == "audio_app":
         return UNASSIGNED
-    if dial and binding and binding.kind == "audio_device":
+    if binding and binding.kind == "audio_device":
         return CHOOSE_DEVICE
     return None
 
@@ -94,6 +93,20 @@ def audio_title(binding):
     if binding.kind in {"mute", "volume"}:
         return "System volume"
     return "Input volume" if binding.settings.get("audio_kind") == "input" else "Output volume"
+
+
+def audio_key_title(binding):
+    if binding.kind == "audio_device" and not binding.title.strip():
+        kind = binding.settings.get("audio_kind")
+        if kind in ("input", "output"):
+            operation = binding.settings.get("audio_operation")
+            if operation == "adjust":
+                return f"{'Lower' if binding.value.startswith('-') else 'Raise'} {kind}"
+            if operation == "set":
+                return f"Set {kind}"
+            if operation in ("toggle", "mute", "unmute"):
+                return f"{'Unmute' if operation == 'unmute' else 'Mute'} {kind}"
+    return audio_title(binding)
 
 
 def summarize_application(application):

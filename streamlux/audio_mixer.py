@@ -17,7 +17,7 @@ def mixer_step(settings):
 def mixer_binding(target, title, operation, amount=""):
     if target is None:
         return Binding("audio_device", title, amount, settings={"audio_kind": "output", "audio_target": "",
-                                                                "audio_operation": operation, "mixer_system": True})
+                                                                "audio_operation": operation})
     return Binding("audio_app", title, amount, settings={"audio_target": target, "audio_label": title,
                                                          "audio_operation": operation})
 

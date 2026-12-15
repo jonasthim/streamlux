@@ -30,7 +30,7 @@ from .actions import (
 )
 from .animated_image import AnimatedImage, artwork_image
 from .audio_mixer import mixer_step_key
-from .audio_monitor import audio_reading, audio_title, dial_audio_binding
+from .audio_monitor import audio_key_title, audio_reading, audio_title, dial_audio_binding
 from .folder_exit import can_exit_folder
 from .gestures import HOLD_MS, KeyGestures
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
@@ -952,7 +952,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         if audio:
             step = mixer_step_key(binding)
             operation = {"−": "Lower ", "+": "Raise "}.get(step, "")
-            title = f"{operation}{audio_title(binding)} · {audio.summary}"
+            title = f"{operation}{audio_key_title(binding)} · {audio.summary}"
         if viewers:
             title = f"{title} · {viewers.text}"
             if viewers.detail:

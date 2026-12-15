@@ -18,6 +18,7 @@ from streamlux.audio_monitor import (
     UNAVAILABLE,
     AudioMonitor,
     AudioReading,
+    audio_key_title,
     audio_reading,
     audio_target,
     audio_title,
@@ -111,17 +112,29 @@ class PlaybackApplicationsTest(unittest.TestCase):
     def test_audio_title_flattens_multiline_binding_labels(self):
         self.assertEqual(audio_title(Binding("audio_app", "Music\nplayer")), "Music player")
 
-    def test_device_dial_reads_only_the_assigned_target(self):
+    def test_device_keys_and_dials_read_only_the_assigned_target(self):
         system = Binding("volume")
         microphone = Binding("audio_device", settings={"audio_kind": "input", "audio_target": "microphone"})
         self.assertEqual(audio_target(system, dial=True), ("output", ""))
         self.assertEqual(audio_target(microphone, dial=True), ("input", "microphone"))
         self.assertIsNone(audio_reading(system, {}))
-        self.assertIsNone(audio_reading(microphone, {}))
+        self.assertEqual(audio_reading(microphone, {}), CHECKING)
+        levels = {("input", "microphone"): AudioReading("Muted", "amber", "35%", 35),
+                  ("output", ""): AudioReading("84%", "mint", level=84)}
+        self.assertEqual(audio_reading(microphone, levels), levels[("input", "microphone")])
         self.assertIs(dial_audio_binding([microphone, microphone, microphone]), microphone)
         self.assertIsNone(dial_audio_binding([microphone, system, system]))
         microphone.settings["audio_reassign"] = True
-        self.assertEqual(audio_reading(microphone, {}, dial=True), CHOOSE_DEVICE)
+        self.assertEqual(audio_reading(microphone, levels), CHOOSE_DEVICE)
+        self.assertEqual(audio_reading(microphone, levels, dial=True), CHOOSE_DEVICE)
+
+    def test_device_key_uses_operation_caption_when_a_title_is_absent(self):
+        key = Binding("audio_device", value="-5", settings={"audio_kind": "output", "audio_operation": "adjust"})
+        self.assertEqual(audio_key_title(key), "Lower output")
+        key.settings.update(audio_kind="input", audio_operation="toggle")
+        self.assertEqual(audio_key_title(key), "Mute input")
+        key.title = "Desk microphone"
+        self.assertEqual(audio_key_title(key), "Desk microphone")
 
     def test_monitor_uses_current_device_nodes_and_ignores_stopped_reads(self):
         monitor = AudioMonitor(lambda: None)

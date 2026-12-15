@@ -19,7 +19,7 @@ from .actions import (
     switch_next,
 )
 from .audio_mixer import mixer_step_key
-from .audio_monitor import AudioReading, audio_reading, audio_target, audio_title, dial_audio_binding
+from .audio_monitor import AudioReading, audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .image_animation import AnimationSample
 from .infobar import INFOBAR_LAYOUT_SIZE
 from .key_macro import KEY_MACRO
@@ -280,7 +280,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
             draw.text((width / 2, detail_y), fit(draw, reading.detail, width - 6, caption),
                       fill=foreground, font=caption, anchor="mm")
         if binding.show_title:
-            caption = (binding.title or label) if viewers else audio_title(binding)
+            caption = (binding.title or label) if viewers else audio_key_title(binding)
             paint_caption(draw, size, binding, caption, height * .86, caption_size,
                           caption_box=caption_box, backdrop=binding.image and caption_box is not None)
         return image
@@ -302,7 +302,7 @@ def generated_key_state(binding, audio, status, viewers=None, telemetry=None):
         return None
     return (binding.kind, binding.title, binding.value, binding.show_title, binding.title_style,
             mixer_step_key(binding), binding.settings.get("mixer_message") is True,
-            audio, audio_title(binding) if audio else "", status, viewers,
+            audio, audio_key_title(binding) if audio else "", status, viewers,
             (telemetry.lines, telemetry.color) if telemetry else None)
 
 

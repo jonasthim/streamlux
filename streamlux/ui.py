@@ -56,7 +56,7 @@ from .applications import (
 from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, missing_volume_turn, volume_dial_bindings
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer, mixer_step
-from .audio_monitor import AudioMonitor, audio_reading, audio_target, audio_title, dial_audio_binding
+from .audio_monitor import AudioMonitor, audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .classic_layout import (
     CLASSIC_REPLACEMENTS,
     CLASSIC_LAYOUT_EXTENSION,
@@ -3356,8 +3356,9 @@ class MainWindow(Gtk.ApplicationWindow):
         content = box(True, 7)
         content.set_valign(Gtk.Align.CENTER)
         content.set_halign(Gtk.Align.FILL)
-        if binding.kind not in {"clock", "countdown", "audio_app", TWITCH_VIEWERS, *SYSTEM_MONITORS} or (
-                binding.kind in {"audio_app", TWITCH_VIEWERS, *SYSTEM_MONITORS} and binding.image):
+        live_key_kinds = AUDIO_KINDS | {TWITCH_VIEWERS, *SYSTEM_MONITORS}
+        if binding.kind not in {"clock", "countdown", *live_key_kinds} or (
+                binding.kind in live_key_kinds and binding.image):
             path = self.store.images / binding.image
             if switch_state is not None and not (binding.image and path.is_file()):
                 graphic = label(str(switch_state + 1), "dial-mark", .5)
@@ -3376,10 +3377,10 @@ class MainWindow(Gtk.ApplicationWindow):
             content.append(self.clock_widget(binding, title, size=36))
         elif binding.kind == "countdown":
             content.append(self.countdown_widget(binding, title))
-        elif binding.kind == "audio_app":
+        elif binding.kind in AUDIO_KINDS:
             content.append(self.audio_widget(binding))
             if title is not None:
-                title.set_text(audio_title(binding))
+                title.set_text(audio_key_title(binding))
         elif binding.kind == TWITCH_VIEWERS:
             face = label("", "audio-level", .5)
             face.set_ellipsize(3)

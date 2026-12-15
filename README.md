@@ -207,6 +207,8 @@ Rapid turns on the same volume control can combine pending steps in the same dir
 
 **Control application audio** adjusts or mutes a selected app’s playback streams. Start playback in the app, select it in the binding editor, and choose a volume step, fixed percentage, or mute operation. You can use the action on keys, dials, or in sequences. The saved target works again after the app restarts and resumes playback. With multiple streams, **Toggle mute** mutes them together if any is unmuted and unmutes them together when all are muted.
 
+**Control audio device** keys and dials show the selected input or output’s live level and mute state. **System default** follows the current default device. A binding assigned to a named device follows that device when it returns.
+
 Application audio faces show live volume and mute status in the editor, on-screen controls, and on the deck. Streams with different levels show a range. **Some muted** means the app has both muted and unmuted streams. Changes in your desktop mixer update the faces too.
 
 Open the **Application mixer** from the toolbar, the desktop launcher, or a key or dial assigned to **Open application mixer**. It finds apps with active playback streams and gives each a volume control and a mute control. On a device with dials, turn to adjust volume by five percentage points and press or tap to toggle mute. On keys-only decks, use **−**, the app key, and **+**. On a three-key Pedal, tap an outer pedal to adjust volume, double-tap it to change pages, or hold it to exit. App positions stay fixed until you exit the mixer, even if playback stops. **Exit mixer** returns to the current profile.
