@@ -37,6 +37,14 @@ from .storage import atomic_file
 from .title_style import TitleStyle
 from .tutorials import elgato_tutorial
 from .twitch_compat import CLASSIC_TWITCH_MODES, TWITCH_MODE_STATES
+from .volume_controller import (
+    VOLUME_AUTO,
+    VOLUME_MANUAL,
+    VOLUME_PLUGIN,
+    auto_volume_settings,
+    import_manual_volume,
+    volume_encoder_press,
+)
 from .web_links import elgato_website
 
 HISTORY_LIMIT = 25
@@ -112,6 +120,11 @@ class Binding:
         return {key: fields[key] for key in ("UUID", "Name", "Version")
                 if isinstance(fields.get(key), str)} if isinstance(fields, dict) else {}
 
+    def saved_volume_plugin(self, action):
+        return (self.kind == "plugin" and self.value == action and not self.resources and not self.steps
+                and self.plugin_alternate is None and self.multi_state == 0
+                and self.plugin_source.get("UUID", VOLUME_PLUGIN) == VOLUME_PLUGIN)
+
     @classmethod
     def from_data(cls, data, *, child=False, sequence_face=False, dial=False, counterclockwise=False):
         if not isinstance(data, dict):
@@ -185,6 +198,14 @@ class Binding:
             binding.kind, binding.value = "tutorial", tutorial
             binding.plugin_source = {}
             binding.dial_keypad = False
+        elif not child and not dial and binding.saved_volume_plugin(VOLUME_AUTO) and not binding.settings:
+            binding.kind, binding.value, binding.settings = "audio_mixer", "", auto_volume_settings()
+        elif (not child and (not dial or binding.dial_keypad) and binding.saved_volume_plugin(VOLUME_MANUAL)
+              and (volume := import_manual_volume(binding.settings, encoder=False))):
+            binding.kind, binding.value, binding.settings = volume
+            binding.dial_keypad = False
+            if counterclockwise and binding.settings["audio_operation"] == "adjust":
+                binding.value = str(-int(binding.value))
         elif (binding.kind == "unavailable" and binding.value == ELGATO_CLOSE
               and (config := elgato_close_settings(binding.settings))):
             binding.kind, binding.value, binding.settings = "close_app", "", config
@@ -233,6 +254,17 @@ class Binding:
                 child or len(binding.steps) != 2 or any(step.kind != face_kind for step in binding.steps)):
             raise ValueError(f"{ACTIONS[binding.kind][0]} requires two {face_kind} slots")
         return binding
+
+
+def migrated_volume_encoder(binding):
+    """Expand a saved encoder in the same way as a newly imported encoder."""
+    if (binding.dial_keypad or not binding.saved_volume_plugin(VOLUME_MANUAL)
+            or binding.settings.get("controller") != "Encoder"
+            or not (volume := import_manual_volume(binding.settings, encoder=True))):
+        return {}
+    kind, value, settings = volume
+    turn = replace(binding, kind=kind, value=value, settings=settings)
+    return {"press": volume_encoder_press(turn), "cw": turn, "ccw": replace(turn, settings=settings.copy())}
 
 
 @dataclass
@@ -293,8 +325,11 @@ class DialStack:
         for layer in layers:
             if not isinstance(layer, dict) or set(layer) - modes:
                 raise ValueError("Invalid dial layer")
-            parsed.append({mode: Binding.from_data(binding, dial=True, counterclockwise=mode == "ccw")
-                           for mode, binding in layer.items()})
+            bindings = {mode: Binding.from_data(binding, dial=True, counterclockwise=mode == "ccw")
+                        for mode, binding in layer.items()}
+            if not wheel and set(bindings) == {"press"}:
+                bindings.update(migrated_volume_encoder(bindings["press"]))
+            parsed.append(bindings)
         return cls(parsed, selected, indicator, wheel, inverted, routed)
 
 
@@ -462,6 +497,10 @@ def read_page(page):
     ):
         raise ValueError("Invalid dial stack positions")
     dial_stacks = {index: DialStack.from_data(stack) for index, stack in stacks.items()}
+    for address, binding in tuple(dials.items()):
+        index, _, mode = address.partition(":")
+        if (mode == "press" and index not in dial_stacks and f"{index}:cw" not in dials and f"{index}:ccw" not in dials):
+            dials.update({f"{index}:{slot}": item for slot, item in migrated_volume_encoder(binding).items()})
     infobar = page.get("infobar")
     if infobar is not None:
         infobar = Binding.from_data(infobar, child=True)

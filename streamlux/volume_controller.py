@@ -1,17 +1,19 @@
 """Volume Controller settings shared by profile import and export."""
 
 import re
+from dataclasses import replace
 from pathlib import PureWindowsPath
 
 ELGATO_VOLUME_ACTION = "elgato_volume_action"
 ELGATO_MANUAL_VOLUME = "elgato_manual_volume"
 ELGATO_AUTO_VOLUME = "elgato_auto_volume"
-VOLUME_AUTO = "com.elgato.volume-controller.auto-detection"
-VOLUME_MANUAL = "com.elgato.volume-controller.manual-detection"
-VOLUME_OUTPUT = "com.elgato.volume-controller.output-device-control"
+VOLUME_PLUGIN = "com.elgato.volume-controller"
+VOLUME_AUTO = VOLUME_PLUGIN + ".auto-detection"
+VOLUME_MANUAL = VOLUME_PLUGIN + ".manual-detection"
+VOLUME_OUTPUT = VOLUME_PLUGIN + ".output-device-control"
 VOLUME_CONTROLLER = {
     VOLUME_OUTPUT: "output",
-    "com.elgato.volume-controller.input-device-control": "input",
+    VOLUME_PLUGIN + ".input-device-control": "input",
 }
 
 
@@ -48,6 +50,14 @@ def manual_volume_name(settings):
             return name.strip()
         return PureWindowsPath(app["executableFile"]).name
     return ""
+
+
+def auto_volume_settings():
+    return {ELGATO_AUTO_VOLUME: True, "mixer_include_system": True}
+
+
+def volume_encoder_press(binding):
+    return replace(binding, value="", settings={**binding.settings, "audio_operation": "toggle"})
 
 
 def _volume_amount(value, minimum):

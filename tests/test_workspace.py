@@ -11,6 +11,8 @@ from streamlux.backup import export_backup, read_backup, restore_backup
 from streamlux.importer import store_image
 from streamlux.model import (
     Binding,
+    DialStack,
+    KeyAppearance,
     Page,
     PanelSettings,
     PreviewGrid,
@@ -22,9 +24,71 @@ from streamlux.model import (
 from streamlux.resource_assets import store_resource
 from streamlux.screensaver import Screensaver, store_artwork
 from streamlux.sound_assets import store_sound
+from streamlux.volume_controller import ELGATO_MANUAL_VOLUME, VOLUME_AUTO, VOLUME_MANUAL, VOLUME_PLUGIN
 
 
 class HistoryTests(unittest.TestCase):
+    def test_upgrades_saved_volume_keys_and_preserves_plugin_only_contexts(self):
+        workspace = Workspace()
+        auto = Binding("plugin", "My mixer", VOLUME_AUTO, show_title=False,
+                       plugin_source={"UUID": VOLUME_PLUGIN, "Version": "2.0.0.25"})
+        manual = Binding("plugin", "Lower system volume", VOLUME_MANUAL, settings={
+            "controller": "Keypad", "application": {"executableFile": "System"},
+            "volumeChange": "adjust", "volumeStep": "-3",
+        })
+        page = workspace.profile.page
+        page.keys.update({"0,0": auto, "1,0": manual, "2,0": Binding("sequence", steps=[auto]),
+                          "3,0": Binding("plugin", value=VOLUME_AUTO, settings={"unrecognized": True}),
+                          "4,0": Binding("plugin", value=VOLUME_AUTO, plugin_alternate=KeyAppearance("Other"))})
+        workspace.profile.pinned.keys["0,0"] = auto
+        page.dials["0:ccw"] = Binding("plugin", manual.title, VOLUME_MANUAL, settings=manual.settings,
+                                      dial_keypad=True)
+        page.dials["1:press"] = Binding("plugin", auto.title, VOLUME_AUTO, dial_keypad=True)
+        page.infobar = auto
+
+        loaded = Workspace.from_data(workspace.to_data()).profile
+        mixer = loaded.page.keys["0,0"]
+        self.assertEqual((mixer.kind, mixer.title, mixer.show_title), ("audio_mixer", "My mixer", False))
+        self.assertEqual(mixer.plugin_source, auto.plugin_source)
+        self.assertIs(mixer.settings["mixer_include_system"], True)
+        self.assertEqual(loaded.pinned.keys["0,0"], mixer)
+        key = loaded.page.keys["1,0"]
+        self.assertEqual((key.kind, key.value, key.settings[ELGATO_MANUAL_VOLUME]), ("audio_device", "-3", manual.settings))
+        self.assertEqual(loaded.page.dials["0:ccw"].value, "3")
+        self.assertFalse(loaded.page.dials["0:ccw"].dial_keypad)
+        self.assertEqual(loaded.page.dials["1:press"].kind, "plugin")
+        self.assertEqual(loaded.page.keys["2,0"].steps[0], auto)
+        self.assertEqual(loaded.page.keys["3,0"], page.keys["3,0"])
+        self.assertEqual(loaded.page.keys["4,0"], page.keys["4,0"])
+        self.assertEqual(loaded.page.infobar, auto)
+
+    def test_upgrades_saved_manual_encoders_without_overriding_dial_turns(self):
+        workspace = Workspace()
+        page = workspace.profile.page
+        original = Binding("plugin", "Player", VOLUME_MANUAL, settings={
+            "controller": "Encoder", "application": {"executableFile": r"C:\Apps\Player.exe"}, "volumeStep": "7",
+        })
+        page.dials.update({"0:press": original, "1:press": original, "1:cw": Binding("hotkey", value="Ctrl+A")})
+        page.dial_stacks["2"] = DialStack([{"press": original}, {"press": Binding("mute")}], selected=1)
+        page.dial_stacks["3"] = DialStack([{"press": original}], wheel=True)
+
+        data = Workspace.from_data(workspace.to_data()).to_data()
+        loaded = Workspace.from_data(data)
+        self.assertEqual(loaded.to_data(), data)
+        dial = loaded.profile.page
+        levels = [dial.dial_binding(0, mode) for mode in ("cw", "ccw", "press")]
+        self.assertEqual([item.kind for item in levels], ["audio_app"] * 3)
+        self.assertEqual([item.value for item in levels], ["7", "7", ""])
+        self.assertEqual([item.settings["audio_operation"] for item in levels], ["adjust", "adjust", "toggle"])
+        self.assertEqual([item.settings["audio_target"] for item in levels], [""] * 3)
+        self.assertEqual([item.settings[ELGATO_MANUAL_VOLUME] for item in levels], [original.settings] * 3)
+        self.assertEqual(dial.dials["1:press"], original)
+        self.assertEqual(dial.dials["1:cw"].value, "Ctrl+A")
+        self.assertNotIn("1:ccw", dial.dials)
+        self.assertEqual(dial.dial_stacks["2"].layers[0], dict(zip(("cw", "ccw", "press"), levels)))
+        self.assertEqual(dial.dial_stacks["2"].selected, 1)
+        self.assertEqual(dial.dial_stacks["3"].active, {"press": original})
+
     def test_workspace_defaults_legacy_and_invalid_panel_appearance(self):
         data = Workspace().to_data()
         del data["panel_opacity"], data["panel_frame_color"]

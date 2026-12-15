@@ -128,6 +128,7 @@ from .volume_controller import (
     VOLUME_CONTROLLER,
     VOLUME_MANUAL,
     VOLUME_OUTPUT,
+    VOLUME_PLUGIN,
     export_manual_volume,
     original_volume_action,
     volume_action_for_kind,
@@ -158,7 +159,6 @@ ACTION_OWNERS = {
 }
 WINDOW_MOVER = "com.elgato.window-mover"
 CLOCKS = "com.elgato.clocks"
-VOLUME_PLUGIN = "com.elgato.volume-controller"
 ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROOT + "timer", ELGATO_CLOCK: CLOCKS,
                       ELGATO_WORLD_CLOCK: CLOCKS,
                       ELGATO_PANEL_TOGGLE: PLUGIN_ROOT + "vsdtoggle",
