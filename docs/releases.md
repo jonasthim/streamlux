@@ -35,6 +35,12 @@ Hosted CI checks installed upgrades from RC 12 on Debian and Arch. The Arch chec
 
 A local 1.0.0 rehearsal upgraded the published RC 241 Debian package while it was running in the background. Opening the installed launcher brought the existing editor forward. After a normal Quit, a new process opened the same workspace byte for byte, and undo and redo still worked. Upgrades in isolated Arch and Fedora package roots also preserved the workspace, including the linked volume and brightness turns and their press actions. The fresh and upgraded Arch menu entries both opened the 1.0.0 editor. [RC 241](https://github.com/jonasthim/streamlux/releases/tag/v1.0.0-rc.241)
 
+### Native Arch rehearsal
+
+The local 1.0.0 candidate from `d3f50ad96d351d9a0e2a930b4536ac604b81d711` installed in a clean Arch container with normal package dependency resolution. Its registered app-menu entry opened the editor, and the X11 suite passed with Arch's Python 3.14 and GTK 4.24. The test also upgraded the published RC 237 binary recipe to the stable recipe while RC 237 was running. The app-menu entry brought the existing instance forward. After quitting it, 1.0 opened the same workspace with its saved volume and brightness controls, media, and undo history. [RC 237](https://github.com/jonasthim/streamlux/releases/tag/v1.0.0-rc.237)
+
+The upgraded Arch package replayed the same Elgato volume profile under Weston with simulated Plus XL USB. Both nine-point turns and the separate 45% preset ran, and a shared edit changed both steps to eleven points. A separate headless Sway check used the optional GTK4 Layer Shell package. The controls kept keyboard mode set to `NONE` and restored their dock position after reopening. [Elgato volume profile test](windows-dial-check.md#action-trigger-volume-preset)
+
 For the volume dial check, hosted CI sends pointer, wheel, and click events through a private Weston compositor. The packaged Wayland controls must apply the saved steps in both directions and the separate press preset to a private PipeWire output. The check also exercises a dial without a press assignment and verifies that the panel scrolls when the pointer is over the keys.
 
 ## Publication
