@@ -69,7 +69,7 @@ Select **Pin to profile** on a key or folder on a top-level page. The binding fi
 
 Select a key or dial, assign an action, and choose **Save binding**. Select an empty key to create a folder. Dials support independent press, clockwise, and counterclockwise bindings for native actions. On Stream Deck +, the touch strip shows dial labels, taps activate the underlying dial binding, and swipes switch pages. Choose **Load sample profile** for a working layout.
 
-Select a dial with two free turns, choose **Set up volume dial**, enter a positive step in percent, and choose **Save binding**. Turn clockwise to raise volume and counterclockwise to lower it by the same step. Press the dial or tap its strip to mute when the press slot was empty. If the dial already has a press action, the two volume turns keep it. For a dial that already adjusts volume in one direction, use **Add clockwise volume** or **Add counterclockwise volume** to fill the free turn.
+Select a dial with two free turns, choose **Set up volume dial**, enter a positive step in percent, and choose **Save binding**. Turn clockwise to raise volume and counterclockwise to lower it by the same step. With a free press slot, the setup adds mute to a dial press or strip tap. On a dial stack, tap the strip to mute while the volume layer is active. If the dial already has a press action, the two volume turns keep it. For a dial that already adjusts volume in one direction, use **Add clockwise volume** or **Add counterclockwise volume** to fill the free turn.
 
 When a dial shows separate actions, click a row in the deck editor to edit that turn or press. The highlighted row matches the **Trigger** field. On a dial stack, the row opens the trigger from the layer shown in the preview.
 

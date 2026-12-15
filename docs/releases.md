@@ -41,6 +41,12 @@ The local 1.0.0 candidate from `d3f50ad96d351d9a0e2a930b4536ac604b81d711` instal
 
 The upgraded Arch package replayed the same Elgato volume profile under Weston with simulated Plus XL USB. Both nine-point turns and the separate 45% preset ran, and a shared edit changed both steps to eleven points. A separate headless Sway check used the optional GTK4 Layer Shell package. The controls kept keyboard mode set to `NONE` and restored their dock position after reopening. [Elgato volume profile test](windows-dial-check.md#action-trigger-volume-preset)
 
+### Native Fedora rehearsal
+
+The same local 1.0.0 candidate installed with DNF in a clean Fedora 45 container. The registered app-menu entry opened the installed editor on X11, and Quit closed its process. The guided USB check completed with a simulated Stream Deck + on X11 and a simulated Stream Deck + XL on Weston. It recovered from a failed reopen and restored the saved 40% brightness after sending the 80% test pattern in both USB sessions. The installed verifier accepted both reports with the candidate's source marker. The recorded inputs and display confirmations came from the fixture.
+
+On Wayland, the installed RPM replayed the Windows export against a private WirePlumber output. Clockwise raised it from 50% to 59%, counterclockwise restored 50%, and press set it to 45%. Editing the shared step to eleven points kept the preset. The RPM also imported 15 layouts exported by Elgato 1.0.0.708 and retained 194 controls across 28 action types through backup and restore. On X11, both lists of an imported macro ran through simulated USB, and Undo restored the original list. [Elgato volume profile test](windows-dial-check.md#action-trigger-volume-preset)
+
 For the volume dial check, hosted CI sends pointer, wheel, and click events through a private Weston compositor. The packaged Wayland controls must apply the saved steps in both directions and the separate press preset to a private PipeWire output. The check also exercises a dial without a press assignment and verifies that the panel scrolls when the pointer is over the keys.
 
 ## Publication
