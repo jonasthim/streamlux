@@ -335,6 +335,28 @@ class HardwareTest(unittest.TestCase):
                 self.assertIsNotNone(meter)
                 self.assertGreaterEqual(meter[1], 77)
 
+    def test_strip_keeps_live_readings_with_their_independent_dial_targets(self):
+        left, middle, right = "id:music", ("input", "microphone"), ("output", "")
+        page = Page("Three audio targets", dials={
+            "0:ccw": Binding("audio_app", "Music", "3", settings={"audio_target": left, "audio_operation": "adjust"}),
+            "0:press": Binding("audio_device", "Microphone", settings={"audio_kind": "input",
+                                "audio_target": "microphone", "audio_operation": "toggle"}),
+            "0:cw": Binding("volume", "Speakers", "7"),
+        })
+        readings = dict.fromkeys((left, middle, right), AudioReading("48%", "mint", level=48))
+        for width, dials in ((800, 4), (1200, 6)):
+            with self.subTest(dials=dials):
+                reference = paint_strip(width, 100, dials, page, audio_frames=readings)
+                for target, top, bottom in ((left, 0, 34), (middle, 34, 64), (right, 64, 100)):
+                    updated = {**readings, target: AudioReading("Muted", "amber", "48%", 48)}
+                    frame = paint_strip(width, 100, dials, page, audio_frames=updated)
+                    bounds = ImageChops.difference(reference, frame).getbbox()
+                    self.assertIsNotNone(bounds, target)
+                    self.assertGreater(bounds[0], 95)
+                    self.assertGreaterEqual(bounds[1], top)
+                    self.assertLessEqual(bounds[2], 200)
+                    self.assertLessEqual(bounds[3], bottom)
+
     def test_input_queued_across_a_lock_is_discarded(self):
         deck = Deck("usb-1", "demo-A")
         self.scan(deck)

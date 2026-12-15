@@ -182,6 +182,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.dial_feedback = {}
         self.dial_status = {}
         self.dial_routes = {}
+        self.dial_turn_levels = {}
         self.feedback_presses = {}
         self.rendered = {}
         self.animated_keys = {}
@@ -676,6 +677,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.dial_feedback.clear()
         self.dial_status.clear()
         self.dial_routes.clear()
+        self.dial_turn_levels.clear()
         grid = Gtk.Grid(row_spacing=6, column_spacing=6, row_homogeneous=True, column_homogeneous=True)
         grid.set_halign(Gtk.Align.CENTER)
         self.controls.append(grid)
@@ -742,6 +744,13 @@ class ControlPanel(Gtk.ApplicationWindow):
                 middle.set_child(DialButtonContent())
                 right = self.button(f"Turn dial {i + 1} right",
                                     lambda i=i: self.tap("dials", i, "turn", 1), "go-next-symbolic")
+                for mode, turn in (("ccw", left), ("cw", right)):
+                    face = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, halign=Gtk.Align.CENTER)
+                    face.append(Gtk.Image(icon_name=turn.get_icon_name()))
+                    level = Gtk.Label(ellipsize=3, max_width_chars=8, visible=False)
+                    face.append(level)
+                    turn.set_child(face)
+                    self.dial_turn_levels[(mode, i)] = level
                 for control in (left, middle, right):
                     dial.append(control)
                 column.append(dial)
@@ -1016,6 +1025,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             name = switch_face_title(face)
         readings = self.owner.audio_monitor.readings
         audio = audio_reading(dial_audio_binding(bindings.values()), readings)
+        press_audio = audio_reading(press, readings) if audio is None else None
         middle = self.buttons[("dials", index)]
         mixer = self.view.mixer is not None
         middle.set_size_request(70 if mixer else -1, 56 if audio and binding.show_title and not mixer else -1)
@@ -1037,21 +1047,26 @@ class ControlPanel(Gtk.ApplicationWindow):
                 caption = f"{audio.lines}\n{name}" if binding.show_title else audio.lines
             dial_label.set_css_classes(["audio-level", audio.color])
             name = f"{name} · {audio.summary}"
+        elif press_audio:
+            caption = f"{name}\n{press_audio.text}" if press.show_title else press_audio.text
+            dial_label.set_css_classes(["audio-level", press_audio.color])
         else:
             caption = name
             dial_label.set_css_classes([])
         layer = stack.layer_position if stack else ""
         if layer:
             layer = f"Layer {layer}"
-            caption = f"{caption}\n{layer}" if show_caption else layer
+            caption = f"{caption}\n{layer}" if show_caption or press_audio else layer
         dial_label.set_label(caption)
-        dial_label.set_visible(show_caption or bool(layer))
+        dial_label.set_visible(show_caption or bool(layer) or bool(press_audio))
         rotates_layers = stack and not stack.wheel and not stack.routed
         middle.set_sensitive(bool(press and press.kind != "empty") or bool(rotates_layers))
         press_effect = "Next layer" if rotates_layers else descriptions.get("push", name)
         if not rotates_layers and (action := slots.get("press")):
             press_effect = dial_trigger_label(action, "press")
         press_name = f"Press dial {index + 1} · {press_effect}"
+        if press_audio and not rotates_layers:
+            press_name += f" · {press_audio.summary}"
         if layer:
             press_name += f" · {layer}"
         if result is not None:
@@ -1073,12 +1088,17 @@ class ControlPanel(Gtk.ApplicationWindow):
             turn = self.buttons[(mode, index)]
             turning = bindings.get(mode)
             assigned = turning is not None and turning.kind != "empty"
+            status = audio_reading(turning, readings) if assigned else None
+            meter = self.dial_turn_levels[(mode, index)]
+            meter.set_visible(audio is None and status is not None)
+            if meter.get_visible():
+                meter.set_label(status.text)
+                meter.set_css_classes(["audio-level", status.color])
             turn.set_sensitive(
                 assigned or bool(stack and stack.wheel)
                 or bool(press and (press.kind == "clock" or press.kind == "plugin" and not press.dial_keypad)))
             detail = f"Turn dial {index + 1} {direction}"
             if assigned:
-                status = audio_reading(turning, readings)
                 action = (dial_trigger_label(turning, mode) if mode in slots else audio_title(turning) if status
                           else turning.title or ACTIONS[turning.kind][0])
                 detail += f" · {action}"

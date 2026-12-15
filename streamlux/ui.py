@@ -1649,18 +1649,20 @@ class MainWindow(Gtk.ApplicationWindow):
             view.key_gestures.cancel()
         return changed
 
-    def audio_widget(self, binding):
-        face = label("", "audio-level", .5)
+    def audio_widget(self, binding, *, compact=False):
+        face = label("", "audio-level", 1 if compact else .5)
         face.set_ellipsize(3)
-        face.set_max_width_chars(13)
+        face.set_single_line_mode(compact)
+        face.set_max_width_chars(9 if compact else 13)
         self.audio_widgets.append((binding, face))
         return face
 
     def refresh_audio_widgets(self):
         for binding, face in self.audio_widgets:
             reading = audio_reading(binding, self.audio_monitor.readings)
-            if face.get_text() != reading.lines:
-                face.set_text(reading.lines)
+            text = reading.text if face.get_single_line_mode() else reading.lines
+            if face.get_text() != text or face.get_tooltip_text() != reading.summary:
+                face.set_text(text)
                 face.set_tooltip_text(reading.summary)
                 face.set_css_classes(["audio-level", reading.color])
 
@@ -3283,6 +3285,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 text.set_ellipsize(3)
                 text.set_max_width_chars(13)
                 if slots:
+                    audio = dial_audio_binding(bindings.values())
+                    shared_reading = audio_reading(audio, self.audio_monitor.readings)
                     for trigger, action in slots.items():
                         mark = "Tap" if trigger == "press" and stack and not stack.routed else DIAL_TRIGGER_MARKS[trigger]
                         row = box(spacing=4)
@@ -3302,9 +3306,11 @@ class MainWindow(Gtk.ApplicationWindow):
                                 row.append(label("◉", "subtle"))
                             caption.set_visible(face.show_title)
                         row.append(caption)
+                        if shared_reading is None and audio_reading(action, self.audio_monitor.readings) is not None:
+                            caption.set_hexpand(True)
+                            row.append(self.audio_widget(action, compact=True))
                         dial_text.append(row)
-                    audio = dial_audio_binding(bindings.values())
-                    if audio_reading(audio, self.audio_monitor.readings) is not None:
+                    if shared_reading is not None:
                         dial_text.append(self.audio_widget(audio))
                     text.set_visible(False)
                 elif binding.kind == "clock":

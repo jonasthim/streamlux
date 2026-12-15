@@ -197,6 +197,8 @@ To set up a volume dial, select it, choose **Adjust volume** or an audio-device 
 
 If an existing dial has one volume direction assigned, select the dial and choose **Add counterclockwise volume** or **Add clockwise volume**. The added turn uses the saved step and audio target. Your press or tap action stays in place. The same buttons are available for individual layers in a dial stack.
 
+When a dial uses several audio targets, each action shows its own level or mute state in the editor, on-screen controls, and the Plus or Plus XL touch strip.
+
 A volume dial shows its current level and mute state in the editor, on-screen controls, and the Stream Deck + strip. A default-device dial follows the current Linux input or output. A dial assigned to a named device follows that device when it returns after disconnecting. When the actions address different audio targets, each turn shows its own target and state in the on-screen tooltip.
 
 Imported Elgato **Manual Software Detection** volume dials and keys use the native Linux audio controls. To link an imported dial to a Linux playback application, open its press binding, choose the application, and save with **Use this target for both turns and mute** enabled. The picker updates as applications start or stop playback. Imported **System** volume actions use the default Linux playback output.

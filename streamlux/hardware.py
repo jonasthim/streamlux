@@ -828,7 +828,7 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
         if slots := independent_dial_actions(bindings, stack):
             audio = audio_reading(dial_audio_binding(bindings.values()), audio_frames)
             paint_trigger_slots(strip, draw, i * section, section, slots, stack, image_dir, now,
-                                timer_frames, audio, animation)
+                                timer_frames, audio, audio_frames, animation)
             continue
         if any(action and action.dial_keypad for action in bindings.values()) and not (stack and stack.wheel):
             turns = []
@@ -904,10 +904,11 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
     return strip
 
 
-def paint_trigger_slots(strip, draw, left, width, slots, stack, image_dir, now, timers, audio, animation):
+def paint_trigger_slots(strip, draw, left, width, slots, stack, image_dir, now, timers, audio, audio_frames, animation):
     footer = audio is not None or bool(stack and stack.layer_position)
     row_height = strip.height / (len(slots) + (1 if footer else .25))
     name_font = font(min(16, max(1, int(row_height * .64))))
+    reading_font = font(min(13, name_font.size))
     for row, (mode, binding) in enumerate(slots.items()):
         center = (row + .6) * row_height
         mark = DIAL_TRIGGER_MARKS[mode]
@@ -930,10 +931,15 @@ def paint_trigger_slots(strip, draw, left, width, slots, stack, image_dir, now, 
             caption = dial_trigger_label(binding, mode)
         else:
             caption = "" if face.image else SYMBOLS.get(face.kind, "●")
-        draw.text((x, center), fit(draw, caption, max(1, left + width - x - 9), name_font),
+        right = left + width - 9
+        if audio is None and (reading := audio_reading(binding, audio_frames)):
+            room = width * .32
+            draw.text((right, center), fit(draw, reading.text, max(1, room), reading_font),
+                      font=reading_font, fill=COLORS[reading.color][1], anchor="rm")
+            right -= room + 5
+        draw.text((x, center), fit(draw, caption, max(1, right - x), name_font),
                   font=name_font, fill="#e4e4e7", anchor="lm")
     if audio:
-        footer_font = font(min(13, name_font.size))
         room = width - (58 if stack and stack.layer_position else 18)
-        draw.text((left + 9, strip.height - 8), fit(draw, audio.summary, max(1, room), footer_font),
-                  font=footer_font, fill=COLORS[audio.color][1], anchor="ld")
+        draw.text((left + 9, strip.height - 8), fit(draw, audio.summary, max(1, room), reading_font),
+                  font=reading_font, fill=COLORS[audio.color][1], anchor="ld")
