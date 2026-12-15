@@ -75,6 +75,18 @@ class ApplicationMixerTest(unittest.TestCase):
         self.assertEqual(right.steps[1].kind, "next")
         self.assertEqual(mixer.profile.pages[1].keys["0,0"].steps[1].kind, "previous")
 
+    def test_pedal_empty_active_page_keeps_navigation(self):
+        mixer = ApplicationMixer(active_only=True)
+        layout = Layout("Pedal", 1, 3)
+        apps = {name: (name, f"app.{name}") for name in ("Browser", "Calls", "Music")}
+        mixer.update(layout, apps, None, playing=apps)
+        mixer.profile.page_id = mixer.profile.pages[1].id
+        mixer.update(layout, apps, None, playing={"Music"})
+        page = mixer.profile.page
+        self.assertIs(page, mixer.profile.pages[1])
+        self.assertEqual([page.keys[f"{column},0"].kind for column in range(3)],
+                         ["previous", "back", "next"])
+
     def test_neo_mixer_uses_touch_points_for_navigation(self):
         mixer = ApplicationMixer()
         neo = next(layout for layout in PREVIEWS if layout.infobar)

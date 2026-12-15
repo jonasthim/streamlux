@@ -125,15 +125,15 @@ class ApplicationMixer:
                             binding.settings["mixer_step_key"] = True
                             self.set_key(page, key, binding)
                         self.set_key(page, keys[1], mute)
-                if not layout.infobar:
-                    for key, binding in zip(range(max(0, count - 3), count), (previous, back, following)):
-                        if binding.kind != "empty":
-                            self.set_key(page, key, binding)
                 if not has_apps and count >= 3:
                     message = self.status or "Play audio"
                     key = 0 if count > 3 else 2
                     self.set_key(page, key, Binding("empty", message, show_title=False,
                                                     settings={"mixer_message": True}))
+                if not layout.infobar:
+                    for key, binding in zip(range(max(0, count - 3), count), (previous, back, following)):
+                        if binding.kind != "empty":
+                            self.set_key(page, key, binding)
             pages.append(page)
         return pages
 
