@@ -14,7 +14,8 @@ from .actions import command, signed_step
 MEDIA_CLASSES = {"output": {"Audio/Sink"}, "input": {"Audio/Source", "Audio/Source/Virtual"}}
 DEFAULT = {"output": "@DEFAULT_AUDIO_SINK@", "input": "@DEFAULT_AUDIO_SOURCE@"}
 AUDIO_KINDS = {"audio_device", "audio_app"}
-MIXER_ACTIONS = AUDIO_KINDS | {"mute", "volume"}
+SYSTEM_VOLUME_ACTIONS = {"mute", "volume"}
+MIXER_ACTIONS = AUDIO_KINDS | SYSTEM_VOLUME_ACTIONS
 PIPEWIRE_NODE = "PipeWire:Interface:Node"
 PIPEWIRE_CLIENT = "PipeWire:Interface:Client"
 PLAYBACK_CLASS = "Stream/Output/Audio"
@@ -288,7 +289,7 @@ class AudioDevices:
         self.errors = []
 
     def control(self, binding, ticks, *, turn_group=None):
-        if binding.kind in {"mute", "volume"}:
+        if binding.kind in SYSTEM_VOLUME_ACTIONS:
             args = command(binding, ticks)
             adjustment = signed_step(binding.value) * ticks if turn_group is not None and binding.kind == "volume" else 0
             return self.submit("output", "", lambda _: args, turn_group=turn_group, adjustment=adjustment)

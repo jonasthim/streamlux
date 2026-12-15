@@ -1594,8 +1594,7 @@ class MainWindow(Gtk.ApplicationWindow):
         page = profile.visible_page(page)
         keys = (page.keys.get(layout.key_address_at(index)) for index in range(layout.rows * layout.columns))
         dials = (page.dial_binding(i, mode) for i in range(layout.dials) for mode in DIAL_MODES)
-        return ({target for binding in keys if (target := audio_target(binding))}
-                | {target for binding in dials if (target := audio_target(binding, dial=True))})
+        return {target for binding in (*keys, *dials) if (target := audio_target(binding))}
 
     def update_visible_monitors(self, *_):
         targets, channels, moderation_channels, system = set(), set(), set(), set()
@@ -1658,7 +1657,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_audio_widgets(self):
         for binding, face in self.audio_widgets:
-            reading = audio_reading(binding, self.audio_monitor.readings, dial=True)
+            reading = audio_reading(binding, self.audio_monitor.readings)
             if face.get_text() != reading.lines:
                 face.set_text(reading.lines)
                 face.set_tooltip_text(reading.summary)
@@ -3304,7 +3303,7 @@ class MainWindow(Gtk.ApplicationWindow):
                         row.append(caption)
                         dial_text.append(row)
                     audio = dial_audio_binding(bindings.values())
-                    if audio_reading(audio, self.audio_monitor.readings, dial=True) is not None:
+                    if audio_reading(audio, self.audio_monitor.readings) is not None:
                         dial_text.append(self.audio_widget(audio))
                     text.set_visible(False)
                 elif binding.kind == "clock":
@@ -3312,7 +3311,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 elif binding.kind == "countdown":
                     dial_text.append(self.countdown_widget(binding, text))
                 elif ((audio := dial_audio_binding(page.dial_binding(i, mode) for mode in DIAL_MODES))
-                      and audio_reading(audio, self.audio_monitor.readings, dial=True) is not None):
+                      and audio_reading(audio, self.audio_monitor.readings) is not None):
                     dial_text.append(self.audio_widget(audio))
                     text.set_text(audio_title(audio))
                     text.set_visible(audio.show_title)
@@ -3391,7 +3390,7 @@ class MainWindow(Gtk.ApplicationWindow):
         content = box(True, 7)
         content.set_valign(Gtk.Align.CENTER)
         content.set_halign(Gtk.Align.FILL)
-        live_key_kinds = AUDIO_KINDS | {TWITCH_VIEWERS, *SYSTEM_MONITORS}
+        live_key_kinds = MIXER_ACTIONS | {TWITCH_VIEWERS, *SYSTEM_MONITORS}
         if binding.kind not in {"clock", "countdown", *live_key_kinds} or (
                 binding.kind in live_key_kinds and binding.image):
             path = self.store.images / binding.image
@@ -3412,7 +3411,7 @@ class MainWindow(Gtk.ApplicationWindow):
             content.append(self.clock_widget(binding, title, size=36))
         elif binding.kind == "countdown":
             content.append(self.countdown_widget(binding, title))
-        elif binding.kind in AUDIO_KINDS:
+        elif binding.kind in MIXER_ACTIONS:
             content.append(self.audio_widget(binding))
             if title is not None:
                 title.set_text(audio_key_title(binding))

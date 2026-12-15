@@ -11,6 +11,7 @@ from .audio_devices import (
     PIPEWIRE_CLIENT,
     PIPEWIRE_NODE,
     PLAYBACK_CLASS,
+    SYSTEM_VOLUME_ACTIONS,
     audio_nodes,
     playback_applications,
     read_device_volume,
@@ -47,7 +48,7 @@ UNASSIGNED = AudioReading("Choose app")
 CHOOSE_DEVICE = AudioReading("Choose device")
 
 
-def audio_target(binding, *, dial=False):
+def audio_target(binding):
     if binding is None:
         return None
     settings = binding.settings
@@ -58,13 +59,13 @@ def audio_target(binding, *, dial=False):
         kind = settings.get("audio_kind")
         if isinstance(kind, str) and kind in DEFAULT and isinstance(name, str):
             return kind, name
-    if dial and binding.kind in {"mute", "volume"}:
+    if binding.kind in SYSTEM_VOLUME_ACTIONS:
         return "output", ""
     return None
 
 
-def audio_reading(binding, readings, *, dial=False):
-    if target := audio_target(binding, dial=dial):
+def audio_reading(binding, readings):
+    if target := audio_target(binding):
         return readings.get(target, CHECKING)
     if binding and binding.kind == "audio_app":
         return UNASSIGNED
@@ -77,8 +78,8 @@ def dial_audio_binding(bindings):
     """Return the dial's face when it describes a single audio target."""
     bindings = tuple(bindings)
     face = next((binding for binding in bindings if binding and binding.kind != "empty"), None)
-    target = audio_target(face, dial=True)
-    if target is not None and any(audio_target(binding, dial=True) not in (None, target) for binding in bindings):
+    target = audio_target(face)
+    if target is not None and any(audio_target(binding) not in (None, target) for binding in bindings):
         return None
     return face
 
@@ -90,13 +91,19 @@ def audio_title(binding):
         return text
     if binding.kind == "audio_app":
         return "Application audio"
-    if binding.kind in {"mute", "volume"}:
+    if binding.kind in SYSTEM_VOLUME_ACTIONS:
         return "System volume"
     return "Input volume" if binding.settings.get("audio_kind") == "input" else "Output volume"
 
 
 def audio_key_title(binding):
-    if binding.kind == "audio_device" and not binding.title.strip():
+    if binding.title.strip():
+        return audio_title(binding)
+    if binding.kind == "volume":
+        return "Volume down" if binding.value.lstrip().startswith("-") else "Volume up"
+    if binding.kind == "mute":
+        return "Toggle mute"
+    if binding.kind == "audio_device":
         kind = binding.settings.get("audio_kind")
         if kind in ("input", "output"):
             operation = binding.settings.get("audio_operation")

@@ -858,7 +858,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                 label = "Tap strip"
                 if tap.kind == "mute" or (
                         tap.kind in {"audio_app", "audio_device"} and tap.settings.get("audio_operation") == "toggle"):
-                    reading = audio_reading(tap, owner.audio_monitor.readings, dial=True)
+                    reading = audio_reading(tap, owner.audio_monitor.readings)
                     operation = "Unmute" if reading.text == "Muted" else "Mute"
                     label = operation
                 if feedback.get_label() != label:
@@ -993,7 +993,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         if face is not None and face is not binding:
             name = switch_face_title(face)
         readings = self.owner.audio_monitor.readings
-        audio = audio_reading(dial_audio_binding(bindings.values()), readings, dial=True)
+        audio = audio_reading(dial_audio_binding(bindings.values()), readings)
         middle = self.buttons[("dials", index)]
         mixer = self.view.mixer is not None
         middle.set_size_request(70 if mixer else -1, 56 if audio and binding.show_title and not mixer else -1)
@@ -1054,7 +1054,7 @@ class ControlPanel(Gtk.ApplicationWindow):
                 or bool(press and (press.kind == "clock" or press.kind == "plugin" and not press.dial_keypad)))
             detail = f"Turn dial {index + 1} {direction}"
             if assigned:
-                status = audio_reading(turning, readings, dial=True)
+                status = audio_reading(turning, readings)
                 action = (dial_trigger_label(turning, mode) if mode in slots else audio_title(turning) if status
                           else turning.title or ACTIONS[turning.kind][0])
                 detail += f" · {action}"

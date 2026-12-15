@@ -18,6 +18,7 @@ from .actions import (
     switch_face_title,
     switch_next,
 )
+from .audio_devices import SYSTEM_VOLUME_ACTIONS
 from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .dial_presentation import DIAL_TRIGGER_MARKS, dial_trigger_label, independent_dial_actions
@@ -227,6 +228,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
     reading = telemetry or viewers or audio
     background, foreground = COLORS[reading.color if reading else color]
     image = Image.new("RGB", size, background)
+    has_artwork = False
     if binding.image:
         try:
             path = image_dir / binding.image
@@ -236,11 +238,23 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
                     frame = source.convert("RGBA")
             icon = ImageOps.contain(frame, size, Image.Resampling.LANCZOS)
             image.paste(icon, ((width - icon.width) // 2, (height - icon.height) // 2), icon)
+            has_artwork = True
         except OSError:
             pass
     draw = ImageDraw.Draw(image)
     caption_box = key_caption_box(height, binding)
     body_top, body_height = key_body(height, caption_box)
+    if audio and has_artwork and binding.kind in SYSTEM_VOLUME_ACTIONS:
+        face = font(max(8, min(width // 7, height // 7)))
+        caption = fit(draw, audio.summary, max(1, width - 12), face)
+        position = (width / 2, body_top + 5)
+        left, top, right, bottom = draw.textbbox(position, caption, font=face, anchor="mt")
+        draw.rounded_rectangle((left - 3, top - 2, right + 3, bottom + 2), radius=3, fill="#111113")
+        draw.text(position, caption, font=face, fill=foreground, anchor="mt")
+        if binding.show_title:
+            paint_caption(draw, size, binding, audio_key_title(binding), height * .86, max(9, width // 8),
+                          caption_box=caption_box, backdrop=True)
+        return image
     if telemetry:
         if not caption_box and binding.show_title:
             body_height *= .73
@@ -701,8 +715,8 @@ class Hardware:
     def sync_dial_lights(self, deck, brightness, dials, readings):
         for index in range(self.layout.dials):
             targets = {target for mode in ("cw", "ccw")
-                       if (target := audio_target(dials.get(f"{index}:{mode}"), dial=True))}
-            if not targets and (target := audio_target(dials.get(f"{index}:press"), dial=True)):
+                       if (target := audio_target(dials.get(f"{index}:{mode}")))}
+            if not targets and (target := audio_target(dials.get(f"{index}:press"))):
                 targets.add(target)
             reading = readings.get(next(iter(targets))) if len(targets) == 1 else None
             rgb, level = (0, 0, 0), 0
@@ -762,7 +776,7 @@ def paint_galleon_display(size, page, display_dials, image_dir, now, *, timer_fr
             if active and (frame := dial_frames.get(dial)):
                 tile = Image.frombytes("RGB", DIAL_LAYOUT_SIZE, frame).resize(card_size, Image.Resampling.LANCZOS)
             else:
-                audio = audio_reading(dial_audio_binding(bindings), audio_frames, dial=True) if active else None
+                audio = audio_reading(dial_audio_binding(bindings), audio_frames) if active else None
                 tile = paint_key(card_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
                                  audio=audio, animation=animation)
             if active:
@@ -802,7 +816,7 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
         if i:
             draw.line((i * section, 16, i * section, height - 16), fill="#323238", width=2)
         if slots := independent_dial_actions(bindings, stack):
-            audio = audio_reading(dial_audio_binding(bindings.values()), audio_frames, dial=True)
+            audio = audio_reading(dial_audio_binding(bindings.values()), audio_frames)
             paint_trigger_slots(strip, draw, i * section, section, slots, stack, image_dir, now,
                                 timer_frames, audio, animation)
             continue
@@ -825,7 +839,7 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
                 title_width = section - 2 * rail - 8
                 for x, arrow in ((i * section + rail / 2, "‹"), ((i + 1) * section - rail / 2, "›")):
                     draw.text((x, height / 2), arrow, fill="#a1a1aa", font=title_font, anchor="mm")
-        if audio := audio_reading(dial_audio_binding(bindings.values()), audio_frames, dial=True):
+        if audio := audio_reading(dial_audio_binding(bindings.values()), audio_frames):
             caption = audio_title(binding)
             words = (audio.text, *(value for value in (audio.detail, caption if binding.show_title else "") if value))
             first = (height - (len(words) - 1) * height * .25) / 2

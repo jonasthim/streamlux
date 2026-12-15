@@ -270,6 +270,22 @@ class HardwareTest(unittest.TestCase):
             self.assertEqual(render.call_count, 8)
             self.assertEqual(deck.key_images, active)
 
+    def test_system_volume_badge_preserves_custom_key_artwork(self):
+        size = (72, 72)
+        with TemporaryDirectory() as work, io.BytesIO() as raw:
+            Image.new("RGB", size, "#265378").save(raw, "PNG")
+            directory = Path(work)
+            image = store_image(directory, raw.getvalue())
+            binding = Binding("mute", "Speakers", image=image, show_title=False)
+            static = paint_key(size, binding, directory)
+            active = paint_key(size, binding, directory, audio=AudioReading("65%", "mint", level=65))
+            muted = paint_key(size, binding, directory, audio=AudioReading("Muted", "amber", "65%", 65))
+            for frame in (active, muted):
+                bounds = ImageChops.difference(static, frame).getbbox()
+                self.assertIsNotNone(bounds)
+                self.assertLess(bounds[3], 24)
+            self.assertIsNotNone(ImageChops.difference(active, muted).getbbox())
+
     def test_layer_position_stays_visible_on_volume_and_sdk_strip_faces(self):
         layer = volume_dial_bindings(Binding("volume", "Volume", "5"))
         stack = DialStack([layer, layer.copy()])
