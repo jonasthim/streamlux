@@ -20,9 +20,9 @@ Elgato documents how to install profiles and use the dials. [Profile installatio
 Use `plus-fitted.streamDeckProfile` for a Plus or `plus-xl-fitted.streamDeckProfile` for a Plus XL. Import it as a separate profile on Windows and select **Fitting check**. This profile tests a relocated pin and override, a dial moved into a folder, and the Back keys.
 
 1. Press the bottom-right key and check for `[global cue]` followed by the same source marker in Notepad. Press the top-left key to open **Utilities**.
-2. Press the bottom-right key again and check for `[local cue]`. Use **Cue bank**, the third key from the right in the bottom row. Press **Nested cue** to get `[nested cue]`, then use the top-left **Back** key to return.
+2. Press the bottom-right key again and check for `[local cue]`. Use **Cue bank**, the third key from the right in the bottom row. Press **Nested cue** to get `[nested cue]`, then briefly tap the top-left **Back** key to return to **Utilities**.
 3. Use **More**, the second key from the right in the bottom row of **Utilities**. Turn dial one left and right by one detent each, then press it. Check for `[fitted left][fitted right][fitted press]`. Press the bottom-right key again to get `[global cue]` and the source marker.
-4. Use **Back** twice and confirm you return to **Fitting check**. Export the installed profile as `windows-fitted-reexport.streamDeckProfile`.
+4. Tap **Back** twice and confirm you return to **Fitting check**. Export the installed profile as `windows-fitted-reexport.streamDeckProfile`. Holding **Back** exits to the top level. [Elgato folder controls](https://help.elgato.com/hc/en-us/articles/360027957912-Elgato-Stream-Deck-Using-Folders)
 
 ## Verify the Windows exports
 
@@ -39,6 +39,12 @@ The standard verifier checks the saved device model, page order, and key and dia
 Elgato Stream Deck 8.0.0.24582 on a Windows 11 Pro guest imported the published RC 217 standard and fitted profiles with a physical Stream Deck + attached by USB. Both profiles retained model `20GBD9901`. The packaged RC 217 verifier accepted both files exported from **Preferences → Profiles**, including the source marker, both directions and the press assignment, the fitted folder links, and the pin and override. The hands-on input sequence and the Plus XL run remain open. [Published RC 217 test profiles](https://github.com/jonasthim/streamlux/releases/download/v1.0.0-rc.217/streamlux-windows-dial-check-1.0.0-rc.217.zip) · [Elgato profile export instructions](https://docs.elgato.com/stream-deck/profiles/packaging/)
 
 The RC 217 Debian and Arch builds on X11 and the AppImage on KDE Wayland imported those exact Windows exports and ran them with simulated Stream Deck + USB reports. Both turn directions, dial presses, and a touch-strip tap produced the expected markers in a separate GTK text window. Page changes, nested folders, Back, and the pin and override worked, and Streamlux restored the clipboard after pasting.
+
+## RC 239 Windows runtime results
+
+Elgato Stream Deck 8.0.0.24582 in a Windows 11 guest ran the published RC 239 Plus profiles against a simulated USB Stream Deck +. The guest confirmed the SHA-256 of both imported files. The standard profile entered the source marker, the digits `123`, and the left, right, and press markers in a Windows text box. The first-page press action worked again after returning from the second page and also ran from a strip tap. [Published RC 239 profiles](https://github.com/jonasthim/streamlux/releases/download/v1.0.0-rc.239/streamlux-windows-dial-check-1.0.0-rc.239.zip)
+
+The fitted profile produced the global cue, local override, nested cue, and all three relocated dial markers. Short Back taps returned through each parent. A held Back returned directly to the top-level page. A current-build hands-on Plus run and the Windows Plus XL check remain open.
 
 ## Generate profiles from source
 
