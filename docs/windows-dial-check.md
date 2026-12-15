@@ -54,6 +54,8 @@ Elgato Stream Deck 8.0.0.24582 in Windows 11 ran all four profiles bundled with 
 
 A separate Plus XL profile exported by the 1.0.0 build used the built-in Multimedia volume action. Windows reported 50%, 52% after one clockwise detent, and 50% after one counterclockwise detent. A dial press muted the endpoint and a strip tap unmuted it. The built-in export uses the Windows volume increment. [Windows endpoint volume API](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudioendpointvolume-getmastervolumelevelscalar)
 
+A custom seven-point Plus XL dial used Volume Controller 2.0.0.25. After Elgato downloaded its Node.js 20 runtime, one clockwise detent raised the Windows output from 50% to 57%, and one counterclockwise detent returned it to 50%. Pressing muted the output and tapping the strip unmuted it. Elgato's profile export preserved the setting. The packaged Streamlux 1.0.0 importer ran both seven-point turns and both mute inputs from that archive against a private WirePlumber output. [Elgato plugin runtime](https://docs.elgato.com/streamdeck/sdk/introduction/plugin-environment/)
+
 Hands-on checks of the current build with physical hardware remain open.
 
 ## Generate profiles from source
