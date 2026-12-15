@@ -641,6 +641,31 @@ def exercise(directory, desktop, compact):
     win.change_history(True)
     print(f"{desktop}: assigned a whole volume dial and edited both turns directly from its card")
 
+    night = Binding("set_brightness", "Night", "15")
+    turn = Binding("volume", "System volume", "6")
+    win.deck_page.dials.update({"2:press": night, "2:cw": turn})
+    win.choose_dial(2, "cw")
+    linked_volume = next(toggle for toggle in editor_fields(Gtk.CheckButton)
+                         if toggle.get_label() == "Use both volume turns")
+    assert linked_volume.get_visible() and not linked_volume.get_active()
+    editor_button("Add counterclockwise volume").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert saved["2:press"] == night and saved["2:cw"] == saved["2:ccw"] == turn
+    linked_volume = next(toggle for toggle in editor_fields(Gtk.CheckButton)
+                         if toggle.get_label() == "Use both volume turns")
+    assert linked_volume.get_visible() and linked_volume.get_active()
+    _, step, *_ = editor_fields(Gtk.Entry)
+    step.set_text("9")
+    editor_button("Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert saved["2:press"] == night
+    assert [saved[f"2:{mode}"].value for mode in ("ccw", "cw")] == ["9", "9"]
+    win.change_history(True)
+    saved = Store(win.store.path).load().profile.page.dials
+    assert saved["2:press"] == night and saved["2:cw"] == saved["2:ccw"] == turn
+    win.deck_page.clear_dial(2)
+    print(f"{desktop}: completed a one-way volume dial and changed both steps without replacing its press action")
+
     win.choose_dial(2, "press")
     _, action, *_ = editor_fields(Gtk.DropDown)
     select_action(action, "Adjust brightness")

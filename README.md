@@ -207,6 +207,8 @@ To set up a volume dial, select it, choose **Adjust volume** or an audio-device 
 
 If an existing dial has one volume direction assigned, select the dial and choose **Add counterclockwise volume** or **Add clockwise volume**. The added turn uses the saved step and audio target. Your press or tap action stays in place. The same buttons are available for individual layers in a dial stack.
 
+For matching volume turns with a separate press or tap action, select either turn and save with **Use both volume turns** checked to edit their shared step.
+
 When a dial uses several audio targets, each action shows its own level or mute state in the editor, on-screen controls, and the Plus or Plus XL touch strip.
 
 A named audio device keeps the name shown in the picker when you save its binding. Open an older binding and select the device in the picker to replace a PipeWire ID with its display name. You can also give the action a custom title.

@@ -4163,6 +4163,11 @@ class MainWindow(Gtk.ApplicationWindow):
         existing = {mode: source[slot] for mode, slot in dial_slots.items()
                     if slot in source and source[slot].kind != "empty"}
         shared_volume = shared_volume_turn(existing)
+        clockwise = existing.get("cw")
+        paired_volume = (clockwise is not None and clockwise == existing.get("ccw")
+                         and bool(volume_dial_bindings(clockwise)))
+        keep_volume_press = (self.dial_mode != "press" and shared_volume is None
+                             and ("press" in existing or paired_volume))
         use_volume_dial = bool(dial_slots) and (existing.keys() <= {self.dial_mode} or shared_volume is not None)
         volume_dial_label = "Use both turns and press to mute"
         if dial_slots:
@@ -4171,8 +4176,13 @@ class MainWindow(Gtk.ApplicationWindow):
             if shared_volume is not None and self.dial_mode == "press" and binding.kind in AUDIO_KINDS:
                 linked_turn = shared_volume
                 volume_dial_label = "Use this target for both turns and mute"
+        if keep_volume_press:
+            use_volume_dial = paired_volume
+            volume_dial_label = "Use both volume turns"
         volume_dial = Gtk.CheckButton(label=volume_dial_label, active=use_volume_dial)
-        volume_dial.set_tooltip_text("Replace the turn and mute assignments for the selected dial layer")
+        volume_dial.set_tooltip_text("Use the same volume step in both directions and keep the press binding"
+                                    if keep_volume_press else
+                                    "Replace the turn and mute assignments for the selected dial layer")
         self.editor.append(volume_dial)
         use_brightness_dial = (not ({"cw", "ccw", self.dial_mode} & existing.keys())
                                or (self.dial_mode != "press" and shared_brightness_turn(existing) is not None))
@@ -4934,6 +4944,8 @@ class MainWindow(Gtk.ApplicationWindow):
                         adjustment = replace(updated, value=linked_turn.value,
                                              settings={**updated.settings, "audio_operation": "adjust"})
                     dial_actions = volume_dial_bindings(adjustment)
+                    if keep_volume_press:
+                        dial_actions.pop("press", None)
                     dial_action = "volume"
                 elif brightness_dial.get_visible() and brightness_dial.get_active():
                     dial_actions = {mode: deepcopy(updated) for mode in ("cw", "ccw")}
