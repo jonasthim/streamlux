@@ -31,6 +31,7 @@ from .actions import (
 from .animated_image import AnimatedImage, artwork_image
 from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_key_title, audio_reading, audio_title, dial_audio_binding
+from .dial_presentation import dial_trigger_label, independent_dial_actions
 from .folder_exit import can_exit_folder
 from .gestures import HOLD_MS, KeyGestures
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
@@ -985,6 +986,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         bindings = {mode: self.owner.plugins.display("dials", f"{index}:{mode}", binding, view=self.view.sdk_id)
                     for mode in DIAL_MODES if (binding := page.dial_binding(index, mode)) is not None}
         press = bindings.get("press")
+        slots = independent_dial_actions(bindings, stack)
         binding = next((b for b in bindings.values() if b and b.kind != "empty"), None)
         face = dial_artwork_face(binding, wheel=bool(stack and stack.wheel))
         name = binding.title or ACTIONS[binding.kind][0] if binding else f"Dial {index + 1}"
@@ -1025,6 +1027,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         rotates_layers = stack and not stack.wheel and not stack.routed
         middle.set_sensitive(bool(press and press.kind != "empty") or bool(rotates_layers))
         press_effect = "Next layer" if rotates_layers else descriptions.get("push", name)
+        if not rotates_layers and (action := slots.get("press")):
+            press_effect = dial_trigger_label(action, "press")
         press_name = f"Press dial {index + 1} · {press_effect}"
         if layer:
             press_name += f" · {layer}"
@@ -1050,10 +1054,12 @@ class ControlPanel(Gtk.ApplicationWindow):
                 or bool(press and (press.kind == "clock" or press.kind == "plugin" and not press.dial_keypad)))
             detail = f"Turn dial {index + 1} {direction}"
             if assigned:
-                if status := audio_reading(turning, readings, dial=True):
-                    detail += f" · {audio_title(turning)} · {status.summary}"
-                else:
-                    detail += f" · {turning.title or ACTIONS[turning.kind][0]}"
+                status = audio_reading(turning, readings, dial=True)
+                action = (dial_trigger_label(turning, mode) if mode in slots else audio_title(turning) if status
+                          else turning.title or ACTIONS[turning.kind][0])
+                detail += f" · {action}"
+                if status:
+                    detail += f" · {status.summary}"
             elif rotate := descriptions.get("rotate"):
                 detail += f" · {rotate}"
             turn.set_tooltip_text(detail)

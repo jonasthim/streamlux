@@ -292,6 +292,33 @@ class HardwareTest(unittest.TestCase):
                     self.assertLessEqual(right, 200)
                     self.assertLessEqual(bottom, 100)
 
+    def test_strip_renders_and_updates_each_independent_dial_trigger(self):
+        output = {"audio_kind": "output", "audio_target": ""}
+        page = Page("Mixed dial", dials={
+            "0:ccw": Binding("audio_device", "Lower 3", "3", settings={**output, "audio_operation": "adjust"}),
+            "0:press": Binding("audio_device", "Set 45", "45", settings={**output, "audio_operation": "set"}),
+            "0:cw": Binding("volume", "Raise 7", "7"),
+        })
+        target = ("output", "")
+        for width, dials in ((800, 4), (1200, 6)):
+            with self.subTest(dials=dials):
+                def render(level):
+                    return paint_strip(width, 100, dials, page, audio_frames={target: AudioReading(level, "mint")})
+
+                reference = render("45%")
+                for mode, top, bottom in (("ccw", 0, 30), ("press", 30, 55), ("cw", 55, 80)):
+                    binding = page.dials[f"0:{mode}"]
+                    previous, binding.title = binding.title, "Edited action"
+                    changed = ImageChops.difference(reference, render("45%")).getbbox()
+                    binding.title = previous
+                    self.assertIsNotNone(changed, mode)
+                    self.assertGreaterEqual(changed[1], top)
+                    self.assertLessEqual(changed[2], 200)
+                    self.assertLessEqual(changed[3], bottom)
+                meter = ImageChops.difference(reference, render("70%")).getbbox()
+                self.assertIsNotNone(meter)
+                self.assertGreaterEqual(meter[1], 77)
+
     def test_input_queued_across_a_lock_is_discarded(self):
         deck = Deck("usb-1", "demo-A")
         self.scan(deck)

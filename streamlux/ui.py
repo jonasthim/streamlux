@@ -83,6 +83,7 @@ from .elgato_export import (
     prepare_elgato_backup,
     prepare_elgato_profile,
 )
+from .dial_presentation import DIAL_TRIGGER_MARKS, dial_trigger_label, independent_dial_actions
 from .folder_exit import can_exit_folder
 from .folder_exit_editor import FolderExitField
 from .foreground import (
@@ -3269,10 +3270,11 @@ class MainWindow(Gtk.ApplicationWindow):
             for i in range(layout.dials):
                 page = visible_page
                 stack = page.dial_stacks.get(str(i))
-                mode, binding = next(((mode, b) for mode in DIAL_MODES
-                                      if (b := page.dial_binding(i, mode)) and b.kind != "empty"), ("press", Binding()))
-                if binding.kind == "plugin":
-                    binding = self.plugins.display("dials", f"{i}:{mode}", binding)
+                bindings = {mode: self.plugins.display("dials", f"{i}:{mode}", binding)
+                            for mode in DIAL_MODES if (binding := page.dial_binding(i, mode))}
+                mode, binding = next(((mode, b) for mode, b in bindings.items() if b.kind != "empty"),
+                                     ("press", Binding()))
+                slots = independent_dial_actions(bindings, stack)
                 dial = button("", lambda _, index=i: self.choose_dial(index), "dial")
                 dial.set_hexpand(True)
                 dial_text = box(True, 5)
@@ -3280,7 +3282,32 @@ class MainWindow(Gtk.ApplicationWindow):
                 text = label(binding.title or name, None, .5)
                 text.set_ellipsize(3)
                 text.set_max_width_chars(13)
-                if binding.kind == "clock":
+                if slots:
+                    for trigger, action in slots.items():
+                        mark = "Tap" if trigger == "press" and stack and not stack.routed else DIAL_TRIGGER_MARKS[trigger]
+                        row = box(spacing=4)
+                        row.append(label(mark, "subtle"))
+                        caption = label(dial_trigger_label(action, trigger))
+                        caption.set_ellipsize(3)
+                        caption.set_max_width_chars(15)
+                        if action.kind == "clock":
+                            row.append(self.clock_widget(action, caption, size=17))
+                        elif action.kind == "countdown":
+                            row.append(self.countdown_widget(action, caption))
+                        else:
+                            face = dial_artwork_face(action) or action
+                            if face.image and (image := self.store.images / face.image).is_file():
+                                row.append(artwork_image(image, 15))
+                            elif not face.show_title:
+                                row.append(label("◉", "subtle"))
+                            caption.set_visible(face.show_title)
+                        row.append(caption)
+                        dial_text.append(row)
+                    audio = dial_audio_binding(bindings.values())
+                    if audio_reading(audio, self.audio_monitor.readings, dial=True) is not None:
+                        dial_text.append(self.audio_widget(audio))
+                    text.set_visible(False)
+                elif binding.kind == "clock":
                     dial_text.append(self.clock_widget(binding, text, size=28))
                 elif binding.kind == "countdown":
                     dial_text.append(self.countdown_widget(binding, text))
@@ -3321,7 +3348,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 if stack:
                     item_name = "Action" if stack.wheel else "Layer"
                     details += f" · {item_name} {stack.selected + 1} of {len(stack.layers)}"
-                dial.set_tooltip_text(f"Edit {details.lower()}")
+                tooltip = f"Edit {details.lower()}"
+                if slots:
+                    trigger_names = {"ccw": "Left", "press": "Tap" if stack and not stack.routed else "Press",
+                                     "cw": "Right"}
+                    for trigger, action in slots.items():
+                        action_line = f"\n{trigger_names[trigger]} · {dial_trigger_label(action, trigger)}"
+                        details += action_line
+                        tooltip += action_line
+                dial.set_tooltip_text(tooltip)
                 dial.update_property([Gtk.AccessibleProperty.LABEL], [details])
                 if self.selection[0] == "dials" and self.dial_index == i:
                     dial.add_css_class("selected")

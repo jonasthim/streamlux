@@ -20,6 +20,7 @@ from .actions import (
 )
 from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
+from .dial_presentation import DIAL_TRIGGER_MARKS, dial_trigger_label, independent_dial_actions
 from .image_animation import AnimationSample
 from .infobar import INFOBAR_LAYOUT_SIZE
 from .key_macro import KEY_MACRO
@@ -793,12 +794,19 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
                 tile = tile.resize((right - left, height), Image.Resampling.LANCZOS)
             strip.paste(tile, (left, 0))
             continue
-        bindings = [display_dials.get(f"{i}:{mode}") for mode in DIAL_MODES]
-        binding = next((b for b in bindings if b and b.kind != "empty"), None)
+        bindings = {mode: display_dials.get(f"{i}:{mode}") for mode in DIAL_MODES}
+        binding = next((b for b in bindings.values() if b and b.kind != "empty"), None)
         label = (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned"
         stack = page.dial_stacks.get(str(i))
         subtitle = "" if stack and stack.layer_position else f"Dial {i + 1}"
-        if any(action and action.dial_keypad for action in bindings) and not (stack and stack.wheel):
+        if i:
+            draw.line((i * section, 16, i * section, height - 16), fill="#323238", width=2)
+        if slots := independent_dial_actions(bindings, stack):
+            audio = audio_reading(dial_audio_binding(bindings.values()), audio_frames, dial=True)
+            paint_trigger_slots(strip, draw, i * section, section, slots, stack, image_dir, now,
+                                timer_frames, audio, animation)
+            continue
+        if any(action and action.dial_keypad for action in bindings.values()) and not (stack and stack.wheel):
             turns = []
             for mode, arrow in (("ccw", "‹"), ("cw", "›")):
                 action = display_dials.get(f"{i}:{mode}")
@@ -807,8 +815,6 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
             subtitle = "  ".join(turns) or subtitle
             if binding.dial_keypad and not binding.show_title:
                 label = ""
-        if i:
-            draw.line((i * section, 16, i * section, height - 16), fill="#323238", width=2)
         center = (i + .5) * section
         title_width = section - 12
         title_y, subtitle_y = height * .38, height * .73
@@ -819,7 +825,7 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
                 title_width = section - 2 * rail - 8
                 for x, arrow in ((i * section + rail / 2, "‹"), ((i + 1) * section - rail / 2, "›")):
                     draw.text((x, height / 2), arrow, fill="#a1a1aa", font=title_font, anchor="mm")
-        if audio := audio_reading(dial_audio_binding(bindings), audio_frames, dial=True):
+        if audio := audio_reading(dial_audio_binding(bindings.values()), audio_frames, dial=True):
             caption = audio_title(binding)
             words = (audio.text, *(value for value in (audio.detail, caption if binding.show_title else "") if value))
             first = (height - (len(words) - 1) * height * .25) / 2
@@ -872,3 +878,38 @@ def paint_strip(width, height, dials, page, display_dials=None, image_dir=None, 
             draw.rounded_rectangle((left - 4, top - 2, right + 4, bottom + 2), radius=3, fill="#242429")
             draw.text(anchor, position, font=position_font, fill="#d4d4d8", anchor="rd")
     return strip
+
+
+def paint_trigger_slots(strip, draw, left, width, slots, stack, image_dir, now, timers, audio, animation):
+    footer = audio is not None or bool(stack and stack.layer_position)
+    row_height = strip.height / (len(slots) + (1 if footer else .25))
+    name_font = font(min(16, max(1, int(row_height * .64))))
+    for row, (mode, binding) in enumerate(slots.items()):
+        center = (row + .6) * row_height
+        mark = DIAL_TRIGGER_MARKS[mode]
+        if mode == "press" and stack and not stack.routed:
+            mark = "Tap"
+        draw.text((left + 9, center), mark, font=name_font, fill="#d2f65a", anchor="lm")
+        x = left + 37
+        face = dial_artwork_face(binding) or binding
+        if face.image and image_dir is not None:
+            pixels = max(1, min(22, round(row_height - 4)))
+            icon = paint_key((pixels, pixels), replace(face, show_title=False), image_dir, now,
+                             animation=animation)
+            strip.paste(icon, (round(x), round(center - pixels / 2)))
+            x += pixels + 5
+        if binding.kind == "countdown":
+            caption = (timers.get(id(binding)) or countdowns.idle_reading(binding)).text
+        elif binding.kind == "clock":
+            caption = clocks.clock_reading(binding, now).text
+        elif face.show_title:
+            caption = dial_trigger_label(binding, mode)
+        else:
+            caption = "" if face.image else SYMBOLS.get(face.kind, "●")
+        draw.text((x, center), fit(draw, caption, max(1, left + width - x - 9), name_font),
+                  font=name_font, fill="#e4e4e7", anchor="lm")
+    if audio:
+        footer_font = font(min(13, name_font.size))
+        room = width - (58 if stack and stack.layer_position else 18)
+        draw.text((left + 9, strip.height - 8), fit(draw, audio.summary, max(1, room), footer_font),
+                  font=footer_font, fill=COLORS[audio.color][1], anchor="ld")
