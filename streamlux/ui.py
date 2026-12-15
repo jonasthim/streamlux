@@ -6472,13 +6472,14 @@ class MainWindow(Gtk.ApplicationWindow):
     def on_panel_input(self, panel, group, index, mode, value):
         if (self.input_paused or not self.has_control_panel(panel) or not panel.get_visible()
                 or panel.context != panel.current_context or self.checking_device(panel.view)):
-            return
+            return False
         layout = panel.layout
         limit = layout.rows * layout.columns if group == "keys" else layout.dials
         if not 0 <= index < limit:
-            return
+            return False
         held = panel.countdown_presses.pop((group, index), None) if mode == "press" and not value else None
         self.route_control(group, index, mode, value, held, panel=panel, device=panel.view)
+        return True
 
     def dial_feedback(self, page, index, *, device=None, hardware=False):
         return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"),

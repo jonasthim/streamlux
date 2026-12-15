@@ -29,8 +29,9 @@ from .actions import (
     switch_next,
 )
 from .animated_image import AnimatedImage, artwork_image
+from .audio_devices import AUDIO_KINDS
 from .audio_mixer import mixer_step_key
-from .audio_monitor import audio_key_title, audio_reading, audio_title, dial_audio_binding
+from .audio_monitor import audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .dial_presentation import dial_trigger_label, independent_dial_actions
 from .folder_exit import can_exit_folder
 from .gestures import HOLD_MS, KeyGestures
@@ -45,6 +46,14 @@ from .plugins import format_trigger_descriptions
 from .x11 import X11Session
 
 POINTER_LEAVE_MS = 250
+
+
+def can_scroll_volume(binding):
+    if binding is None:
+        return False
+    return binding.kind == "volume" or (
+        binding.kind in AUDIO_KINDS and binding.settings.get("audio_operation") == "adjust"
+        and binding.settings.get("audio_reassign") is not True and audio_target(binding) is not None)
 
 
 class InfobarPicture(Gtk.Picture):
@@ -648,6 +657,15 @@ class ControlPanel(Gtk.ApplicationWindow):
         if mode == "press":
             self.owner.on_panel_input(self, group, index, mode, False)
 
+    def scroll_volume(self, _controller, _dx, dy, index):
+        ticks = -int(dy)
+        if not ticks:
+            return False
+        mode = "cw" if ticks > 0 else "ccw"
+        if not can_scroll_volume(self.owner.deck_dial_binding(index, mode, device=self.view)):
+            return False
+        return self.owner.on_panel_input(self, "dials", index, "turn", ticks)
+
     def build_controls(self, layout):
         self.clear_control_highlight()
         while child := self.controls.get_first_child():
@@ -713,6 +731,10 @@ class ControlPanel(Gtk.ApplicationWindow):
                 column.append(feedback)
                 self.dial_feedback[i] = (feedback, picture)
                 dial = Gtk.Box(spacing=3, hexpand=True)
+                wheel = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL
+                                                       | Gtk.EventControllerScrollFlags.DISCRETE)
+                wheel.connect("scroll", self.scroll_volume, i)
+                dial.add_controller(wheel)
                 left = self.button(f"Turn dial {i + 1} left",
                                    lambda i=i: self.tap("dials", i, "turn", -1), "go-previous-symbolic")
                 middle = self.button(f"Press dial {i + 1}", lambda i=i: self.tap("dials", i))
@@ -1034,7 +1056,9 @@ class ControlPanel(Gtk.ApplicationWindow):
             press_name += f" · {layer}"
         if result is not None:
             press_name += f" · {result.value}"
-        middle.set_tooltip_text(press_name)
+        scroll_hint = ("\nScroll to adjust volume" if any(can_scroll_volume(bindings.get(mode))
+                                                        for mode in ("cw", "ccw")) else "")
+        middle.set_tooltip_text(press_name + scroll_hint)
         middle.update_property([Gtk.AccessibleProperty.LABEL], [press_name])
         route = self.dial_routes[index]
         routed = bool(stack and stack.routed and len(stack.layers) > 1)
