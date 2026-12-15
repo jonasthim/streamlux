@@ -375,6 +375,24 @@ class Page:
     def has_dial(self, index):
         return str(index) in self.dial_stacks or any(f"{index}:{mode}" in self.dials for mode in DIAL_MODES)
 
+    def has_dial_actions(self, index):
+        return str(index) in self.dial_stacks or any(
+            (binding := self.dials.get(f"{index}:{mode}")) and binding.kind != "empty" for mode in DIAL_MODES
+        )
+
+    def swap_dials(self, source, target):
+        def swap(mapping, left, right):
+            first = mapping.pop(left, None)
+            second = mapping.pop(right, None)
+            if first is not None:
+                mapping[right] = first
+            if second is not None:
+                mapping[left] = second
+
+        swap(self.dial_stacks, str(source), str(target))
+        for mode in DIAL_MODES:
+            swap(self.dials, f"{source}:{mode}", f"{target}:{mode}")
+
     def clear_dial(self, index):
         self.dial_stacks.pop(str(index), None)
         for mode in DIAL_MODES:

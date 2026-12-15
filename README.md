@@ -69,6 +69,8 @@ Select a key or dial, assign an action, and choose **Save binding**. Select an e
 
 When a dial shows separate actions, click a row in the deck editor to edit that turn or press. The highlighted row matches the **Trigger** field. On a dial stack, the row opens the trigger from the layer shown in the preview.
 
+Drag a dial onto another position on the same page to move it or swap it with another dial. **Arrange dial** offers the same moves and can duplicate a complete dial into an empty position. The turns, press action, stack layers, and selected layer move together. Pinned positions stay in place, and you can duplicate a pinned dial into an empty position.
+
 Open **Title appearance** in the key editor to set its font family, style, underline, outline, position, size, and color. Shortcut switches, sequence switches, and two-state SDK keys can style each face independently. Streamlux keeps the requested font name in action shares, backups, and Windows exports, and uses an installed substitute if the family is missing on Linux. Reimport the Elgato profile to recover appearance settings from earlier imports.
 
 Drag keys to rearrange them, or copy a binding and paste it onto another control. Use **Ctrl Z** and **Ctrl Shift Z** to undo and redo profile edits, including after restarting the app. Use **Ctrl K** to find pages and actions across the workspace. Search by an action name, a folder in its path, or a shortcut such as `Ctrl+Shift+F11`. Choosing an action opens its editor, including pinned controls, dial layers, Infobar assignments, and steps inside sequences. On **Activity**, enable **Monitor deck input** to see key, dial and touch events. The monitor lasts for the current session.

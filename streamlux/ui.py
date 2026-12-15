@@ -27,7 +27,7 @@ from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
 from .action_status import LIVE_STATUSES
-from .action_sharing import ACTION_EXTENSION, export_action, prepare_action
+from .action_sharing import ACTION_EXTENSION, copy_control, export_action, prepare_action
 from .actions import (
     ACTIONS,
     APPLICATION_ACTIONS,
@@ -3389,6 +3389,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 if selected_dial:
                     dial.add_css_class("selected")
                 self.accept_action_drop(dial, "dials", f"{i}:press")
+                if not self.profile.readonly and not self.profile.pinned.has_dial(i):
+                    move = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
+                    move.connect("drop", lambda _, value, _x, _y, index=i: self.drop_dial(value, index))
+                    dial.add_controller(move)
+                    if self.page.has_dial_actions(i):
+                        drag = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
+                        drag.connect("prepare", lambda *_, index=i: Gdk.ContentProvider.new_for_value(
+                            json.dumps([self.drag_token, self.profile.id, self.page.id, "dials", index])))
+                        dial.add_controller(drag)
                 strip.append(dial)
         if self.clock_widgets or self.editor_infobar is not None:
             self.refresh_clock_widgets()
@@ -3525,6 +3534,91 @@ class MainWindow(Gtk.ApplicationWindow):
         self.selection = ("keys", target)
         self.commit_edit("move key", before)
         return True
+
+    def drop_dial(self, payload, target):
+        try:
+            token, profile_id, page_id, group, source = json.loads(payload)
+        except (TypeError, ValueError):
+            return False
+        if (token, profile_id, page_id, group) != (self.drag_token, self.profile.id, self.page.id, "dials"):
+            return False
+        return self.arrange_dial(source, target)
+
+    def can_arrange_dial(self, source, target, *, duplicate=False):
+        layout = self.editor_layout
+        if (self.profile.readonly or type(source) is not int or type(target) is not int or source == target
+                or not (0 <= source < layout.dials and 0 <= target < layout.dials)
+                or self.profile.pinned.has_dial(target)):
+            return False
+        if duplicate:
+            return (not self.page.has_dial(target)
+                    and self.profile.dial_source(self.page, source).has_dial_actions(source))
+        return not self.profile.pinned.has_dial(source) and self.page.has_dial_actions(source)
+
+    def arrange_dial(self, source, target, *, duplicate=False):
+        if not self.can_arrange_dial(source, target, duplicate=duplicate):
+            return False
+        before = self.workspace.snapshot()
+        if duplicate:
+            origin = self.profile.dial_source(self.page, source)
+            copy_control(origin, "dials", f"{source}:press", self.page, f"{target}:press")
+            description = "duplicate dial"
+            message = f"Duplicated dial {source + 1} to dial {target + 1}"
+        else:
+            occupied = self.page.has_dial(target)
+            self.page.swap_dials(source, target)
+            description = "swap dials" if occupied else "move dial"
+            message = (f"Swapped dials {source + 1} and {target + 1}" if occupied
+                       else f"Moved dial {source + 1} to dial {target + 1}")
+        self.dial_index = target
+        self.dial_mode = next((mode for mode in DIAL_MODES
+                              if (binding := self.page.dial_binding(target, mode)) and binding.kind != "empty"), "press")
+        self.selection = ("dials", f"{target}:{self.dial_mode}")
+        self.dial_layer_selection = None
+        return self.commit_edit(description, before, message)
+
+    def dial_arrangement_targets(self, source):
+        return [index for index in range(self.editor_layout.dials)
+                if self.can_arrange_dial(source, index) or self.can_arrange_dial(source, index, duplicate=True)]
+
+    def choose_dial_arrangement(self, _button):
+        source, profile, page = self.dial_index, self.profile, self.page
+        targets = self.dial_arrangement_targets(source)
+        if not targets:
+            return
+        dialog = Gtk.Dialog(title="Arrange dial", transient_for=self, modal=True, default_width=360)
+        dialog.add_css_class("streamlux")
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        content.append(label(f"Destination for dial {source + 1}", "field-label"))
+        picker = Gtk.DropDown.new_from_strings([
+            f"Dial {index + 1} · {'Assigned' if page.has_dial(index) else 'Empty'}" for index in targets
+        ])
+        picker.update_property([Gtk.AccessibleProperty.LABEL], ["Destination dial"])
+        content.append(picker)
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        move = dialog.add_button("Move dial", Gtk.ResponseType.OK)
+        duplicate = dialog.add_button("Duplicate dial", Gtk.ResponseType.YES)
+
+        def update(*_):
+            target = targets[picker.get_selected()]
+            move.set_label("Swap dials" if page.has_dial(target) else "Move dial")
+            move.set_sensitive(self.can_arrange_dial(source, target))
+            duplicate.set_sensitive(self.can_arrange_dial(source, target, duplicate=True))
+            for control, primary in ((move, move.get_sensitive()), (duplicate, not move.get_sensitive())):
+                control.remove_css_class("quiet" if primary else "accent")
+                control.add_css_class("accent" if primary else "quiet")
+            dialog.set_default_response(Gtk.ResponseType.OK if move.get_sensitive() else Gtk.ResponseType.YES)
+
+        def arrange(_, response):
+            dialog.destroy()
+            if response in {Gtk.ResponseType.OK, Gtk.ResponseType.YES} and self.profile is profile and self.page is page:
+                self.arrange_dial(source, targets[picker.get_selected()], duplicate=response == Gtk.ResponseType.YES)
+
+        picker.connect("notify::selected", update)
+        dialog.connect("response", arrange)
+        update()
+        dialog.present()
 
     def copy_binding(self):
         source, address = self.binding_target()
@@ -3887,6 +3981,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.editor.append(button("Restore pinned dial", lambda _: self.change_dial_pin("restore"), "quiet"))
             elif not self.page.parent and self.page.has_dial(self.dial_index):
                 self.editor.append(button("Pin dial to profile", lambda _: self.change_dial_pin("pin"), "quiet"))
+            if dial_source.has_dial_actions(self.dial_index) and not self.profile.readonly:
+                arrange = button("Arrange dial", self.choose_dial_arrangement, "quiet")
+                arrange.set_sensitive(bool(self.dial_arrangement_targets(self.dial_index)))
+                self.editor.append(arrange)
             self.dial_layer_controls(stack)
             if dial_slots and not self.profile.readonly:
                 self.offer_missing_volume_turn(source, dial_slots)

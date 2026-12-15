@@ -150,6 +150,86 @@ def exercise_session_lock(win, deck, wait_until, sequence):
         service.close_sync()
 
 
+def exercise_dial_arrangement(win, wait_until):
+    import json
+    from copy import deepcopy
+
+    from streamlux.model import Binding, DialStack, Profile, Store
+    from streamlux.ui import Gtk
+
+    profile = Profile("Dial arrangement", preview_model="Stream Deck + XL")
+    page = profile.page
+    turns = {"press": Binding("set_brightness", "Restore", "55"),
+             "cw": Binding("brightness", "Raise", "7"), "ccw": Binding("brightness", "Lower", "3")}
+    page.dials.update({f"0:{mode}": binding for mode, binding in turns.items()})
+    stack = DialStack([deepcopy(turns), {"press": Binding("mute", "Speakers")}], selected=1, show_indicator=False)
+    page.dial_stacks["1"] = stack
+    profile.pinned.dials["3:press"] = Binding("hotkey", "Pinned", "Ctrl+C")
+    profile.pinned.dials["5:press"] = Binding("mute")
+    page.dials["5:press"] = Binding("volume", "Local override", "5")
+    win.workspace.profiles.append(profile)
+    win.workspace.profile_id = profile.id
+    win.refresh()
+    initial_brightness = win.workspace.brightness
+
+    def arrange(index):
+        win.pick("dials", f"{index}:press")
+        child = win.editor.get_first_child()
+        while child is not None:
+            if isinstance(child, Gtk.Button) and child.get_label() == "Arrange dial":
+                break
+            child = child.get_next_sibling()
+        assert child is not None, "Missing Arrange dial button"
+        child.emit("clicked")
+        dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Arrange dial")
+        wait_until(dialog.get_mapped)
+        return dialog, dialog.get_content_area().get_last_child()
+
+    def select(picker, index):
+        names = [item.get_string() for item in picker.get_model()]
+        assert all(not name.startswith(("Dial 4 ", "Dial 6 ")) for name in names), names
+        picker.set_selected(next(i for i, name in enumerate(names) if name.startswith(f"Dial {index + 1} ")))
+
+    dialog, picker = arrange(0)
+    select(picker, 2)
+    dialog.response(Gtk.ResponseType.YES)
+    assert win.selection == ("dials", "2:press")
+    assert all(page.dial_binding(2, mode) == action for mode, action in turns.items())
+    assert page.dial_binding(2, "cw") is not page.dial_binding(0, "cw")
+
+    payload = json.dumps([win.drag_token, profile.id, page.id, "dials", 0])
+    assert not win.drop_dial(payload, 3)
+    assert not win.drop_dial(payload, 5)
+    dialog, picker = arrange(0)
+    select(picker, 1)
+    assert dialog.get_widget_for_response(Gtk.ResponseType.OK).get_label() == "Swap dials"
+    assert not dialog.get_widget_for_response(Gtk.ResponseType.YES).get_sensitive()
+    dialog.response(Gtk.ResponseType.OK)
+    assert page.dial_stacks["0"] is stack and "1" not in page.dial_stacks
+    assert all(page.dial_binding(1, mode) == action for mode, action in turns.items())
+    win.change_history(True)
+    assert win.page.dial_stacks["1"] == stack and "0" not in win.page.dial_stacks
+    win.change_history(False)
+    assert win.page.dial_stacks["0"] == stack and "1" not in win.page.dial_stacks
+
+    dialog, picker = arrange(3)
+    select(picker, 4)
+    assert not dialog.get_widget_for_response(Gtk.ResponseType.OK).get_sensitive()
+    dialog.response(Gtk.ResponseType.YES)
+    assert win.page.dial_binding(4, "press") == profile.pinned.dials["3:press"]
+    win.change_history(True)
+    assert not win.page.has_dial(4)
+
+    dialog, picker = arrange(0)
+    select(picker, 4)
+    dialog.response(Gtk.ResponseType.YES)
+    saved = Store(win.store.path).load().profile
+    assert saved.page.dial_stacks["4"] == saved.page.dial_stacks["0"] == stack
+    assert win.page.dial_stacks["4"] is not win.page.dial_stacks["0"]
+    assert saved.pinned.dials == profile.pinned.dials and saved.page.dials["5:press"].title == "Local override"
+    assert win.workspace.brightness == initial_brightness
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", type=Path, required=True)
@@ -909,6 +989,8 @@ def exercise(directory, desktop, compact):
         forced = Store(win.store.path).load()
         assert forced.preferred_deck == moved.identity.sdk_id
         assert forced.deck_assignments[moved.identity.sdk_id].brightness == 33
+        exercise_dial_arrangement(win, wait_until)
+        print(f"{desktop}: duplicated a dial and stack, swapped complete controls, undid and redid, and preserved pins")
     finally:
         app.close_application()
     print(f"{desktop}: restored USB profile, page and brightness per device across restart, relocation and backup")
