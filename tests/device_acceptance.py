@@ -765,6 +765,25 @@ def exercise(directory, desktop, compact):
     assert restored.profile.page.dial_stacks["2"] == wheel
     print(f"{desktop}: edited an action wheel, selected by turn and side tap, ran by press and center tap, and restored it")
 
+    was_visible = win.panel_visible
+    win.open_control_panel()
+    panel = win.panel
+    middle = panel.buttons[("dials", 2)]
+    scroll = next(controller for controller in middle.get_parent().observe_controllers()
+                  if isinstance(controller, Gtk.EventControllerScroll))
+    win.brightness.set_value(71)
+    wait_until(lambda: win.hardware.last_brightness == 71)
+    assert scroll.emit("scroll", 0.0, -1.0)
+    wait_until(lambda: wheel.selected == 0 and "Action 1 of 3" in middle.get_child().caption.get_text())
+    assert scroll.emit("scroll", 0.0, 1.0)
+    wait_until(lambda: wheel.selected == 1 and "Action 2 of 3" in middle.get_child().caption.get_text())
+    assert win.workspace.brightness == 71
+    middle.emit("clicked")
+    wait_until(lambda: win.hardware.last_brightness == 60)
+    if not was_visible:
+        win.hide_control_panel(panel)
+    print(f"{desktop}: scrolled an inverted on-screen Action Wheel both ways and ran its selected action by clicking")
+
     with patch("streamlux.clocks.clock_now") as now:
         now.return_value = datetime(2026, 12, 12, 9, 14, tzinfo=UTC)
         win.pick("keys", "3,0")

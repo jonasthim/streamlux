@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 from streamlux.control_panel import ControlPanel
-from streamlux.model import Binding, Profile
+from streamlux.model import Binding, DialStack, Profile
 
 
 class PanelDialScrollTest(unittest.TestCase):
@@ -60,3 +60,10 @@ class PanelDialScrollTest(unittest.TestCase):
         self.page.dials["1:cw"] = Binding("volume", value="5")
         self.owner.on_panel_input.return_value = False
         self.assertFalse(self.scroll(-1))
+
+    def test_single_action_wheel_leaves_scrolling_to_the_panel(self):
+        self.page.dial_stacks["1"] = DialStack([{"press": Binding("clock", value="UTC")}], wheel=True)
+
+        self.assertFalse(self.scroll(-1))
+        self.assertFalse(self.scroll(1))
+        self.owner.on_panel_input.assert_not_called()

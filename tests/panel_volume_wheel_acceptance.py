@@ -63,6 +63,7 @@ def exercise(work, runtime, payload):
     from streamlux.action_sharing import prepare_action
     from streamlux.actions import ELGATO_BRIGHTNESS
     from streamlux.audio_devices import list_devices
+    from streamlux.importer import ACTION_WHEEL
     from streamlux.model import Binding, Store
     from streamlux.ui import Application, GLib, Gtk
 
@@ -109,6 +110,15 @@ def exercise(work, runtime, payload):
     imported, _, _ = prepare_action(brightness_share, workspace.profile.page, "dials", "2:press")
     assert imported.dials.keys() == {"2:cw", "2:ccw"}
     workspace.profile.page.dials.update(imported.dials)
+    wheel_share = work / "wheel.streamDeckAction"
+    action_share(wheel_share, "Encoder", {
+        "UUID": ACTION_WHEEL, "Settings": {"CurrentIdx": 0, "InvertRotation": True},
+        "Actions": [{"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": operation},
+                     "States": [{"Title": f"Stage {level}%"}]}
+                    for operation, level in ((5, 25), (4, 50), (3, 75))],
+    })
+    imported, _, _ = prepare_action(wheel_share, workspace.profile.page, "dials", "3:press")
+    workspace.profile.page.dial_stacks.update(imported.dial_stacks)
     store.save(workspace)
     install_fixture(store)
     app = Application(SimpleNamespace(config=config, preview=True, background=False))
@@ -224,6 +234,23 @@ def exercise(work, runtime, payload):
         expect_brightness(65, "The brightness dial did not return to five-point steps")
         wait_until(lambda: "65%" in brightness.get_child().caption.get_text(), "Brightness feedback did not refresh")
         print("Wayland mouse turns applied five-point brightness steps and one-point held steps.")
+
+        action_wheel = window.page.dial_stacks["3"]
+        wheel_button = panel.buttons[("dials", 3)]
+        assert action_wheel.wheel and action_wheel.inverted and action_wheel.selected == 0
+        mouse(panel, wheel_button, wait_for_pointer, 4)
+        wait_until(lambda: action_wheel.selected == 2, "The mouse wheel did not wrap to the last action")
+        mouse(panel, wheel_button, wait_for_pointer, 5, 5)
+        wait_until(lambda: action_wheel.selected == 1, "The mouse wheel did not select the middle action")
+        assert window.workspace.brightness == 65, "Turning the Action Wheel ran an action"
+        assert "Action 2 of 3" in wheel_button.get_child().caption.get_text()
+        assert panel.buttons[("cw", 3)].get_tooltip_text().endswith("Stage 25%")
+        assert panel.buttons[("ccw", 3)].get_tooltip_text().endswith("Stage 75%")
+        mouse(panel, wheel_button, wait_for_pointer, 1)
+        expect_brightness(50, "The center press did not run the selected Action Wheel binding")
+        wait_until(lambda: Store(config).load().profile.page.dial_stacks["3"].selected == 1,
+                   "The Action Wheel selection was not saved")
+        print("Wayland mouse turns selected across an inverted Action Wheel and its press ran the saved choice.")
 
         panel.controls.append(Gtk.Box(height_request=1000))
         adjustment = panel.scroller.get_vadjustment()

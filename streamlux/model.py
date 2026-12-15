@@ -284,6 +284,9 @@ class DialStack:
     def layer_limit(self):
         return 2 if self.routed else MAX_DIAL_LAYERS
 
+    def wheel_target(self, ticks):
+        return (self.selected + (-ticks if self.inverted else ticks)) % len(self.layers)
+
     @property
     def layer_position(self):
         if self.show_indicator and not self.wheel and not self.routed and len(self.layers) > 1:

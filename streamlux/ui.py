@@ -6735,8 +6735,7 @@ class MainWindow(Gtk.ApplicationWindow):
         elif stack and stack.wheel:
             address = f"{index}:press"
             if mode == "turn":
-                ticks = -value if stack.inverted else value
-                self.activate_dial_layer(stack, (stack.selected + ticks) % len(stack.layers))
+                self.activate_dial_layer(stack, stack.wheel_target(value))
                 return
             if self.plugins.event("dials", address, "keyDown" if value else "keyUp", source=panel, view=sdk_id):
                 return
