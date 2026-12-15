@@ -6742,9 +6742,13 @@ class MainWindow(Gtk.ApplicationWindow):
             turn = "cw" if value > 0 else "ccw"
             address = f"{index}:{turn}"
             binding = page.dial_binding(index, turn)
+            held_dial = panel is None and index in view.hardware.held_dials
             if binding is None or binding.kind == "empty":
                 address = f"{index}:press"
-                if self.plugins.event(group, address, "dialRotate", ticks=value, source=panel, view=sdk_id):
+                rotation = {"ticks": value}
+                if panel is None:
+                    rotation["pressed"] = held_dial
+                if self.plugins.event(group, address, "dialRotate", source=panel, view=sdk_id, **rotation):
                     return
                 binding = page.dial_binding(index, "press")
                 if binding is None or binding.kind != "clock":
@@ -6753,13 +6757,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 if not self.plugins.tap(group, address, view=sdk_id, source=panel, count=abs(value), keypad_only=True):
                     self.flash("Install a compatible keypad plugin to run this dial turn", True)
                 return
-            if binding.kind == "scroll" and panel is None and index in view.hardware.held_dials:
+            if binding.kind == "scroll" and held_dial:
                 held_direction = binding.settings.get("wheel_held_direction")
                 if isinstance(held_direction, str) and held_direction:
                     binding = replace(binding, value=held_direction)
             if binding.kind == "brightness" and binding.settings.get("elgato_brightness_dial") is True:
                 brightness = self.deck_brightness(view)
-                if panel is None and index in view.hardware.held_dials:
+                if held_dial:
                     brightness += value
                 else:
                     # Round toward the next detent in the direction of rotation.

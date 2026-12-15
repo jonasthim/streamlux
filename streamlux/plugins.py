@@ -1723,7 +1723,7 @@ class PluginHost:
             if slot.pressed_by:
                 return
         if event == "dialRotate":
-            data["pressed"] = bool(slot.pressed_by)
+            data.setdefault("pressed", source in slot.pressed_by)
         if (event == "keyDown" and slot.controller == "Keypad" and slot.address[0] != "multi"
                 and len(slot.defaults) == 2
                 and slot.plugin.actions[slot.binding.value].get("DisableAutomaticStates") is not True):

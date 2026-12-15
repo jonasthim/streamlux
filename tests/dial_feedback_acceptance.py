@@ -126,7 +126,9 @@ def automation(trigger, state=0):
 
 
 def exercise_mixed_dial(win, transport, wait_until, dial):
-    from streamlux.model import Binding
+    from copy import deepcopy
+
+    from streamlux.model import Binding, DialStack
 
     page = win.deck_page
     encoder = page.dial_binding(dial, "press")
@@ -148,10 +150,10 @@ def exercise_mixed_dial(win, transport, wait_until, dial):
     transport.press(dial, True)
     transport.turn(dial, -3)
     wait_until(lambda: encoder.settings["level"] == initial_level - 3 and encoder.settings["pressed"])
-    transport.press(dial, False)
-    wait_until(lambda: encoder.settings["mode"] == "wide")
     left.emit("clicked")
     wait_until(lambda: encoder.settings["level"] == initial_level - 4 and not encoder.settings["pressed"])
+    transport.press(dial, False)
+    wait_until(lambda: encoder.settings["mode"] == "wide")
 
     page.dials[ccw] = Binding("brightness", "Light down by three", "3")
     win.refresh()
@@ -164,6 +166,24 @@ def exercise_mixed_dial(win, transport, wait_until, dial):
     del page.dials[cw], page.dials[ccw]
     win.brightness.set_value(initial_brightness)
     win.refresh()
+
+    next_encoder = deepcopy(encoder)
+    next_encoder.settings = {"level": 45}
+    stack = DialStack([{"press": page.dials.pop(f"{dial}:press")}, {"press": next_encoder}])
+    page.dial_stacks[str(dial)] = stack
+    win.refresh()
+    transport.press(dial, True)
+    wait_until(lambda: stack.selected == 1 and next_encoder.settings.get("mode") == "meter")
+    transport.turn(dial, -2)
+    wait_until(lambda: next_encoder.settings["level"] == 43 and next_encoder.settings["pressed"] is True)
+    transport.press(dial, False)
+    transport.turn(dial, 1)
+    wait_until(lambda: next_encoder.settings["level"] == 44 and next_encoder.settings["pressed"] is False)
+    assert next_encoder.settings["mode"] == "meter", "The stack press belongs to layer switching"
+    page.dial_stacks.pop(str(dial))
+    page.dials[f"{dial}:press"] = encoder
+    win.refresh()
+    print("SDK turns reported the physical hold across a stack change and kept on-screen turns independent.")
 
 
 def controls(container):
