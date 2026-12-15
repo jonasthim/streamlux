@@ -427,16 +427,22 @@ def exercise_applications(work, win, wait_until, children):
     chooser = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Choose playback application")
     controls = chooser.get_content_area().get_first_child()
     picker = next(children(controls, Gtk.DropDown))
-    refresh = next(w for w in children(controls, Gtk.Button) if w.get_label() == "Refresh")
-    wait_until(refresh.get_sensitive)
+    status = next(children(controls, Gtk.Label))
+    wait_until(lambda: status.get_text() == "Start playing audio in an application. It will appear here.")
     assert not chooser.get_widget_for_response(Gtk.ResponseType.OK).get_sensitive()
 
     with player(other_id, "fixture-other-player"):
+        wait_until(lambda: picker.get_sensitive() and picker.get_model().get_n_items() == 1)
+        picker.set_selected(0)
         with player(app_id, "fixture-main-player"), player(app_id, "fixture-second-player"):
             wait_until(lambda: (values := applications()).get(target) is not None
                        and len(values[target].streams) == 2 and other in values)
-            refresh.emit("clicked")
-            wait_until(lambda: refresh.get_sensitive() and picker.get_model().get_n_items() == 2)
+            wait_until(lambda: picker.get_model().get_n_items() == 2)
+            assert picker.get_selected_item().get_string() == f"Fixture Player · {other_id}"
+            with player("org.streamlux.Temporary", "fixture-temporary-player"):
+                wait_until(lambda: picker.get_model().get_n_items() == 3)
+            wait_until(lambda: picker.get_model().get_n_items() == 2)
+            assert picker.get_selected_item().get_string() == f"Fixture Player · {other_id}"
             expected = f"Fixture Player · {app_id}"
             picker.set_selected(next(i for i in range(2) if picker.get_model().get_string(i) == expected))
             chooser.response(Gtk.ResponseType.OK)
@@ -481,6 +487,14 @@ def exercise_applications(work, win, wait_until, children):
             assert [wpctl("get-volume", stream) for stream in ids] == ["Volume: 0.46"] * 2
             wait_until(lambda: feedback("46%") and deck.key_images[0] != key_face and deck.strip != strip_face)
 
+            strip_button, _ = panel.dial_feedback[0]
+            assert strip_button.get_visible() and strip_button.get_label() == "Mute"
+            strip_button.emit("clicked")
+            wait_until(lambda: feedback("Muted · 46%") and strip_button.get_label() == "Unmute")
+            strip_button.emit("clicked")
+            wait_until(lambda: feedback("46%") and strip_button.get_label() == "Mute")
+            assert wpctl("get-volume", unrelated) == "Volume: 0.76"
+
             wpctl("set-volume", ids[0], "23%")
             wpctl("set-mute", ids[0], "1")
             wait_until(lambda: feedback("Some muted · 23–46%"))
@@ -520,7 +534,7 @@ def exercise_applications(work, win, wait_until, children):
     win.present()
     wait_until(lambda: win.audio_monitor.ready)
     print("Application volume and mute redrew the editor, controls, USB key and strip and recovered after monitor loss")
-    print("Application audio editor, grouped dial turns and mute, sequence completion, restart and mixer isolation passed")
+    print("Live application picker, grouped turns, virtual strip mute, sequence completion, restart and mixer isolation passed")
 
 
 def exercise_mixer(work, win, wait_until):

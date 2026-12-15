@@ -8,9 +8,9 @@ from .audio_devices import (
     MEDIA_CLASSES,
     OPERATIONS,
     audio_adjustment,
-    list_applications,
     list_devices,
 )
+from .audio_monitor import AudioMonitor, CHECKING
 from .volume_controller import ELGATO_VOLUME_ACTION, manual_volume_name, original_volume_action
 
 
@@ -41,20 +41,19 @@ class AudioTarget(Gtk.Button):
             return
         application = self.kind == "application"
         title = "Choose playback application" if application else f"Choose audio {self.kind}"
-        dialog = Gtk.Dialog(title=title, modal=True, transient_for=owner, default_width=390)
+        dialog = Gtk.Dialog(title=title, modal=True, transient_for=owner, destroy_with_parent=True, default_width=390)
         dialog.add_css_class("streamlux")
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         confirm = dialog.add_button("Use application" if application else "Use device", Gtk.ResponseType.OK)
         controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["dialog-body"])
-        status = Gtk.Label(xalign=0, wrap=True)
+        status = Gtk.Label(label="Reading PipeWire audio…", xalign=0, wrap=True)
         controls.append(status)
         dialog.get_content_area().append(controls)
         names, labels = [], []
         picker = Gtk.DropDown.new_from_strings([] if application else ["System default"])
+        picker.set_sensitive(False)
+        confirm.set_sensitive(False)
         controls.append(picker)
-        refresh = Gtk.Button(label="Refresh", halign=Gtk.Align.START, css_classes=["quiet"])
-        if application:
-            controls.append(refresh)
 
         def update_confirmation(*_):
             confirm.set_sensitive(picker.get_sensitive() and picker.get_selected() < len(names))
@@ -62,32 +61,31 @@ class AudioTarget(Gtk.Button):
         def received(choices, error):
             if not dialog.get_visible():
                 return
+            index = picker.get_selected()
+            selection = names[index] if index < len(names) else self.name
             names.clear()
             labels.clear()
             if not application:
                 names.append("")
                 labels.append("System default")
-            repeated = Counter(item.label for item in choices.values())
-            for name in sorted(choices, key=lambda item: (choices[item].label.casefold(), item)):
+            repeated = Counter(label for label, _ in choices.values())
+            for name in sorted(choices, key=lambda item: (choices[item][0].casefold(), item)):
                 names.append(name)
-                item = choices[name]
-                label = item.label
+                label, detail = choices[name]
                 if repeated[label] > 1:
-                    label += f" · {item.detail if application else name}"
+                    label += f" · {detail}"
                 labels.append(label)
             if self.name and self.name not in names:
                 names.append(self.name)
                 labels.append(f"{self.name_label or self.name} (unavailable)")
             picker.set_model(Gtk.StringList.new(labels))
-            selected = names.index(self.name) if self.name in names else Gtk.INVALID_LIST_POSITION
-            picker.set_selected(selected)
+            picker.set_selected(names.index(selection) if selection in names else Gtk.INVALID_LIST_POSITION)
             picker.set_sensitive(bool(choices) or not application or bool(self.name))
             update_confirmation()
-            guidance = "Start playing audio in an application, then refresh this list."
+            guidance = "Start playing audio in an application. It will appear here."
             message = error or (guidance if application and not choices else "")
             status.set_text(message)
             status.set_visible(bool(message))
-            refresh.set_sensitive(True)
 
         def selected(_, response):
             if response == Gtk.ResponseType.OK:
@@ -99,22 +97,27 @@ class AudioTarget(Gtk.Button):
                     self.set_label(labels[index])
             dialog.destroy()
 
-        def load(*_):
-            confirm.set_sensitive(False)
-            picker.set_sensitive(False)
-            status.set_text("Reading PipeWire audio…")
-            status.set_visible(True)
-            refresh.set_sensitive(False)
-            if application:
-                list_applications(received)
-            else:
-                list_devices(self.kind, received)
-
         picker.connect("notify::selected", update_confirmation)
-        refresh.connect("clicked", load)
         dialog.connect("response", selected)
+        if application:
+            last_result = None
+
+            def playback_changed():
+                nonlocal last_result
+                result = monitor.applications, monitor.status
+                if monitor.discover and result != last_result:
+                    last_result = result
+                    message = ("Reading PipeWire audio…" if monitor.status == CHECKING
+                               else monitor.status.text if monitor.status else "")
+                    received(monitor.applications, message)
+
+            monitor = AudioMonitor(playback_changed)
+            dialog.connect("map", lambda _: monitor.watch(set(), discover=True))
+            dialog.connect("unmap", lambda _: monitor.watch(set()))
         dialog.present()
-        load()
+        if not application:
+            list_devices(self.kind, lambda choices, error: received(
+                {name: (node.label, name) for name, node in choices.items()}, error))
 
 
 class AudioField(Gtk.Box):

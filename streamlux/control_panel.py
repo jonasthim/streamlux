@@ -845,8 +845,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             feedback, picture = self.dial_feedback[index]
             frame = owner.dial_feedback(controls, index, device=view)
             picture.sync(frame)
-            stack = controls.dial_stacks.get(str(index))
-            tap = stack.strip_action if stack else None
+            tap = controls.dial_strip_action(index)
             touch = format_trigger_descriptions(descriptions, ("touch", "longTouch"))
             name = f"Touch strip above dial {index + 1}"
             description = f"{name}\n{touch}" if touch else f"Tap {name.lower()}"

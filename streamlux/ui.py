@@ -6455,8 +6455,7 @@ class MainWindow(Gtk.ApplicationWindow):
         view = panel.view
         profile, page = self.deck_position(view)
         source = profile.dial_source(page, index)
-        stack = source.dial_stacks.get(str(index))
-        if (stack and stack.strip_action is not None) or self.dial_feedback(source, index, device=view) is not None:
+        if source.dial_strip_action(index) is not None or self.dial_feedback(source, index, device=view) is not None:
             self.tap_dial_strip(index, position, source.dial_binding(index, "press"),
                                 hold=hold, panel=panel, device=view)
 

@@ -362,6 +362,16 @@ class Page:
             return stack.active.get(mode)
         return self.dials.get(f"{index}:{mode}")
 
+    def dial_strip_action(self, index):
+        if stack := self.dial_stacks.get(str(index)):
+            return stack.strip_action
+        binding = self.dial_binding(index, "press")
+        if binding and (binding.kind == "mute" or
+                        binding.kind in {"audio_app", "audio_device"} and
+                        binding.settings.get("audio_operation") == "toggle"):
+            return binding
+        return None
+
     def has_dial(self, index):
         return str(index) in self.dial_stacks or any(f"{index}:{mode}" in self.dials for mode in DIAL_MODES)
 
