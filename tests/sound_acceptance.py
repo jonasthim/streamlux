@@ -529,7 +529,13 @@ def exercise_applications(work, win, wait_until, children):
     wait_until(lambda: feedback("No playback"))
     panel.close()
     win.set_deck_sleep(True)
+    win.pick("keys", "0,0")
+    audio = next(children(win.editor, AudioField))
+    audio.target.emit("clicked")
+    chooser = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Choose playback application")
+    wait_until(chooser.get_mapped)
     win.set_visible(False)
+    assert not chooser.get_mapped()
     assert win.audio_monitor.process is None and win.audio_monitor.retry_source is None
     win.present()
     wait_until(lambda: win.audio_monitor.ready)

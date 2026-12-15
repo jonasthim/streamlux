@@ -99,6 +99,8 @@ class AudioTarget(Gtk.Button):
 
         picker.connect("notify::selected", update_confirmation)
         dialog.connect("response", selected)
+        owner_unmapped = owner.connect("unmap", lambda _: dialog.destroy())
+        dialog.connect("unmap", lambda _: owner.disconnect(owner_unmapped))
         if application:
             last_result = None
 
