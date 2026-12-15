@@ -59,6 +59,13 @@ jobs:
           test ! -e /usr/bin/streamlux
       - name: Verify native packages and desktop workflows on X11 and Wayland
         run: bash scripts/validate_packages.sh "$RUNNER_TEMP/streamlux-candidate"
+      - name: Install the RPM and open the editor on Fedora
+        run: |
+          docker run --rm \
+            --volume "$RUNNER_TEMP/streamlux-candidate:/candidate:ro" \
+            --volume "$PWD/scripts/validate_rpm.sh:/validate_rpm.sh:ro" \
+            docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88 \
+            bash /validate_rpm.sh /candidate
       - name: Retain the accepted candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
