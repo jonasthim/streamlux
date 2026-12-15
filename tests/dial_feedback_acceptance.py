@@ -150,6 +150,48 @@ def panel_dial_gesture(panel, index):
     return gesture, (bounds.get_x() + bounds.get_width() / 2, bounds.get_y() + bounds.get_height() / 2)
 
 
+def exercise_panel_brightness(win, transport, wait_until, dial):
+    from streamlux.action_sharing import prepare_action
+    from streamlux.actions import ELGATO_BRIGHTNESS
+    from streamlux.ui import Gtk
+
+    page = win.deck_page
+    address = f"{dial}:press"
+    original = page.dials.pop(address)
+    original_brightness = win.workspace.brightness
+    share = win.store.path.with_name("brightness.streamDeckAction")
+    action_share(share, "Encoder", {"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": 0}})
+    imported, _, _ = prepare_action(share, page, "dials", address)
+    page.dials.update(imported.dials)
+    win.brightness.set_value(63)
+    win.refresh()
+
+    middle = win.panel.buttons["dials", dial]
+    wait_until(lambda: "63%" in middle.get_child().caption.get_text() and transport.brightness == 63)
+    assert "Hold while scrolling for 1% steps" in middle.get_tooltip_text()
+    wheel = next(item for item in middle.get_parent().observe_controllers()
+                 if isinstance(item, Gtk.EventControllerScroll))
+    assert wheel.emit("scroll", 0.0, -1.0)
+    wait_until(lambda: transport.brightness == 65)
+    gesture, point = panel_dial_gesture(win.panel, dial)
+    gesture.emit("pressed", 1, *point)
+    assert wheel.emit("scroll", 0.0, 1.0)
+    wait_until(lambda: transport.brightness == 64)
+    assert wheel.emit("scroll", 0.0, -1.0)
+    wait_until(lambda: transport.brightness == 65)
+    gesture.emit("released", 1, *point)
+    assert wheel.emit("scroll", 0.0, 1.0)
+    wait_until(lambda: transport.brightness == 60 and "60%" in middle.get_child().caption.get_text())
+
+    for slot in imported.dials:
+        page.dials.pop(slot)
+    page.dials[address] = original
+    win.brightness.set_value(original_brightness)
+    win.refresh()
+    wait_until(lambda: transport.brightness == original_brightness)
+    print("The panel brightness dial sent fine and coarse turns to the USB display and showed the saved level.")
+
+
 def exercise_panel_dial_hold(win, transport, wait_until, dial):
     panel = win.panel
     address = f"{dial}:press"
@@ -1050,6 +1092,7 @@ def exercise(path, desktop, compact, xl):
         exercise_touch_without_layout(win, transport, wait_until, dial, left)
         exercise_mixed_dial(win, transport, wait_until, dial)
         exercise_panel_dial_hold(win, transport, wait_until, dial)
+        exercise_panel_brightness(win, transport, wait_until, dial)
 
         share = path.parent / "triggers.streamDeckAction"
         action_share(share, "Encoder", {"UUID": "com.elgato.streamdeck.keys.adaptor",

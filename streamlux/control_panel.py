@@ -25,6 +25,7 @@ from .actions import (
     SWITCH_FACE_KINDS,
     dial_artwork_face,
     hold_to_close,
+    is_elgato_brightness_turn,
     switch_face_title,
     switch_next,
 )
@@ -48,12 +49,16 @@ from .x11 import X11Session
 POINTER_LEAVE_MS = 250
 
 
-def can_scroll_turn(binding, *, encoder):
+def wheel_turn_kind(binding, *, encoder):
     if binding is None or binding.kind == "empty":
-        return encoder
-    return binding.kind == "volume" or (
+        return "encoder" if encoder else None
+    if binding.kind == "brightness":
+        return "brightness"
+    if binding.kind == "volume" or (
         binding.kind in AUDIO_KINDS and binding.settings.get("audio_operation") == "adjust"
-        and binding.settings.get("audio_reassign") is not True and audio_target(binding) is not None)
+        and binding.settings.get("audio_reassign") is not True and audio_target(binding) is not None):
+        return "volume"
+    return None
 
 
 class InfobarPicture(Gtk.Picture):
@@ -689,7 +694,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         source = profile.dial_source(page, index)
         encoder = self.owner.plugins.is_active_encoder(
             f"{index}:press", source.dial_binding(index, "press"), view=self.view.sdk_id)
-        if not can_scroll_turn(source.dial_binding(index, mode), encoder=encoder):
+        if wheel_turn_kind(source.dial_binding(index, mode), encoder=encoder) is None:
             return False
         return self.owner.on_panel_input(self, "dials", index, "turn", ticks)
 
@@ -845,8 +850,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         if stack is not None:
             if stack.wheel or stack.routed:
                 return
-        elif not self.owner.plugins.is_active_encoder(f"{index}:press", source.dial_binding(index, "press"),
-                                                      view=self.view.sdk_id):
+        elif not (self.owner.plugins.is_active_encoder(f"{index}:press", source.dial_binding(index, "press"),
+                                                       view=self.view.sdk_id)
+                  or any(is_elgato_brightness_turn(source.dial_binding(index, mode)) for mode in ("cw", "ccw"))):
             return
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         if self.owner.on_panel_input(self, "dials", index, "press", True):
@@ -1076,6 +1082,13 @@ class ControlPanel(Gtk.ApplicationWindow):
         bindings = {mode: self.owner.plugins.display("dials", f"{index}:{mode}", binding, view=self.view.sdk_id)
                     for mode in DIAL_MODES if (binding := page.dial_binding(index, mode)) is not None}
         press = bindings.get("press")
+        turns = [binding for mode in ("cw", "ccw")
+                 if (binding := bindings.get(mode)) and binding.kind != "empty"]
+        brightness_level = self.owner.deck_brightness(self.view) if turns and all(
+            turn.kind == "brightness" for turn in turns) else None
+        fine_brightness = any(is_elgato_brightness_turn(turn) for turn in turns)
+        if stack and (stack.wheel or stack.routed):
+            fine_brightness = False
         slots = independent_dial_actions(bindings, stack)
         binding = next((b for b in bindings.values() if b and b.kind != "empty"), None)
         face = dial_artwork_face(binding, wheel=bool(stack and stack.wheel))
@@ -1109,6 +1122,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         elif press_audio:
             caption = f"{name}\n{press_audio.text}" if press.show_title else press_audio.text
             dial_label.set_css_classes(["audio-level", press_audio.color])
+        elif brightness_level is not None:
+            caption = f"{brightness_level}%\n{name}" if show_caption else f"{brightness_level}%"
+            dial_label.set_css_classes([])
         else:
             caption = name
             dial_label.set_css_classes([])
@@ -1117,24 +1133,36 @@ class ControlPanel(Gtk.ApplicationWindow):
             layer = f"Layer {layer}"
             caption = f"{caption}\n{layer}" if show_caption or press_audio else layer
         dial_label.set_label(caption)
-        dial_label.set_visible(show_caption or bool(layer) or bool(press_audio))
+        dial_label.set_visible(show_caption or bool(layer) or bool(press_audio) or brightness_level is not None)
         rotates_layers = stack and not stack.wheel and not stack.routed
-        middle.set_sensitive(bool(press and press.kind != "empty") or bool(rotates_layers))
+        press_assigned = bool(press and press.kind != "empty")
+        middle.set_sensitive(press_assigned or bool(rotates_layers) or fine_brightness)
         press_effect = "Next layer" if rotates_layers else descriptions.get("push", name)
         if not rotates_layers and (action := slots.get("press")):
             press_effect = dial_trigger_label(action, "press")
-        press_name = f"Press dial {index + 1} · {press_effect}"
+        if fine_brightness and not (press_assigned or rotates_layers):
+            press_name = f"Brightness dial {index + 1}"
+        else:
+            press_name = f"Press dial {index + 1} · {press_effect}"
+        if brightness_level is not None:
+            press_name += f" · {brightness_level}%"
         if press_audio and not rotates_layers:
             press_name += f" · {press_audio.summary}"
         if layer:
             press_name += f" · {layer}"
         if result is not None:
             press_name += f" · {result.value}"
-        if any(can_scroll_turn(bindings.get(mode), encoder=encoder) for mode in ("cw", "ccw")):
-            scroll_hint = "Scroll to turn" if encoder else "Scroll to adjust volume"
-            middle.set_tooltip_text(f"{press_name}\n{scroll_hint}")
-        else:
-            middle.set_tooltip_text(press_name)
+        wheel_kinds = {kind for mode in ("cw", "ccw") if (kind := wheel_turn_kind(bindings.get(mode), encoder=encoder))}
+        hints = [press_name]
+        if wheel_kinds == {"brightness"}:
+            hints.append("Scroll to adjust brightness")
+        elif wheel_kinds == {"volume"}:
+            hints.append("Scroll to adjust volume")
+        elif wheel_kinds:
+            hints.append("Scroll to turn")
+        if fine_brightness and not rotates_layers:
+            hints.append("Hold while scrolling for 1% steps")
+        middle.set_tooltip_text("\n".join(hints))
         middle.update_property([Gtk.AccessibleProperty.LABEL], [press_name])
         route = self.dial_routes[index]
         routed = bool(stack and stack.routed and len(stack.layers) > 1)

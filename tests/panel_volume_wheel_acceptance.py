@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dial_feedback_acceptance import install_fixture
+from dial_feedback_acceptance import action_share, install_fixture
 from sound_acceptance import create_sink, isolated_pipewire
 
 
@@ -60,6 +60,8 @@ def wpctl(*args):
 
 def exercise(work, runtime, payload):
     from streamlux import control_panel
+    from streamlux.action_sharing import prepare_action
+    from streamlux.actions import ELGATO_BRIGHTNESS
     from streamlux.audio_devices import list_devices
     from streamlux.model import Binding, Store
     from streamlux.ui import Application, GLib, Gtk
@@ -91,6 +93,7 @@ def exercise(work, runtime, payload):
     config = work / "workspace.json"
     store = Store(config)
     workspace = store.load()
+    workspace.brightness = 63
     workspace.profile.preview_model = "Stream Deck +"
     workspace.profile.page.dials.update({
         f"0:{mode}": Binding("audio_device", title, level,
@@ -101,6 +104,11 @@ def exercise(work, runtime, payload):
     })
     workspace.profile.pinned.dials["1:press"] = Binding(
         "plugin", "Touch only", "fixture.dial.touch-only", settings={"touchOnly": True})
+    brightness_share = work / "brightness.streamDeckAction"
+    action_share(brightness_share, "Encoder", {"UUID": ELGATO_BRIGHTNESS, "Settings": {"actionIdx": 0}})
+    imported, _, _ = prepare_action(brightness_share, workspace.profile.page, "dials", "2:press")
+    assert imported.dials.keys() == {"2:cw", "2:ccw"}
+    workspace.profile.page.dials.update(imported.dials)
     store.save(workspace)
     install_fixture(store)
     app = Application(SimpleNamespace(config=config, preview=True, background=False))
@@ -187,6 +195,35 @@ def exercise(work, runtime, payload):
                    "The SDK encoder remained held after mouse-up")
         assert encoder.settings["downs"] == encoder.settings["ups"] == 1
         print("Wayland mouse press, wheel and release reported held and ordinary SDK turns.")
+
+        brightness = panel.buttons[("dials", 2)]
+
+        def expect_brightness(level, reason):
+            wait_until(lambda: window.workspace.brightness == level, reason)
+
+        mouse(panel, brightness, wait_for_pointer, 4)
+        expect_brightness(65, "The brightness dial did not step clockwise to 65%")
+        window.brightness.set_value(63)
+        mouse(panel, brightness, wait_for_pointer, 5)
+        expect_brightness(60, "The brightness dial did not step counterclockwise to 60%")
+        assert brightness.get_sensitive()
+        with pointer_at(panel, brightness, wait_for_pointer) as button:
+            button(1, True)
+            try:
+                wait_until(lambda: 2 in panel.held_dials, "The brightness dial did not accept the hold")
+                button(4, True)
+                button(4, False)
+                expect_brightness(61, "The held brightness dial did not increase by one point")
+                button(5, True)
+                button(5, False)
+                expect_brightness(60, "The held brightness dial did not decrease by one point")
+            finally:
+                button(1, False)
+        wait_until(lambda: 2 not in panel.held_dials, "The brightness dial remained held after mouse-up")
+        mouse(panel, brightness, wait_for_pointer, 4)
+        expect_brightness(65, "The brightness dial did not return to five-point steps")
+        wait_until(lambda: "65%" in brightness.get_child().caption.get_text(), "Brightness feedback did not refresh")
+        print("Wayland mouse turns applied five-point brightness steps and one-point held steps.")
 
         panel.controls.append(Gtk.Box(height_request=1000))
         adjustment = panel.scroller.get_vadjustment()

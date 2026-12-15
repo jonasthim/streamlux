@@ -41,6 +41,7 @@ from .actions import (
     elgato_open_app,
     focus_existing_window,
     hold_to_close,
+    is_elgato_brightness_turn,
     return_scene_target,
     signed_step,
     switch_face_title,
@@ -3133,6 +3134,7 @@ class MainWindow(Gtk.ApplicationWindow):
         elif view.panel_id:
             self.workspace.virtual_panels[view.panel_id].brightness = value
             self.save()
+            self.schedule_sync()
         else:
             identity = view.sdk_id
             self.workspace.deck_assignments[identity] = replace(
@@ -6762,7 +6764,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 held_direction = binding.settings.get("wheel_held_direction")
                 if isinstance(held_direction, str) and held_direction:
                     binding = replace(binding, value=held_direction)
-            if binding.kind == "brightness" and binding.settings.get("elgato_brightness_dial") is True:
+            if is_elgato_brightness_turn(binding):
                 brightness = self.deck_brightness(view)
                 if held_dial:
                     brightness += value

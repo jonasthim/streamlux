@@ -239,6 +239,10 @@ def elgato_brightness_action(settings):
     return ELGATO_BRIGHTNESS_OPERATIONS.get(operation) if type(operation) is int else None
 
 
+def is_elgato_brightness_turn(binding):
+    return bool(binding and binding.kind == "brightness" and binding.settings.get("elgato_brightness_dial") is True)
+
+
 def brightness_percent(value):
     value = value.strip()
     if value.isascii() and value.isdecimal() and len(value) <= 3:
