@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Streamlux — Stream Deck editor for Linux</title>
+  <meta name="description" content="Streamlux is MIT-licensed Linux software for supported Elgato Stream Deck hardware. Edit keys, dials, profiles and touch strip actions in a native GTK app.">
+  <link rel="canonical" href="https://streamlux.thim.dev/">
+  <link rel="icon" href="assets/streamlux.svg" type="image/svg+xml">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#1c1d1c">
+  <meta property="og:title" content="Streamlux — Stream Deck editor for Linux">
+  <meta property="og:description" content="Edit keys, dials, profiles and touch strip actions for supported Stream Deck hardware in a native GTK app.">
+  <meta property="og:url" content="https://streamlux.thim.dev/">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://streamlux.thim.dev/assets/streamlux-editor.webp">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="bar">
+    <div class="wrap bar-inner">
+      <a class="brand" href="#top" aria-label="Streamlux home">
+        <img src="assets/streamlux.svg" alt="" width="28" height="28">
+        <span>Streamlux</span>
+      </a>
+      <nav aria-label="Primary">
+        <ul class="nav">
+          <li><a href="#features">Features</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="https://github.com/jonasthim/streamlux">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <h1 id="hero-title">Set up your Stream Deck on Linux.</h1>
+          <p class="lede">
+            Streamlux is an independent GTK app for supported Elgato Stream Deck
+            hardware. Edit keys, dials, profiles and touch strip actions, then
+            control them from the hardware or an on-screen deck.
+          </p>
+          <div class="actions">
+            <a class="btn btn-primary" href="#install">Download Streamlux</a>
+            <a class="btn btn-ghost" href="https://github.com/jonasthim/streamlux">View on GitHub</a>
+          </div>
+          <p class="fineprint">
+            <a href="https://github.com/jonasthim/streamlux/blob/main/docs/compatibility.md">Check supported Stream Deck models</a>
+          </p>
+        </div>
+
+        <figure class="shot">
+          <div class="shot-frame">
+            <img
+              src="assets/streamlux-editor.webp"
+              width="1120" height="695"
+              alt="Streamlux showing a sample Stream Deck + profile, with eight keys, four dials and volume settings for the first dial."
+              fetchpriority="high"
+              decoding="async">
+          </div>
+          <figcaption>A Stream Deck + profile in Virtual preview.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <header class="section-head">
+          <h2 id="features-title">Features</h2>
+        </header>
+
+        <ul class="features">
+          <li class="feature">
+            <h3>Keys, dials and touch strip</h3>
+            <p>Assign actions to keys, dials and touch strip segments, and organize them into profiles in a native GTK editor.</p>
+          </li>
+          <li class="feature">
+            <h3>Virtual deck</h3>
+            <p>A virtual deck mirrors your layout so you can test and trigger actions without touching the hardware.</p>
+          </li>
+          <li class="feature">
+            <h3>Floating on-screen controls</h3>
+            <p>Keep a compact set of controls floating over your desktop for quick access.</p>
+          </li>
+          <li class="feature">
+            <h3>Volume on the dial</h3>
+            <p>Turn clockwise to raise volume and counterclockwise to lower it. Set the press to mute or assign another action.</p>
+            <ul class="targets" aria-label="Volume targets">
+              <li><strong>System</strong> output volume</li>
+              <li>A specific <strong>audio device</strong></li>
+              <li>A single <strong>playback app</strong></li>
+            </ul>
+          </li>
+          <li class="feature">
+            <h3>Import Elgato profiles</h3>
+            <p>Bring in supported assignments and images. Review the imported profile to see which actions still need setup on Linux.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="install" aria-labelledby="install-title">
+      <div class="wrap">
+        <header class="section-head">
+          <h2 id="install-title">Install</h2>
+          <p>
+            Download a package for your distribution from
+            <a href="https://github.com/jonasthim/streamlux/releases">GitHub Releases</a>.
+            Each release includes checksums and install instructions. After installing a native package, open <strong>Streamlux</strong> from your app menu.
+          </p>
+        </header>
+
+        <div class="packages">
+          <article class="pkg">
+            <header class="pkg-head">
+              <h3>Arch Linux</h3>
+              <code class="ext">.pkg.tar.zst</code>
+            </header>
+            <p>Install the downloaded package with <code>sudo pacman -U</code> and its local file path.</p>
+            <p class="note">
+              For <code>makepkg -si</code>, extract the separate <code>-aur.tar.gz</code> recipe in an empty directory first.
+            </p>
+          </article>
+
+          <article class="pkg">
+            <header class="pkg-head">
+              <h3>Debian / Ubuntu</h3>
+              <code class="ext">.deb</code>
+            </header>
+            <p>Install the downloaded package with <code>sudo apt install</code> and its local file path.</p>
+          </article>
+
+          <article class="pkg">
+            <header class="pkg-head">
+              <h3>Fedora</h3>
+              <code class="ext">.rpm</code>
+            </header>
+            <p>Install the downloaded package with <code>sudo dnf install</code> and its local file path.</p>
+          </article>
+
+          <article class="pkg">
+            <header class="pkg-head">
+              <h3>Other distributions</h3>
+              <code class="ext">AppImage · portable</code>
+            </header>
+            <p>Make the AppImage executable or unpack the portable <code>-linux.tar.gz</code> archive. See the install guide for desktop menu registration.</p>
+          </article>
+        </div>
+
+        <div class="install-footer">
+          <a class="btn btn-primary" href="https://github.com/jonasthim/streamlux/releases">Open GitHub Releases</a>
+          <a class="btn btn-ghost" href="https://github.com/jonasthim/streamlux#install">Read the install guide</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-inner">
+      <p>
+        <img src="assets/streamlux.svg" alt="" width="18" height="18">
+        Streamlux is free software under the MIT License.
+      </p>
+      <ul class="foot-links">
+        <li><a href="https://github.com/jonasthim/streamlux">Source</a></li>
+        <li><a href="https://github.com/jonasthim/streamlux/releases">Releases</a></li>
+        <li><a href="https://github.com/jonasthim/streamlux/blob/main/docs/compatibility.md">Compatibility</a></li>
+      </ul>
+      <p class="legal">Streamlux is an independent project for supported Elgato Stream Deck hardware.</p>
+    </div>
+  </footer>
+</body>
+</html>
