@@ -47,6 +47,10 @@ RC 245 saved an eleven-point dial alongside a separate 39% brightness preset and
 
 The upgraded Arch package also retained 194 controls across 28 action types through import, backup, and restore of 15 layouts re-exported by Elgato 1.0.0.708. [Original 1.0 compatibility](compatibility.md#original-10-release)
 
+The local candidate from `6f95d4a4d503b9741bf0ee26e0d2f0ca99b8e750` included the volume target picker from RC 247. The Arch package upgrade preserved the saved application and named-output dials. On first start, Streamlux recorded the previously implicit default profile and page IDs and preserved all other workspace data. [RC 247](https://github.com/jonasthim/streamlux/releases/tag/v1.0.0-rc.247)
+
+A fresh private PipeWire session assigned new IDs to the playback streams and output. On Weston with simulated Plus XL USB, the application dial stayed idle when only an unrelated app with the same display name was playing. When the intended app opened two playback streams, the dial raised both from 50% to 57% and restored 50%. Press muted both streams, and a strip tap unmuted them. The named-output dial moved from 50% to 59% and back and kept its independent 39% brightness press.
+
 ### Native Fedora rehearsal
 
 The earlier local 1.0.0 candidate from `d3f50ad96d351d9a0e2a930b4536ac604b81d711` installed with DNF in a clean Fedora 45 container. The registered app-menu entry opened the installed editor on X11, and Quit closed its process. The guided USB check completed with a simulated Stream Deck + on X11 and a simulated Stream Deck + XL on Weston. It recovered from a failed reopen and restored the saved 40% brightness after sending the 80% test pattern in both USB sessions. The installed verifier accepted both reports with the candidate's source marker. The recorded inputs and display confirmations came from the fixture.
