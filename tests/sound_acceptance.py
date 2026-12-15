@@ -85,6 +85,30 @@ def wireplumber_policy(config):
     return ["-c", "streamlux-policy.conf"]
 
 
+@contextmanager
+def isolated_pipewire(work, desktop):
+    if desktop == "wayland":
+        # GTK still needs the compositor's socket after PipeWire is isolated below.
+        socket = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
+        os.environ["WAYLAND_DISPLAY"] = str(socket)
+    runtime = work / "run"
+    config = work / "config"
+    state = work / "state"
+    runtime.mkdir(mode=0o700)
+    config.mkdir()
+    state.mkdir()
+    os.environ.update(XDG_RUNTIME_DIR=str(runtime), PIPEWIRE_RUNTIME_DIR=str(runtime),
+                      PIPEWIRE_REMOTE="pipewire-0", XDG_CONFIG_HOME=str(config), XDG_STATE_HOME=str(state))
+    policy = wireplumber_policy(config)
+    with process(["pipewire"], work / "pipewire.log"), process(["wireplumber", *policy], work / "wireplumber.log"):
+        try:
+            yield runtime
+        except Exception:
+            for log in sorted(work.glob("*.log")):
+                print(log.name, log.read_text(errors="replace")[-2800:], file=sys.stderr)
+            raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", type=Path, required=True)
@@ -92,29 +116,10 @@ def main():
     parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
     sys.path[:0] = [str(args.payload.resolve()), str(Path(__file__).parent)]
-    if args.desktop == "wayland":
-        # GTK still needs the compositor's socket after PipeWire is isolated below.
-        socket = Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]
-        os.environ["WAYLAND_DISPLAY"] = str(socket)
-
     with tempfile.TemporaryDirectory(prefix="streamlux-sound-") as directory:
         work = Path(directory)
-        runtime = work / "run"
-        config = work / "config"
-        state = work / "state"
-        runtime.mkdir(mode=0o700)
-        config.mkdir()
-        state.mkdir()
-        os.environ.update(XDG_RUNTIME_DIR=str(runtime), PIPEWIRE_RUNTIME_DIR=str(runtime),
-                          PIPEWIRE_REMOTE="pipewire-0", XDG_CONFIG_HOME=str(config), XDG_STATE_HOME=str(state))
-        policy = wireplumber_policy(config)
-        with process(["pipewire"], work / "pipewire.log"), process(["wireplumber", *policy], work / "wireplumber.log"):
-            try:
-                exercise(work, runtime, args.desktop, args.compact)
-            except Exception:
-                for log in sorted(work.glob("*.log")):
-                    print(log.name, log.read_text(errors="replace")[-2800:], file=sys.stderr)
-                raise
+        with isolated_pipewire(work, args.desktop) as runtime:
+            exercise(work, runtime, args.desktop, args.compact)
 
 
 def exercise(work, runtime, desktop, compact):

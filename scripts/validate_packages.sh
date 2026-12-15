@@ -278,6 +278,9 @@ xvfb-run -a -s '-screen 0 1360x880x24 -noreset' dbus-run-session -- env GTK_A11Y
     "$python_for_desktop" -I "$repo/tests/paste_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11 --x11-altgr
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/scroll_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
+dbus-run-session -- xvfb-run -a -s '-screen 0 1360x880x24 -extension GLX -extension DRI3' \
+    env STREAMLUX_TEST_NESTED_X11=1 bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
+        "$repo/tests/panel_volume_wheel_acceptance.py" "$scratch/image/squashfs-root/usr/lib/streamlux"
 xvfb-run -a -s '-screen 0 1360x880x24' dbus-run-session -- env GTK_A11Y=none GSK_RENDERER=cairo \
     "$python_for_desktop" -I "$repo/tests/browser_acceptance.py" --payload "$scratch/deb/usr/lib/streamlux" --desktop x11
 dbus-run-session -- bash "$repo/scripts/wayland_acceptance.sh" "$python_for_desktop" \
@@ -386,6 +389,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                                  "preview imported Mini and Neo models, restore per-profile preview overrides, and show a virtual Infobar alongside USB controls",
                                  "export linked Streamlux profiles, add them to an existing workspace, run a remapped switch, and undo the import",
                                  "operate an on-screen deck without USB and keep X11 shortcut focus in the target app",
+                                 "turn on-screen volume dials with Wayland wheel events and scroll the panel outside those dials",
                                  "toggle the same on-screen controls from a local action, CLI command and simulated USB key",
                                  "run saved on-screen panels with independent profiles, pages, actions, appearance and shortcut commands",
                                  "find a key in a folder and a dial by name and reveal each on its own saved panel",

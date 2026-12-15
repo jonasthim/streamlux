@@ -1,0 +1,172 @@
+"""Send wheel events through nested Weston to the packaged controls panel."""
+
+import argparse
+import ctypes
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sound_acceptance import create_sink, isolated_pipewire
+
+
+def mouse(panel, widget, wait_for_pointer, *buttons):
+    found, bounds = widget.compute_bounds(panel)
+    assert found and bounds.get_width() > 0 and bounds.get_height() > 0
+    x = int(bounds.get_x() + bounds.get_width() / 2)
+    y = int(bounds.get_y() + bounds.get_height() / 2)
+    libx11 = ctypes.CDLL("libX11.so.6")
+    xtest = ctypes.CDLL("libXtst.so.6")
+    display_type = ctypes.c_void_p
+    libx11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    libx11.XOpenDisplay.restype = display_type
+    libx11.XCloseDisplay.argtypes = [display_type]
+    libx11.XFlush.argtypes = [display_type]
+    xtest.XTestFakeMotionEvent.argtypes = [display_type, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+    xtest.XTestFakeButtonEvent.argtypes = [display_type, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    display = libx11.XOpenDisplay(None)
+    assert display, "The private Xvfb display is unavailable"
+    try:
+        assert xtest.XTestFakeMotionEvent(display, -1, x, y, 0)
+        libx11.XFlush(display)
+        wait_for_pointer(x, y)
+        for button in buttons:
+            assert xtest.XTestFakeButtonEvent(display, button, 1, 0)
+            assert xtest.XTestFakeButtonEvent(display, button, 0, 0)
+    finally:
+        libx11.XCloseDisplay(display)
+
+
+def wpctl(*args):
+    return subprocess.check_output(["wpctl", *args], text=True, timeout=5).strip()
+
+
+def exercise(work, runtime, payload):
+    from streamlux import control_panel
+    from streamlux.audio_devices import list_devices
+    from streamlux.model import Binding, Store
+    from streamlux.ui import Application, GLib, Gtk
+
+    assert Path(control_panel.__file__).resolve().is_relative_to(payload)
+    context = GLib.MainContext.default()
+
+    def wait_until(predicate, description):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            while context.pending():
+                context.iteration(False)
+            if predicate():
+                return
+            time.sleep(.015)
+        raise AssertionError(description)
+
+    wait_until(lambda: (runtime / "pipewire-0").is_socket(), "PipeWire socket did not appear")
+    name = "streamlux-wheel-fixture"
+    create_sink(name, "WheelFixture")
+    available = []
+    list_devices("output", lambda devices, error: available.append((devices, error)))
+    wait_until(lambda: bool(available), "Could not list PipeWire devices")
+    devices, error = available[0]
+    assert error is None and name in devices, available
+    output = str(devices[name].id)
+    wpctl("set-volume", output, "68%")
+
+    config = work / "workspace.json"
+    store = Store(config)
+    workspace = store.load()
+    workspace.profile.preview_model = "Stream Deck +"
+    workspace.profile.page.dials.update({
+        f"0:{mode}": Binding("audio_device", title, level,
+                            settings={"audio_kind": "output", "audio_target": name, "audio_operation": operation})
+        for mode, title, level, operation in (("cw", "Raise 7", "7", "adjust"),
+                                               ("ccw", "Lower 3", "3", "adjust"),
+                                               ("press", "Preset 45", "45", "set"))
+    })
+    store.save(workspace)
+    app = Application(SimpleNamespace(config=config, preview=True, background=False))
+    app.register(None)
+    app.activate()
+    window = app.window
+
+    def expect_volume(expected):
+        def reached():
+            nonlocal level
+            level = round(float(wpctl("get-volume", output).split()[1]) * 100)
+            return level == expected
+
+        level = None
+        try:
+            wait_until(reached, f"Expected {expected}% after wheel or click")
+        except AssertionError as error:
+            raise AssertionError(f"{error}. Last reading was {level}%.") from error
+
+    try:
+        assert "wayland" in type(window.get_display()).__name__.casefold()
+        assert window.hardware.deck is None
+        window.set_visible(False)
+        window.open_control_panel()
+        panel = window.panel
+        panel.fullscreen()
+        wait_until(lambda: panel.is_fullscreen() and (panel.get_width(), panel.get_height()) == (1360, 880),
+                   "Controls did not fill the nested Wayland output")
+        position = None
+
+        def pointer_moved(_controller, x, y):
+            nonlocal position
+            position = (int(x), int(y))
+
+        panel.pointer_motion.connect("enter", pointer_moved)
+        panel.pointer_motion.connect("motion", pointer_moved)
+
+        def wait_for_pointer(x, y):
+            wait_until(lambda: position == (x, y) and panel.pointer_motion.contains_pointer(),
+                       f"The compositor did not move the pointer to {x}, {y}")
+
+        dial = panel.buttons[("dials", 0)]
+        expect_volume(68)
+        mouse(panel, dial, wait_for_pointer, 4)
+        expect_volume(75)
+        mouse(panel, dial, wait_for_pointer, 5, 5)
+        expect_volume(69)
+        mouse(panel, dial, wait_for_pointer, 1)
+        expect_volume(45)
+        window.page.dials.pop("0:press")
+        panel.sync()
+        assert not dial.get_sensitive()
+        mouse(panel, dial, wait_for_pointer, 4)
+        expect_volume(52)
+
+        panel.controls.append(Gtk.Box(height_request=1000))
+        adjustment = panel.scroller.get_vadjustment()
+        wait_until(lambda: adjustment.get_upper() > adjustment.get_page_size() + 30,
+                   "Controls did not gain a vertical scrollbar")
+        adjustment.set_value(0)
+        mouse(panel, panel.buttons[("keys", 0)], wait_for_pointer, 5, 5)
+        wait_until(lambda: adjustment.get_value() > 0, "Wheel outside the dial did not scroll the panel")
+        expect_volume(52)
+    finally:
+        app.close_application()
+    print("Wayland wheel events turned the volume dial both ways and scrolled the panel outside the dial.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--payload", type=Path, required=True)
+    parser.add_argument("--desktop", choices=["wayland"], required=True)
+    parser.add_argument("--compact", action="store_true")
+    args = parser.parse_args()
+    assert os.environ.get("STREAMLUX_TEST_NESTED_X11") == "1", "Start the test in the private nested compositor"
+    payload = args.payload.resolve()
+    sys.path.insert(0, str(payload))
+    with tempfile.TemporaryDirectory(prefix="streamlux-panel-wheel-") as directory:
+        work = Path(directory)
+        with isolated_pipewire(work, args.desktop) as runtime:
+            exercise(work, runtime, payload)
+
+
+if __name__ == "__main__":
+    main()

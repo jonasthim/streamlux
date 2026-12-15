@@ -29,6 +29,8 @@ Local development can use `scripts/fetch_release_tools.py`, `scripts/package_rel
 
 Hosted CI checks installed upgrades from RC 12 on Debian and Arch. The Arch check builds the old and candidate `streamlux-bin` recipes from their checksummed downloads and installs them into a temporary package root. Both checks create a workspace with a folder, a cue with media, settings, and edit history. After upgrading, they compare the saved files byte for byte and open and edit the workspace with the new app. The Arch check verifies the installed launcher and profile file association. The Debian check starts the upgraded app and verifies that it backs up the old per-user menu entry on launch. CI also installs the candidate RPM in a clean Fedora container and opens the editor with the installed launcher on X11. Validation runs each packaged launcher and checks that every extracted application payload contains source files in place of build-time Python bytecode.
 
+For the volume dial check, hosted CI sends pointer, wheel, and click events through a private Weston compositor. The packaged Wayland controls must apply the saved steps in both directions and the separate press preset to a private PipeWire output. The check also exercises a dial without a press assignment and verifies that the panel scrolls when the pointer is over the keys.
+
 ## Publication
 
 1. Set the matching version in `pyproject.toml` and `streamlux/__init__.py`, then add `docs/releases/vVERSION.md`. Main CI builds, extracts, compares, and tests the distribution set. It uploads the package acceptance receipt with the exact source SHA and seals the output with `SHA256SUMS`.

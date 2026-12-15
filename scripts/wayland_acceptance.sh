@@ -6,7 +6,10 @@ export WAYLAND_DISPLAY=wayland-streamlux
 export GTK_A11Y=none GDK_BACKEND=wayland GSK_RENDERER=cairo
 export QT_QPA_PLATFORM=offscreen
 log="$XDG_RUNTIME_DIR/compositor.log"
-if command -v weston >/dev/null; then
+if [[ ${STREAMLUX_TEST_NESTED_X11:-} == 1 ]]; then
+    weston --backend=x11-backend.so --renderer=pixman --shell=kiosk-shell.so --socket="$WAYLAND_DISPLAY" \
+        --idle-time=0 --width=1360 --height=880 --log="$log" &
+elif command -v weston >/dev/null; then
     weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" --idle-time=0 \
         --width=1360 --height=880 --log="$log" &
 else
