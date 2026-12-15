@@ -17,6 +17,8 @@ REA found that the original Macro Key reader at `0x140093150` parses the numbere
 
 The macro editor can add a second list directly from the original `.iic` file. It identifies each supported list by folder and key and previews the events. This lets users recover lists omitted by RC 196 into their edited bindings and choose when to use them.
 
+The local Streamlux 1.0.0 Debian package imported 15 layouts re-exported by Elgato 1.0.0.708 and verified their Streamlux backup round trips. The layouts covered 194 populated controls across 28 original action types. The Debian package on X11 and AppImage on Wayland also played both saved lists of one original Macro Key through simulated USB. Undo restored the selected list and its playback.
+
 The original action factory reports `KAT_REMINDER` as unsupported. Streamlux retains its identifier and selected appearance for manual reassignment.
 
 REA decompiled the original source request builder at `0x14010a080`. It serializes a boolean and four strings with Qt's `QDataStream` before sending the request. The local REA evidence ID is `ev_c811d49987208a74a030c868364d48cd4a50f4e338285112e6310098eedd9870`. Streamlux uses OBS WebSocket 5 to read and set visibility for a specific scene or group item. It checks the collection, container, item ID, and source name before sending a visibility change. [OBS scene item visibility protocol](https://github.com/obsproject/obs-websocket/blob/5.3.4/docs/generated/protocol.md#setsceneitemenabled)
