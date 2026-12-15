@@ -501,8 +501,10 @@ def exercise(directory, desktop, compact):
     editor_button("Save binding").emit("clicked")
 
     _, layer, *_ = editor_fields(Gtk.DropDown)
-    layer.set_selected(0)
+    assert layer.get_selected() == 1 and stack.selected == 0
     assert not trigger_control(0, "Edit dial 1 clockwise turn").has_css_class("selected")
+    layer.set_selected(0)
+    assert trigger_control(0, "Edit dial 1 clockwise turn").has_css_class("selected")
     _, draft, *_ = editor_fields(Gtk.Entry)
     draft.set_text("9")
     wait_until(lambda: ("strip", 800, 100) in other.writes)
