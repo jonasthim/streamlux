@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from streamlux.elgato_export import prepare_elgato_profile
+from streamlux.importer import read_profiles
 from streamlux.model import Store
 from streamlux.windows_dial_check import TARGETS, build_marker, fitted_fixture, fixture, verify_exports
 
@@ -43,6 +44,27 @@ class WindowsDialCheckTests(unittest.TestCase):
                 self.assertEqual(created.returncode, 0, created.stderr)
                 reviewed = self.command("verify", target, profile)
                 self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+                imported, = read_profiles(profile)
+                dial = imported.pages[0]
+                for direction in ("cw", "ccw"):
+                    turn = dial.dial_binding(1, direction)
+                    self.assertEqual((turn.kind, turn.value), ("volume", "5"))
+                self.assertEqual(dial.dial_binding(1, "press").kind, "mute")
+
+    def test_standard_profile_rejects_an_overwritten_volume_dial(self):
+        profile = self.directory / "plus.streamDeckProfile"
+        created = self.command("create", "plus", profile)
+        self.assertEqual(created.returncode, 0, created.stderr)
+
+        def reassign(manifest):
+            if manifest.get("Name") == "Dial check" and "Controllers" in manifest:
+                encoder = next(control for control in manifest["Controllers"] if control["Type"] == "Encoder")
+                self.assertEqual(encoder["Actions"]["1,0"]["UUID"], "com.elgato.streamdeck.system.multimedia")
+                encoder["Actions"]["1,0"] = encoder["Actions"]["0,0"]
+
+        observed = self.command("verify", "plus", self.rewrite(profile, reassign))
+        self.assertNotEqual(observed.returncode, 0)
+        self.assertIn("Dial check · dials · 1:ccw", observed.stderr)
 
     def test_application_command_verifies_both_exports_before_reporting_success(self):
         standard = self.directory / "Windows export.streamDeckProfile"

@@ -1,6 +1,6 @@
 # Windows dial profile check
 
-These checks use the Stream Deck Plus or Plus XL as the import target in Elgato Stream Deck for Windows. Both use built-in actions and a blank text document in Notepad.
+These checks use the Stream Deck Plus or Plus XL as the import target in Elgato Stream Deck for Windows. Both use built-in actions. Open a blank text document in Notepad for the text checks and the Windows volume flyout or Sound settings for the volume check.
 
 Download the Windows dial check ZIP from the Streamlux release under review and extract it on Windows. The included README records the Streamlux version and source commit. Record the Elgato Stream Deck version and which model you use.
 
@@ -11,7 +11,8 @@ Download the Windows dial check ZIP from the Streamlux release under review and 
 3. Turn the first dial one detent left, one detent right, and press it. The document should show `123` after the source marker.
 4. Turn the last dial one detent left, one detent right, and press it. The document should gain `[dial left][dial right][dial press]` in that order. On a Plus this is dial four, and on a Plus XL it is dial six.
 5. Press **Next page** on the deck. Press the last dial again and look for `[page two]`. Use **Previous page** to return and confirm that the original press action is available again.
-6. Export the installed profile from Elgato Stream Deck into a new file. Save it as `windows-reexport.streamDeckProfile`.
+6. With **Dial check** active, note the current volume and mute state. Set the default Windows output to an unmuted level around 50%. Turn dial two clockwise and then counterclockwise by one detent each. Check that the volume rises and returns to the starting level. The built-in Multimedia action uses the Windows volume increment. Press dial two to mute, then tap the strip above it to unmute. Record the observed levels and mute states, then restore the original settings.
+7. Export the installed profile from Elgato Stream Deck into a new file. Save it as `windows-reexport.streamDeckProfile`.
 
 Elgato documents how to install profiles and use the dials. [Profile installation](https://help.elgato.com/hc/en-us/articles/33556495589905-Elgato-Stream-Deck-Download-and-use-Profiles) · [Dial controls](https://help.elgato.com/hc/en-us/articles/10715833118989-Elgato-Stream-Deck-Dials-Introduction)
 
@@ -26,13 +27,13 @@ Use `plus-fitted.streamDeckProfile` for a Plus or `plus-xl-fitted.streamDeckProf
 
 ## Verify the Windows exports
 
-Keep the observed markers, the Elgato version, and both exported profiles together. Copy the exports to Linux and run the installed Streamlux command from the release that supplied the profiles. Substitute `plus-xl` for `plus` when testing a Plus XL. If you use an AppImage or portable build, run its executable with the same arguments.
+Keep the observed markers, the volume and mute observations, the Elgato version, and both exported profiles together. Copy the exports to Linux and run the installed Streamlux command from the release that supplied the profiles. Substitute `plus-xl` for `plus` when testing a Plus XL. If you use an AppImage or portable build, run its executable with the same arguments.
 
 ```sh
 streamlux --verify-windows-dial-check plus windows-reexport.streamDeckProfile windows-fitted-reexport.streamDeckProfile
 ```
 
-The standard verifier checks the saved device model, page order, and key and dial actions. The fitted verifier follows folder shortcuts and checks the Back keys, pin, override, and fitted dial. The packaged verifier checks the source marker in each export against its own source commit. Record both results alongside the Windows observations.
+The standard verifier checks the saved device model, page order, both volume turns and mute, and the text actions. The fitted verifier follows folder shortcuts and checks the Back keys, pin, override, and fitted dial. The packaged verifier checks the source marker in each export against its own source commit. Use the README from the same ZIP as the profiles. Record both results alongside the Windows observations.
 
 ## RC 217 import and export results
 

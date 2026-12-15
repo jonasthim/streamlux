@@ -13,10 +13,12 @@ def build_marker():
 
 
 def fixture(target, *, marker=""):
+    from .audio_devices import volume_dial_bindings
     from .layouts import PREVIEW_MODELS
     from .model import Binding, Page, Profile
 
     last = PREVIEW_MODELS[TARGETS[target]].dials - 1
+    volume = volume_dial_bindings(Binding("volume", "System volume", "5"))
     home = Page("Dial check", keys={
         "0,0": Binding("paste_text", "Test key", f"[test key]{marker}"),
         "1,0": Binding("next", "Next page"),
@@ -24,6 +26,7 @@ def fixture(target, *, marker=""):
         "0:ccw": Binding("hotkey", "Test digits", "1"),
         "0:cw": Binding("hotkey", "Test digits", "2"),
         "0:press": Binding("hotkey", "Test digits", "3"),
+        **{f"1:{mode}": binding for mode, binding in volume.items()},
         f"{last}:ccw": Binding("paste_text", "Left", "[dial left]"),
         f"{last}:cw": Binding("paste_text", "Right", "[dial right]"),
         f"{last}:press": Binding("paste_text", "Press", "[dial press]"),

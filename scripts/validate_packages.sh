@@ -519,7 +519,7 @@ receipt = {"source": source, "tag": tag, "packages": ["portable", "deb", "arch",
                               "repair an enabled login entry after moving a portable launcher and start the same hidden editor",
                               "deliver AltGr symbols and standard keyboard shortcuts on a Swedish X11 layout",
                               "register portable and AppImage launchers alongside the native desktop entry",
-                              "verify both Windows dial check profiles for Plus and Plus XL through the packaged CLI",
+                              "verify both Windows dial check profiles for Plus and Plus XL, including volume turns and mute, through the packaged CLI",
                               "verify saved Plus and Plus XL USB check reports against the exact release source"],
            "physical_events": "outside of hosted desktop tests"}
 (Path(output) / "ACCEPTANCE.json").write_text(json.dumps(receipt, indent=2) + "\n")
