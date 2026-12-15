@@ -66,6 +66,8 @@ For the volume dial check, hosted CI sends pointer, wheel, and click events thro
 3. Run **Release packages** using that CI run ID and digest. Select the channel matching the build version. Versions such as `1.0.0rc138` use **prerelease** and versions such as `1.0.0` use **stable**. Leave **Publish** clear to create the checked download preview.
 4. To publish, run with **Publish** selected. The workflow binds the digest to an annotated tag, uploads the draft, checks GitHub's stored asset hashes, and publishes it in the chosen channel. A stable publication becomes GitHub's latest release.
 
+For the hands-on checks, download the verified preview artifact from the **Release packages** run. Install the native package directly from the extracted artifact. On Arch, pass its `.pkg.tar.zst` file to `sudo pacman -U`. The built-in device check and Windows ZIP then use the same release version and source marker as the candidate selected for publication.
+
 If publication is interrupted, rerun the workflow with the same CI run ID, digest, and channel. The publisher checks the existing tag against the source commit and digest. It resumes a workflow draft only when its channel, release notes, and uploaded assets match, then uploads the missing files. An already published match finishes without changing the release. A mismatched tag, draft, or asset stops publication for review. Each workflow attempt stores its own preview.
 
 The binary AUR recipe pins the released Arch artifact. The packager adds a command for that exact recipe to the release notes, and package validation checks that the public and installed notes match. Registry publication is a separate operation.
