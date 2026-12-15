@@ -617,6 +617,30 @@ def exercise(directory, desktop, compact):
     assert win.workspace.brightness == 25
     print(f"{desktop}: edited brightness presets, set zero on a key and applied a fixed level on dial turn")
 
+    win.choose_dial(2, "press")
+    _, action, *_ = editor_fields(Gtk.DropDown)
+    select_action(action, "Adjust volume")
+    editor_button("Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert [saved[f"2:{mode}"].value for mode in ("ccw", "cw")] == ["5", "5"]
+    assert saved["2:press"].kind == "mute"
+    win.pick("keys", "0,0")
+    dial = win.editor_dial_status[2][0]
+    tooltip = dial.get_tooltip_text()
+    assert "Left · −5%" in tooltip and "Right · +5%" in tooltip and "Press · Mute" in tooltip
+    dial.emit("clicked")
+    assert win.selection == ("dials", "2:cw")
+    _, step, *_ = editor_fields(Gtk.Entry)
+    assert step.get_text() == "5"
+    step.set_text("7")
+    editor_button("Save binding").emit("clicked")
+    saved = Store(win.store.path).load().profile.page.dials
+    assert [saved[f"2:{mode}"].value for mode in ("ccw", "cw")] == ["7", "7"]
+    assert saved["2:press"].kind == "mute"
+    win.change_history(True)
+    win.change_history(True)
+    print(f"{desktop}: assigned a whole volume dial and edited both turns directly from its card")
+
     def trigger_control(index, name):
         dial, _ = win.editor_dial_status[index]
         pending = [dial]

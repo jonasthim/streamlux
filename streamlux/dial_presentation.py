@@ -1,7 +1,7 @@
 """Labels and grouping for a dial's displayed actions."""
 
 from .actions import ACTIONS, dial_artwork_face, signed_step, switch_face_title
-from .audio_devices import AUDIO_KINDS, volume_dial_bindings
+from .audio_devices import AUDIO_KINDS, shared_volume_turn
 from .audio_monitor import audio_title
 
 DIAL_TRIGGER_MARKS = {"ccw": "‹", "press": "●", "cw": "›"}
@@ -19,7 +19,7 @@ def independent_dial_actions(bindings, stack=None):
     first = next(iter(slots.values()))
     if all(binding == first for binding in slots.values()):
         return {}
-    if (clockwise := slots.get("cw")) and volume_dial_bindings(clockwise) == slots:
+    if shared_volume_turn(slots) is not None:
         return {}
     if slots.keys() == {"ccw", "cw"} and all(
             binding.kind == "scroll" and binding.settings.get("wheel_held_direction")

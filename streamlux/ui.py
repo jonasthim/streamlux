@@ -54,7 +54,9 @@ from .applications import (
     ApplicationFocusField,
     desktop_application,
 )
-from .audio_devices import AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, missing_volume_turn, volume_dial_bindings
+from .audio_devices import (
+    AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, missing_volume_turn, shared_volume_turn, volume_dial_bindings,
+)
 from .audio_editor import AudioField
 from .audio_mixer import ApplicationMixer, mixer_step
 from .audio_monitor import AudioMonitor, audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
@@ -3278,9 +3280,11 @@ class MainWindow(Gtk.ApplicationWindow):
                 page = visible_page
                 stack = page.dial_stacks.get(str(i))
                 bindings = {mode: self.plugins.display("dials", f"{i}:{mode}", binding)
-                            for mode in DIAL_MODES if (binding := page.dial_binding(i, mode))}
-                mode, binding = next(((mode, b) for mode, b in bindings.items() if b.kind != "empty"),
-                                     ("press", Binding()))
+                            for mode in DIAL_MODES
+                            if (binding := page.dial_binding(i, mode)) and binding.kind != "empty"}
+                volume = shared_volume_turn(bindings)
+                mode, binding = ("cw", volume) if volume is not None else next(
+                    iter(bindings.items()), ("press", Binding()))
                 slots = independent_dial_actions(bindings, stack)
                 layer = stack.selected if stack else None
                 selected_dial = self.selection[0] == "dials" and self.dial_index == i
@@ -3292,7 +3296,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 dial.set_hexpand(True)
                 dial_text = box(True, 2 if slots else 5)
                 name = stack.layer_title(stack.selected) if stack else f"Dial {i + 1}"
-                text = label(binding.title or name, None, .5)
+                text = label(audio_title(volume) if volume is not None else binding.title or name, None, .5)
                 text.set_ellipsize(3)
                 text.set_max_width_chars(13)
                 if slots:
@@ -3380,10 +3384,15 @@ class MainWindow(Gtk.ApplicationWindow):
                     item_name = "Action" if stack.wheel else "Layer"
                     details += f" · {item_name} {stack.selected + 1} of {len(stack.layers)}"
                 tooltip = f"Edit {details.lower()}"
-                if slots:
+                described_slots = bindings if volume is not None else slots
+                if described_slots:
                     trigger_names = {"ccw": "Left", "press": "Tap" if stack and not stack.routed else "Press",
                                      "cw": "Right"}
-                    for trigger, action in slots.items():
+                    for trigger in DIAL_TRIGGER_MARKS:
+                        if (action := described_slots.get(trigger)) is None:
+                            continue
+                        if volume is not None:
+                            action = replace(action, title="")
                         action_line = f"\n{trigger_names[trigger]} · {dial_trigger_label(action, trigger)}"
                         details += action_line
                         tooltip += action_line
@@ -4152,12 +4161,12 @@ class MainWindow(Gtk.ApplicationWindow):
         if dial_slots:
             existing = {mode: source[slot] for mode, slot in dial_slots.items()
                         if slot in source and source[slot].kind != "empty"}
-            shared_volume = "cw" in existing and volume_dial_bindings(existing["cw"]) == existing
-            use_volume_dial = existing.keys() <= {self.dial_mode} or shared_volume
+            shared_volume = shared_volume_turn(existing)
+            use_volume_dial = existing.keys() <= {self.dial_mode} or shared_volume is not None
             if press == "Tap strip":
                 volume_dial_label = "Use both turns and tap the strip to mute"
-            if shared_volume and self.dial_mode == "press" and binding.kind in AUDIO_KINDS:
-                linked_turn = existing["cw"]
+            if shared_volume is not None and self.dial_mode == "press" and binding.kind in AUDIO_KINDS:
+                linked_turn = shared_volume
                 volume_dial_label = "Use this target for both turns and mute"
         volume_dial = Gtk.CheckButton(label=volume_dial_label, active=use_volume_dial)
         volume_dial.set_tooltip_text("Replace the turn and mute assignments for the selected dial layer")
@@ -4510,7 +4519,7 @@ class MainWindow(Gtk.ApplicationWindow):
             media.set_visible(kind in PLAYBACK_ACTIONS)
             layout_picker.set_visible(kind == "window_layout")
             obs_source.set_visible(kind == "obs_source")
-            value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "hotkey_switch": "Ctrl+Shift+S",
+            value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "hotkey_switch": "Ctrl+Shift+S", "volume": "5",
                                         "clock": "Local, Europe/Stockholm",
                                         "file": "Choose a local file or folder",
                                         TWITCH_VIEWERS: "My Twitch channel"}.get(kind))

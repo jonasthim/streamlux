@@ -230,6 +230,13 @@ def volume_dial_bindings(binding):
     return {"press": mute, "cw": deepcopy(binding), "ccw": deepcopy(binding)}
 
 
+def shared_volume_turn(bindings):
+    clockwise = bindings.get("cw")
+    if clockwise is not None and volume_dial_bindings(clockwise) == bindings:
+        return clockwise
+    return None
+
+
 def missing_volume_turn(bindings):
     """Find an unused turn that can use the other turn's saved volume step."""
     press = bindings.get("press")
