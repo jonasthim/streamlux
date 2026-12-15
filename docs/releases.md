@@ -27,7 +27,7 @@ The published RC 203 Debian package verified a completed Stream Deck + report re
 
 The published RC 217 Debian build also ran against a physical Stream Deck + in an Ubuntu 24.04 guest. The guided check sent its key and strip pattern at 40% and restored the original frame and 64% brightness on cancellation. After removal and reattachment through USB passthrough, the app reopened the same deck in a new USB session and resent the same eight key images, strip image, and saved brightness command. [RC 217](https://github.com/jonasthim/streamlux/releases/tag/v1.0.0-rc.217)
 
-The published RC 239 Plus profiles ran in Elgato Stream Deck for Windows with simulated USB. This verified both turn directions, presses, a strip tap, nested navigation, and the fitted profile's pin and override. The current-build hands-on check remains open. [RC 239 Windows runtime results](windows-dial-check.md#rc-239-windows-runtime-results)
+The published RC 239 Plus and Plus XL profiles ran in Elgato Stream Deck for Windows with simulated USB. This verified both turn directions, presses, strip taps, nested navigation, and the fitted profiles' pins and overrides. The Plus XL exports from Elgato also ran in the RC 239 Debian and AppImage payloads. The current-build hands-on check remains open. [RC 239 Windows runtime results](windows-dial-check.md#rc-239-windows-runtime-results)
 
 Local development can use `scripts/fetch_release_tools.py`, `scripts/package_release.py`, and `scripts/validate_packages.sh`. The AppImage uses the exact verified Razinux runtime and its accompanying source and relink materials. No vendor application or private analysis artifacts are included. The portable builds depend on the host's Python and GTK libraries.
 

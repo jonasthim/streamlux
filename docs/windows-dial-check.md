@@ -44,7 +44,11 @@ The RC 217 Debian and Arch builds on X11 and the AppImage on KDE Wayland importe
 
 Elgato Stream Deck 8.0.0.24582 in a Windows 11 guest ran the published RC 239 Plus profiles against a simulated USB Stream Deck +. The guest confirmed the SHA-256 of both imported files. The standard profile entered the source marker, the digits `123`, and the left, right, and press markers in a Windows text box. The first-page press action worked again after returning from the second page and also ran from a strip tap. [Published RC 239 profiles](https://github.com/jonasthim/streamlux/releases/download/v1.0.0-rc.239/streamlux-windows-dial-check-1.0.0-rc.239.zip)
 
-The fitted profile produced the global cue, local override, nested cue, and all three relocated dial markers. Short Back taps returned through each parent. A held Back returned directly to the top-level page. A current-build hands-on Plus run and the Windows Plus XL check remain open.
+The fitted profile produced the global cue, local override, nested cue, and all three relocated dial markers. Short Back taps returned through each parent. A held Back returned directly to the top-level page.
+
+The same Windows build also ran the RC 239 Plus XL profiles using simulated USB. The standard profile exercised the first and sixth dials and tapped the strip above the sixth dial. The fitted profile exercised the bottom-right pin and override, nested Back steps, and the relocated dial. Elgato exported both profiles from **Preferences → Profiles**, and the packaged RC 239 verifier accepted both exports. The RC 239 Debian payload on X11 and AppImage payload on KDE Wayland imported those exact exports and ran the same key, dial, strip, and navigation checks, including clipboard restoration. [Elgato Plus XL input reports](https://docs.elgato.com/streamdeck/hid/stream-deck-plus-xl/)
+
+Hands-on checks of the current build with physical hardware remain open.
 
 ## Generate profiles from source
 
