@@ -65,6 +65,12 @@ Stream Deck 8.0.0.24582 imported and re-exported a profile from the local 1.0.0 
 
 On the Windows guest, Volume Controller 2.0.0.25 ran the seven-point Output Device Control dial. The Action Trigger profile declared Volume Controller 2.0.3.187 and opened a missing-plugin prompt. After import, both turns, the press, and the strip tap left the Windows endpoint at 50%. A diagnostic copy declaring 2.0.0.25 imported directly. Its clockwise turn also left the endpoint at 50%. Running the Action Trigger preset with the current Marketplace plugin remains open. [Elgato Volume Controller](https://marketplace.elgato.com/product/volume-controller-34d9aa59-a41a-4a4c-a853-202ca91409e1)
 
+## RC 246 volume dial results
+
+Elgato Stream Deck 8.0.0.24582 in Windows 11 imported the exact RC 246 standard profiles with simulated Plus and Plus XL USB. Each guest confirmed its profile checksum. On both models, dial two raised the default output from 50% to 52% clockwise and restored 50% counterclockwise. Press muted the output and a strip tap unmuted it. The standard text and page tests passed on both models. [RC 246 test profiles](https://github.com/jonasthim/streamlux/releases/download/v1.0.0-rc.246/streamlux-windows-dial-check-1.0.0-rc.246.zip)
+
+Elgato added copy suffixes to the imported names. The RC 246 verifier accepted both standard profiles exported from **Preferences → Profiles**, including the source marker, both turns, and mute. The RC 246 Arch payload on Wayland imported the Plus XL re-export and replayed the same volume dial with a private WirePlumber output. The Linux output went from 50% to 55% and back to 50%. Press and strip tap toggled mute.
+
 Hands-on checks of the current build with physical hardware remain open.
 
 ## Generate profiles from source
