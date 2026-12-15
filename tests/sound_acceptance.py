@@ -1,6 +1,7 @@
 """Verify the Soundboard and capture its output on a private PipeWire server."""
 
 import argparse
+import json
 import math
 import os
 import struct
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 import wave
+import zipfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -205,6 +207,69 @@ def exercise(work, runtime, desktop, compact):
     assert recorded[0] in range(3400, 3801) and recorded[1] == 0, recorded
     print("The open soundboard picker listed the newly connected output.")
     print("Selected output and gain verified from recorded samples", recorded)
+
+    from streamlux.importer import read_profiles
+
+    original_output = "Studio Headphones (Windows)"
+    imported_path = work / "Windows Soundboard.streamDeckProfile"
+    with zipfile.ZipFile(imported_path, "w") as archive:
+        archive.writestr("profile.sdProfile/manifest.json", json.dumps({"Actions": {"0,0": {
+            "UUID": "com.elgato.streamdeck.soundboard.playaudio", "Resources": {"file": "ding"},
+            "Settings": {"outputType": original_output, "volume": 40},
+        }}}))
+        archive.writestr("Resources/manifest.json", json.dumps({"resources": {"ding": {"file": "Ding.wav"}}}))
+        archive.write(short, "Resources/Ding.wav")
+    imported, = read_profiles(imported_path, sound_dir=win.store.sounds)
+    imported_sound = imported.page.keys["0,0"]
+    win.page.keys["2,0"] = imported_sound
+    win.trigger(imported_sound, 1)
+    assert not win.soundboard.clips, "The imported clip started before a Linux output was chosen"
+    assert any("Choose a Linux audio output" in message and error for message, error in win.activity[-3:])
+    win.pick("keys", "2,0")
+    sound_field = next(children(win.editor, SoundField))
+    assert sound_field.output_button.get_label() == "Choose a Linux audio device"
+    assert any(original_output in text.get_text() for text in children(sound_field, Gtk.Label))
+
+    def select_sound_output(name):
+        sound_field.output_button.emit("clicked")
+        window = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Choose audio output")
+        picker = next(children(window.get_content_area().get_first_child(), Gtk.DropDown))
+        wait_until(lambda: picker.get_model().get_n_items() == 3)
+        picker.set_selected([item.get_string() for item in picker.get_model()].index(name))
+        window.response(Gtk.ResponseType.OK)
+        next(item for item in children(win.editor, Gtk.Button) if item.get_label() == "Save binding").emit("clicked")
+        win.pick("keys", "2,0")
+        return Store(workspace).load().profile.page.keys["2,0"]
+
+    saved = select_sound_output("FixtureCapture")
+    assert saved.settings["output"] == TARGET and saved.settings["output_label"] == "FixtureCapture"
+    assert saved.settings["outputType"] == original_output
+    sound_field = next(children(win.editor, SoundField))
+    assert sound_field.output_button.get_label() == "FixtureCapture"
+
+    nodes = []
+    list_devices("output", lambda choices, _: nodes.append(choices))
+    wait_until(lambda: bool(nodes))
+    subprocess.run(["wpctl", "set-default", str(nodes[0][OTHER].id)], check=True, timeout=5)
+
+    def captured_sound(sound, label):
+        primary, alternate = (work / f"{label}-{name}.wav" for name in ("selected", "other"))
+        with record(TARGET, primary), record(OTHER, alternate):
+            wait_until(lambda: primary.is_file() and alternate.is_file())
+            win.trigger(sound, 1)
+            wait_until(lambda: any(clip.playing for clip in win.soundboard.clips))
+            wait_until(lambda: not win.soundboard.clips)
+        return peak(primary), peak(alternate)
+
+    selected, other = captured_sound(saved, "imported")
+    assert selected in range(3400, 3801) and other == 0, (selected, other)
+    default = select_sound_output("System default")
+    assert default.settings["output"] == default.settings["output_label"] == ""
+    assert default.settings["outputType"] == original_output
+    assert next(children(win.editor, SoundField)).output_button.get_label() == "System default"
+    selected, other = captured_sound(default, "imported-default")
+    assert selected == 0 and other in range(3400, 3801), (selected, other)
+    print("Imported sound required a Linux output, honored both explicit routes, and retained its Windows output.")
 
     countdown = Binding("countdown", "Tea", "1")
     win.page.keys["1,0"] = countdown

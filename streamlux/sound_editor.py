@@ -8,7 +8,8 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
 
 from .audio_editor import AudioTarget
-from .soundboard import FADES, MODES, SoundOptions, local_sound
+from .sound_options import CHOOSE_SOUND_OUTPUT, FADES, MODES, SoundOptions
+from .soundboard import local_sound
 
 
 class SoundField(Gtk.Box):
@@ -48,8 +49,12 @@ class SoundField(Gtk.Box):
         self.add_field("Fade duration (seconds)", self.seconds)
         self.fade.connect("notify::selected", lambda *_: self.seconds.set_sensitive(bool(self.fade.get_selected())))
         self.seconds.set_sensitive(bool(options.fade))
-        self.output_button = AudioTarget("output", options.output)
+        self.output_button = AudioTarget("output", options.output, name_label=settings.get("output_label"),
+                                         reassign=options.output is None)
         self.add_field("Audio output", self.output_button)
+        if options.imported_output:
+            self.append(Gtk.Label(label=f"Imported output · {options.imported_output}", xalign=0, wrap=True,
+                                  max_width_chars=32, css_classes=["subtle"]))
         self.wait = Gtk.CheckButton(label="Wait for the sound to finish", active=settings.get("wait_sound") is True)
         if sequence:
             self.append(self.wait)
@@ -82,10 +87,16 @@ class SoundField(Gtk.Box):
         path = self.path.get_text()
         mode = self.mode.get_selected()
         if validate:
+            if self.output_button.reassign:
+                raise ValueError(CHOOSE_SOUND_OUTPUT)
             local_sound(path, self.asset, self.directory)
             if mode == 3 and self.wait.get_active():
                 raise ValueError("Turn off wait for completion when looping a sound")
         settings = {"actionType": mode, "volume": self.volume.get_value_as_int(),
                     "fadeType": self.fade.get_selected(), "fadeLen": self.seconds.get_value_as_int(),
-                    "output": self.output_button.name, "sound_asset": self.asset, "wait_sound": self.wait.get_active()}
+                    "sound_asset": self.asset, "wait_sound": self.wait.get_active()}
+        if not self.output_button.reassign:
+            settings["output"] = self.output_button.name
+            if self.output_button.name_label or "output_label" in self.settings:
+                settings["output_label"] = self.output_button.name_label if self.output_button.name else ""
         return path, settings

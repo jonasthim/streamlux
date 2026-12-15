@@ -119,6 +119,7 @@ from .shortcuts import (
 )
 from .sleep_target import ELGATO_SLEEP, windows_sleep_target
 from .sound_assets import EXTENSIONS, SOUND_ID, SOUND_LIMIT, verify_sound
+from .sound_options import SoundOptions
 from .storage import atomic_file
 from .title_style import TitleStyle
 from .volume_controller import (
@@ -456,8 +457,11 @@ class ActionPackage:
 
     def sound(self, binding):
         asset = binding.settings.get("sound_asset", "")
-        if binding.settings.get("wait_sound") or binding.settings.get("output"):
-            raise ValueError("Windows sound shares require the default output and immediate sequence continuation")
+        options = SoundOptions.from_settings(binding.settings)
+        if binding.settings.get("wait_sound"):
+            raise ValueError("Windows sound shares require immediate sequence continuation")
+        if options.output and not options.imported_output:
+            raise ValueError("Choose the default output to share this sound with Windows")
         stored = isinstance(asset, str) and SOUND_ID.fullmatch(asset)
         if stored:
             source = self.store.sounds / asset
@@ -473,7 +477,7 @@ class ActionPackage:
         verify_sound(asset, data)
         settings = {key: binding.settings.get(key, default) for key, default in
                     (("actionType", 1), ("fadeLen", 2), ("fadeType", 0), ("volume", 50))}
-        settings["outputType"] = ""
+        settings["outputType"] = options.imported_output
         return self.record(SOUNDBOARD + "playaudio", binding, settings, resources={"file": self.attach(asset, data)})
 
     def action(self, binding, current, *, controller="Keypad", multi=False, key_hold=True):

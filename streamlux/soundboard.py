@@ -9,6 +9,7 @@ import gi
 from gi.repository import GLib
 
 from .sound_assets import EXTENSIONS, SOUND_ID
+from .sound_options import CHOOSE_SOUND_OUTPUT, SoundOptions
 
 try:
     gi.require_version("Gst", "1.0")
@@ -16,33 +17,8 @@ try:
 except (ImportError, ValueError):
     Gst = None
 
-MODES = ("Overlap", "Play / stop", "Restart", "Loop / stop")
-FADES = ("No fade", "Fade in", "Fade out", "Fade in and out")
 START_TIMEOUT = 5
 MAX_PLAYING = 24
-
-
-def bounded(settings, key, upper, default):
-    value = settings.get(key)
-    return value if type(value) is int and 0 <= value <= upper else default
-
-
-@dataclass(frozen=True)
-class SoundOptions:
-    mode: int
-    volume: float
-    fade: int
-    seconds: int
-    output: str
-
-    @classmethod
-    def from_settings(cls, settings):
-        output = settings.get("output")
-        return cls(bounded(settings, "actionType", 3, 1),
-                   bounded(settings, "volume", 100, 50) / 100,
-                   bounded(settings, "fadeType", 3, 0),
-                   max(1, bounded(settings, "fadeLen", 5, 2)),
-                   output if isinstance(output, str) else "")
 
 
 def local_sound(value, asset, directory):
@@ -214,6 +190,8 @@ class Soundboard:
             for clip in previous:
                 clip.stop()
             return None
+        if options.output is None:
+            raise ValueError(CHOOSE_SOUND_OUTPUT)
         if len(self.clips) - (len(previous) if options.mode else 0) >= MAX_PLAYING:
             raise ValueError("Too many soundboard clips are playing")
         path = local_sound(binding.value, binding.settings.get("sound_asset"), self.directory)

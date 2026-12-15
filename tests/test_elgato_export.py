@@ -1782,6 +1782,34 @@ class ElgatoExportTests(unittest.TestCase):
             store_media(recipient, media)
             self.assertEqual((recipient.resources / resource).read_bytes(), b'{"value":1}')
 
+    def test_soundboard_export_keeps_the_original_windows_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            store = Store(base / "workspace.json")
+            profile = Profile("Soundboard")
+            clip = base / "clip.wav"
+            write_chime(clip)
+            windows = "Studio Headphones (Windows)"
+            local = "alsa_output.fixture"
+            profile.page.keys.update({
+                "0,0": Binding("sound", value=str(clip), settings={"outputType": windows}),
+                "1,0": Binding("sound", value=str(clip), settings={
+                    "outputType": windows, "output": local, "output_label": "Linux Headphones",
+                }),
+                "2,0": Binding("sound", value=str(clip), settings={"output": local}),
+            })
+            target = base / "Soundboard.streamDeckProfile"
+            plan = prepare_elgato_profile(store, profile, "Stream Deck MK.2")
+            self.assertEqual(len(plan.omissions), 1)
+            plan.save(target, compatible_only=True)
+            imported, = read_profiles(target, sound_dir=store.sounds)
+            self.assertEqual(set(imported.page.keys), {"0,0", "1,0"})
+            for binding in imported.page.keys.values():
+                self.assertEqual(binding.settings["outputType"], windows)
+                self.assertNotIn("output", binding.settings)
+                self.assertNotIn("output_label", binding.settings)
+                self.assertEqual((store.sounds / binding.settings["sound_asset"]).read_bytes(), clip.read_bytes())
+
     def test_dial_stack_exports_a_complete_encoder_and_preserves_turn_direction(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
