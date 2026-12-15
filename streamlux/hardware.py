@@ -244,15 +244,25 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
     draw = ImageDraw.Draw(image)
     caption_box = key_caption_box(height, binding)
     body_top, body_height = key_body(height, caption_box)
+    audio_caption = audio_key_title(binding) if audio else ""
+    if audio and not binding.title.strip():
+        if binding.kind == "volume":
+            audio_caption = "Volume −" if binding.value.lstrip().startswith("-") else "Volume +"
+        elif binding.kind == "mute":
+            audio_caption = "Unmute" if audio.text == "Muted" else "Mute"
     if audio and has_artwork and binding.kind in SYSTEM_VOLUME_ACTIONS:
         face = font(max(8, min(width // 7, height // 7)))
-        caption = fit(draw, audio.summary, max(1, width - 12), face)
+        caption = " ".join(audio.lines.split())
+        room = max(1, width - 12)
+        if (length := draw.textlength(caption, font=face)) > room:
+            face = font(max(7, int(face.size * room / length)))
+        caption = fit(draw, caption, room, face)
         position = (width / 2, body_top + 5)
         left, top, right, bottom = draw.textbbox(position, caption, font=face, anchor="mt")
         draw.rounded_rectangle((left - 3, top - 2, right + 3, bottom + 2), radius=3, fill="#111113")
         draw.text(position, caption, font=face, fill=foreground, anchor="mt")
         if binding.show_title:
-            paint_caption(draw, size, binding, audio_key_title(binding), height * .86, max(9, width // 8),
+            paint_caption(draw, size, binding, audio_caption, height * .86, max(9, width // 8),
                           caption_box=caption_box, backdrop=True)
         return image
     if telemetry:
@@ -295,7 +305,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
             draw.text((width / 2, detail_y), fit(draw, reading.detail, width - 6, caption),
                       fill=foreground, font=caption, anchor="mm")
         if binding.show_title:
-            caption = (binding.title or label) if viewers else audio_key_title(binding)
+            caption = (binding.title or label) if viewers else audio_caption
             paint_caption(draw, size, binding, caption, height * .86, caption_size,
                           caption_box=caption_box, backdrop=binding.image and caption_box is not None)
         return image
