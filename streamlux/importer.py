@@ -86,12 +86,11 @@ from .sound_assets import EXTENSIONS, SOUND_LIMIT, store_sound
 from .title_style import TitleStyle
 from .tutorials import TUTORIALS, elgato_tutorial
 from .volume_controller import (
-    ELGATO_MANUAL_VOLUME,
-    ELGATO_VOLUME_ACTION,
     VOLUME_AUTO,
     VOLUME_CONTROLLER,
     VOLUME_MANUAL,
     auto_volume_settings,
+    import_device_volume,
     import_manual_volume,
     volume_encoder_press,
 )
@@ -359,17 +358,10 @@ def _action(raw, parent, root, archive, image_dir, images, *, child=False, keypa
           and raw.get("OverrideState") in (None, -1, 0) and (volume := import_manual_volume(settings, encoder=encoder))):
         binding.kind, binding.value, binding.settings = volume
         binding.title = str(state.get("Title") or "")
-    elif action in VOLUME_CONTROLLER and (settings.get("action") == "mute"
-                                          or settings.get("action") is None and not keypad):
-        binding.kind = "audio_device"
-        operation = "toggle" if settings.get("action") == "mute" else "adjust"
-        step = str(settings.get("volumeStep", "5"))
-        if not re.fullmatch(r"[1-9][0-9]?|100", step):
-            step = "5"
-        binding.value = step if operation == "adjust" else ""
-        binding.settings = {**settings, ELGATO_VOLUME_ACTION: action,
-                            "audio_kind": VOLUME_CONTROLLER[action], "audio_target": "",
-                            "audio_operation": operation, "audio_reassign": settings.get("deviceId") != "default"}
+        binding.plugin_source = Binding.plugin_owner(raw.get("Plugin"))
+    elif action in VOLUME_CONTROLLER and (volume := import_device_volume(action, settings, encoder=encoder, keypad=keypad)):
+        binding.kind, binding.value, binding.settings = volume
+        binding.plugin_source = Binding.plugin_owner(raw.get("Plugin"))
     elif action == ELGATO_OPEN:
         if imported_target := elgato_open_target(settings):
             binding.kind, binding.settings = imported_target
@@ -503,9 +495,11 @@ def _dial_bindings(raw, parent, root, archive, image_dir, images, resources):
                 binding.dial_keypad = True
             elif mode == "ccw" and (
                 binding.kind in {"brightness", "volume"}
-                or ELGATO_MANUAL_VOLUME in binding.settings and binding.settings.get("audio_operation") == "adjust"
+                or binding.kind in {"audio_app", "audio_device"} and binding.settings.get("audio_operation") == "adjust"
             ):
                 binding.value = str(-int(binding.value))
+                if action.get("UUID") in VOLUME_CONTROLLER:
+                    binding.settings["volumeStep"] = binding.value
             yield mode, binding
         return
     binding = _action(raw, parent, root, archive, image_dir, images, encoder=True, resources=resources)

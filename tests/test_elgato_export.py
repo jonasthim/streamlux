@@ -53,7 +53,7 @@ from streamlux.shortcuts import ELGATO_HOTKEY, ELGATO_UNASSIGNED_HOTKEY, elgato_
 from streamlux.sleep_target import ALL_DECKS, ELGATO_SLEEP
 from streamlux.title_style import TitleStyle
 from streamlux.tutorials import ELGATO_TUTORIALS, TUTORIALS
-from streamlux.volume_controller import ELGATO_MANUAL_VOLUME, ELGATO_VOLUME_ACTION, VOLUME_AUTO, VOLUME_MANUAL
+from streamlux.volume_controller import ELGATO_MANUAL_VOLUME, ELGATO_VOLUME_ACTION, VOLUME_AUTO, VOLUME_MANUAL, VOLUME_OUTPUT
 
 
 class ElgatoExportTests(unittest.TestCase):
@@ -1454,9 +1454,11 @@ class ElgatoExportTests(unittest.TestCase):
 
     def test_manual_volume_controller_round_trips_app_keys_and_dials(self):
         app = {"executableFile": r"C:\Apps\Player.exe", "displayName": "Windows Player"}
+        plugin = {"UUID": "com.elgato.volume-controller", "Name": "Volume Controller", "Version": "2.0.3.187"}
 
         def action(controller, target, **settings):
-            return {"UUID": VOLUME_MANUAL, "Settings": {"controller": controller, "application": target, **settings},
+            return {"UUID": VOLUME_MANUAL, "Plugin": plugin,
+                    "Settings": {"controller": controller, "application": target, **settings},
                     "States": [{"Title": target["displayName"]}]}
 
         adjust = action("Keypad", app, volumeChange="adjust", volumeStep="-4")
@@ -1504,6 +1506,7 @@ class ElgatoExportTests(unittest.TestCase):
                 binding = win_dials[f"0:{mode}"]
                 self.assertEqual(binding.settings[ELGATO_MANUAL_VOLUME], encoder["Settings"])
                 self.assertEqual(binding.settings["audio_target"], "")
+                self.assertEqual(binding.plugin_source, plugin)
             self.assertEqual(win_dials["1:cw"].settings[ELGATO_MANUAL_VOLUME], system["Settings"])
             self.assertEqual(win_dials["2:ccw"].value, "4")
             self.assertEqual(win_dials["2:ccw"].settings[ELGATO_MANUAL_VOLUME], adjust["Settings"])
@@ -1570,13 +1573,13 @@ class ElgatoExportTests(unittest.TestCase):
                 binding.settings.pop(ELGATO_VOLUME_ACTION)
                 binding.settings.update(audio_kind="input", audio_target="")
             export_and_check("7")
-            dial[2].settings["audio_target"] = "alsa_input.other"
-            with self.assertRaisesRegex(ValueError, "full volume dial"):
-                export_elgato_action(root / "Split.streamDeckAction", store, profile, page, "dials", "0:press")
-            dial[2].settings["audio_target"] = ""
             dial[2].settings["deviceId"] = "different Windows endpoint"
-            with self.assertRaisesRegex(ValueError, "full volume dial"):
-                export_elgato_action(root / "Split.streamDeckAction", store, profile, page, "dials", "0:press")
+            split = root / "Split.streamDeckAction"
+            export_elgato_action(split, store, profile, page, "dials", "0:press")
+            placement, _, _ = prepare_action(split, Page("Recipient"), "dials", "0:press")
+            self.assertEqual(placement.dials["0:ccw"].settings["deviceId"], "different Windows endpoint")
+            self.assertEqual(placement.dials["0:cw"].settings["deviceId"], windows_settings["deviceId"])
+            self.assertEqual(placement.dials["0:ccw"].value, "7")
 
     def test_system_volume_dial_exports_custom_steps_and_preserves_builtin_turns(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1646,10 +1649,10 @@ class ElgatoExportTests(unittest.TestCase):
                 **output, "audio_target": "test.named.output", "audio_operation": "adjust"})
 
             plan = prepare_elgato_profile(store, profile, "Stream Deck +")
-            self.assertEqual(len(plan.omissions), 2)
+            self.assertEqual(len(plan.omissions), 1)
             self.assertEqual(len(plan.setup_notes), 1)
             self.assertIn("Volume Controller", plan.setup_notes[0])
-            self.assertIn("2.0.3.187", plan.setup_notes[0])
+            self.assertIn("2.0.0.25", plan.setup_notes[0])
             action = prepare_elgato_action(store, profile, page, "dials", "0:press")
             self.assertEqual(action.setup_notes, plan.setup_notes)
 
@@ -1673,9 +1676,10 @@ class ElgatoExportTests(unittest.TestCase):
                                                       ("set", "volume", "45"),
                                                       ("adjust", "volumeStep", "7")), strict=True):
                 settings = record["Settings"]
-                self.assertEqual((record["UUID"], settings["controller"]), (VOLUME_MANUAL, "Keypad"))
-                self.assertEqual(settings["application"]["executableFile"], "System")
-                self.assertEqual((settings["volumeChange"], settings[field]), (mode, value))
+                self.assertEqual(record["UUID"], VOLUME_OUTPUT)
+                self.assertEqual(record["Plugin"]["Version"], "2.0.0.25")
+                self.assertEqual(settings["deviceId"], "default")
+                self.assertEqual((settings["action"], settings[field]), (mode, value))
             restored, = read_profiles(destination)
             for mode, operation, value in (("press", "set", "45"), ("cw", "adjust", "7"), ("ccw", "adjust", "3")):
                 binding = restored.page.dial_binding(0, mode)
@@ -1683,6 +1687,8 @@ class ElgatoExportTests(unittest.TestCase):
                 self.assertEqual(binding.settings["audio_operation"], operation)
                 self.assertEqual({key: binding.settings[key] for key in output}, output)
             self.assertEqual(restored.page.keys["0,0"].value, "-8")
+            self.assertEqual(restored.page.keys["1,0"].settings["audio_kind"], "input")
+            self.assertEqual(restored.page.keys["1,0"].value, "7")
 
     def test_setup_note_tracks_only_actions_included_in_the_windows_export(self):
         with tempfile.TemporaryDirectory() as temporary:

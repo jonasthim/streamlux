@@ -129,6 +129,7 @@ from .volume_controller import (
     VOLUME_MANUAL,
     VOLUME_OUTPUT,
     VOLUME_PLUGIN,
+    export_device_volume,
     export_manual_volume,
     original_volume_action,
     volume_action_for_kind,
@@ -168,6 +169,7 @@ ACTION_OWNERS.update({DIAL_STACK: PLUGIN_ROOT + "dial", ELGATO_TIMER: PLUGIN_ROO
 PLUGIN_METADATA = {WINDOW_MOVER: ("Window Mover", "1.1.1.80"), CLOCKS: ("Clocks", "1.2.0.44"),
                    ELGATO_OPEN_APP: ("Open Application", "1.0"),
                    VOLUME_PLUGIN: ("Volume Controller", "2.0.3.187")}
+VOLUME_DEVICE_PLUGIN_VERSION = "2.0.0.25"
 WINDOWS_MODIFIERS = {side + label.lower(): (bit, shift) for bit, _, label in ELGATO_LEGACY_MODIFIERS
                      for side, shift in (("", 0), ("left", 4), ("right", 8))}
 WINDOWS_VIRTUAL_KEYS = {name.casefold(): (qt, vk) for name, (qt, vk, _) in WINDOWS_SPECIAL_KEYS.items()}
@@ -421,7 +423,11 @@ class ActionPackage:
         if plugin is None:
             owner = ACTION_OWNERS.get(action, action)
             plugin_name, version = PLUGIN_METADATA.get(owner, (title, "1.0"))
+            if action in VOLUME_CONTROLLER:
+                version = VOLUME_DEVICE_PLUGIN_VERSION
             plugin = {"UUID": owner, "Name": plugin_name, "Version": version}
+            if owner == VOLUME_PLUGIN and binding.plugin_source.get("UUID") == owner:
+                plugin.update(binding.plugin_source)
         version = plugin.get("Version")
         self.required_plugins.add((plugin["UUID"], version if isinstance(version, str) else ""))
         record = {"ActionID": uid(), "UUID": action, "Name": title, "Plugin": plugin,
@@ -567,10 +573,11 @@ class ActionPackage:
             return self.record(VOLUME_AUTO, binding, name="Auto Software Detection", plugin=owner)
         if kind == "audio_device":
             volume = windows_volume_control(binding)
-            if volume and binding.settings.get("audio_operation") == "toggle":
+            if volume:
                 action, settings = volume
-                return self.record(action, binding, {**settings, "action": "mute"})
-            raise ValueError("Share a mute toggle or a full volume dial for the default audio device or an imported device")
+                if settings := export_device_volume(binding, settings):
+                    return self.record(action, binding, settings)
+            raise ValueError("Choose a volume step, preset, or mute toggle for a default audio device or an imported device")
         if kind == "sleep_deck":
             return self.record(ELGATO_SLEEP, binding, {"DeviceUUID": windows_sleep_target(binding.settings)})
         if kind == "toggle_panel":
@@ -584,7 +591,8 @@ class ActionPackage:
             operation = next(index for index, pair in MEDIA.items() if pair == (kind, value))
             return self.record(SYSTEM + "multimedia", binding, {"actionIdx": operation})
         if kind == "volume":
-            return self.record(VOLUME_MANUAL, binding, export_manual_volume(binding), name="Manual Software Detection")
+            return self.record(VOLUME_OUTPUT, binding, export_device_volume(binding, default_audio_settings()),
+                               name="Output Device Control")
         if (kind, value) in ELGATO_BRIGHTNESS_OPERATIONS.values():
             operation = next(index for index, pair in ELGATO_BRIGHTNESS_OPERATIONS.items() if pair == (kind, value))
             return self.record(ELGATO_BRIGHTNESS, binding, {"actionIdx": operation})
@@ -760,7 +768,7 @@ class ActionPackage:
             if binding and mode == "ccw" and binding.kind == "brightness":
                 binding = replace(binding, value=str(-int(binding.value)))
             if (binding and mode == "ccw" and binding.kind in {"audio_app", "audio_device"}
-                    and binding.settings.get("audio_operation") == "adjust" and export_manual_volume(binding)):
+                    and binding.settings.get("audio_operation") == "adjust"):
                 binding = replace(binding, value=str(-int(binding.value)))
             children.append(self.action(binding, current, key_hold=False) if binding else None)
         if not any(children):

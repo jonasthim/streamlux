@@ -71,6 +71,10 @@ Elgato Stream Deck 8.0.0.24582 in Windows 11 imported the exact RC 246 standard 
 
 Elgato added copy suffixes to the imported names. The RC 246 verifier accepted both standard profiles exported from **Preferences → Profiles**, including the source marker, both turns, and mute. The RC 246 Arch payload on Wayland imported the Plus XL re-export and replayed the same volume dial with a private WirePlumber output. The Linux output went from 50% to 55% and back to 50%. Press and strip tap toggled mute.
 
+## RC 248 volume preset results
+
+The RC 248 exporter generated a new Plus XL profile with a nine-point volume step in each direction and a 45% preset on press. Elgato Stream Deck 8.0.0.24582 in Windows 11 imported the exact archive with Volume Controller 2.0.0.25 installed. With simulated USB input, the default output went from 50% to 59% clockwise, back to 50% counterclockwise, and to 45% on press. A second clockwise turn reached 54%. The touch strip called the same 45% preset, and a separate key restored 50%. [Elgato Volume Controller](https://marketplace.elgato.com/product/volume-controller-34d9aa59-a41a-4a4c-a853-202ca91409e1)
+
 Hands-on checks of the current build with physical hardware remain open.
 
 ## Generate profiles from source

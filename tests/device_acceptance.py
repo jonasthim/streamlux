@@ -348,7 +348,7 @@ def exercise(directory, desktop, compact):
     from streamlux.title_style import TitleStyle
     from streamlux.title_style_editor import TitleStyleField
     from streamlux.ui import Application, GLib, Gtk
-    from streamlux.volume_controller import ELGATO_MANUAL_VOLUME
+    from streamlux.volume_controller import ELGATO_VOLUME_ACTION, VOLUME_OUTPUT
 
     original = Deck("usb-1", "fixture-A")
     moved = Deck("usb-3", "fixture-A")
@@ -699,8 +699,9 @@ def exercise(directory, desktop, compact):
     plan.save(profile_file)
     imported, = read_profiles(profile_file)
     original_turns = {mode: imported.page.dial_binding(0, mode) for mode in ("press", "cw", "ccw")}
-    assert original_turns["ccw"].settings[ELGATO_MANUAL_VOLUME]["volumeStep"] == "-7"
-    assert original_turns["cw"].settings[ELGATO_MANUAL_VOLUME]["volumeStep"] == "7"
+    assert original_turns["cw"] == original_turns["ccw"]
+    assert original_turns["ccw"].settings[ELGATO_VOLUME_ACTION] == VOLUME_OUTPUT
+    assert original_turns["ccw"].value == "7"
     win.deck_page.dials.update({f"2:{mode}": binding for mode, binding in original_turns.items()})
     win.choose_dial(2, "ccw")
     linked_volume = next(toggle for toggle in editor_fields(Gtk.CheckButton)
@@ -714,15 +715,15 @@ def exercise(directory, desktop, compact):
     for mode in ("cw", "ccw"):
         binding = saved[f"2:{mode}"]
         assert binding.value == "11" and binding.settings["audio_operation"] == "adjust"
-        assert binding.settings[ELGATO_MANUAL_VOLUME] == original_turns[mode].settings[ELGATO_MANUAL_VOLUME]
+        assert binding.settings[ELGATO_VOLUME_ACTION] == original_turns[mode].settings[ELGATO_VOLUME_ACTION]
     mixer.page.dials = {f"0:{mode}": saved[f"2:{mode}"] for mode in original_turns}
     plan = prepare_elgato_profile(win.store, mixer, "Stream Deck +")
     assert not plan.omissions
     revised_file = directory / "revised-mixer.streamDeckProfile"
     plan.save(revised_file)
     revised, = read_profiles(revised_file)
-    for mode, step in (("cw", "11"), ("ccw", "-11")):
-        assert revised.page.dial_binding(0, mode).settings[ELGATO_MANUAL_VOLUME]["volumeStep"] == step
+    for mode in ("cw", "ccw"):
+        assert revised.page.dial_binding(0, mode).value == "11"
     assert revised.page.dial_binding(0, "press").value == "45"
     win.change_history(True)
     saved = Store(win.store.path).load().profile.page.dials

@@ -935,7 +935,7 @@ def main():
                 details = next(descendants(review, Gtk.TextView)).get_buffer()
                 content = details.get_text(details.get_start_iter(), details.get_end_iter(), True)
                 assert content.count("Install or update Volume Controller") == 1, content
-                assert "Version in this export · 2.0.3.187" in content
+                assert "Version in this export · 2.0.0.25" in content
                 return review
 
             win.export_profile()

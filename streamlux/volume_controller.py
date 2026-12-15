@@ -69,6 +69,45 @@ def _volume_amount(value, minimum):
     return str(number) if minimum <= number <= 100 else None
 
 
+def import_device_volume(action, source, *, encoder, keypad):
+    operation = source.get("action")
+    legacy_turn = operation is None and not keypad
+    settings = dict(source)
+    if operation == "adjust" or legacy_turn:
+        step = _volume_amount(source.get("volumeStep"), 1 if encoder or legacy_turn else -100)
+        if not (encoder or legacy_turn) and step in (None, "0"):
+            return None
+        operation, amount = "adjust", step or "5"
+        settings["volumeStep"] = amount
+    elif operation == "set":
+        amount = _volume_amount(source.get("volume"), 0)
+        if amount is None:
+            return None
+    elif operation == "mute":
+        operation, amount = "toggle", ""
+    else:
+        return None
+    device = source.get("deviceId") or "default"
+    return "audio_device", amount, {
+        **settings, ELGATO_VOLUME_ACTION: action, "deviceId": device,
+        "audio_kind": VOLUME_CONTROLLER[action], "audio_target": "",
+        "audio_operation": operation, "audio_reassign": device != "default",
+    }
+
+
+def export_device_volume(binding, settings):
+    if binding.kind == "volume":
+        return {**settings, "action": "adjust", "volumeStep": str(signed_step(binding.value))}
+    operation = binding.settings.get("audio_operation")
+    if operation == "toggle":
+        return {**settings, "action": "mute"}
+    if operation == "adjust" and (step := _volume_amount(binding.value, -100)) not in (None, "0"):
+        return {**settings, "action": operation, "volumeStep": step}
+    if operation == "set" and (amount := _volume_amount(binding.value, 0)) is not None:
+        return {**settings, "action": operation, "volume": amount}
+    return None
+
+
 def import_manual_volume(source, *, encoder):
     target = manual_volume_target(source)
     controller = "Encoder" if encoder else "Keypad"
@@ -101,15 +140,8 @@ def export_manual_volume(binding, *, dial_step=None):
     if kind not in {"volume", "audio_app", "audio_device"}:
         return None
     mode = "adjust" if kind == "volume" else settings.get("audio_operation")
-    source = original_manual_volume(settings)
-    if source is None:
-        default_output = (kind == "audio_device" and settings.get("audio_kind") == "output"
-                          and settings.get("audio_target") == "" and not settings.get("audio_reassign")
-                          and settings.get("deviceId", "default") == "default" and mode in {"adjust", "set"})
-        if dial_step is not None or not (kind == "volume" or default_output):
-            return None
-        source = {"application": {"executableFile": "System", "originalExecutableFile": "System",
-                                  "displayName": "System"}}
+    if (source := original_manual_volume(settings)) is None:
+        return None
     if dial_step is not None:
         step = _volume_amount(dial_step, 1)
         return {**source, "controller": "Encoder", "volumeStep": step} if step is not None else None
