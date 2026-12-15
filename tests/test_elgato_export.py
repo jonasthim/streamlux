@@ -1550,7 +1550,7 @@ class ElgatoExportTests(unittest.TestCase):
             export_and_check("3")
             for binding in controls:
                 binding.settings = {**binding.settings, "audio_kind": "output", "audio_target": "alsa_output.usb",
-                                    "audio_reassign": False}
+                                    "audio_reassign": False, "audio_label": "Linux speakers"}
             dial[1].value = dial[2].value = "7"
             export_and_check("7")
             plan = prepare_elgato_profile(store, profile, "Stream Deck +")

@@ -314,22 +314,39 @@ def exercise_devices(win, wait_until, children):
     def value(name):
         return wpctl("get-volume", ids[name])
 
+    def output_picker(audio):
+        audio.target.emit("clicked")
+        dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Choose audio output")
+        picker = next(children(dialog.get_content_area().get_first_child(), Gtk.DropDown))
+        wait_until(lambda: picker.get_model().get_n_items() == 3)
+        return dialog, picker
+
+    def choose_output(audio, label):
+        dialog, picker = output_picker(audio)
+        choices = [item.get_string() for item in picker.get_model()]
+        picker.set_selected(choices.index(label))
+        dialog.response(Gtk.ResponseType.OK)
+
+    def save_device_key():
+        next(w for w in children(win.editor, Gtk.Button) if w.get_label() == "Save binding").emit("clicked")
+        win.pick("keys", "0,0")
+        return Store(win.store.path).load().profile.page.keys["0,0"]
+
     win.pick("keys", "0,0")
     combo = next(children(win.editor, Gtk.DropDown))
     kinds = combo.get_model()
     combo.set_selected([kinds.get_string(i) for i in range(kinds.get_n_items())].index("Control audio device"))
     audio = next(children(win.editor, AudioField))
-    audio.target.emit("clicked")
-    dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Choose audio output")
-    picker = next(children(dialog.get_content_area().get_first_child(), Gtk.DropDown))
-    wait_until(lambda: picker.get_model().get_n_items() == 3)
-    picker.set_selected([picker.get_model().get_string(i) for i in range(3)].index("FixtureCapture"))
-    dialog.response(Gtk.ResponseType.OK)
+    choose_output(audio, "FixtureCapture")
     audio.operation.set_selected(1)
     audio.amount.set_value(32)
-    next(w for w in children(win.editor, Gtk.Button) if w.get_label() == "Save binding").emit("clicked")
-    saved = Store(win.store.path).load().profile.page.keys["0,0"]
+    saved = save_device_key()
     assert saved.kind == "audio_device" and saved.settings["audio_target"] == TARGET and saved.value == "32"
+    assert saved.settings.get("audio_label") == "FixtureCapture", saved.settings
+    audio = next(children(win.editor, AudioField))
+    assert audio.target.get_label() == "FixtureCapture"
+    keys = win.console.get_first_child()
+    assert any("Set FixtureCapture" in (key.get_tooltip_text() or "") for key in children(keys, Gtk.Button))
 
     def settled():
         return (win.audio_devices.active is None and not win.audio_devices.queue
@@ -338,6 +355,14 @@ def exercise_devices(win, wait_until, children):
     win.on_hardware("keys", 0, "press", True)
     wait_until(settled)
     assert value(TARGET) == "Volume: 0.32" and value(OTHER) == "Volume: 0.80"
+    choose_output(audio, "System default")
+    saved = save_device_key()
+    assert saved.settings["audio_target"] == "" and saved.settings["audio_label"] == "", saved.settings
+    audio = next(children(win.editor, AudioField))
+    assert audio.target.get_label() == "System default"
+    choose_output(audio, "FixtureCapture")
+    saved = save_device_key()
+    assert saved.settings["audio_label"] == "FixtureCapture", saved.settings
 
     def binding(operation, kind="output", target=TARGET, amount=""):
         return Binding("audio_device", value=amount, settings={"audio_operation": operation,
@@ -365,6 +390,9 @@ def exercise_devices(win, wait_until, children):
     assert value(mic) == "Volume: 0.45 [MUTED]"
 
     subprocess.run(["pw-cli", "destroy", ids[TARGET]], check=True, capture_output=True, timeout=5)
+    dialog, picker = output_picker(next(children(win.editor, AudioField)))
+    assert picker.get_selected_item().get_string() == "FixtureCapture (unavailable)"
+    dialog.response(Gtk.ResponseType.CANCEL)
     win.trigger(binding("mute"), 1)
     wait_until(settled)
     assert any(error and f"Audio device {TARGET} is unavailable" in message
@@ -375,6 +403,7 @@ def exercise_devices(win, wait_until, children):
     win.trigger(binding("set", amount="27"), 1)
     wait_until(settled)
     assert value(TARGET).startswith("Volume: 0.27"), value(TARGET)
+    print("The named device survived save and reopen, fallback to default, and temporary unavailability.")
     print("Audio device editor, counted dial turns, microphone isolation, missing device, and reconnection passed")
 
 

@@ -27,8 +27,10 @@ class AudioTarget(Gtk.Button):
     def update_label(self):
         if self.kind == "application":
             self.set_label(self.name_label or "Choose a playback application")
+        elif self.reassign:
+            self.set_label("Choose a Linux audio device")
         else:
-            self.set_label("Choose a Linux audio device" if self.reassign else self.name or "System default")
+            self.set_label((self.name_label or self.name) if self.name else "System default")
 
     def change_kind(self, kind):
         if self.kind != kind:
@@ -126,6 +128,7 @@ class AudioField(Gtk.Box):
     def __init__(self, value="", settings=None, *, application=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         settings = settings or {}
+        self.has_saved_label = "audio_label" in settings
         self.kinds = tuple(MEDIA_CLASSES)
         self.operations = tuple(OPERATIONS)
         kind = settings.get("audio_kind")
@@ -207,6 +210,10 @@ class AudioField(Gtk.Box):
                     "audio_operation": operation, "audio_reassign": reassign}
         if self.target.kind == "application":
             settings["audio_label"] = self.target.name_label
-        elif self.original_action:
-            settings[ELGATO_VOLUME_ACTION] = self.original_action
+        else:
+            label = self.target.name_label if self.target.name and not reassign else ""
+            if label or self.has_saved_label:
+                settings["audio_label"] = label
+            if self.original_action:
+                settings[ELGATO_VOLUME_ACTION] = self.original_action
         return amount, settings

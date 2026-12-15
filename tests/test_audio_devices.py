@@ -26,6 +26,7 @@ from streamlux.audio_monitor import (
     dial_audio_binding,
     summarize_application,
 )
+from streamlux.dial_presentation import dial_trigger_label
 from streamlux.model import Binding
 
 
@@ -127,6 +128,21 @@ class PlaybackApplicationsTest(unittest.TestCase):
 
     def test_audio_title_flattens_multiline_binding_labels(self):
         self.assertEqual(audio_title(Binding("audio_app", "Music\nplayer")), "Music player")
+
+    def test_device_titles_identify_saved_and_older_named_targets(self):
+        binding = Binding("audio_device", value="5", settings={"audio_kind": "output",
+                          "audio_target": "desk-sink", "audio_operation": "adjust"})
+        self.assertEqual(audio_title(binding), "desk-sink")
+        binding.settings["audio_label"] = "Desk\n speakers"
+        self.assertEqual(audio_title(binding), "Desk speakers")
+        self.assertEqual(audio_key_title(binding), "Raise Desk speakers")
+        self.assertEqual(dial_trigger_label(binding, "ccw"), "−5% · Desk speakers")
+        binding.title = "Near field"
+        self.assertEqual(audio_title(binding), "Near field")
+        binding.title = ""
+        binding.settings["audio_target"] = ""
+        self.assertEqual(audio_title(binding), "Output volume")
+        self.assertEqual(audio_key_title(binding), "Raise output")
 
     def test_device_keys_and_dials_read_only_the_assigned_target(self):
         system = Binding("volume")

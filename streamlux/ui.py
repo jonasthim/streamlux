@@ -3389,7 +3389,8 @@ class MainWindow(Gtk.ApplicationWindow):
         item = button("", lambda _: self.pick(group, address), "key")
         item.set_size_request(57 if compact else 78, 62 if compact else 89)
         item.add_css_class(color)
-        detail = f"{binding.title or kind} · Pinned" if pinned else binding.title or kind
+        caption = audio_key_title(binding) if binding.kind in MIXER_ACTIONS else binding.title or kind
+        detail = f"{caption} · Pinned" if pinned else caption
         item.set_tooltip_text(f"{name} · {detail}")
         item.update_property([Gtk.AccessibleProperty.LABEL], [f"{name}, {detail}"])
         if self.selection == (group, address):
@@ -3410,7 +3411,7 @@ class MainWindow(Gtk.ApplicationWindow):
             content.append(graphic)
         title = None
         if binding.kind != "empty" and binding.show_title:
-            title = label(binding.title or kind, "key-title", .5)
+            title = label(caption, "key-title", .5)
             title.set_ellipsize(3)
             title.set_max_width_chars(6 if compact else 11)
             style_preview_title(title, binding.title_style)
@@ -3420,8 +3421,6 @@ class MainWindow(Gtk.ApplicationWindow):
             content.append(self.countdown_widget(binding, title))
         elif binding.kind in MIXER_ACTIONS:
             content.append(self.audio_widget(binding))
-            if title is not None:
-                title.set_text(audio_key_title(binding))
         elif binding.kind == TWITCH_VIEWERS:
             face = label("", "audio-level", .5)
             face.set_ellipsize(3)

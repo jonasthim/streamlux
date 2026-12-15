@@ -85,10 +85,14 @@ def dial_audio_binding(bindings):
 
 
 def audio_title(binding):
-    label = binding.title.strip() or binding.settings.get("audio_label")
+    target = audio_target(binding) if binding.kind == "audio_device" else None
+    name = target[1] if target else ""
+    label = binding.title.strip()
+    if not label and (binding.kind != "audio_device" or name):
+        label = binding.settings.get("audio_label")
     text = " ".join(label.split()) if isinstance(label, str) else ""
-    if text:
-        return text
+    if text or name:
+        return text or name
     if binding.kind == "audio_app":
         return "Application audio"
     if binding.kind in SYSTEM_VOLUME_ACTIONS:
@@ -106,13 +110,15 @@ def audio_key_title(binding):
     if binding.kind == "audio_device":
         kind = binding.settings.get("audio_kind")
         if kind in ("input", "output"):
+            target = audio_target(binding)
+            device = audio_title(binding) if target and target[1] else kind
             operation = binding.settings.get("audio_operation")
             if operation == "adjust":
-                return f"{'Lower' if binding.value.startswith('-') else 'Raise'} {kind}"
+                return f"{'Lower' if binding.value.startswith('-') else 'Raise'} {device}"
             if operation == "set":
-                return f"Set {kind}"
+                return f"Set {device}"
             if operation in ("toggle", "mute", "unmute"):
-                return f"{'Unmute' if operation == 'unmute' else 'Mute'} {kind}"
+                return f"{'Unmute' if operation == 'unmute' else 'Mute'} {device}"
     return audio_title(binding)
 
 
