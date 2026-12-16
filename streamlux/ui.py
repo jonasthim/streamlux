@@ -235,6 +235,7 @@ from .profile_sharing import (
 )
 from .profile_switch import switch_deck_id, switch_page_id, switch_profile_target
 from .profile_switch_editor import ProfileSwitchField
+from .profile_templates import stream_deck_plus_starter
 from .resource_assets import (
     ACTION_RESOURCE_LIMIT,
     MAX_ACTION_RESOURCES,
@@ -5899,13 +5900,19 @@ class MainWindow(Gtk.ApplicationWindow):
         fields[0].grab_focus()
 
     def new_profile(self):
+        fields = box(True, 8)
+        fields.append(label("Profile template", "field-label"))
+        template = Gtk.DropDown.new_from_strings(["Blank profile", "Stream Deck + starter"])
+        template.update_property([Gtk.AccessibleProperty.LABEL], ["Profile template"])
+        fields.append(template)
+
         def add(name):
-            profile = Profile(name)
+            profile = stream_deck_plus_starter(name) if template.get_selected() == 1 else Profile(name)
             before = self.workspace.snapshot()
             self.workspace.profiles.append(profile)
             self.workspace.profile_id = profile.id
             self.commit_edit("add profile", before)
-        self.entry_dialog("New profile", [("Profile name", "")], add)
+        self.entry_dialog("New profile", [("Profile name", "")], add, extra=fields)
 
     def new_page(self):
         def add(name):
