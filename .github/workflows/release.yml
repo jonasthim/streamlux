@@ -100,3 +100,13 @@ jobs:
         run: |
           bash scripts/publish_release.sh "$RUNNER_TEMP/selected" "$RELEASE_TAG" "$SOURCE_SHA" "$ACCEPTED_SHA" \
             --channel "$RELEASE_CHANNEL"
+
+  refresh-download-links:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main

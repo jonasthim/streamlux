@@ -108,23 +108,21 @@
       <div class="wrap">
         <header class="section-head">
           <h2 id="install-title">Install</h2>
-          <p>
-            Download a package for your distribution from
-            <a href="https://github.com/jonasthim/streamlux/releases">GitHub Releases</a>.
-            Each release includes checksums and install instructions. After installing a native package, open <strong>Streamlux</strong> from your app menu.
-          </p>
+          <p>Choose your distribution below. After installing a native package, open <strong>Streamlux</strong> from your app menu.</p>
+          <!-- download-links:releases -->
         </header>
 
         <div class="packages">
           <article class="pkg">
             <header class="pkg-head">
-              <h3>Arch Linux</h3>
+              <h3>Arch Linux / CachyOS</h3>
               <code class="ext">.pkg.tar.zst</code>
             </header>
             <p>Install the downloaded package with <code>sudo pacman -U</code> and its local file path.</p>
             <p class="note">
               For <code>makepkg -si</code>, extract the separate <code>-aur.tar.gz</code> recipe in an empty directory first.
             </p>
+            <!-- download-links:arch -->
           </article>
 
           <article class="pkg">
@@ -133,6 +131,7 @@
               <code class="ext">.deb</code>
             </header>
             <p>Install the downloaded package with <code>sudo apt install</code> and its local file path.</p>
+            <!-- download-links:debian -->
           </article>
 
           <article class="pkg">
@@ -141,6 +140,7 @@
               <code class="ext">.rpm</code>
             </header>
             <p>Install the downloaded package with <code>sudo dnf install</code> and its local file path.</p>
+            <!-- download-links:rpm -->
           </article>
 
           <article class="pkg">
@@ -149,11 +149,13 @@
               <code class="ext">AppImage · portable</code>
             </header>
             <p>Make the AppImage executable or unpack the portable <code>-linux.tar.gz</code> archive. See the install guide for desktop menu registration.</p>
+            <p>In CachyOS Package Installer 2.0.2, <strong>From GitHub</strong> selects the stable AppImage.</p>
+            <!-- download-links:appimage -->
           </article>
         </div>
 
         <div class="install-footer">
-          <a class="btn btn-primary" href="https://github.com/jonasthim/streamlux/releases">Open GitHub Releases</a>
+          <a class="btn btn-primary" href="https://github.com/jonasthim/streamlux/releases">All releases and checksums</a>
           <a class="btn btn-ghost" href="https://github.com/jonasthim/streamlux#install">Read the install guide</a>
         </div>
       </div>
