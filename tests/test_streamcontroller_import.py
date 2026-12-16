@@ -10,6 +10,7 @@ from PIL import Image
 
 from streamlux.home_assistant import matching_room
 from streamlux.model import Store, Workspace
+from streamlux.native_rack import media_dial_controls
 from streamlux.streamcontroller_import import is_streamcontroller_export, prepare_streamcontroller_import
 
 
@@ -71,16 +72,39 @@ class StreamControllerImportTest(unittest.TestCase):
             self.assertTrue(any("Room keys select" in message for message in notes))
             self.assertEqual(default.keys["4,0"].kind, "unavailable")
             self.assertEqual([step.kind for step in mixer.keys["0,0"].steps], ["play", "empty", "page_history"])
-            self.assertEqual([mixer.dials[f"0:{slot}"].kind for slot in ("ccw", "press", "cw")],
+            visible = media_dial_controls(mixer)
+            self.assertEqual(mixer.dials["0:press"].kind, "media_dial")
+            self.assertEqual([visible.dials[f"0:{slot}"].kind for slot in ("ccw", "press", "cw")],
                              ["media_volume", "media_mute", "media_volume"])
             self.assertEqual(mixer.dials["0:press"].settings["media_dial_role"], "vol")
-            self.assertEqual(mixer.dials["2:press"].kind, "media_restart")
+            self.assertEqual(visible.dials["2:press"].kind, "media_restart")
             self.assertEqual(mixer.dials["2:press"].settings["media_dial_role"], "seek")
             self.assertEqual(mixer.dials["1:press"].kind, "audio_mixer_channel")
             self.assertEqual(mixer.dials["3:press"].kind, "claude_session_channel")
             self.assertTrue(any("Choose a Linux action" in message for message in notes))
             staging.save(Workspace(profiles=profiles))
             self.assertEqual(staging.load().profile.pages, profile.pages)
+
+    def test_auto_spotify_roles_follow_the_rack_on_a_sparse_combined_page(self):
+        data = {"dials": {
+            "3": control(action("SpotifyDeck", "SpotifyDial", role="auto")),
+            "1": control(action("SpotifyDeck", "SpotifyDial")),
+            "0": control(action("VolumeStreamDeckPlus", "MixerDial")),
+            "6": control(action("SpotifyDeck", "SpotifyDial", role="mode")),
+        }}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "Mixed.json"
+            path.write_text(json.dumps(data))
+            profiles, _, _ = prepare_streamcontroller_import(path, Store(path.with_name("workspace.json")),
+                                                             Workspace(), SimpleNamespace(actions={}))
+            page = profiles[0].page
+            visible = media_dial_controls(page)
+            self.assertEqual(visible.dial_binding(0, "press").kind, "audio_mixer_channel")
+            self.assertEqual(visible.dial_binding(1, "press").kind, "play")
+            self.assertEqual(visible.dial_binding(3, "press").kind, "media_restart")
+            self.assertEqual(visible.dial_binding(6, "press").kind, "media_shuffle")
+            self.assertEqual(visible.dial_binding(3, "cw").settings,
+                             {"media_player": "spotify", "media_direct": True})
 
     def test_dashboard_card_alias_requires_an_unambiguous_room(self):
         self.assertEqual(matching_room({"Living room": {}}, "card:living_room"), "Living room")

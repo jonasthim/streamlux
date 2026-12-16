@@ -178,9 +178,11 @@ from .model import (
     uid,
 )
 from .media_editor import MediaPlayerField
-from .media_players import MEDIA_SETTINGS_ACTIONS, MediaPlayers, media_step, player_preference
+from .media_players import (
+    MEDIA_DIAL_ROLES, MEDIA_LEGEND, MEDIA_SETTINGS_ACTIONS, MediaPlayers, media_dial_role, media_step, player_preference,
+)
 from .native_rack import (
-    InlineDialGroup, MediaStripState, NativeRack, RoomDialGroup, build_rack, claude_dial_slots, media_rack,
+    InlineDialGroup, MediaStripState, NativeRack, RoomDialGroup, build_rack, claude_dial_slots, media_dial_controls, media_rack,
     page_media_dials, room_dial_config, room_entries, session_entries,
 )
 from .native_strip import MARQUEE_INTERVAL_MS, ClaudeStrip, MediaArtwork, claude_segment, mixer_segment, room_segment, status_segment
@@ -767,6 +769,7 @@ class MainWindow(Gtk.ApplicationWindow):
             for group in (view.mixer_dials, view.room_dials, view.claude_dials):
                 if group is not None and group.context == context:
                     controls = group.controls(controls)
+            controls = media_dial_controls(controls)
         return controls
 
     def build(self):
@@ -1874,8 +1877,8 @@ class MainWindow(Gtk.ApplicationWindow):
             for player, roles in page_media_dials(controls, self.deck_layout(view).dials).items():
                 context = profile.id, page.id, player, roles
                 strip = old.pop(context, None)
-                current[context] = strip or MediaStripState(Binding("media_now_playing", settings={"media_player": player}),
-                                                           roles=roles)
+                settings = {"media_player": player, "media_direct": True}
+                current[context] = strip or MediaStripState(Binding("media_now_playing", settings=settings), roles=roles)
         for strip in old.values():
             strip.cancel_scrub()
         view.media_dials = current
@@ -4220,10 +4223,13 @@ class MainWindow(Gtk.ApplicationWindow):
         stack = page.dial_stacks.get(index)
         before = self.workspace.snapshot()
         if stack is None:
-            if wheel and any(f"{index}:{mode}" in page.dials for mode in ("cw", "ccw")):
+            controls = media_dial_controls(page)
+            if wheel and any(f"{index}:{mode}" in controls.dials for mode in ("cw", "ccw")):
                 return
-            first = {mode: page.dials.pop(f"{index}:{mode}") for mode in DIAL_MODES
-                     if f"{index}:{mode}" in page.dials}
+            first = {mode: controls.dials[f"{index}:{mode}"] for mode in DIAL_MODES
+                     if f"{index}:{mode}" in controls.dials}
+            for mode in DIAL_MODES:
+                page.dials.pop(f"{index}:{mode}", None)
             stack = page.dial_stacks[index] = DialStack([first, {}] if first or routed else [{}],
                                                         wheel=wheel, routed=routed)
         elif len(stack.layers) < stack.layer_limit:
@@ -4306,7 +4312,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.editor.append(button("Create dial set", lambda widget: self.add_dial_layer(widget, routed=True),
                                           "quiet"))
             wheel = button("Create action wheel", lambda widget: self.add_dial_layer(widget, wheel=True), "quiet")
-            possible = not any(f"{self.dial_index}:{mode}" in self.editor_dial_source().dials for mode in ("cw", "ccw"))
+            dials = media_dial_controls(self.editor_dial_source()).dials
+            possible = not any(f"{self.dial_index}:{mode}" in dials for mode in ("cw", "ccw"))
             wheel.set_sensitive(possible)
             if not possible:
                 wheel.set_tooltip_text("Clear the turn bindings to create an action wheel")
@@ -4493,7 +4500,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(label(action_label, "field-label"))
         actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
-                   and (k not in {"audio_mixer_channel", "ha_room_channel", "claude_session_channel"}
+                   and (k not in {"audio_mixer_channel", "ha_room_channel", "claude_session_channel", "media_dial"}
                         or (group == "dials" and self.dial_mode == "press" and not stack))
                    and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS, *SYSTEM_MONITORS, *SYSTEM_SESSION_ACTIONS})
                    and (group == "keys" or self.dial_mode == "press"
@@ -4652,6 +4659,29 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(brightness_dial)
         media = MediaPlayerField(self.media, binding.settings)
         self.editor.append(media)
+        media_dial_options = box(True, 4)
+        media_role = Gtk.DropDown.new_from_strings(MEDIA_LEGEND)
+        media_role.update_property([Gtk.AccessibleProperty.LABEL], ["Dial role"])
+        initial_role = (MEDIA_DIAL_ROLES.index(media_dial_role(binding.settings))
+                        if "media_dial_role" in binding.settings else self.dial_index % len(MEDIA_DIAL_ROLES))
+        media_role.set_selected(initial_role)
+        media_dial_options.append(label("Dial role", "field-label"))
+        media_dial_options.append(media_role)
+        media_step_row = box(spacing=8)
+        media_step_caption = label("")
+        media_step_row.append(media_step_caption)
+        media_dial_step = Gtk.SpinButton.new_with_range(1, 600, 1)
+        try:
+            initial_step = int(binding.value) if binding.kind == "media_dial" and binding.value else 5
+        except ValueError:
+            initial_step = 5
+        media_dial_step.set_value(max(1, initial_step))
+        media_step_row.append(media_dial_step)
+        media_dial_options.append(media_step_row)
+        media_replace_turns = Gtk.CheckButton(label="Replace existing turn assignments")
+        media_replace_turns.set_visible(any((turn := existing.get(mode)) and turn.kind != "empty" for mode in ("cw", "ccw")))
+        media_dial_options.append(media_replace_turns)
+        self.editor.append(media_dial_options)
         media_rows = box(True, 4)
         media_options = {}
         for key, caption in (("media_title", "Show track title"), ("media_artist", "Show artist"),
@@ -5018,7 +5048,14 @@ class MainWindow(Gtk.ApplicationWindow):
                 kind == "volume" or kind in AUDIO_KINDS and (
                     operation == "adjust" or operation == "toggle" and linked_turn is not None and kind == binding.kind)))
             brightness_dial.set_visible(bool(dial_slots) and kind == "brightness")
-            media.set_visible(kind in {*MEDIA_PLAYER_ACTIONS, "media_rack"})
+            media.set_visible(kind in {*MEDIA_PLAYER_ACTIONS, "media_dial", "media_rack"})
+            media_dial_options.set_visible(kind == "media_dial")
+            role = MEDIA_DIAL_ROLES[media_role.get_selected()]
+            media_step_row.set_visible(role in {"seek", "vol"})
+            step_caption = "Seconds per step" if role == "seek" else "Percent per step"
+            media_step_caption.set_text(step_caption)
+            media_dial_step.set_range(1, 100 if role == "vol" else 600)
+            media_dial_step.update_property([Gtk.AccessibleProperty.LABEL], [step_caption])
             media_rows.set_visible(kind == "media_rack")
             choose_ha.set_visible(kind in HA_ACTIONS)
             room_label = "Choose default room" if kind == "ha_room_channel" else "Choose room"
@@ -5118,7 +5155,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                          and (stack is None or self.editing_layer(stack) == stack.selected)
                                          and self.plugins.has_inspector(group, address))
             test.set_sensitive(binding.kind not in {"empty", "unavailable", "audio_mixer_channel", "ha_room_channel",
-                                                   "claude_session_channel", *SYSTEM_HOLD_ACTIONS}
+                                                   "claude_session_channel", "media_dial", *SYSTEM_HOLD_ACTIONS}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
                                and (binding.kind not in APPLICATION_ACTIONS | {"file"} or bool(binding.value)))
             if kind in {"plugin", "unavailable"}:
@@ -5201,6 +5238,14 @@ class MainWindow(Gtk.ApplicationWindow):
                     action_settings["mixer_active_only"] = True
                 if mixer_channel_field.channels:
                     action_settings["mixer_channels"] = mixer_channel_field.channels
+            elif kind == "media_dial":
+                role = MEDIA_DIAL_ROLES[media_role.get_selected()]
+                action_settings = {**media.read(), "media_dial_role": role}
+                if role in {"seek", "vol"}:
+                    media_dial_step.update()
+                    argument = str(media_dial_step.get_value_as_int())
+                else:
+                    argument = ""
             elif kind in {*MEDIA_PLAYER_ACTIONS, "media_rack"}:
                 action_settings = media.read()
                 if kind == binding.kind and (role := binding.settings.get("media_dial_role")):
@@ -5485,8 +5530,13 @@ class MainWindow(Gtk.ApplicationWindow):
                     self.selection = group, f"{self.dial_index}:cw"
                     self.commit_edit(f"set {dial_action} dial", before, f"{name} {dial_action} saved")
                     return
-                if updated == binding:
+                replace_turns = (kind == "media_dial" and media_replace_turns.get_visible()
+                                 and media_replace_turns.get_active())
+                if updated == binding and not replace_turns:
                     return
+                if replace_turns:
+                    for mode in ("cw", "ccw"):
+                        source.pop(dial_slots[mode], None)
                 if same_action and kind == "plugin":
                     for state in ((0, 1) if alternate is not None else (None,)):
                         old, new = binding.plugin_face(state), updated.plugin_face(state)
@@ -5524,6 +5574,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         kind_picker.connect("notify::selected", update_draft)
         clock_face.connect("notify::selected", visibility)
+        media_role.connect("notify::selected", visibility)
         audio.operation.connect("notify::selected", visibility)
         timer_alarm.connect("notify::selected", visibility)
         title.connect("activate", lambda _: save_binding())
@@ -8256,6 +8307,8 @@ class MainWindow(Gtk.ApplicationWindow):
             raise ValueError("Assign the room channel directly to a dial’s press action")
         if binding.kind == "claude_session_channel":
             raise ValueError("Assign the session channel directly to a dial’s press action")
+        if binding.kind == "media_dial":
+            raise ValueError("Assign the media player dial directly to a dial’s press action")
         if binding.kind == "media_rack":
             media = replace(binding, settings={**binding.settings, "media_direct": True})
             rack = NativeRack("Media controls", lambda layout: media_rack(layout, media.settings), media=media)

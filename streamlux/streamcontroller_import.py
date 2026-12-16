@@ -8,6 +8,7 @@ from zipfile import ZipFile
 
 from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, MAX_WORKSPACE
 from .importer import MAX_IMAGE, MAX_MANIFEST, MAX_PROFILE_MANIFESTS, store_image
+from .media_players import MEDIA_DIAL_ROLES
 from .model import KEY_ADDRESS, MAX_STEPS, Binding, Page, Profile
 from .profile_setup import setup_issues
 from .profile_sharing import distinct_profile_name
@@ -33,12 +34,6 @@ RACK_ACTIONS = {
     "SpotifyRack": ("SpotifyDeck", "media_rack", "SpotifyDial", "Open Spotify controls"),
     "SessionRack": ("ClaudeCodeDeck", "claude_rack", "SessionDial", "Open Claude Code sessions"),
     "RoomRack": ("HomeAssistantDeck", "ha_room_channel", "RoomDial", "Open Home Assistant room"),
-}
-SPOTIFY_ROLES = {
-    "track": ("prev_track", "media_now_playing", "next_track"),
-    "seek": ("media_seek", "media_restart", "media_seek"),
-    "vol": ("media_volume", "media_mute", "media_volume"),
-    "mode": ("media_repeat", "media_shuffle", "media_repeat"),
 }
 SPOTIFY = {"media_player": "spotify"}
 
@@ -214,7 +209,7 @@ def key_actions(state, names):
     return Binding("sequence", steps=press) if len(press) > 1 else press[0]
 
 
-def dial_bindings(action, index, room):
+def dial_bindings(action, spotify_position, room):
     plugin, name, identity = action_name(action)
     settings = as_object(action.get("settings"))
     if plugin == "VolumeStreamDeckPlus" and name == "MixerDial":
@@ -225,12 +220,9 @@ def dial_bindings(action, index, room):
         return {"press": Binding("claude_session_channel")}
     if plugin == "SpotifyDeck" and name == "SpotifyDial":
         role = text(settings.get("role"))
-        if role in ("", "auto") and index < len(SPOTIFY_ROLES):
-            role = tuple(SPOTIFY_ROLES)[index]
-        if role in SPOTIFY_ROLES:
-            return {trigger: Binding(kind, value="5" if kind in ("media_seek", "media_volume") else "",
-                                     settings={**SPOTIFY, "media_dial_role": role} if trigger == "press" else SPOTIFY.copy())
-                    for trigger, kind in zip(("ccw", "press", "cw"), SPOTIFY_ROLES[role], strict=True)}
+        if role not in MEDIA_DIAL_ROLES:
+            role = MEDIA_DIAL_ROLES[spotify_position % len(MEDIA_DIAL_ROLES)]
+        return {"press": Binding("media_dial", settings={**SPOTIFY, "media_dial_role": role})}
     for rack_plugin, kind, dial, title in RACK_ACTIONS.values():
         if (rack_plugin, dial) == (plugin, name) and dial != "SpotifyDial":
             return {"press": Binding(kind, title,
@@ -268,14 +260,18 @@ def populate_page(page, data, names, archive, images):
             notes.append(f"{page.name} · Key {address} has additional StreamController states to review.")
     room = next((item.value for binding in page.keys.values() for item in binding.walk()
                  if item.kind == "ha_room" and item.value), "")
-    for index, control in as_object(data.get("dials")).items():
-        if len(index) > 2 or not index.isascii() or not index.isdecimal() or str(int(index)) != index:
-            raise ValueError("Invalid StreamController dial index")
-        state = current_state(control)
+    dials = as_object(data.get("dials"))
+    if any(len(index) > 2 or not index.isascii() or not index.isdecimal() or str(int(index)) != index for index in dials):
+        raise ValueError("Invalid StreamController dial index")
+    spotify_position = 0
+    for index in sorted(dials, key=int):
+        state = current_state(dials[index])
         actions = tuple(actions_at(state))
         if len(actions) == 1:
-            page.dials.update({f"{index}:{slot}": binding
-                               for slot, binding in dial_bindings(actions[0], int(index), room).items()})
+            bindings = dial_bindings(actions[0], spotify_position, room)
+            page.dials.update({f"{index}:{slot}": binding for slot, binding in bindings.items()})
+            if bindings["press"].kind == "media_dial":
+                spotify_position += 1
         elif actions:
             identities = [action_name(action)[2] for action in actions]
             page.dials[f"{index}:press"] = Binding("unavailable", "Review combined dial actions", ", ".join(identities))

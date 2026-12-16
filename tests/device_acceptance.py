@@ -492,6 +492,66 @@ def exercise_native_controls(win, deck, wait_until):
         wait_until(lambda: win.mixer is None)
         wait_until(lambda: win.strip_animation_source is None)
 
+        authored = Page("Authored media dial", dials={"1:cw": Binding("brightness", value="5")})
+        profile.pages.append(authored)
+        win.choose_page(authored)
+        win.pick("dials", "1:press")
+
+        def editor_widgets(widget):
+            for child in widget:
+                yield child
+                if isinstance(child, Gtk.Box):
+                    yield from editor_widgets(child)
+
+        def editor_button(text):
+            return next(widget for widget in editor_widgets(win.editor)
+                        if isinstance(widget, Gtk.Button) and widget.get_label() == text)
+
+        picker = next(widget for widget in win.editor if isinstance(widget, ActionPicker))
+        picker.set_selected([choice.name for choice in picker.choices].index("Media player dial"))
+        role = next(widget for widget in editor_widgets(win.editor) if isinstance(widget, Gtk.DropDown)
+                    and isinstance(widget.get_model(), Gtk.StringList) and widget.get_model().get_string(0) == "Track")
+        role.set_selected(1)
+        step = next(widget for widget in editor_widgets(role.get_parent()) if isinstance(widget, Gtk.SpinButton))
+        step.set_value(7)
+        editor_button("Media player · Automatic").emit("clicked")
+        dialog = next(item for item in Gtk.Window.list_toplevels() if item.get_title() == "Choose media player")
+        players = next(widget for widget in editor_widgets(dialog.get_content_area()) if isinstance(widget, Gtk.DropDown))
+        model = players.get_model()
+        players.set_selected(next(index for index in range(model.get_n_items())
+                                  if model.get_string(index).startswith("Spotify")))
+        dialog.response(Gtk.ResponseType.OK)
+        editor_button("Save binding").emit("clicked")
+        authored = profile.page
+        assert authored.dials["1:press"].settings == {"media_player": "spotify", "media_dial_role": "seek"}
+        assert authored.dials["1:press"].value == "7"
+        assert authored.dials["1:cw"].kind == "brightness"
+        assert win.deck_controls(win.deck_view, profile, authored).dial_binding(1, "ccw").value == "7"
+
+        override = next(widget for widget in editor_widgets(win.editor) if isinstance(widget, Gtk.CheckButton)
+                        and widget.get_label() == "Replace existing turn assignments")
+        override.set_active(True)
+        editor_button("Save binding").emit("clicked")
+        authored = profile.page
+        assert "1:cw" not in authored.dials
+        assert win.deck_controls(win.deck_view, profile, authored).dial_binding(1, "cw").kind == "media_seek"
+        assert win.media_strip_for(win.deck_view, 1).binding.settings["media_player"] == "spotify"
+        seek.reset_mock()
+        deck.dial_callback(deck, 1, turn, -2)
+        deck.dial_callback(deck, 1, push, True)
+        deck.dial_callback(deck, 1, push, False)
+        wait_until(lambda: seek.call_count == 1)
+        assert seek.call_args.args[2] == 16_000_000
+        assert seek.call_args.args[0].settings.get("media_player") == "spotify"
+        editor_button("Create dial stack").emit("clicked")
+        authored = profile.page
+        first = authored.dial_stacks["1"].layers[0]
+        assert first["press"].kind == "media_restart"
+        assert first["cw"].kind == first["ccw"].kind == "media_seek"
+        win.choose_page(origin)
+        win.profile.pages.remove(authored)
+        print("Native media dial authoring saved its player and step, preserved overrides, and committed a signed seek")
+
     room = Binding("ha_room", value="Office")
     hub = win.home_assistant
     requests = []

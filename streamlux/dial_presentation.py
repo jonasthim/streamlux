@@ -3,6 +3,7 @@
 from .actions import ACTIONS, dial_artwork_face, is_elgato_brightness_turn, signed_step, switch_face_title
 from .audio_devices import AUDIO_KINDS, shared_volume_turn
 from .audio_monitor import audio_title
+from .media_players import MEDIA_DIAL_ROLES, MEDIA_LEGEND, media_dial_role
 
 DIAL_TRIGGER_MARKS = {"ccw": "‹", "press": "●", "cw": "›"}
 
@@ -41,6 +42,8 @@ def dial_trigger_label(binding, mode):
         return " ".join(switch_face_title(face).split())
     if title := " ".join(binding.title.split()):
         return title
+    if binding.kind == "media_dial":
+        return MEDIA_LEGEND[MEDIA_DIAL_ROLES.index(media_dial_role(binding.settings))]
     if binding.kind == "mute":
         return "Mute"
     if mode != "press" and is_elgato_brightness_turn(binding):

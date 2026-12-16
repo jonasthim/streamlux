@@ -27,6 +27,12 @@ REPEAT_STATUSES = dict(zip(REPEAT_MODES, (MediaControlStatus.REPEAT_OFF, MediaCo
 MEDIA_SETTINGS_ACTIONS = {"media_mute", "media_repeat", "media_shuffle"}
 MEDIA_LEGEND = ("Track", "Seek", "Volume", "Mode")
 MEDIA_DIAL_ROLES = ("track", "seek", "vol", "mode")
+MEDIA_DIAL_ACTIONS = {
+    "track": ("prev_track", "play", "next_track"),
+    "seek": ("media_seek", "media_restart", "media_seek"),
+    "vol": ("media_volume", "media_mute", "media_volume"),
+    "mode": ("media_repeat", "media_shuffle", "media_repeat"),
+}
 NO_TRACK = OBJECT_PATH + "/TrackList/NoTrack"
 PLAYBACK_STATES = {
     "Playing": PlaybackStatus.PLAYING,
@@ -42,6 +48,11 @@ def media_step(kind, value):
     if not 1 <= abs(amount) <= (600 if kind == "media_seek" else 100):
         raise ValueError("Enter a nonzero step within the player's range")
     return amount
+
+
+def media_dial_role(settings):
+    role = settings.get("media_dial_role")
+    return role if role in MEDIA_DIAL_ROLES else MEDIA_DIAL_ROLES[0]
 
 
 def player_operation(player, binding, direction, *, restore_volume=.5):
