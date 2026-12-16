@@ -170,9 +170,12 @@ def key_binding(action, names):
     if plugin == "ClaudeCodeDeck" and name == "SessionKey":
         slot = str(settings.get("slot", "1"))
         if slot in ("1", "2", "3", "4"):
-            return Binding("claude_session", f"Claude session {slot}", settings={"claude_slot": int(slot)})
+            return Binding("claude_session", f"Claude session {slot}",
+                           settings={"claude_slot": int(slot), "claude_running_only": True})
     if kind := KEY_ACTIONS.get(plugin, {}).get(name):
         value = text(settings.get("area" if name == "RoomKey" else "entity")) if plugin == "HomeAssistantDeck" else ""
+        if kind == "claude_continue":
+            return Binding(kind, settings={"claude_running_only": True})
         return Binding(kind, value=value, settings=SPOTIFY.copy() if plugin == "SpotifyDeck" else {})
     return Binding("unavailable", name or identity, identity)
 
@@ -218,6 +221,8 @@ def dial_bindings(action, index, room):
         return {"press": Binding("audio_mixer_channel")}
     if plugin == "HomeAssistantDeck" and name == "RoomDial":
         return {"press": Binding("ha_room_channel", value=room)}
+    if plugin == "ClaudeCodeDeck" and name == "SessionDial":
+        return {"press": Binding("claude_session_channel")}
     if plugin == "SpotifyDeck" and name == "SpotifyDial":
         role = text(settings.get("role"))
         if role in ("", "auto") and index < len(SPOTIFY_ROLES):
@@ -288,6 +293,9 @@ def populate_page(page, data, names, archive, images):
                     continue
                 if name == "RoomRack" and any(item.kind == "ha_room_channel" for item in page.dials.values()):
                     notes.append(f"{page.name} · Room keys select the lights and switches on this page’s dials.")
+                    continue
+                if name == "SessionRack" and any(item.kind == "claude_session_channel" for item in page.dials.values()):
+                    notes.append(f"{page.name} · The session dials show running Claude Code sessions on this page.")
                     continue
                 if not any(item.kind == rack[1] for item in page.dials.values()) and name != "RoomRack":
                     settings = SPOTIFY.copy() if name == "SpotifyRack" else {}

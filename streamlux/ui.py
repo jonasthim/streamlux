@@ -180,10 +180,10 @@ from .model import (
 from .media_editor import MediaPlayerField
 from .media_players import MEDIA_SETTINGS_ACTIONS, MediaPlayers, media_step, player_preference
 from .native_rack import (
-    MediaStripState, NativeRack, RoomDialGroup, build_rack, media_rack, page_media_dials, room_dial_config,
-    room_entries, session_entries,
+    InlineDialGroup, MediaStripState, NativeRack, RoomDialGroup, build_rack, claude_dial_slots, media_rack,
+    page_media_dials, room_dial_config, room_entries, session_entries,
 )
-from .native_strip import MARQUEE_INTERVAL_MS, ClaudeStrip, MediaArtwork, mixer_segment, room_segment, status_segment
+from .native_strip import MARQUEE_INTERVAL_MS, ClaudeStrip, MediaArtwork, claude_segment, mixer_segment, room_segment, status_segment
 from .obs import (
     OBS_ACTIONS,
     OBS_OUTPUT_ACTIONS,
@@ -764,7 +764,7 @@ class MainWindow(Gtk.ApplicationWindow):
         controls = profile.visible_page(page)
         if not self.checking_device(view):
             context = profile.id, page.id
-            for group in (view.mixer_dials, view.room_dials):
+            for group in (view.mixer_dials, view.room_dials, view.claude_dials):
                 if group is not None and group.context == context:
                     controls = group.controls(controls)
         return controls
@@ -1633,6 +1633,7 @@ class MainWindow(Gtk.ApplicationWindow):
         for view in (*views, *panels):
             self.update_mixer_page(view)
             self.update_room_dials(view)
+            self.update_claude_dials(view)
             self.update_media_dials(view)
             profile, page = self.deck_position(view)
             view.folder_return.visit(self.folder_position(view, profile, page))
@@ -1721,6 +1722,8 @@ class MainWindow(Gtk.ApplicationWindow):
             watch(self.deck_controls(view, profile, current), layout)
             if view.room_dials is not None:
                 integrations.add("ha_room_channel")
+            if view.claude_dials is not None:
+                integrations.add("claude_session_channel")
             if isinstance(view.mixer, ApplicationMixer):
                 visible_mixers.add(view.mixer)
             elif view.mixer_dials is not None:
@@ -1815,6 +1818,19 @@ class MainWindow(Gtk.ApplicationWindow):
         target = chosen if saved_default == default else default
         if visible and not group.target and target and all(connection[:2]):
             self.select_inline_room(view, group, target, explicit=False)
+
+    def update_claude_dials(self, view):
+        profile, page = self.deck_position(view)
+        slots = () if view.mixer is not None or self.checking_device(view) else claude_dial_slots(
+            profile.visible_page(page), self.deck_layout(view).dials)
+        if not slots:
+            view.claude_dials = None
+            return
+        context = profile.id, page.id
+        group = view.claude_dials
+        if group is None or (group.context, group.slots) != (context, slots):
+            view.claude_dials = group = InlineDialGroup(context, slots)
+        group.update_entries(session_entries(self.claude_sessions.sessions, running_only=True))
 
     def select_inline_room(self, view, group, target, *, explicit=True):
         hub = self.home_assistant
@@ -4477,7 +4493,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(label(action_label, "field-label"))
         actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
-                   and (k not in {"audio_mixer_channel", "ha_room_channel"}
+                   and (k not in {"audio_mixer_channel", "ha_room_channel", "claude_session_channel"}
                         or (group == "dials" and self.dial_mode == "press" and not stack))
                    and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS, *SYSTEM_MONITORS, *SYSTEM_SESSION_ACTIONS})
                    and (group == "keys" or self.dial_mode == "press"
@@ -5102,7 +5118,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                          and (stack is None or self.editing_layer(stack) == stack.selected)
                                          and self.plugins.has_inspector(group, address))
             test.set_sensitive(binding.kind not in {"empty", "unavailable", "audio_mixer_channel", "ha_room_channel",
-                                                   *SYSTEM_HOLD_ACTIONS}
+                                                   "claude_session_channel", *SYSTEM_HOLD_ACTIONS}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
                                and (binding.kind not in APPLICATION_ACTIONS | {"file"} or bool(binding.value)))
             if kind in {"plugin", "unavailable"}:
@@ -7323,17 +7339,25 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding and binding.kind in ENTITY_STATE_ACTIONS:
             name, detail = self.home_assistant.state_text(binding.value)
             return status_segment(binding.title or name, detail)
+        sessions = device.claude_dials if device else None
+        pager = (sessions.slots.index(index), len(sessions.slots), sessions.position, sessions.pages) if (
+            sessions is not None and index in sessions.slots) else ()
         if session := self.claude_binding_session(binding):
             if session.status is ClaudeStatus.WAITING:
                 self.animate_strips()
-            return self.claude_strip.segment(session)
+            return self.claude_strip.segment(session, pager=pager)
+        if pager:
+            empty = pager[0] == 0 and not sessions.entries
+            return claude_segment("Claude Code" if empty else "", "No running sessions" if empty else "",
+                                  None, None, pager)
         return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"),
                                            view=device.sdk_id if device else None, hardware=hardware)
 
     def claude_binding_session(self, binding):
         if binding and binding.kind in CLAUDE_SESSION_ACTIONS:
             return self.claude_sessions.select(binding.value, waiting=binding.kind == "claude_continue",
-                                               slot=binding.settings.get("claude_slot"))
+                                               slot=binding.settings.get("claude_slot"),
+                                               running_only=binding.settings.get("claude_running_only") is True)
 
     def waiting_claude_dial(self, profile, page, index):
         source = profile.dial_source(page, index)
@@ -7346,7 +7370,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if any(strip.strip.scrolling for strip in self.media_strips(view)):
             return True
         profile, page = self.deck_position(view)
-        return any(self.waiting_claude_dial(profile, page, index) for index in range(dials))
+        source = self.deck_controls(view, profile, page)
+        return any((session := self.claude_binding_session(source.dial_binding(index, "press"))) is not None
+                   and session.status is ClaudeStatus.WAITING for index in range(dials))
 
     def animate_strips(self):
         if self.strip_animation_source is None and not (self.app.exiting or self.input_paused):
@@ -7432,6 +7458,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 or self.media_strip_for(view, index) is not None
                 or view.mixer_dials is not None and index in view.mixer_dials.slots
                 or view.room_dials is not None and index in view.room_dials.slots
+                or view.claude_dials is not None and index in view.claude_dials.slots
                 or source.dial_strip_action(index) is not None or self.plugins.is_active_encoder(
                     f"{index}:press", binding, view=view.sdk_id)):
             self.tap_dial_strip(index, position, binding, hold=hold, panel=panel, device=view)
@@ -7493,7 +7520,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     @staticmethod
     def paged_inline_dials(view, index):
-        return next((dials for dials in (view.mixer_dials, view.room_dials)
+        return next((dials for dials in (view.mixer_dials, view.room_dials, view.claude_dials)
                      if dials is not None and index in dials.slots and dials.pages > 1), None)
 
     def clear_inline_dial_presses(self, view):
@@ -8227,6 +8254,8 @@ class MainWindow(Gtk.ApplicationWindow):
             raise ValueError("Assign the mixer channel directly to a dial’s press action")
         if binding.kind == "ha_room_channel":
             raise ValueError("Assign the room channel directly to a dial’s press action")
+        if binding.kind == "claude_session_channel":
+            raise ValueError("Assign the session channel directly to a dial’s press action")
         if binding.kind == "media_rack":
             media = replace(binding, settings={**binding.settings, "media_direct": True})
             rack = NativeRack("Media controls", lambda layout: media_rack(layout, media.settings), media=media)
@@ -8507,7 +8536,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 delivery.finish("No matching Claude Code session")
                 return
             try:
-                request = self.open_claude_session(session, available)
+                request = self.open_claude_session(session, available,
+                                                   focus_only=binding.settings.get("claude_running_only") is True)
             except (OSError, ValueError, GLib.Error) as error:
                 delivery.finish(str(error))
                 return
@@ -8519,7 +8549,7 @@ class MainWindow(Gtk.ApplicationWindow):
         sessions.refresh(open_selected)
         return delivery
 
-    def open_claude_session(self, session, available):
+    def open_claude_session(self, session, available, *, focus_only=False):
         pids = session_pids(session)
         display = self.get_display()
         if "x11" in type(display).__name__.casefold() and focus_claude_x11(display, session, pids):
@@ -8528,6 +8558,8 @@ class MainWindow(Gtk.ApplicationWindow):
         def resume():
             if session_pids(session):
                 raise ValueError("This Claude Code session is running. Streamlux could not identify its terminal window.")
+            if focus_only:
+                raise ValueError("That Claude Code session is no longer running.")
             launch = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
             if session.directory and Path(session.directory).is_dir():
                 launch.set_cwd(session.directory)

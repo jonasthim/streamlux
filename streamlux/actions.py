@@ -104,6 +104,7 @@ ACTIONS = {
     "ha_room_channel": ("Home Assistant room channel", "display-brightness-symbolic", "mint", "Default room (optional)"),
     "ha_room_toggle": ("Toggle Home Assistant room", "system-switch-user-symbolic", "mint", "Area ID, name or dashboard room"),
     "claude_session": ("Open Claude Code session", "utilities-terminal-symbolic", "iris", "Session ID (optional)"),
+    "claude_session_channel": ("Claude Code session channel", "utilities-terminal-symbolic", "iris", ""),
     "claude_continue": ("Open waiting Claude Code session", "go-next-symbolic", "iris", ""),
     "claude_usage": ("Claude Code output tokens", "utilities-system-monitor-symbolic", "iris", ""),
     "claude_rack": ("Open Claude Code sessions", "utilities-terminal-symbolic", "iris", ""),

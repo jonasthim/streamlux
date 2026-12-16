@@ -42,8 +42,10 @@ class StreamControllerImportTest(unittest.TestCase):
             "0": control(action("SpotifyDeck", "SpotifyDial", role="vol")),
             "1": control(action("VolumeStreamDeckPlus", "MixerDial")),
             "2": control(action("SpotifyDeck", "SpotifyDial", role="seek")),
+            "3": control(action("ClaudeCodeDeck", "SessionDial")),
         }, "touchscreens": {"sd-plus": control(action("VolumeStreamDeckPlus", "MixerRack"),
-                                                action("SpotifyDeck", "SpotifyRack"))}}
+                                                action("SpotifyDeck", "SpotifyRack"),
+                                                action("ClaudeCodeDeck", "SessionRack"))}}
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             path = work / "StreamController.zip"
@@ -62,7 +64,7 @@ class StreamControllerImportTest(unittest.TestCase):
             self.assertEqual(default.keys["0,0"].value, mixer.id)
             self.assertTrue((staging.images / default.keys["0,0"].image).is_file())
             self.assertEqual(default.keys["1,0"].settings, {"focus_existing": True})
-            self.assertEqual(default.keys["2,0"].settings, {"claude_slot": 3})
+            self.assertEqual(default.keys["2,0"].settings, {"claude_slot": 3, "claude_running_only": True})
             self.assertEqual(default.keys["3,0"].value, "card:living_room")
             self.assertEqual(default.dials["2:press"].kind, "ha_room_channel")
             self.assertEqual(default.dials["2:press"].value, "card:living_room")
@@ -75,6 +77,7 @@ class StreamControllerImportTest(unittest.TestCase):
             self.assertEqual(mixer.dials["2:press"].kind, "media_restart")
             self.assertEqual(mixer.dials["2:press"].settings["media_dial_role"], "seek")
             self.assertEqual(mixer.dials["1:press"].kind, "audio_mixer_channel")
+            self.assertEqual(mixer.dials["3:press"].kind, "claude_session_channel")
             self.assertTrue(any("Choose a Linux action" in message for message in notes))
             staging.save(Workspace(profiles=profiles))
             self.assertEqual(staging.load().profile.pages, profile.pages)

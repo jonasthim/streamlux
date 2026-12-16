@@ -99,12 +99,16 @@ def assign_key(page, layout, index, binding):
     page.keys[layout.key_address_at(index)] = binding
 
 
+def simple_dial_presses(page, count):
+    for index in range(count):
+        if str(index) not in page.dial_stacks and (binding := page.dial_binding(index, "press")) is not None:
+            yield index, binding
+
+
 def room_dial_config(page, count):
     room_keys = {item.value for binding in page.keys.values() for item in binding.walk() if item.kind == "ha_room"}
     slots, default = [], ""
-    for index in range(count):
-        if str(index) in page.dial_stacks or (binding := page.dial_binding(index, "press")) is None:
-            continue
+    for index, binding in simple_dial_presses(page, count):
         # Older imports used an ordinary room action with this fixed caption on their dials.
         old_import = (binding.kind == "ha_room" and binding.title == "Open Home Assistant room"
                       and binding.value in room_keys and not binding.image and not binding.settings
@@ -115,28 +119,27 @@ def room_dial_config(page, count):
     return tuple(slots), default
 
 
-class RoomDialGroup:
-    def __init__(self, context, slots, default, connection):
-        self.context, self.slots, self.default, self.connection = context, slots, default, connection
+def claude_dial_slots(page, count):
+    has_claude_key = any(item.kind in {"claude_session", "claude_continue", "claude_usage"}
+                         for binding in page.keys.values() for item in binding.walk())
+    return tuple(index for index, binding in simple_dial_presses(page, count)
+                 if binding.kind == "claude_session_channel"
+                 or (has_claude_key and binding.kind == "claude_rack" and binding.title == "Open Claude Code sessions"
+                     and not binding.value and not binding.image and not binding.settings
+                     and all(page.dial_binding(index, mode) is None for mode in ("ccw", "cw"))))
+
+
+class InlineDialGroup:
+    def __init__(self, context, slots):
+        self.context, self.slots = context, slots
         self.position = 0
         self.entries = ()
-        self.target = self.room = ""
-        self.status = "Choose a room" if all(connection[:2]) else "Connect in Settings"
-        self.request = None
 
-    def begin(self, target):
-        self.target = self.room = target
-        self.status = "Loading…"
-        self.entries = ()
-        self.position = 0
-        self.request = object()
-        return self.request
-
-    def show(self, room, entities, label, error):
-        self.request = None
-        self.room = room or self.target
-        self.entries = tuple(dials for _, dials in room_entries(entities, label))
-        self.status = error or ("No lights or switches" if not self.entries else "")
+    def update_entries(self, entries):
+        current = tuple(dials for _, dials in entries)
+        if current != self.entries:
+            self.entries = current
+            self.position = min(self.position, self.pages - 1)
 
     @property
     def pages(self):
@@ -161,6 +164,29 @@ class RoomDialGroup:
                 if explicit is None or explicit.kind == "empty":
                     dials[address] = binding
         return replace(page, dials=dials)
+
+
+class RoomDialGroup(InlineDialGroup):
+    def __init__(self, context, slots, default, connection):
+        super().__init__(context, slots)
+        self.default, self.connection = default, connection
+        self.target = self.room = ""
+        self.status = "Choose a room" if all(connection[:2]) else "Connect in Settings"
+        self.request = None
+
+    def begin(self, target):
+        self.target = self.room = target
+        self.status = "Loading…"
+        self.entries = ()
+        self.position = 0
+        self.request = object()
+        return self.request
+
+    def show(self, room, entities, label, error):
+        self.request = None
+        self.room = room or self.target
+        self.update_entries(room_entries(entities, label))
+        self.status = error or ("No lights or switches" if not self.entries else "")
 
 
 def media_rack(layout, settings):
@@ -206,7 +232,10 @@ def room_entries(entities, label):
         yield switch, dials
 
 
-def session_entries(sessions):
+def session_entries(sessions, *, running_only=False):
     for session in sessions:
-        key = Binding("claude_session", session.title, session.identity)
+        if running_only and not session.processes:
+            continue
+        key = Binding("claude_session", session.title, session.identity,
+                      settings={"claude_running_only": True} if running_only else {})
         yield key, {"press": key}
