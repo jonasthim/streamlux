@@ -75,7 +75,7 @@ from .audio_devices import (
     volume_turns_match,
 )
 from .audio_editor import AudioField, MixerChannels
-from .audio_mixer import ApplicationMixer, mixer_channels, mixer_step
+from .audio_mixer import ApplicationMixer, MixerDialGroup, mixer_channels, mixer_dial_slots, mixer_step
 from .audio_monitor import AudioMonitor, audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .classic_layout import (
     CLASSIC_REPLACEMENTS,
@@ -756,6 +756,13 @@ class MainWindow(Gtk.ApplicationWindow):
             page_id = (view.sdk_pages if active else view.linked_pages).get(profile.id)
             return profile, next((page for page in profile.pages if page.id == page_id), profile.pages[0])
         return self.base_deck_position(view)
+
+    def deck_controls(self, view, profile, page):
+        controls = profile.visible_page(page)
+        group = view.mixer_dials
+        if group is not None and group.context == (profile.id, page.id) and not self.checking_device(view):
+            return group.controls(controls)
+        return controls
 
     def build(self):
         root = box(True)
@@ -1670,8 +1677,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.schedule_sync()
 
     @staticmethod
-    def displayed_audio_targets(profile, page, layout):
-        page = profile.visible_page(page)
+    def displayed_audio_targets(page, layout):
         keys = (page.keys.get(layout.key_address_at(index)) for index in range(layout.rows * layout.columns))
         dials = (page.dial_binding(i, mode) for i in range(layout.dials) for mode in DIAL_MODES)
         return {target for binding in (*keys, *dials) if (target := audio_target(binding))}
@@ -1683,9 +1689,9 @@ class MainWindow(Gtk.ApplicationWindow):
         visible_mixers = set()
         integrations = set()
 
-        def watch(profile, page, layout):
-            targets.update(self.displayed_audio_targets(profile, page, layout))
-            keys = profile.visible_page(page).keys
+        def watch(page, layout):
+            targets.update(self.displayed_audio_targets(page, layout))
+            keys = page.keys
             for index in range(layout.rows * layout.columns):
                 binding = keys.get(layout.key_address_at(index))
                 if binding is not None:
@@ -1704,23 +1710,25 @@ class MainWindow(Gtk.ApplicationWindow):
                     obs_targets.add(target)
             integrations.update(binding.kind for binding in page.visible_dials().values())
 
+        def watch_view(view, layout):
+            profile, current = self.deck_position(view)
+            watch(self.deck_controls(view, profile, current), layout)
+            if isinstance(view.mixer, ApplicationMixer):
+                visible_mixers.add(view.mixer)
+            elif view.mixer_dials is not None:
+                visible_mixers.add(view.mixer_dials.mixer)
+
         if not self.app.exiting:
             if self.get_visible() and self.views.get_visible_child_name() == "deck":
-                watch(self.profile, self.page, self.editor_layout)
+                watch(self.profile.visible_page(self.page), self.editor_layout)
             if self.panel_visible:
-                watch(*self.deck_position(self.deck_view), self.panel_context[2])
-                if isinstance(self.mixer, ApplicationMixer):
-                    visible_mixers.add(self.mixer)
+                watch_view(self.deck_view, self.panel_context[2])
             for panel in self.virtual_panels.values():
                 if panel.get_visible():
-                    watch(*self.deck_position(panel.view), self.virtual_panel_layout(panel.view))
-                    if isinstance(panel.view.mixer, ApplicationMixer):
-                        visible_mixers.add(panel.view.mixer)
+                    watch_view(panel.view, self.virtual_panel_layout(panel.view))
             for view in self.active_deck_views():
                 if view.hardware.deck and not view.hardware.sleeping:
-                    watch(*self.deck_position(view), view.hardware.layout)
-                    if isinstance(view.mixer, ApplicationMixer):
-                        visible_mixers.add(view.mixer)
+                    watch_view(view, view.hardware.layout)
         if not self.app.exiting and (owner := self.audio_devices.solo_owner) is not None and owner not in visible_mixers:
             self.release_mixer_solo(owner)
         self.audio_monitor.watch(targets, discover=bool(visible_mixers))
@@ -1743,17 +1751,38 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def update_mixer_page(self, view=None):
         view = view or self.deck_view
+        changed = self.update_mixer_dials(view)
         if view.mixer is None:
-            return False
+            return changed
         monitor = self.audio_monitor
         status = monitor.status.text if monitor.status else None
         options = {"playing": monitor.playing}
         if isinstance(view.mixer, ApplicationMixer):
             options["solo"] = self.audio_devices.solo_target
-        changed = view.mixer.update(self.deck_layout(view), monitor.applications, status, **options)
-        if changed:
+        updated = view.mixer.update(self.deck_layout(view), monitor.applications, status, **options)
+        if updated:
             view.key_gestures.cancel()
-        return changed
+        return updated or changed
+
+    def update_mixer_dials(self, view):
+        profile, page = self.deck_position(view)
+        layout = self.deck_layout(view)
+        slots = () if view.mixer is not None or self.checking_device(view) else mixer_dial_slots(
+            profile.visible_page(page), layout)
+        context = (profile.id, page.id)
+        group = view.mixer_dials
+        changed = False
+        if group is not None and (not slots or (group.context, group.slots) != (context, slots)):
+            self.release_mixer_solo(group.mixer)
+            view.mixer_dials = group = None
+            changed = True
+        if not slots:
+            return changed
+        if group is None:
+            view.mixer_dials = group = MixerDialGroup(context, slots)
+        monitor = self.audio_monitor
+        status = monitor.status.text if monitor.status else None
+        return group.update(layout, monitor.applications, status, solo=self.audio_devices.solo_target) or changed
 
     def audio_widget(self, binding, *, compact=False):
         face = label("", "audio-level", 1 if compact else .5)
@@ -4355,6 +4384,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(label(action_label, "field-label"))
         actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
+                   and (k != "audio_mixer_channel" or (group == "dials" and self.dial_mode == "press" and not stack))
                    and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS, *SYSTEM_MONITORS, *SYSTEM_SESSION_ACTIONS})
                    and (group == "keys" or self.dial_mode == "press"
                         or (k not in SWITCH_FACE_KINDS and k not in {"random_action", "audio_mixer"}))]
@@ -4976,7 +5006,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                          and self.page is self.deck_page
                                          and (stack is None or self.editing_layer(stack) == stack.selected)
                                          and self.plugins.has_inspector(group, address))
-            test.set_sensitive(binding.kind not in {"empty", "unavailable", *SYSTEM_HOLD_ACTIONS}
+            test.set_sensitive(binding.kind not in {"empty", "unavailable", "audio_mixer_channel", *SYSTEM_HOLD_ACTIONS}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
                                and (binding.kind not in APPLICATION_ACTIONS | {"file"} or bool(binding.value)))
             if kind in {"plugin", "unavailable"}:
@@ -7088,7 +7118,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 section = width / hardware.layout.dials
                 x = max(0, min(width - 1, value["x"]))
                 dial = int(x / section)
-                page = profile.dial_source(page, dial)
+                page = self.deck_controls(view, profile, page)
                 offset = x - dial * section
                 stack = page.dial_stacks.get(str(dial))
                 if stack and stack.wheel:
@@ -7100,7 +7130,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.tap_dial_strip(dial, position, page.dial_binding(dial, "press"),
                                     hold=index == "LONG", device=view)
             elif index == "DRAG" and abs(value["x"] - value["x_out"]) > 70:
-                self.navigate("next" if value["x_out"] < value["x"] else "previous", deck=True, device=view)
+                step = 1 if value["x_out"] < value["x"] else -1
+                mixer = view.mixer_dials
+                if mixer is not None and mixer.pages > 1:
+                    width, _ = hardware.deck.touchscreen_image_format()["size"]
+                    start = int(value["x"] * hardware.layout.dials / width)
+                    if start in mixer.slots:
+                        self.page_mixer_dials(view, mixer.position + step)
+                        return
+                self.navigate("next" if step > 0 else "previous", deck=True, device=view)
             return
         self.route_control(group, index, mode, value, held, device=view)
 
@@ -7161,6 +7199,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.animate_strips()
             return frame
         binding = page.dial_binding(index, "press")
+        mixer = device.mixer_dials if device else None
+        if mixer is not None and index in mixer.slots:
+            reading = audio_reading(binding, self.audio_monitor.readings)
+            physical_index = mixer.slots.index(index)
+            return mixer_segment(physical_index, len(mixer.slots), mixer.position, mixer.pages,
+                                 audio_title(binding) if reading else "", reading)
         if isinstance(rack, ApplicationMixer):
             pages = rack.profile.pages
             if binding is not None or len(pages) > 1:
@@ -7249,8 +7293,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.schedule_sync()
 
     def deck_dial_binding(self, index, mode, *, device=None):
-        profile, page = self.deck_position(device or self.deck_view)
-        return profile.dial_source(page, index).dial_binding(index, mode)
+        view = device or self.deck_view
+        profile, page = self.deck_position(view)
+        return self.deck_controls(view, profile, page).dial_binding(index, mode)
 
     def panel_dial_touch(self, panel, index, position, *, hold):
         if self.input_paused or not self.has_control_panel(panel) or self.checking_device(panel.view):
@@ -7259,15 +7304,22 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         view = panel.view
         profile, page = self.deck_position(view)
-        source = profile.dial_source(page, index)
+        source = self.deck_controls(view, profile, page)
         binding = source.dial_binding(index, "press")
         if (binding is not None and binding.kind in {"media_now_playing", *ENTITY_STATE_ACTIONS, *CLAUDE_SESSION_ACTIONS}
                 or isinstance(view.mixer, NativeRack) and view.mixer.media is not None
+                or view.mixer_dials is not None and index in view.mixer_dials.slots
                 or source.dial_strip_action(index) is not None or self.plugins.is_active_encoder(
                     f"{index}:press", binding, view=view.sdk_id)):
             self.tap_dial_strip(index, position, binding, hold=hold, panel=panel, device=view)
 
     def tap_dial_strip(self, index, position, binding, *, hold, device, panel=None):
+        mixer = device.mixer_dials
+        width, _ = DIAL_LAYOUT_SIZE
+        if not hold and mixer is not None and index in mixer.slots and mixer.pages > 1 and position[1] >= 88:
+            offset = mixer.slots.index(index) * width + position[0]
+            self.page_mixer_dials(device, min(mixer.pages - 1, offset * mixer.pages // (width * len(mixer.slots))))
+            return
         if self.plugin_dial_touch(index, position, hold=hold, panel=panel, device=device) or not binding:
             return
         if not hold:
@@ -7283,10 +7335,11 @@ class MainWindow(Gtk.ApplicationWindow):
                          1, ("dials", f"{index}:press"), deck=True, panel=panel, device=device)
 
     def toggle_audio_solo(self, binding, view):
-        if not isinstance(view.mixer, ApplicationMixer):
+        mixer = view.mixer_dials.mixer if view.mixer_dials is not None else view.mixer
+        if not isinstance(mixer, ApplicationMixer):
             return
         try:
-            request = self.audio_devices.solo(binding.settings.get("audio_target"), owner=view.mixer)
+            request = self.audio_devices.solo(binding.settings.get("audio_target"), owner=mixer)
             request.callback = self.audio_solo_finished
         except ValueError as error:
             self.flash(str(error), True)
@@ -7309,12 +7362,20 @@ class MainWindow(Gtk.ApplicationWindow):
         return self.plugins.event("dials", address, "touchTap", tapPos=list(position), hold=hold,
                                   view=view, source=panel)
 
+    def page_mixer_dials(self, view, position):
+        if not view.mixer_dials.choose_page(position):
+            return
+        view.clear_presses()
+        if panel := self.panel_for_view(view):
+            panel.cancel_inputs()
+        self.sync_deck_controls()
+
     def route_control(self, group, index, mode, value, held, *, panel=None, device=None):
         view = device or self.deck_view
         profile, page = self.deck_position(view)
         sdk_id = view.sdk_id
         if group == "dials":
-            page = profile.dial_source(page, index)
+            page = self.deck_controls(view, profile, page)
             stack = page.dial_stacks.get(str(index))
             if mode == "layer":
                 if stack and stack.routed:
@@ -8021,6 +8082,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "audio_mixer":
             self.set_application_mixer(True, device=view, settings=binding.settings)
             return None
+        if binding.kind == "audio_mixer_channel":
+            raise ValueError("Assign the mixer channel directly to a dial’s press action")
         if binding.kind == "media_rack":
             media = replace(binding, settings={**binding.settings, "media_direct": True})
             rack = NativeRack("Media controls", lambda layout: media_rack(layout, media.settings), media=media)
@@ -8645,7 +8708,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.sync_screensaver(view)
                 return
             profile, current = self.deck_position(view)
-            page = profile.visible_page(current)
+            page = self.deck_controls(view, profile, current)
             display = replace(page,
                               keys={k: self.display_key(k, b, view=sdk_id, hardware=True)
                                     for k, b in page.keys.items()})

@@ -1,12 +1,33 @@
 import unittest
 
-from streamlux.audio_mixer import ApplicationMixer, mixer_channels, mixer_step_key
+from streamlux.audio_mixer import ApplicationMixer, MixerDialGroup, mixer_channels, mixer_dial_slots, mixer_step_key
 from streamlux.audio_monitor import audio_target
 from streamlux.hardware import PREVIEWS, Layout
 from streamlux.infobar import read_infobar
+from streamlux.model import Binding, Page
 
 
 class ApplicationMixerTest(unittest.TestCase):
+    def test_mixer_dials_keep_the_original_keys_and_explicit_turns(self):
+        layout = PREVIEWS[0]
+        home_key = Binding("page", "Home", "home")
+        explicit = Binding("brightness", value="5")
+        page = Page("Audio", keys={"0,0": home_key}, dials={
+            "0:press": Binding("audio_mixer_channel"), "1:press": Binding("audio_mixer_channel"),
+            "2:press": Binding("audio_mixer_channel"), "2:ccw": explicit, "3:cw": Binding("volume", value="2"),
+        })
+        group = MixerDialGroup(("profile", page.id), mixer_dial_slots(page, layout))
+        group.update(layout, {"a": ("Browser", "app.Browser"), "b": ("Game", "app.Game")}, None)
+        visible = group.controls(page)
+        self.assertIs(visible.keys["0,0"], home_key)
+        self.assertIs(visible.dials["2:ccw"], explicit)
+        self.assertEqual(audio_target(visible.dials["1:cw"]), "a")
+        self.assertEqual(audio_target(visible.dials["0:press"]), ("input", ""))
+        self.assertEqual(group.pages, 2)
+        self.assertTrue(group.choose_page(1))
+        self.assertEqual(audio_target(group.controls(page).dials["1:ccw"]), "b")
+        self.assertEqual(page.dials["1:press"].kind, "audio_mixer_channel")
+
     def test_system_volume_has_its_own_stable_slot_and_uses_the_mixer_step(self):
         mixer = ApplicationMixer(include_system=True, step=7)
         mixer.update(PREVIEWS[0], {}, "No apps playing audio")

@@ -214,6 +214,8 @@ def key_actions(state, names):
 def dial_bindings(action, index, room):
     plugin, name, identity = action_name(action)
     settings = as_object(action.get("settings"))
+    if plugin == "VolumeStreamDeckPlus" and name == "MixerDial":
+        return {"press": Binding("audio_mixer_channel")}
     if plugin == "SpotifyDeck" and name == "SpotifyDial":
         role = text(settings.get("role"))
         if role in ("", "auto") and index < len(SPOTIFY_ROLES):
@@ -276,6 +278,9 @@ def populate_page(page, data, names, archive, images):
             plugin, name, identity = action_name(action)
             rack = RACK_ACTIONS.get(name)
             if rack and rack[0] == plugin:
+                if name == "MixerRack" and any(item.kind == "audio_mixer_channel" for item in page.dials.values()):
+                    notes.append(f"{page.name} · Use the mixer dials to adjust audio without leaving the page.")
+                    continue
                 if not any(item.kind == rack[1] for item in page.dials.values()) and name != "RoomRack":
                     settings = SPOTIFY.copy() if name == "SpotifyRack" else {}
                     if name == "MixerRack":

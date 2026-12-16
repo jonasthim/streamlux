@@ -1,8 +1,9 @@
 """Build transient deck pages for the current playback applications."""
 
 from collections import Counter
+from dataclasses import replace
 
-from .model import Binding, Page, Profile
+from .model import DIAL_MODES, Binding, Page, Profile
 
 MIXER_TITLE = "Application mixer"
 DEFAULT_MIXER_STEP = 5
@@ -54,6 +55,52 @@ def key_groups(layout):
     return [(index, index + 1, index + 2)
             for row in range(layout.rows)
             for index in range(row * layout.columns, min((row + 1) * layout.columns, usable) - 2, 3)]
+
+
+def mixer_dial_slots(page, layout):
+    return tuple(index for index in range(layout.dials)
+                 if str(index) not in page.dial_stacks
+                 and (binding := page.dial_binding(index, "press")) is not None
+                 and binding.kind == "audio_mixer_channel")
+
+
+class MixerDialGroup:
+    """Keep the mixer on selected dials while the original page's keys stay active."""
+
+    def __init__(self, context, slots):
+        self.context, self.slots = context, slots
+        self.mixer = ApplicationMixer(include_system=True, include_microphone=True)
+
+    def update(self, layout, applications, status, *, solo=""):
+        count = len(self.slots)
+        layout = replace(layout, dials=count, columns=max(layout.columns, count + 3))
+        return self.mixer.update(layout, applications, status, solo=solo)
+
+    @property
+    def position(self):
+        return self.mixer.profile.pages.index(self.mixer.profile.page)
+
+    @property
+    def pages(self):
+        return len(self.mixer.profile.pages)
+
+    def choose_page(self, position):
+        if self.position == position or not 0 <= position < self.pages:
+            return False
+        self.mixer.profile.page_id = self.mixer.profile.pages[position].id
+        return True
+
+    def controls(self, page):
+        dials = page.dials.copy()
+        current = self.mixer.profile.page
+        for source, target in enumerate(self.slots):
+            dials.pop(f"{target}:press", None)
+            for mode in DIAL_MODES:
+                address = f"{target}:{mode}"
+                existing = dials.get(address)
+                if (existing is None or existing.kind == "empty") and (binding := current.dial_binding(source, mode)):
+                    dials[address] = binding
+        return replace(page, dials=dials)
 
 
 class ApplicationMixer:

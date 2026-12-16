@@ -14,6 +14,7 @@ class PanelDialScrollTest(unittest.TestCase):
         self.profile = Profile("Test")
         self.page = self.profile.page
         self.owner.deck_position.return_value = (self.profile, self.page)
+        self.owner.deck_controls.side_effect = lambda _view, profile, page: profile.visible_page(page)
         self.panel = SimpleNamespace(view=SimpleNamespace(sdk_id="test-deck"), owner=self.owner)
 
     def scroll(self, dy, index=1, *, dx=0):

@@ -695,7 +695,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             return False
         mode = "cw" if ticks > 0 else "ccw"
         profile, page = self.owner.deck_position(self.view)
-        source = profile.dial_source(page, index)
+        source = self.owner.deck_controls(self.view, profile, page)
         stack = source.dial_stacks.get(str(index))
         if stack and stack.wheel:
             scrolls = len(stack.layers) > 1
@@ -858,7 +858,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         if target is None or (target is not middle and not target.is_ancestor(middle)):
             return
         profile, page = self.owner.deck_position(self.view)
-        source = profile.dial_source(page, index)
+        source = self.owner.deck_controls(self.view, profile, page)
         stack = source.dial_stacks.get(str(index))
         if stack is not None:
             if stack.wheel or stack.routed:
@@ -894,7 +894,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         owner = self.owner
         view = self.view
         profile, page = owner.deck_position(view)
-        controls = profile.visible_page(page)
+        controls = owner.deck_controls(view, profile, page)
         context = self.current_context
         layout = context[2]
         if context != self.context:
@@ -946,9 +946,11 @@ class ControlPanel(Gtk.ApplicationWindow):
                 touch.set_sensitive(bool(action))
         self.paint_keys(controls, now)
         rack = view.mixer
-        mixer = isinstance(rack, ApplicationMixer)
+        standalone_mixer = isinstance(rack, ApplicationMixer)
         media_labels = owner.media.strip_labels(rack.media) if isinstance(rack, NativeRack) and rack.media else ()
         for index in range(layout.dials):
+            mixer_dials = view.mixer_dials if view.mixer_dials is not None and index in view.mixer_dials.slots else None
+            mixer = standalone_mixer or mixer_dials is not None
             address = f"{index}:press"
             binding = controls.dial_binding(index, "press")
             descriptions = owner.plugins.dial_trigger_descriptions(address, binding, view=view.sdk_id)
@@ -973,7 +975,9 @@ class ControlPanel(Gtk.ApplicationWindow):
                         description = f"{audio_title(binding)} · {reading.summary}\nTap to {operation.lower()}"
                         if has_native_dial_hold(binding):
                             description += " · Hold to toggle solo"
-                    if len(siblings) > 1:
+                    if mixer_dials is not None and mixer_dials.pages > 1:
+                        description += f"\nMixer page {mixer_dials.position + 1} of {mixer_dials.pages} · Tap the bottom bar to browse"
+                    elif standalone_mixer and len(siblings) > 1:
                         description += f"\nMixer page {position + 1} of {len(siblings)}"
                 elif frame is not None and not encoder and binding is not None:
                     description = f"Tap {name.lower()} · {ACTIONS[binding.kind][0]}"
@@ -1005,7 +1009,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             if feedback.get_tooltip_text() != description:
                 feedback.set_tooltip_text(description)
                 feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
-            feedback.set_sensitive(not mixer or binding is not None)
+            feedback.set_sensitive(not mixer or binding is not None or mixer_dials is not None and mixer_dials.pages > 1)
             feedback.set_visible(encoder or frame is not None or tap is not None)
         self.schedule_artwork()
         return GLib.SOURCE_REMOVE

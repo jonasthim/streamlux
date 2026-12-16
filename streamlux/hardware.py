@@ -72,7 +72,7 @@ SYMBOLS = {
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
     "media_seek": "⇆", "media_volume": "♪", "media_mute": "×", "media_shuffle": "⇄", "media_repeat": "↻",
     "media_now_playing": "♫", "media_cover": "◉", "media_rack": "♫",
-    "audio_app": "♪", "audio_mixer": "≋", OUTPUT_CYCLE: "⇄", "toggle_panel": "▦",
+    "audio_app": "♪", "audio_mixer": "≋", "audio_mixer_channel": "≋", OUTPUT_CYCLE: "⇄", "toggle_panel": "▦",
     "brightness": "☀", "set_brightness": "☀", "sleep_deck": "☾", "page": "▣", "switch_profile": "▣",
     "next": "→", "previous": "←", "page_history": "↶", "page_home": "⌂",
     "session_lock": "◆", "screen_off": "□", "keep_awake": "☀", "session_sleep": "☾",
