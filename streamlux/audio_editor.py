@@ -9,7 +9,7 @@ from .audio_devices import (
     OPERATIONS,
     audio_adjustment,
 )
-from .audio_mixer import CHANNEL_MODES, mixer_channels
+from .audio_mixer import CHANNEL_MODES, mixer_channels, mixer_step
 from .audio_monitor import AudioMonitor, CHECKING
 from .volume_controller import ELGATO_VOLUME_ACTION, manual_volume_name, original_volume_action
 
@@ -81,6 +81,39 @@ class MixerChannels(Gtk.Button):
         dialog.connect("unmap", lambda _: monitor.watch(set()))
         dialog.connect("response", close)
         dialog.present()
+
+
+class MixerOptions(Gtk.Box):
+    def __init__(self, settings, *, on_page=False):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        if on_page:
+            self.append(Gtk.Label(label="These settings apply to the mixer dials on this page.",
+                                  xalign=0, wrap=True, css_classes=["muted"]))
+        self.system = Gtk.CheckButton(label="Include system volume",
+                                      active=settings.get("mixer_include_system", on_page) is True)
+        self.microphone = Gtk.CheckButton(label="Include microphone",
+                                          active=settings.get("mixer_include_microphone", on_page) is True)
+        self.active_only = Gtk.CheckButton(label="Show only apps with active playback",
+                                           active=settings.get("mixer_active_only") is True)
+        self.active_only.set_tooltip_text("Each app keeps its slot until you exit the mixer.")
+        self.channels = MixerChannels(settings)
+        self.step = Gtk.SpinButton.new_with_range(1, 25, 1)
+        self.step.set_value(mixer_step(settings))
+        self.step.update_property([Gtk.AccessibleProperty.LABEL], ["Volume step (%)"])
+        for field in (self.system, self.microphone, self.active_only, self.channels):
+            self.append(field)
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label="Volume step (%)"))
+        row.append(self.step)
+        self.append(row)
+
+    def read(self):
+        self.step.update()
+        return {"mixer_include_system": self.system.get_active(),
+                "mixer_include_microphone": self.microphone.get_active(),
+                "mixer_active_only": self.active_only.get_active(),
+                "mixer_channels": self.channels.channels,
+                "mixer_step": self.step.get_value_as_int()}
 
 
 class AudioTarget(Gtk.Button):

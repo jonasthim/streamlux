@@ -67,14 +67,15 @@ def mixer_dial_slots(page, layout):
 class MixerDialGroup:
     """Keep the mixer on selected dials while the original page's keys stay active."""
 
-    def __init__(self, context, slots):
+    def __init__(self, context, slots, settings=None):
         self.context, self.slots = context, slots
-        self.mixer = ApplicationMixer(include_system=True, include_microphone=True)
+        self.settings = settings if settings is not None else {}
+        self.mixer = ApplicationMixer.from_settings(self.settings, include_devices=True)
 
-    def update(self, layout, applications, status, *, solo=""):
+    def update(self, layout, applications, status, *, playing=(), solo=""):
         count = len(self.slots)
         layout = replace(layout, dials=count, columns=max(layout.columns, count + 3))
-        return self.mixer.update(layout, applications, status, solo=solo)
+        return self.mixer.update(layout, applications, status, playing=playing, solo=solo)
 
     @property
     def position(self):
@@ -104,6 +105,13 @@ class MixerDialGroup:
 
 
 class ApplicationMixer:
+    @classmethod
+    def from_settings(cls, settings, *, include_devices=False):
+        return cls(include_system=settings.get("mixer_include_system", include_devices) is True,
+                   include_microphone=settings.get("mixer_include_microphone", include_devices) is True,
+                   step=mixer_step(settings), active_only=settings.get("mixer_active_only") is True,
+                   channels=mixer_channels(settings))
+
     def __init__(self, *, include_system=False, include_microphone=False, step=DEFAULT_MIXER_STEP, active_only=False,
                  channels=None):
         self.profile = Profile(MIXER_TITLE)

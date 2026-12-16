@@ -269,6 +269,9 @@ def fit_pinned_dials(profile, groups, target, place_dials, probe_dial):
 
 
 def portable_dial(page, index):
+    press = page.dials.get(f"{index}:press")
+    if page.mixer_settings and press is not None and press.kind == "audio_mixer_channel":
+        return False
     bindings = [page.dials[f"{index}:{mode}"] for mode in DIAL_MODES if f"{index}:{mode}" in page.dials]
     if stack := page.dial_stacks.get(index):
         bindings.extend(binding for layer in stack.layers for binding in layer.values())

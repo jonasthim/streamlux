@@ -145,6 +145,25 @@ class ProfileFittingTest(unittest.TestCase):
                                      "Timed · Dial 5 stays outside the selected layout.",
                                      "Timed · The Infobar stays outside the selected layout."])
 
+    def test_configured_mixer_dials_stay_on_the_page_that_owns_the_settings(self):
+        source = Profile("Mixer")
+        page = source.page
+        page.mixer_settings = {"mixer_step": 9, "mixer_include_microphone": False,
+                               "mixer_channels": {"Game": {"mode": "hidden", "label": "Game"}}}
+        page.dials = {"0:press": Binding("play"), "1:press": Binding("audio_mixer_channel"),
+                      "2:press": Binding("audio_mixer_channel"), "3:press": Binding("audio_mixer_channel")}
+        target = PREVIEW_MODELS["Stream Deck Studio"]
+
+        fitted, _, remaining = prepare_fitted_profile(Workspace(profiles=[source]), source, target)
+
+        root, more = fitted.pages
+        self.assertEqual(root.mixer_settings, page.mixer_settings)
+        self.assertEqual([root.dial_binding(index, "press").kind for index in range(2)],
+                         ["audio_mixer_channel", "audio_mixer_channel"])
+        self.assertEqual(more.dial_binding(0, "press").kind, "play")
+        self.assertFalse(more.mixer_settings)
+        self.assertEqual(remaining, ["Home · Dial 4 stays outside the selected layout."])
+
     def test_reuse_an_existing_folder_when_fitting_dials(self):
         source = Profile("Setup")
         home = source.page

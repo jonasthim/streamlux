@@ -75,8 +75,8 @@ from .audio_devices import (
     AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, missing_volume_turn, shared_volume_turn, volume_dial_bindings,
     volume_turns_match,
 )
-from .audio_editor import AudioField, MixerChannels
-from .audio_mixer import ApplicationMixer, MixerDialGroup, mixer_channels, mixer_dial_slots, mixer_step
+from .audio_editor import AudioField, MixerOptions
+from .audio_mixer import ApplicationMixer, MixerDialGroup, mixer_dial_slots
 from .audio_monitor import AudioMonitor, audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .classic_layout import (
     CLASSIC_REPLACEMENTS,
@@ -1112,13 +1112,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def set_application_mixer(self, enabled, *, show_panel=False, device=None, settings=None, rack=None):
         view = device or self.deck_view
         if enabled != (view.mixer is not None) or rack is not None:
-            options = settings or {}
             self.discard_mixer(view)
-            view.mixer = rack or (ApplicationMixer(include_system=options.get("mixer_include_system") is True,
-                                           include_microphone=options.get("mixer_include_microphone") is True,
-                                           step=mixer_step(options),
-                                           active_only=options.get("mixer_active_only") is True,
-                                           channels=mixer_channels(options)) if enabled else None)
+            view.mixer = rack or (ApplicationMixer.from_settings(settings or {}) if enabled else None)
             view.key_gestures.cancel()
             view.clear_presses()
             self.sequences.stop(deck_only=True, device=view)
@@ -1790,17 +1785,19 @@ class MainWindow(Gtk.ApplicationWindow):
         context = (profile.id, page.id)
         group = view.mixer_dials
         changed = False
-        if group is not None and (not slots or (group.context, group.slots) != (context, slots)):
+        if group is not None and (not slots or (group.context, group.slots) != (context, slots)
+                                  or group.settings != page.mixer_settings):
             self.release_mixer_solo(group.mixer)
             view.mixer_dials = group = None
             changed = True
         if not slots:
             return changed
         if group is None:
-            view.mixer_dials = group = MixerDialGroup(context, slots)
+            view.mixer_dials = group = MixerDialGroup(context, slots, page.mixer_settings)
         monitor = self.audio_monitor
         status = monitor.status.text if monitor.status else None
-        return group.update(layout, monitor.applications, status, solo=self.audio_devices.solo_target) or changed
+        return group.update(layout, monitor.applications, status, playing=monitor.playing,
+                            solo=self.audio_devices.solo_target) or changed
 
     def room_connection(self):
         hub = self.home_assistant
@@ -4619,27 +4616,11 @@ class MainWindow(Gtk.ApplicationWindow):
         audio = (AudioField(binding.value, binding.settings, application=binding.kind == "audio_app")
                  if binding.kind in AUDIO_KINDS else AudioField(adjust_only=setup_volume))
         self.editor.append(audio)
-        mixer_options = box(True, 8)
-        mixer_system = Gtk.CheckButton(label="Include system volume",
-                                       active=binding.settings.get("mixer_include_system") is True)
-        mixer_options.append(mixer_system)
-        mixer_microphone = Gtk.CheckButton(label="Include microphone",
-                                           active=binding.settings.get("mixer_include_microphone") is True)
-        mixer_options.append(mixer_microphone)
-        mixer_active = Gtk.CheckButton(label="Show only apps with active playback",
-                                       active=binding.settings.get("mixer_active_only") is True)
-        mixer_active.set_tooltip_text("Each app keeps its slot until you exit the mixer.")
-        mixer_options.append(mixer_active)
-        mixer_channel_field = MixerChannels(binding.settings)
-        mixer_options.append(mixer_channel_field)
-        step_row = box(spacing=8)
-        step_row.append(label("Volume step (%)"))
-        mixer_amount = Gtk.SpinButton.new_with_range(1, 25, 1)
-        mixer_amount.set_value(mixer_step(binding.settings))
-        mixer_amount.update_property([Gtk.AccessibleProperty.LABEL], ["Volume step (%)"])
-        step_row.append(mixer_amount)
-        mixer_options.append(step_row)
+        mixer_options = MixerOptions(binding.settings)
+        page_mixer_options = MixerOptions(self.page.mixer_settings, on_page=True)
+        initial_page_mixer_settings = page_mixer_options.read()
         self.editor.append(mixer_options)
+        self.editor.append(page_mixer_options)
         linked_turn = None
         shared_volume = shared_volume_turn(existing)
         paired_volume = volume_turns_match(existing)
@@ -5050,6 +5031,7 @@ class MainWindow(Gtk.ApplicationWindow):
             sound.set_visible(kind == "sound")
             audio.set_visible(kind in AUDIO_KINDS)
             mixer_options.set_visible(kind == "audio_mixer")
+            page_mixer_options.set_visible(kind == "audio_mixer_channel")
             if kind in AUDIO_KINDS:
                 audio.set_application(kind == "audio_app")
             operation = audio.operations[audio.operation.get_selected()]
@@ -5239,14 +5221,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 if kind == "audio_app":
                     display_title = display_title or action_settings["audio_label"]
             elif kind == "audio_mixer":
-                mixer_amount.update()
-                action_settings = {"mixer_include_system": mixer_system.get_active(),
-                                   "mixer_include_microphone": mixer_microphone.get_active(),
-                                   "mixer_step": mixer_amount.get_value_as_int()}
-                if mixer_active.get_active():
-                    action_settings["mixer_active_only"] = True
-                if mixer_channel_field.channels:
-                    action_settings["mixer_channels"] = mixer_channel_field.channels
+                action_settings = mixer_options.read()
             elif kind == "media_dial":
                 role = MEDIA_DIAL_ROLES[media_role.get_selected()]
                 action_settings = {**media.read(), "media_dial_role": role}
@@ -5541,7 +5516,13 @@ class MainWindow(Gtk.ApplicationWindow):
                     return
                 replace_turns = (kind == "media_dial" and media_replace_turns.get_visible()
                                  and media_replace_turns.get_active())
-                if updated == binding and not replace_turns:
+                page_mixer_changed = False
+                if kind == "audio_mixer_channel":
+                    options = page_mixer_options.read()
+                    if options != initial_page_mixer_settings:
+                        self.page.mixer_settings = options
+                        page_mixer_changed = True
+                if updated == binding and not (replace_turns or page_mixer_changed):
                     return
                 if replace_turns:
                     for mode in ("cw", "ccw"):

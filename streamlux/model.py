@@ -356,6 +356,7 @@ class Page:
     infobar: Binding | None = None
     folder_exit_ms: int | None = None
     icon: str = ""
+    mixer_settings: dict = field(default_factory=dict)
 
     def binding_maps(self):
         yield self.keys
@@ -552,7 +553,11 @@ def read_page(page):
     icon = page.get("icon", "")
     if not isinstance(icon, str) or (icon and IMAGE_ID.fullmatch(icon) is None):
         raise ValueError("Invalid page icon reference")
-    return Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks, infobar, exit_delay, icon)
+    mixer_settings = page.get("mixer_settings", {})
+    if not isinstance(mixer_settings, dict):
+        raise ValueError("Invalid page mixer settings")
+    return Page(page["name"], page["id"], keys, dials, page.get("parent", ""), dial_stacks,
+                infobar, exit_delay, icon, mixer_settings)
 
 
 @dataclass(frozen=True)
