@@ -34,7 +34,8 @@ class StreamControllerImportTest(unittest.TestCase):
             "2x0": control(action("ClaudeCodeDeck", "SessionKey", slot="3")),
             "3x0": control(action("HomeAssistantDeck", "RoomKey", area="card:living_room")),
             "4x0": control({"id": "other::Action"}),
-        }}
+        }, "dials": {"2": control(action("HomeAssistantDeck", "RoomDial"))},
+            "touchscreens": {"sd-plus": control(action("HomeAssistantDeck", "RoomRack"))}}
         spotify = action("SpotifyDeck", "PlayPause")
         nav = {**action("DeckNavigation", "GoBack"), "event-assignments": {"Key Hold Start": "legacy"}}
         audio = {"keys": {"0x0": control(spotify, nav)}, "dials": {
@@ -63,6 +64,9 @@ class StreamControllerImportTest(unittest.TestCase):
             self.assertEqual(default.keys["1,0"].settings, {"focus_existing": True})
             self.assertEqual(default.keys["2,0"].settings, {"claude_slot": 3})
             self.assertEqual(default.keys["3,0"].value, "card:living_room")
+            self.assertEqual(default.dials["2:press"].kind, "ha_room_channel")
+            self.assertEqual(default.dials["2:press"].value, "card:living_room")
+            self.assertTrue(any("Room keys select" in message for message in notes))
             self.assertEqual(default.keys["4,0"].kind, "unavailable")
             self.assertEqual([step.kind for step in mixer.keys["0,0"].steps], ["play", "empty", "page_history"])
             self.assertEqual([mixer.dials[f"0:{slot}"].kind for slot in ("ccw", "press", "cw")],

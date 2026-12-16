@@ -32,7 +32,7 @@ RACK_ACTIONS = {
     "MixerRack": ("VolumeStreamDeckPlus", "audio_mixer", "MixerDial", "Open application mixer"),
     "SpotifyRack": ("SpotifyDeck", "media_rack", "SpotifyDial", "Open Spotify controls"),
     "SessionRack": ("ClaudeCodeDeck", "claude_rack", "SessionDial", "Open Claude Code sessions"),
-    "RoomRack": ("HomeAssistantDeck", "ha_room", "RoomDial", "Open Home Assistant room"),
+    "RoomRack": ("HomeAssistantDeck", "ha_room_channel", "RoomDial", "Open Home Assistant room"),
 }
 SPOTIFY_ROLES = {
     "track": ("prev_track", "media_now_playing", "next_track"),
@@ -216,6 +216,8 @@ def dial_bindings(action, index, room):
     settings = as_object(action.get("settings"))
     if plugin == "VolumeStreamDeckPlus" and name == "MixerDial":
         return {"press": Binding("audio_mixer_channel")}
+    if plugin == "HomeAssistantDeck" and name == "RoomDial":
+        return {"press": Binding("ha_room_channel", value=room)}
     if plugin == "SpotifyDeck" and name == "SpotifyDial":
         role = text(settings.get("role"))
         if role in ("", "auto") and index < len(SPOTIFY_ROLES):
@@ -226,7 +228,7 @@ def dial_bindings(action, index, room):
                     for trigger, kind in zip(("ccw", "press", "cw"), SPOTIFY_ROLES[role], strict=True)}
     for rack_plugin, kind, dial, title in RACK_ACTIONS.values():
         if (rack_plugin, dial) == (plugin, name) and dial != "SpotifyDial":
-            return {"press": Binding(kind, title, room if kind == "ha_room" else "",
+            return {"press": Binding(kind, title,
                                      settings={"mixer_include_system": True, "mixer_include_microphone": True}
                                      if kind == "audio_mixer" else {})}
     return {"press": Binding("unavailable", name or identity, identity)}
@@ -283,6 +285,9 @@ def populate_page(page, data, names, archive, images):
                     continue
                 if name == "SpotifyRack" and any(item.settings.get("media_dial_role") for item in page.dials.values()):
                     notes.append(f"{page.name} · The Spotify dials and live strip stay on this page.")
+                    continue
+                if name == "RoomRack" and any(item.kind == "ha_room_channel" for item in page.dials.values()):
+                    notes.append(f"{page.name} · Room keys select the lights and switches on this page’s dials.")
                     continue
                 if not any(item.kind == rack[1] for item in page.dials.values()) and name != "RoomRack":
                     settings = SPOTIFY.copy() if name == "SpotifyRack" else {}

@@ -1,4 +1,6 @@
-"""Temporary native control pages assembled for the selected deck layout."""
+"""Temporary native controls assembled for the selected deck layout."""
+
+from dataclasses import replace
 
 from gi.repository import GLib
 
@@ -95,6 +97,70 @@ def build_rack(layout, title, entries, *, dial_controls=False):
 
 def assign_key(page, layout, index, binding):
     page.keys[layout.key_address_at(index)] = binding
+
+
+def room_dial_config(page, count):
+    room_keys = {item.value for binding in page.keys.values() for item in binding.walk() if item.kind == "ha_room"}
+    slots, default = [], ""
+    for index in range(count):
+        if str(index) in page.dial_stacks or (binding := page.dial_binding(index, "press")) is None:
+            continue
+        # Older imports used an ordinary room action with this fixed caption on their dials.
+        old_import = (binding.kind == "ha_room" and binding.title == "Open Home Assistant room"
+                      and binding.value in room_keys and not binding.image and not binding.settings
+                      and all(page.dial_binding(index, mode) is None for mode in ("ccw", "cw")))
+        if binding.kind == "ha_room_channel" or old_import:
+            slots.append(index)
+            default = default or binding.value
+    return tuple(slots), default
+
+
+class RoomDialGroup:
+    def __init__(self, context, slots, default, connection):
+        self.context, self.slots, self.default, self.connection = context, slots, default, connection
+        self.position = 0
+        self.entries = ()
+        self.target = self.room = ""
+        self.status = "Choose a room" if all(connection[:2]) else "Connect in Settings"
+        self.request = None
+
+    def begin(self, target):
+        self.target = self.room = target
+        self.status = "Loading…"
+        self.entries = ()
+        self.position = 0
+        self.request = object()
+        return self.request
+
+    def show(self, room, entities, label, error):
+        self.request = None
+        self.room = room or self.target
+        self.entries = tuple(dials for _, dials in room_entries(entities, label))
+        self.status = error or ("No lights or switches" if not self.entries else "")
+
+    @property
+    def pages(self):
+        return max(1, (len(self.entries) + len(self.slots) - 1) // len(self.slots))
+
+    def choose_page(self, position):
+        if self.position == position or not 0 <= position < self.pages:
+            return False
+        self.position = position
+        return True
+
+    def controls(self, page):
+        dials = page.dials.copy()
+        offset = self.position * len(self.slots)
+        current = self.entries[offset:offset + len(self.slots)]
+        for index in self.slots:
+            dials.pop(f"{index}:press", None)
+        for index, actions in zip(self.slots, current):
+            for mode, binding in actions.items():
+                address = f"{index}:{mode}"
+                explicit = dials.get(address)
+                if explicit is None or explicit.kind == "empty":
+                    dials[address] = binding
+        return replace(page, dials=dials)
 
 
 def media_rack(layout, settings):

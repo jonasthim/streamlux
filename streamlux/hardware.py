@@ -79,7 +79,7 @@ SYMBOLS = {
     "session_logout": "↗", "session_restart": "↻", "session_shutdown": "⏻",
     "ha_toggle": "◉", "ha_brightness": "☀", "ha_cycle": "↻", "ha_scene": "▦",
     "ha_on": "●", "ha_off": "○",
-    "ha_sensor": "◷", "ha_room": "⌂", "ha_room_toggle": "⌂",
+    "ha_sensor": "◷", "ha_room": "⌂", "ha_room_toggle": "⌂", "ha_room_channel": "⌂",
     "claude_session": "›_", "claude_continue": "→", "claude_usage": "▤", "claude_rack": "≡",
     "back": "↑", "sequence": "≡", "random_action": "⚄", "key_gestures": "◇", "delay": "◷", "clock": "◷",
     "plugin": "◆", "unavailable": "!",
