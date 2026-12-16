@@ -807,7 +807,7 @@ def exercise_claude_usage(win, deck, origin, wait_until, session):
     from dataclasses import replace
 
     from streamlux.model import Binding
-    from streamlux.ui import GLib
+    from streamlux.ui import GLib, Gtk
 
     saved = origin.keys.get("0,0")
     origin.keys["0,0"] = Binding("claude_usage", "My usage")
@@ -835,6 +835,31 @@ def exercise_claude_usage(win, deck, origin, wait_until, session):
         win.on_panel_input(panel, "keys", 0, "press", True)
         win.on_panel_input(panel, "keys", 0, "press", False)
         wait_until(lambda: any(message.startswith("5,200 recent output tokens") for message, _ in win.activity))
+        selected = replace(recorded, identity="7d22d016-3918-4dd4-9255-6d3ecdcc1eca", title="Mixer fixture",
+                           tokens=712, input_tokens=14_250, processes=())
+        win.claude_sessions.sessions = (*win.claude_sessions.sessions, selected)
+        win.pick("keys", "0,0")
+        controls = list(win.editor)
+        next(widget for widget in controls if isinstance(widget, Gtk.Button)
+             and widget.get_label() == "Choose session").emit("clicked")
+        dialog = next(item for item in Gtk.Window.list_toplevels() if item.get_title() == "Choose Claude Code session")
+        picker = next(widget for content in dialog.get_content_area() for widget in content
+                      if isinstance(widget, Gtk.DropDown))
+        wait_until(lambda: picker.get_model() is not None)
+        assert picker.get_model().get_string(0) == "All recent sessions"
+        picker.set_selected(2)
+        dialog.response(Gtk.ResponseType.OK)
+        next(widget for widget in controls if isinstance(widget, Gtk.Button)
+             and widget.get_label() == "Save binding").emit("clicked")
+        assert win.store.load().profile.page.keys["0,0"].value == selected.identity
+        summary = "Mixer fixture · Saved · 712 recent output tokens"
+        wait_until(lambda: summary in key.get_tooltip_text())
+        win.on_panel_input(panel, "keys", 0, "press", True)
+        win.on_panel_input(panel, "keys", 0, "press", False)
+        wait_until(lambda: any(message.startswith(summary) for message, _ in win.activity))
+        win.claude_sessions.sessions = (recorded,)
+        win.refresh_claude_sessions()
+        wait_until(lambda: "Selected Claude Code session is unavailable" in key.get_tooltip_text())
         win.close_control_panel(panel)
 
     if saved is not None:
@@ -842,7 +867,7 @@ def exercise_claude_usage(win, deck, origin, wait_until, session):
     else:
         origin.keys.pop("0,0", None)
     win.sync_deck_controls()
-    print("Claude usage showed live output, input and waiting counts on the panel and deck")
+    print("Claude usage showed live totals and could be scoped to a specific local session")
 
 
 def exercise_inline_claude(win, deck, origin, wait_until, waiting):

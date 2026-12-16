@@ -14,7 +14,9 @@ from streamlux.audio_monitor import AudioReading
 from streamlux.claude_sessions import (
     ClaudeSession, ClaudeSessions, claude_usage_reading, decode_session, focus_claude_x11, scan_sessions, session_pids,
 )
+from streamlux.hardware import paint_key
 from streamlux.home_assistant import HomeAssistant, Soup, dashboard_rooms
+from streamlux.model import Binding
 from streamlux.native_strip import ClaudeStrip, MediaStrip, mixer_segment
 
 
@@ -373,6 +375,31 @@ class ClaudeSessionTests(unittest.TestCase):
         self.assertIn("Release work used 40,250 input tokens", report.summary)
         self.assertEqual(claude_usage_reading((saved,)).lines, ("500 out", "0 running"))
 
+    def test_usage_can_follow_a_session_or_the_newest_measured_request(self):
+        waiting = ClaudeSession("waiting", "Release work", "/tmp", "Waiting", "Which branch?", 4800, 900,
+                                ((21, "fixture"),), 40_250, 300.0)
+        working = replace(waiting, identity="working", title="Mixer work", state="Working", tokens=3,
+                          input_tokens=100, input_recorded_at=600.0)
+        saved = replace(waiting, identity="saved", title="Previous work", processes=(), tokens=500)
+        sessions = (waiting, working, saved)
+        all_usage = claude_usage_reading(sessions)
+        self.assertEqual(all_usage.lines, ("5.3k out", "100 input", "1 waiting"))
+        self.assertIn("Mixer work used 100 input tokens", all_usage.summary)
+        self.assertEqual(claude_usage_reading(sessions, "WAITING").lines, ("4.8k out", "40k input", "Waiting"))
+        saved_usage = claude_usage_reading(sessions, "saved")
+        self.assertEqual(saved_usage.lines, ("500 out", "40k input", "Saved"))
+        self.assertIn("Previous work · Saved · 500 recent output tokens", saved_usage.summary)
+        self.assertEqual(claude_usage_reading(sessions, "unknown").summary, "Selected Claude Code session is unavailable")
+
+    def test_usage_key_uses_the_short_caption_at_72_pixels(self):
+        reading = claude_usage_reading(())
+
+        def image(title):
+            return paint_key((72, 72), Binding("claude_usage", title), Path("."), telemetry=reading).tobytes()
+
+        self.assertEqual(image(""), image("Claude usage"))
+        self.assertNotEqual(image(""), image("My custom label"))
+
     def test_running_slots_hold_session_positions_and_fill_vacancies(self):
         sessions = ClaudeSessions(lambda: None)
         first = ClaudeSession("first", "First", "/tmp", "Working", "", 0, 0, ((21, "fixture"),))
@@ -449,14 +476,16 @@ class ClaudeSessionTests(unittest.TestCase):
             parent = Path(directory) / "projects" / "example"
             parent.mkdir(parents=True)
             transcript = parent / "30458b02-a38e-4e78-9ff2-b2b1ef349070.jsonl"
-            question = {"type": "assistant", "cwd": "/tmp/example", "message": {
+            question = {"type": "assistant", "cwd": "/tmp/example", "timestamp": "2026-12-16T17:00:00Z", "message": {
                 "id": "reply", "usage": {"output_tokens": 12, "input_tokens": 100,
                                          "cache_read_input_tokens": 500, "cache_creation_input_tokens": 300}, "content": [
                     {"type": "tool_use", "name": "AskUserQuestion", "id": "ask",
                      "input": {"questions": [{"question": "Which branch?"}]}},
                 ],
             }}
-            duplicate = {**question, "message": {**question["message"], "usage": {"output_tokens": 12, "input_tokens": 10}}}
+            duplicate = {**question, "timestamp": "2026-12-16T17:01:00Z", "message": {
+                **question["message"], "usage": {"output_tokens": 12, "input_tokens": 10},
+            }}
             transcript.write_text("\n".join(map(json.dumps, [question, duplicate, {
                 "type": "custom-title", "customTitle": "Release work",
             }])) + "\n")
@@ -470,6 +499,7 @@ class ClaudeSessionTests(unittest.TestCase):
             self.assertEqual((session.title, session.state, session.question, session.tokens),
                              ("Release work", "Waiting", "Which branch?", 29))
             self.assertEqual(session.input_tokens, 900)
+            self.assertEqual(session.input_recorded_at, 1797440400)
             with transcript.open("a") as file:
                 file.write(json.dumps({"type": "user", "message": {"content": [
                     {"type": "tool_result", "tool_use_id": "ask"},

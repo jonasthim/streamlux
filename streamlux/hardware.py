@@ -12,6 +12,7 @@ from . import clocks, countdowns
 from .action_status import paint_status
 from .actions import (
     ACTIONS,
+    CLAUDE_USAGE_CAPTION,
     COLORS,
     SWITCH_FACE_KINDS,
     dial_artwork_face,
@@ -317,7 +318,8 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
             y = body_top + (index + .5) * body_height / len(lines)
             draw.text((width / 2, y), fit(draw, line, width - 6, face), font=face, fill=foreground, anchor="mm")
         if binding.show_title:
-            paint_caption(draw, size, binding, binding.title or label, height * .86, max(9, width // 8),
+            caption = binding.title or (CLAUDE_USAGE_CAPTION if binding.kind == "claude_usage" else label)
+            paint_caption(draw, size, binding, caption, height * .86, max(9, width // 8),
                           caption_box=caption_box, backdrop=binding.image and caption_box is not None)
         return image
     if reading:
