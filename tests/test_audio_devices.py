@@ -1,9 +1,11 @@
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from streamlux.actions import command
 from streamlux.audio_devices import (
+    OUTPUT_CYCLE,
     AudioDevices,
     AudioNode,
     PlaybackStream,
@@ -27,6 +29,7 @@ from streamlux.audio_monitor import (
     summarize_application,
 )
 from streamlux.dial_presentation import dial_trigger_label
+from streamlux.hardware import paint_key
 from streamlux.model import Binding
 
 
@@ -174,6 +177,56 @@ class PlaybackApplicationsTest(unittest.TestCase):
         self.assertEqual(audio_key_title(Binding("volume", value="-5")), "Volume down")
         self.assertEqual(audio_key_title(Binding("mute")), "Toggle mute")
         self.assertEqual(audio_key_title(Binding("volume", "Quiet", "-5")), "Quiet")
+
+    def test_output_cycle_uses_default_sink_and_live_device_names(self):
+        outputs = [
+            {"id": identity, "type": "PipeWire:Interface:Node", "info": {"props": {
+                "media.class": media_class, "node.name": name, "node.description": label,
+            }}}
+            for identity, media_class, name, label in (
+                (40, "Audio/Sink", "hdmi", "Display"), (41, "Audio/Sink", "usb", "Speakers"),
+                (42, "Audio/Source", "capture", "Microphone"), (43, "Audio/Sink", "jack", "Headphones"),
+            )
+        ]
+        metadata = {"id": 44, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+                    "metadata": [{"subject": 0, "key": "default.audio.sink", "value": {"name": "hdmi"}}]}
+        binding = Binding(OUTPUT_CYCLE)
+        monitor = AudioMonitor(lambda: None)
+        monitor.targets = {audio_target(binding)}
+        monitor.apply_batch([*outputs, metadata])
+        monitor.publish_graph()
+        display = audio_reading(binding, monitor.readings)
+        self.assertEqual(display, AudioReading("Display", "mint"))
+        metadata = {**metadata, "metadata": [{"subject": 0, "key": "default.audio.sink", "value": '{"name":"usb"}'}]}
+        self.assertTrue(monitor.apply_batch([metadata]))
+        monitor.publish_graph()
+        speakers = audio_reading(binding, monitor.readings)
+        self.assertEqual(speakers, AudioReading("Speakers", "mint"))
+        self.assertNotEqual(paint_key((72, 72), binding, Path(), audio=display).tobytes(),
+                            paint_key((72, 72), binding, Path(), audio=speakers).tobytes())
+
+        devices = AudioDevices()
+        graph = json.dumps([*outputs, metadata])
+        commands, replies = [], []
+
+        def process(args, received):
+            commands.append(args)
+            replies.append(received)
+
+        with patch("streamlux.audio_devices._process", side_effect=process), patch.object(devices, "schedule"):
+            for ticks, expected in ((1, 40), (-1, 43), (2, 43)):
+                devices.control(binding, ticks)
+                devices.advance()
+                self.assertEqual(commands[-1], ["pw-dump"])
+                replies.pop(0)(graph, None)
+                self.assertEqual(commands[-1], ["wpctl", "set-default", str(expected)])
+                replies.pop(0)("", None)
+            errors = []
+            devices.control(binding, 1).callback = errors.append
+            devices.advance()
+            replies.pop(0)(json.dumps([outputs[0], metadata]), None)
+            self.assertEqual(errors, ["Connect another audio output to switch"])
+            self.assertEqual(commands[-1], ["pw-dump"])
 
     def test_monitor_uses_current_device_nodes_and_ignores_stopped_reads(self):
         monitor = AudioMonitor(lambda: None)
