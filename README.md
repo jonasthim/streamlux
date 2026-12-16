@@ -237,6 +237,8 @@ Open the **Application mixer** from the toolbar, the desktop launcher, or a key 
 
 Enable **Show only apps with active playback** on a mixer key or dial to hide controls for apps with no running playback stream. Each app keeps its slot until you exit the mixer. Its controls return to that slot when playback resumes.
 
+Open **Application channels** on an **Open application mixer** binding to pin an app at either edge of the mixer or hide it. Start playback in an app to add it to the list. Pinned apps keep their dial slots across pages while there is room, and other apps remain available in the page rotation. Hidden apps still follow the mixer’s solo and restore behavior. Apply the changes and save the binding to keep them in the profile.
+
 **Place focused window** moves the active window to the left half or right half of its monitor, or maximizes it. It works on X11, KDE Plasma Wayland, and GNOME Shell 46 or 50 Wayland. On GNOME, use **Settings → Application profiles → Install GNOME integration**, then sign out and back in to load the installed extension.
 
 **Dial stacks** let one dial control several things. Select a dial and choose **Create dial stack**. Add layers and assign clockwise, counterclockwise, and tap actions to each. Press the physical dial or the on-screen dial to switch layers. Tap the physical strip or use the action button above the on-screen dial to run the active layer's tap action. **Show layer position** displays the active layer on the strip and in the on-screen controls alongside live readings or plugin artwork.

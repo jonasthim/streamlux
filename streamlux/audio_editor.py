@@ -9,8 +9,78 @@ from .audio_devices import (
     OPERATIONS,
     audio_adjustment,
 )
+from .audio_mixer import CHANNEL_MODES, mixer_channels
 from .audio_monitor import AudioMonitor, CHECKING
 from .volume_controller import ELGATO_VOLUME_ACTION, manual_volume_name, original_volume_action
+
+
+class MixerChannels(Gtk.Button):
+    def __init__(self, settings):
+        super().__init__(label="Application channels…", css_classes=["quiet"])
+        self.channels = mixer_channels(settings)
+        self.connect("clicked", self.choose)
+
+    def choose(self, _button):
+        owner = self.get_root()
+        dialog = Gtk.Dialog(title="Application mixer channels", transient_for=owner, modal=True,
+                            default_width=510, default_height=420)
+        dialog.add_css_class("streamlux")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Apply", Gtk.ResponseType.OK)
+        content = dialog.get_content_area()
+        content.add_css_class("dialog-body")
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER, child=rows)
+        content.append(scroll)
+        status = Gtk.Label(label="Looking for applications playing audio…", xalign=0, wrap=True, css_classes=["subtle"])
+        content.append(status)
+        applications = {}
+        modes = tuple(CHANNEL_MODES)
+
+        def add_row(identity, name, mode="flow"):
+            row = Gtk.Box(spacing=12)
+            title = Gtk.Label(label=name, wrap=True, xalign=0, hexpand=True)
+            choice = Gtk.DropDown.new_from_strings(list(CHANNEL_MODES.values()))
+            choice.set_selected(modes.index(mode))
+            choice.update_property([Gtk.AccessibleProperty.LABEL], [name])
+            row.append(title)
+            row.append(choice)
+            rows.append(row)
+            applications[identity] = title, choice
+
+        for identity, settings in self.channels.items():
+            add_row(identity, settings["label"], settings["mode"])
+
+        def refresh():
+            if monitor.status == CHECKING or not monitor.discover:
+                return
+            names = Counter(name for name, _ in monitor.applications.values())
+            entries = sorted(monitor.applications.items(), key=lambda item: (item[1][0].casefold(), item[0]))
+            for identity, (name, detail) in entries:
+                caption = f"{name} · {detail}" if names[name] > 1 and detail else name
+                if identity not in applications:
+                    add_row(identity, caption)
+                else:
+                    title, choice = applications[identity]
+                    if title.get_text() != caption:
+                        title.set_text(caption)
+                        choice.update_property([Gtk.AccessibleProperty.LABEL], [caption])
+            status.set_text(monitor.status.text if monitor.status else
+                            "Start audio in another app to add it to this list.")
+
+        def close(_dialog, response):
+            if response == Gtk.ResponseType.OK:
+                self.channels = {
+                    identity: {"mode": modes[choice.get_selected()], "label": title.get_text()}
+                    for identity, (title, choice) in applications.items() if choice.get_selected() in (1, 2, 3)
+                }
+            dialog.destroy()
+
+        monitor = AudioMonitor(refresh)
+        dialog.connect("map", lambda _: monitor.watch(set(), discover=True))
+        dialog.connect("unmap", lambda _: monitor.watch(set()))
+        dialog.connect("response", close)
+        dialog.present()
 
 
 class AudioTarget(Gtk.Button):

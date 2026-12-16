@@ -8,6 +8,23 @@ MIXER_TITLE = "Application mixer"
 DEFAULT_MIXER_STEP = 5
 SYSTEM_VOLUME = "System volume"
 MICROPHONE = "Microphone"
+CHANNEL_MODES = {
+    "flow": "Automatic",
+    "first": "Pin at start",
+    "last": "Pin at end",
+    "hidden": "Hide from mixer",
+}
+
+
+def mixer_channels(settings):
+    channels = settings.get("mixer_channels")
+    if not isinstance(channels, dict):
+        return {}
+    return {identity: {"mode": choice["mode"], "label": choice["label"]}
+            for identity, choice in channels.items()
+            if isinstance(identity, str) and identity and isinstance(choice, dict)
+            and isinstance(choice.get("mode"), str) and choice["mode"] in {"first", "last", "hidden"}
+            and isinstance(choice.get("label"), str) and choice["label"].strip()}
 
 
 def mixer_step(settings):
@@ -40,7 +57,8 @@ def key_groups(layout):
 
 
 class ApplicationMixer:
-    def __init__(self, *, include_system=False, include_microphone=False, step=DEFAULT_MIXER_STEP, active_only=False):
+    def __init__(self, *, include_system=False, include_microphone=False, step=DEFAULT_MIXER_STEP, active_only=False,
+                 channels=None):
         self.profile = Profile(MIXER_TITLE)
         self.layout = None
         self.roster = {}
@@ -49,14 +67,17 @@ class ApplicationMixer:
         self.include_microphone = include_microphone
         self.step = str(step)
         self.active_only = active_only
+        self.channels = channels or {}
         self.playing = frozenset() if active_only else None
         self.solo = ""
 
     def update(self, layout, applications, status, *, playing=(), solo=""):
         # A slot keeps its app throughout the mixer session, including playback interruptions.
-        playing = frozenset(playing) if self.active_only else None
-        if playing is not None:
-            applications = {key: info for key, info in applications.items() if key in playing}
+        hidden = {identity for identity, choice in self.channels.items() if choice["mode"] == "hidden"}
+        playing = frozenset(playing) - hidden if self.active_only else None
+        if hidden or playing is not None:
+            applications = {key: info for key, info in applications.items()
+                            if key not in hidden and (playing is None or key in playing)}
         entries = sorted(applications.items(), key=lambda item: (item[1][0].casefold(), item[0]))
         changed = (layout != self.layout or playing != self.playing or self.solo != solo
                    or any(self.roster.get(key) != info for key, info in entries))
@@ -91,25 +112,19 @@ class ApplicationMixer:
         applications = [
             (identity, self.channel_title(identity, label, detail if labels[label] > 1 else ""))
             if self.playing is None or identity in self.playing else None
-            for identity, (label, detail) in self.roster.items()
+            for identity, (label, detail) in self.roster.items() if identity not in self.channels
         ]
-        per_page = self.page_capacity(layout, capacity)
-        pinned = per_page < capacity
-        if not pinned and self.include_system:
-            applications.insert(0, (None, SYSTEM_VOLUME))
-        if not pinned and self.include_microphone:
-            applications.append(("input", MICROPHONE))
+        leading, trailing, overflow_first, overflow_last = self.channel_positions(layout, capacity)
+        per_page = capacity - len(leading) - len(trailing)
+        applications = [*overflow_first, *applications, *overflow_last]
         total = max(1, (len(applications) + per_page - 1) // per_page)
         empty_page = self.status or ("No apps playing on this page" if any(applications) else "No apps playing audio")
         pages = []
         for position in range(total):
             apps = applications[position * per_page:(position + 1) * per_page]
-            if pinned:
+            if leading or trailing:
                 apps += [None] * (per_page - len(apps))
-                if self.include_microphone:
-                    apps.insert(0, ("input", MICROPHONE))
-                if self.include_system:
-                    apps.insert(len(apps) if self.include_microphone else 0, (None, SYSTEM_VOLUME))
+                apps = [*leading, *apps, *trailing]
             has_apps = any(apps)
             page = Page(f"{position + 1} of {total}" if has_apps else empty_page)
             previous = Binding("previous", "Previous apps") if position else Binding()
@@ -154,8 +169,34 @@ class ApplicationMixer:
         return pages
 
     def page_capacity(self, layout, slots):
-        fixed = int(self.include_system) + int(self.include_microphone)
-        return slots - fixed if layout.dials and fixed < slots else slots
+        leading, trailing, _, _ = self.channel_positions(layout, slots)
+        return slots - len(leading) - len(trailing)
+
+    def channel_positions(self, layout, slots):
+        labels = Counter(label for label, _ in self.roster.values())
+        first, last = [], []
+        for identity, choice in self.channels.items():
+            mode = choice["mode"]
+            if mode == "hidden":
+                continue
+            label, detail = self.roster.get(identity, (choice["label"], ""))
+            channel = ((identity, self.channel_title(identity, label, detail if labels[label] > 1 else ""))
+                       if self.playing is None or identity in self.playing else None)
+            (first if mode == "first" else last).append(channel)
+
+        output = [(None, SYSTEM_VOLUME)] if self.include_system else []
+        microphone = [("input", MICROPHONE)] if self.include_microphone else []
+        devices = len(output) + len(microphone)
+        if not layout.dials or devices >= slots:
+            return [], [], [*output, *first], [*last, *microphone]
+
+        # Always keep a flowing slot. Extra pinned apps remain in the page rotation.
+        room = slots - devices - 1
+        first_count = min(room, len(first))
+        last_count = min(room - first_count, len(last))
+        leading = [*(microphone or output), *first[:first_count]]
+        trailing = [*last[:last_count], *(output if microphone else [])]
+        return leading, trailing, first[first_count:], last[last_count:]
 
     def channel_title(self, identity, label, detail):
         title = f"{label} · {detail}" if detail else label
