@@ -9,9 +9,13 @@ from zipfile import ZipFile
 from PIL import Image
 
 from streamlux.home_assistant import matching_room
-from streamlux.model import Store, Workspace
+from streamlux.model import Binding, Page, Profile, Store, Workspace
 from streamlux.native_rack import media_dial_controls
-from streamlux.streamcontroller_import import is_streamcontroller_export, prepare_streamcontroller_import
+from streamlux.profile_setup import STREAMCONTROLLER_PAGE
+from streamlux.streamcontroller_import import (
+    append_streamcontroller_pages, is_streamcontroller_export, prepare_streamcontroller_import,
+    save_streamcontroller_append,
+)
 
 
 def action(plugin, key, **settings):
@@ -109,6 +113,38 @@ class StreamControllerImportTest(unittest.TestCase):
     def test_dashboard_card_alias_requires_an_unambiguous_room(self):
         self.assertEqual(matching_room({"Living room": {}}, "card:living_room"), "Living room")
         self.assertIsNone(matching_room({"Living room": {}, "Living-room": {}}, "card:living_room"))
+
+    def test_append_restores_links_in_both_directions_as_one_undoable_edit(self):
+        source = Profile("Source", pages=[Page("Start", keys={
+            "0,0": Binding("page", "Open lighting", settings={STREAMCONTROLLER_PAGE: "Lights"}),
+        })])
+        added = Profile("More", pages=[Page("Lights", keys={
+            "0,0": Binding("page", "Return", settings={STREAMCONTROLLER_PAGE: "Start"}),
+        })])
+        workspace = Workspace(profiles=[source])
+        merged, pages, repaired = append_streamcontroller_pages(source, added)
+        self.assertEqual(repaired, 2)
+        self.assertEqual(merged.pages[0].keys["0,0"], Binding("page", "Open lighting", pages[0].id))
+        self.assertEqual(pages[0].keys["0,0"].value, source.page.id)
+        self.assertEqual(source.page.keys["0,0"].value, "")
+        self.assertEqual(added.page.keys["0,0"].value, "")
+        with tempfile.TemporaryDirectory() as work:
+            store = Store(Path(work) / "workspace.json")
+            save_streamcontroller_append(store, workspace, merged)
+            restored = store.load()
+            self.assertEqual(restored.profile.pages, merged.pages)
+            self.assertEqual(restored.move_history(revert=True), "append StreamController pages")
+            self.assertEqual(restored.profile.pages, source.pages)
+
+    def test_append_leaves_ambiguous_names_unresolved(self):
+        source = Profile("Source", pages=[Page("Start", keys={
+            "0,0": Binding("page", "Open lighting", settings={STREAMCONTROLLER_PAGE: "Lights"}),
+        }), Page("Lights")])
+        added = Profile("Import", pages=[Page("Lights")])
+        merged, pages, repaired = append_streamcontroller_pages(source, added)
+        self.assertEqual(repaired, 0)
+        self.assertEqual(pages[0].name, "Lights (2)")
+        self.assertEqual(merged.pages[0].keys["0,0"], source.pages[0].keys["0,0"])
 
     def test_automatic_page_backup_resolves_links_between_flat_json_members(self):
         with tempfile.TemporaryDirectory() as directory:
