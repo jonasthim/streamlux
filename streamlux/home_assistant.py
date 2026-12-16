@@ -61,7 +61,13 @@ def validate_entity(kind, value):
 
 
 def matching_room(rooms, target):
-    return next((name for name in rooms if name.casefold() == target.casefold()), None)
+    exact = next((name for name in rooms if name.casefold() == target.casefold()), None)
+    if exact is not None or not target.startswith("card:"):
+        return exact
+    # StreamController exports the slug of a dashboard card title as its room ID.
+    candidates = [name for name in rooms
+                  if (re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_") or "card") == target[5:]]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 @dataclass

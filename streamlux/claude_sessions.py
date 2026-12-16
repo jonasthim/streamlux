@@ -309,9 +309,11 @@ class ClaudeSessions:
             if not self.closed:
                 callback(sessions)
 
-    def select(self, value="", *, waiting=False):
+    def select(self, value="", *, waiting=False, slot=None):
         matches = [session for session in self.sessions if (not value or value.lower() == session.identity)
                    and (not waiting or session.state == "Waiting")]
+        if not value and type(slot) is int and slot > 0:
+            return matches[slot - 1] if slot <= len(matches) else None
         return max(matches, key=lambda session: (waiting and bool(session.processes), session.modified), default=None)
 
     def close(self):
