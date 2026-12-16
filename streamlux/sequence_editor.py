@@ -283,16 +283,16 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, macro, sound, audio,
-                                media, scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post,
+                                media, ha_step, scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post,
                                 profile_switch, browser, tutorial, focus,
-                                sleep_deck, toggle_panel, state_picker, plugin_settings, ha_step))
+                                sleep_deck, toggle_panel, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for (binding, actions, pick, value, application, target, page_ids, wait, text, macro, sound, audio, media, scroll, layout,
-             obs_source, obs_original, scene_return, tipeee, twitch, x_post, profile_switch, browser, tutorial, focus, sleep_deck,
-             toggle_panel, state_picker, plugin_settings, ha_step) in self.fields:
+        for (binding, actions, pick, value, application, target, page_ids, wait, text, macro, sound, audio, media, ha_step,
+             scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post, profile_switch, browser,
+             tutorial, focus, sleep_deck, toggle_panel, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
