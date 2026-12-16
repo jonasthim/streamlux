@@ -5,9 +5,36 @@ from dataclasses import replace
 from gi.repository import GLib
 
 from .actions import MEDIA_PLAYER_ACTIONS
-from .media_players import MEDIA_DIAL_ROLES, player_preference
+from .media_players import MEDIA_DIAL_ACTIONS, MEDIA_DIAL_ROLES, media_dial_role, media_step, player_preference
 from .model import Binding, Page, Profile
 from .native_strip import MediaStrip
+
+
+def media_dial_controls(page):
+    dials = None
+    for address, binding in page.dials.items():
+        slot, _, trigger = address.partition(":")
+        if binding.kind != "media_dial" or trigger != "press" or slot in page.dial_stacks:
+            continue
+        role = media_dial_role(binding.settings)
+        settings = {"media_direct": True}
+        if "media_player" in binding.settings:
+            settings["media_player"] = binding.settings["media_player"]
+        ccw, press, cw = MEDIA_DIAL_ACTIONS[role]
+        if dials is None:
+            dials = page.dials.copy()
+        dials[address] = replace(binding, kind=press, value="", settings={**settings, "media_dial_role": role})
+        step = ""
+        if ccw in {"media_seek", "media_volume"}:
+            try:
+                step = str(abs(media_step(ccw, binding.value)))
+            except ValueError:
+                step = "5"
+        for mode, kind in (("ccw", ccw), ("cw", cw)):
+            turn = f"{slot}:{mode}"
+            if turn not in dials or dials[turn].kind == "empty":
+                dials[turn] = Binding(kind, value=step, settings=settings.copy())
+    return replace(page, dials=dials) if dials is not None else page
 
 
 def page_media_dials(page, count):

@@ -23,8 +23,10 @@ def action_choice(kind, action, name, plugins):
         return ActionChoice(name, icon, plugin.category or plugin.name, f"{plugin.name} {action} plugin", plugin.identity)
     category = ACTION_CATEGORY.get(kind, "" if kind == "empty" else "Imported actions")
     keywords = f"{kind.replace('_', ' ')} {action}"
-    if kind in (*MEDIA_PLAYER_ACTIONS, "media_rack"):
+    if kind in (*MEDIA_PLAYER_ACTIONS, "media_dial", "media_rack"):
         keywords += " Spotify MPRIS"
+    if kind == "media_dial":
+        keywords += " track transport seek volume repeat shuffle"
     if kind == "media_rack":
         keywords += " Deck"
     if kind == "media_cover":
