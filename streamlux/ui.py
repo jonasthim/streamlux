@@ -34,6 +34,7 @@ from .claude_sessions import (
     SESSION_ID,
     ClaudeDelivery,
     ClaudeSessions,
+    claude_usage_reading,
     focus_claude_x11,
     resume_command,
     session_pids,
@@ -567,7 +568,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.dial_layer_selection = None
         self.dial_selection_save = None
         self.clock_widgets = []
-        self.system_widgets = []
+        self.telemetry_widgets = []
         self.editor_infobar = None
         self.editor_dial_feedback = {}
         self.editor_dial_triggers = {}
@@ -1942,16 +1943,21 @@ class MainWindow(Gtk.ApplicationWindow):
             self.twitch_disconnect.set_sensitive(account is not None)
         self.schedule_sync()
 
-    def refresh_system_widgets(self):
-        for binding, face in self.system_widgets:
-            reading = self.system_monitor.binding_reading(binding)
+    def telemetry_reading(self, binding):
+        if binding is not None and binding.kind == "claude_usage":
+            return claude_usage_reading(self.claude_sessions.sessions)
+        return self.system_monitor.binding_reading(binding)
+
+    def refresh_telemetry_widgets(self):
+        for binding, face in self.telemetry_widgets:
+            reading = self.telemetry_reading(binding)
             face.set_text("\n".join(reading.lines))
             face.set_tooltip_text(reading.summary)
             face.set_css_classes(["audio-level", reading.color])
             face.update_property([Gtk.AccessibleProperty.LABEL], [reading.summary])
 
     def refresh_system_feedback(self):
-        self.refresh_system_widgets()
+        self.refresh_telemetry_widgets()
         self.schedule_sync()
 
     def refresh_live_key_feedback(self):
@@ -3668,7 +3674,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.countdown_widgets.clear()
         self.audio_widgets.clear()
         self.twitch_widgets.clear()
-        self.system_widgets.clear()
+        self.telemetry_widgets.clear()
         clear(self.console)
         layout = self.editor_layout
         grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, row_homogeneous=True)
@@ -3856,7 +3862,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_countdown_widgets()
         self.refresh_audio_widgets()
         self.refresh_twitch_widgets()
-        self.refresh_system_widgets()
+        self.refresh_telemetry_widgets()
         self.update_clock_timer()
 
     def make_key(self, binding, group, address, name, *, compact, pinned=False):
@@ -3878,7 +3884,7 @@ class MainWindow(Gtk.ApplicationWindow):
         content = box(True, 7)
         content.set_valign(Gtk.Align.CENTER)
         content.set_halign(Gtk.Align.FILL)
-        live_key_kinds = MIXER_ACTIONS | {TWITCH_VIEWERS, *SYSTEM_MONITORS}
+        live_key_kinds = MIXER_ACTIONS | {TWITCH_VIEWERS, "claude_usage", *SYSTEM_MONITORS}
         if binding.kind not in {"clock", "countdown", *live_key_kinds} or (
                 binding.kind in live_key_kinds and binding.image):
             path = self.store.images / binding.image
@@ -3913,11 +3919,11 @@ class MainWindow(Gtk.ApplicationWindow):
             face.set_max_width_chars(9)
             self.twitch_widgets.append((binding, face))
             content.append(face)
-        elif binding.kind in SYSTEM_MONITORS:
+        elif binding.kind in {"claude_usage", *SYSTEM_MONITORS}:
             face = label("", "audio-level", .5)
             face.set_ellipsize(3)
             face.set_max_width_chars(12)
-            self.system_widgets.append((binding, face))
+            self.telemetry_widgets.append((binding, face))
             content.append(face)
         position = binding.title_style.position if title is not None and binding.title_style else None
         if title is not None and position is None:
@@ -8651,7 +8657,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 delivery.finish("The Claude Code action was canceled")
                 return
             if kind == "claude_usage":
-                self.flash(f"{sum(session.tokens for session in snapshot):,} output tokens in recent transcripts")
+                self.flash(claude_usage_reading(snapshot).summary)
                 delivery.finish()
                 return
             session = self.claude_binding_session(binding)
@@ -8919,8 +8925,6 @@ class MainWindow(Gtk.ApplicationWindow):
             return replace(binding, title=f"{binding.title or name}\n{state}")
         if session := self.claude_binding_session(binding):
             return replace(binding, title=f"{binding.title or session.title}\n{session.question or session.status.name.title()}")
-        if binding is not None and binding.kind == "claude_usage":
-            return replace(binding, title=f"Claude output\n{sum(s.tokens for s in self.claude_sessions.sessions):,}")
         if face := self.live_key_alternate(binding):
             return replace(binding, title=face.title, image=face.image, show_title=face.show_title,
                            title_style=face.title_style)
@@ -9024,7 +9028,7 @@ class MainWindow(Gtk.ApplicationWindow):
             transport.sync(display, brightness, self.store.images, display_dials=display_dials,
                            timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
                            viewer_reading=self.twitch.binding_reading,
-                           system_reading=self.system_monitor.binding_reading,
+                           system_reading=self.telemetry_reading,
                            key_artwork=self.key_artwork,
                            power_holds=view.key_gestures.power_holds(),
                            infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,

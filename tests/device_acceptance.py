@@ -675,6 +675,7 @@ def exercise_native_controls(win, deck, wait_until):
         assert open_session.call_args.args[0] is session
 
     exercise_inline_claude(win, deck, origin, wait_until, session)
+    exercise_claude_usage(win, deck, origin, wait_until, session)
 
     old_binding = origin.keys.get("0,0")
     power_binding = origin.keys["0,0"] = Binding("session_shutdown")
@@ -728,6 +729,48 @@ def exercise_native_controls(win, deck, wait_until):
         origin.keys["0,0"] = old_binding
     win.sync_deck_controls()
     print("Native controls exercised media scrub, room dials, light sequences, Claude session selection, navigation and power confirmation")
+
+
+def exercise_claude_usage(win, deck, origin, wait_until, session):
+    from dataclasses import replace
+
+    from streamlux.model import Binding
+    from streamlux.ui import GLib
+
+    saved = origin.keys.get("0,0")
+    origin.keys["0,0"] = Binding("claude_usage", "My usage")
+    recorded = replace(session, tokens=4800, input_tokens=40_250)
+
+    def refresh(done=None):
+        if done is not None:
+            GLib.idle_add(lambda: done(win.claude_sessions.sessions) or GLib.SOURCE_REMOVE)
+
+    with (patch.object(win.claude_sessions, "refresh", side_effect=refresh),
+          patch.object(win.claude_sessions, "sessions", (recorded,))):
+        win.sync_deck_controls()
+        win.open_control_panel()
+        panel = win.panel
+        key = panel.buttons[("keys", 0)]
+        if panel.get_mapped():
+            panel.queue_sync()
+        wait_until(lambda: panel.get_mapped() and "4,800 recent output tokens" in (key.get_tooltip_text() or ""))
+        assert "My usage" in key.get_tooltip_text() and "1 waiting" in key.get_tooltip_text()
+        assert "40,250 input tokens" in key.get_tooltip_text()
+        before = deck.key_images[0]
+        win.claude_sessions.sessions = (replace(recorded, state="Idle", question="", tokens=5200),)
+        win.refresh_claude_sessions()
+        wait_until(lambda: "5,200 recent output tokens" in key.get_tooltip_text() and deck.key_images[0] != before)
+        win.on_panel_input(panel, "keys", 0, "press", True)
+        win.on_panel_input(panel, "keys", 0, "press", False)
+        wait_until(lambda: any(message.startswith("5,200 recent output tokens") for message, _ in win.activity))
+        win.close_control_panel(panel)
+
+    if saved is not None:
+        origin.keys["0,0"] = saved
+    else:
+        origin.keys.pop("0,0", None)
+    win.sync_deck_controls()
+    print("Claude usage showed live output, input and waiting counts on the panel and deck")
 
 
 def exercise_inline_claude(win, deck, origin, wait_until, waiting):

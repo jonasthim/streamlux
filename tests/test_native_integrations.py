@@ -11,7 +11,9 @@ from PIL import Image
 
 from streamlux.audio_devices import AudioApplication, AudioDevices, AudioRequest, PlaybackStream, playback_mutes
 from streamlux.audio_monitor import AudioReading
-from streamlux.claude_sessions import ClaudeSession, ClaudeSessions, decode_session, focus_claude_x11, scan_sessions, session_pids
+from streamlux.claude_sessions import (
+    ClaudeSession, ClaudeSessions, claude_usage_reading, decode_session, focus_claude_x11, scan_sessions, session_pids,
+)
 from streamlux.home_assistant import HomeAssistant, Soup, dashboard_rooms
 from streamlux.native_strip import ClaudeStrip, MediaStrip, mixer_segment
 
@@ -360,6 +362,17 @@ class HomeAssistantControlTests(unittest.TestCase):
 
 
 class ClaudeSessionTests(unittest.TestCase):
+    def test_usage_reading_counts_output_and_reports_context_of_a_running_session(self):
+        waiting = ClaudeSession("live", "Release work", "/tmp", "Waiting", "Which branch?", 4800, 0,
+                                ((21, "fixture"),), 40_250)
+        saved = replace(waiting, identity="saved", processes=(), tokens=500, input_tokens=90_000)
+        self.assertEqual(claude_usage_reading(()).lines, ("—",))
+        report = claude_usage_reading((saved, waiting))
+        self.assertEqual(report.lines, ("5.3k out", "40k input", "1 waiting"))
+        self.assertIn("5,300 recent output tokens · 1 running · 1 waiting", report.summary)
+        self.assertIn("Release work used 40,250 input tokens", report.summary)
+        self.assertEqual(claude_usage_reading((saved,)).lines, ("500 out", "0 running"))
+
     def test_running_slots_hold_session_positions_and_fill_vacancies(self):
         sessions = ClaudeSessions(lambda: None)
         first = ClaudeSession("first", "First", "/tmp", "Working", "", 0, 0, ((21, "fixture"),))
@@ -437,12 +450,14 @@ class ClaudeSessionTests(unittest.TestCase):
             parent.mkdir(parents=True)
             transcript = parent / "30458b02-a38e-4e78-9ff2-b2b1ef349070.jsonl"
             question = {"type": "assistant", "cwd": "/tmp/example", "message": {
-                "id": "reply", "usage": {"output_tokens": 12}, "content": [
+                "id": "reply", "usage": {"output_tokens": 12, "input_tokens": 100,
+                                         "cache_read_input_tokens": 500, "cache_creation_input_tokens": 300}, "content": [
                     {"type": "tool_use", "name": "AskUserQuestion", "id": "ask",
                      "input": {"questions": [{"question": "Which branch?"}]}},
                 ],
             }}
-            transcript.write_text("\n".join(map(json.dumps, [question, question, {
+            duplicate = {**question, "message": {**question["message"], "usage": {"output_tokens": 12, "input_tokens": 10}}}
+            transcript.write_text("\n".join(map(json.dumps, [question, duplicate, {
                 "type": "custom-title", "customTitle": "Release work",
             }])) + "\n")
             subagents = transcript.with_suffix("") / "subagents"
@@ -454,6 +469,7 @@ class ClaudeSessionTests(unittest.TestCase):
             session, = scan_sessions(directory)
             self.assertEqual((session.title, session.state, session.question, session.tokens),
                              ("Release work", "Waiting", "Which branch?", 29))
+            self.assertEqual(session.input_tokens, 900)
             with transcript.open("a") as file:
                 file.write(json.dumps({"type": "user", "message": {"content": [
                     {"type": "tool_result", "tool_use_id": "ask"},
