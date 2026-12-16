@@ -32,10 +32,10 @@ def stream_deck_plus_starter(name):
     desktop = Page("Desktop", keys={
         "1,0": Binding("session_lock", "Lock screen"),
         "2,0": Binding("keep_awake", "Keep awake"),
-        "3,0": Binding("toggle_panel", "On-screen controls"),
+        "3,0": Binding("toggle_panel", "Controls"),
     })
     for address, page in zip(("0,0", "1,0", "2,0", "3,0", "0,1"), (mixer, media, rooms, claude, desktop), strict=True):
-        home.keys[address] = Binding("page", page.name, page.id)
+        home.keys[address] = Binding("page", "Rooms" if page is rooms else page.name, page.id)
         page.keys["0,0"] = Binding("page", "Home", home.id)
         profile.pages.append(page)
     return profile
