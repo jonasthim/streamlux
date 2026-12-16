@@ -10,7 +10,7 @@ from . import __version__
 
 def desktop_status():
     try:
-        from .launcher import DESKTOP_NAME, PORTABLE_NAME, GLib, desktop_application
+        from .launcher import DESKTOP_NAME, PORTABLE_NAME, GLib, appimage_menu_entries, desktop_application
     except ImportError as error:
         yield f"App menu check unavailable ({error})"
         return
@@ -19,7 +19,7 @@ def desktop_status():
     for label, identity in (("Streamlux", DESKTOP_NAME), ("Streamlux (Portable)", PORTABLE_NAME)):
         filename = f"{identity}.desktop"
         if entry := desktop_application(filename):
-            status = desktop_command_status(entry, GLib)
+            status = desktop_command_status(entry)
             yield f"{label} menu entry · {status} · {entry.get_property('filename')}"
         else:
             paths = [Path(directory) / "applications" / filename for directory in data_dirs]
@@ -28,18 +28,18 @@ def desktop_status():
                 yield f"{label} menu entry · absent"
             else:
                 yield f"{label} menu entry · desktop could not load {existing}"
+    for entry, _ in appimage_menu_entries():
+        status = desktop_command_status(entry)
+        yield f"Streamlux (AppImage) menu entry · {status} · {entry.get_filename()}"
 
 
-def desktop_command_status(entry, glib):
+def desktop_command_status(entry):
+    from .launcher import desktop_executable
+
     if not entry.should_show():
         return "hidden by the desktop"
-    try:
-        _, arguments = glib.shell_parse_argv(entry.get_commandline() or "")
-    except glib.Error:
+    if not (executable := desktop_executable(entry)):
         return "no usable launch command"
-    if arguments[:2] == ["env", "--"] and len(arguments) > 2:
-        arguments = arguments[2:]
-    executable = arguments[0].replace("%%", "%")
     if target := shutil.which(executable):
         return f"launches {target}"
     return f"command unavailable ({executable})"

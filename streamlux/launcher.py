@@ -35,6 +35,33 @@ def desktop_application(application_id):
         return None
 
 
+def desktop_executable(entry):
+    try:
+        _, arguments = GLib.shell_parse_argv(entry.get_commandline() or "")
+    except GLib.Error:
+        return None
+    if arguments[:2] == ["env", "--"] and len(arguments) > 2:
+        arguments = arguments[2:]
+    return arguments[0].replace("%%", "%") if arguments else None
+
+
+def appimage_menu_entries():
+    managed_ids = {f"{DESKTOP_NAME}.desktop", f"{PORTABLE_NAME}.desktop"}
+    for entry in Gio.AppInfo.get_all():
+        if (not isinstance(entry, GioUnix.DesktopAppInfo) or entry.get_id() in managed_ids
+                or entry.get_startup_wm_class() != DESKTOP_NAME):
+            continue
+        if (command := desktop_executable(entry)) and command.casefold().endswith(".appimage"):
+            yield entry, command
+
+
+def integrated_appimage(executable):
+    for entry, command in appimage_menu_entries():
+        if entry.should_show() and (path := shutil.which(command)) and Path(path).resolve() == executable:
+            return Path(entry.get_filename())
+    return None
+
+
 def desktop_exec_argument(value):
     escaped = "".join(f"\\{char}" if char in '\\"\x60$' else "%%" if char == "%" else char
                       for char in str(value))
@@ -82,6 +109,36 @@ def refresh_desktop_entries(directory):
         subprocess.run([updater, str(directory)], check=False)
 
 
+def register_profile_mime(definition, local_share):
+    if not definition.is_file():
+        return
+    with atomic_file(local_share / PROFILE_MIME, "wb") as mime:
+        mime.write(definition.read_bytes())
+    if updater := shutil.which("update-mime-database"):
+        result = subprocess.run([updater, str(local_share / "mime")], check=False)
+        if result.returncode:
+            raise ValueError("The desktop file type database could not be updated.")
+
+
+def repair_appimage_associations():
+    appimage = os.environ.get("APPIMAGE")
+    packaged = os.environ.get("STREAMLUX_LAUNCHER")
+    if not appimage or not packaged or (entry := integrated_appimage(Path(appimage).resolve())) is None:
+        return
+    definition = Path(packaged).parent.parent / "share" / PROFILE_MIME
+    if not definition.is_file():
+        return
+    local_share = Path(GLib.get_user_data_dir())
+    registered = local_share / PROFILE_MIME
+    cache = local_share / "mime/globs2"
+    if (registered.is_file() and cache.is_file() and cache.stat().st_mtime_ns >= registered.stat().st_mtime_ns
+            and registered.read_bytes() == definition.read_bytes()):
+        return
+    register_profile_mime(definition, local_share)
+    if entry.parent == local_share / "applications":
+        refresh_desktop_entries(entry.parent)
+
+
 def repair_native_launcher():
     packaged = os.environ.get("STREAMLUX_LAUNCHER")
     if not packaged or os.environ.get("APPIMAGE") or Path(packaged).resolve() != NATIVE_LAUNCHER:
@@ -99,7 +156,8 @@ def install_desktop():
     if not packaged_launcher:
         raise ValueError("Use the launcher from a Streamlux release archive or AppImage.")
     packaged_launcher = Path(packaged_launcher)
-    executable = Path(os.environ.get("APPIMAGE") or packaged_launcher).resolve(strict=True)
+    appimage = os.environ.get("APPIMAGE")
+    executable = Path(appimage or packaged_launcher).resolve(strict=True)
     if not executable.is_file() or not os.access(executable, os.X_OK):
         raise ValueError("Make the Streamlux launcher executable first.")
     share = packaged_launcher.parent.parent / "share"
@@ -109,7 +167,7 @@ def install_desktop():
     native_entry = applications / f"{DESKTOP_NAME}.desktop"
     previous = local_share / native_entry
     recognized = owned_launcher(previous, local_share)
-    if not os.environ.get("APPIMAGE") and executable == NATIVE_LAUNCHER:
+    if not appimage and executable == NATIVE_LAUNCHER:
         if (previous.exists() or previous.is_symlink()) and not recognized:
             raise ValueError(f"{previous} is a custom launcher. Move it before restoring the installed entry.")
         system_entry = NATIVE_LAUNCHER.parent.parent / "share" / native_entry
@@ -121,8 +179,15 @@ def install_desktop():
         return system_entry, backup
 
     target = local_share / applications / f"{PORTABLE_NAME}.desktop"
-    if (target.exists() or target.is_symlink()) and not owned_launcher(target):
-        raise ValueError(f"{target} already exists. Move it before registering this copy.")
+    if target.exists() or target.is_symlink():
+        if not owned_launcher(target):
+            raise ValueError(f"{target} already exists. Move it before registering this copy.")
+    elif appimage and (existing := integrated_appimage(executable)) is not None:
+        register_profile_mime(share / PROFILE_MIME, local_share)
+        backup = archive_launcher(previous, local_share) if recognized else None
+        if backup is not None or existing.parent == previous.parent:
+            refresh_desktop_entries(previous.parent)
+        return existing, backup
     entry = GLib.KeyFile.new()
     try:
         entry.load_from_file(str(share / native_entry), GLib.KeyFileFlags.KEEP_TRANSLATIONS)
@@ -140,13 +205,7 @@ def install_desktop():
     for action, option in (("Controls", "--panel"), ("Mixer", "--mixer")):
         entry.set_string(f"Desktop Action {action}", "Exec", f"{command} {option}")
     entry.set_boolean(GROUP, MARKER, True)
-    if (definition := share / PROFILE_MIME).is_file():
-        with atomic_file(local_share / PROFILE_MIME, "wb") as mime:
-            mime.write(definition.read_bytes())
-        if updater := shutil.which("update-mime-database"):
-            result = subprocess.run([updater, str(local_share / "mime")], check=False)
-            if result.returncode:
-                raise ValueError("The desktop file type database could not be updated.")
+    register_profile_mime(share / PROFILE_MIME, local_share)
     with atomic_file(local_share / icons / f"{PORTABLE_NAME}.svg", "wb") as icon:
         icon.write((share / icons / f"{DESKTOP_NAME}.svg").read_bytes())
     with atomic_file(target, "w") as launcher:

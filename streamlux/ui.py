@@ -141,7 +141,7 @@ from .key_macro import KEY_MACRO
 from .key_macro_editor import MacroField
 from .keyboard import CAPTURE_MODIFIERS, Keyboard, captured_shortcut
 from .keyboard import parse as parse_shortcut
-from .launcher import repair_native_launcher
+from .launcher import repair_appimage_associations, repair_native_launcher
 from .layout_editor import WindowLayoutPicker
 from .layouts import (
     ELGATO_LAYOUTS,
@@ -474,6 +474,10 @@ class Application(Gtk.Application):
         else:
             if backup is not None:
                 self.window.flash("Restored the installed Streamlux menu entry and backed up the previous entry.")
+        try:
+            repair_appimage_associations()
+        except (OSError, ValueError) as error:
+            self.window.flash(f"Could not register Streamlux file types. {error}", True)
         try:
             login_repaired = repair_login_launcher()
         except OSError as error:
