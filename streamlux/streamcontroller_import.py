@@ -36,7 +36,7 @@ RACK_ACTIONS = {
 }
 SPOTIFY_ROLES = {
     "track": ("prev_track", "media_now_playing", "next_track"),
-    "seek": ("media_seek", "play", "media_seek"),
+    "seek": ("media_seek", "media_restart", "media_seek"),
     "vol": ("media_volume", "media_mute", "media_volume"),
     "mode": ("media_repeat", "media_shuffle", "media_repeat"),
 }
@@ -222,7 +222,7 @@ def dial_bindings(action, index, room):
             role = tuple(SPOTIFY_ROLES)[index]
         if role in SPOTIFY_ROLES:
             return {trigger: Binding(kind, value="5" if kind in ("media_seek", "media_volume") else "",
-                                     settings=SPOTIFY.copy())
+                                     settings={**SPOTIFY, "media_dial_role": role} if trigger == "press" else SPOTIFY.copy())
                     for trigger, kind in zip(("ccw", "press", "cw"), SPOTIFY_ROLES[role], strict=True)}
     for rack_plugin, kind, dial, title in RACK_ACTIONS.values():
         if (rack_plugin, dial) == (plugin, name) and dial != "SpotifyDial":
@@ -280,6 +280,9 @@ def populate_page(page, data, names, archive, images):
             if rack and rack[0] == plugin:
                 if name == "MixerRack" and any(item.kind == "audio_mixer_channel" for item in page.dials.values()):
                     notes.append(f"{page.name} · Use the mixer dials to adjust audio without leaving the page.")
+                    continue
+                if name == "SpotifyRack" and any(item.settings.get("media_dial_role") for item in page.dials.values()):
+                    notes.append(f"{page.name} · The Spotify dials and live strip stay on this page.")
                     continue
                 if not any(item.kind == rack[1] for item in page.dials.values()) and name != "RoomRack":
                     settings = SPOTIFY.copy() if name == "SpotifyRack" else {}
