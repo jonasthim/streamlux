@@ -11,7 +11,7 @@ from PIL import Image
 
 from streamlux.audio_devices import AudioApplication, AudioDevices, AudioRequest, PlaybackStream, playback_mutes
 from streamlux.audio_monitor import AudioReading
-from streamlux.claude_sessions import ClaudeSession, decode_session, focus_claude_x11, scan_sessions, session_pids
+from streamlux.claude_sessions import ClaudeSession, ClaudeSessions, decode_session, focus_claude_x11, scan_sessions, session_pids
 from streamlux.home_assistant import HomeAssistant, Soup, dashboard_rooms
 from streamlux.native_strip import ClaudeStrip, MediaStrip, mixer_segment
 
@@ -360,6 +360,26 @@ class HomeAssistantControlTests(unittest.TestCase):
 
 
 class ClaudeSessionTests(unittest.TestCase):
+    def test_running_slots_hold_session_positions_and_fill_vacancies(self):
+        sessions = ClaudeSessions(lambda: None)
+        first = ClaudeSession("first", "First", "/tmp", "Working", "", 0, 0, ((21, "fixture"),))
+        second = replace(first, identity="second", title="Second")
+        third = replace(first, identity="third", title="Third")
+        sessions.sessions = (first, second, third)
+        self.assertEqual(sessions.running_slots(), (first, second, third))
+
+        waiting = replace(third, state="Waiting")
+        sessions.sessions = (waiting, first, second)
+        self.assertEqual(sessions.running_slots(), (first, second, waiting))
+        self.assertEqual(sessions.select(slot=3, running_only=True), waiting)
+
+        sessions.sessions = (waiting, replace(second, processes=()), first)
+        self.assertEqual(sessions.running_slots(), (first, None, waiting))
+        self.assertIsNone(sessions.select(slot=2, running_only=True))
+        new = replace(first, identity="new", title="New")
+        sessions.sessions = (waiting, first, new)
+        self.assertEqual(sessions.running_slots(), (first, new, waiting))
+
     def test_running_session_without_transcript_and_reused_pid(self):
         identity = "30458b02-a38e-4e78-9ff2-b2b1ef349070"
         with tempfile.TemporaryDirectory() as directory:

@@ -281,6 +281,7 @@ class ClaudeSessions:
         self.home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
         self.changed = changed
         self.sessions = ()
+        self.slot_ids = ()
         self.running = False
         self.closed = False
         self.waiters = []
@@ -310,11 +311,26 @@ class ClaudeSessions:
                 callback(sessions)
 
     def select(self, value="", *, waiting=False, slot=None, running_only=False):
+        if not value and type(slot) is int and slot > 0 and running_only:
+            slots = self.running_slots()
+            session = slots[slot - 1] if slot <= len(slots) else None
+            return session if session is not None and (not waiting or session.state == "Waiting") else None
         matches = [session for session in self.sessions if (not value or value.lower() == session.identity)
                    and (not waiting or session.state == "Waiting") and (not running_only or session.processes)]
         if not value and type(slot) is int and slot > 0:
             return matches[slot - 1] if slot <= len(matches) else None
         return max(matches, key=lambda session: (waiting and bool(session.processes), session.modified), default=None)
+
+    def running_slots(self):
+        live = {session.identity: session for session in self.sessions if session.processes}
+        slots = [live.pop(identity, None) for identity in self.slot_ids]
+        newcomers = iter(live.values())
+        slots = [session if session is not None else next(newcomers, None) for session in slots]
+        slots.extend(newcomers)
+        while slots and slots[-1] is None:
+            slots.pop()
+        self.slot_ids = tuple(session.identity if session is not None else None for session in slots)
+        return tuple(slots)
 
     def close(self):
         self.closed = True

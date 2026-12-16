@@ -261,6 +261,9 @@ def room_entries(entities, label):
 
 def session_entries(sessions, *, running_only=False):
     for session in sessions:
+        if session is None:
+            yield Binding(), {}
+            continue
         if running_only and not session.processes:
             continue
         key = Binding("claude_session", session.title, session.identity,

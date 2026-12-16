@@ -1836,7 +1836,7 @@ class MainWindow(Gtk.ApplicationWindow):
         group = view.claude_dials
         if group is None or (group.context, group.slots) != (context, slots):
             view.claude_dials = group = InlineDialGroup(context, slots)
-        group.update_entries(session_entries(self.claude_sessions.sessions, running_only=True))
+        group.update_entries(session_entries(self.claude_sessions.running_slots(), running_only=True))
 
     def select_inline_room(self, view, group, target, *, explicit=True):
         hub = self.home_assistant
@@ -8630,6 +8630,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 layout, "Claude Code sessions", session_entries(sessions.sessions), dial_controls=True), kind=kind)
             self.set_application_mixer(True, device=view, rack=rack)
             return
+        if (kind == "claude_session" and not binding.value and binding.settings.get("claude_running_only") is True
+                and type(slot := binding.settings.get("claude_slot")) is int and slot > 0):
+            session = self.claude_binding_session(binding)
+            if session is None:
+                raise ValueError("No running Claude Code session on this slot")
+            binding = replace(binding, value=session.identity)
         origin_rack = view.mixer if isinstance(view.mixer, NativeRack) and view.mixer.kind == "claude_rack" else None
         origin = self.deck_position(view)[1]
         input_available = panel.get_visible if panel is not None else self.deck_input_guard(view)
