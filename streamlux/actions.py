@@ -76,6 +76,7 @@ ACTIONS = {
     "audio_device": ("Control audio device", "audio-volume-high-symbolic", "mint", ""),
     "audio_app": ("Control application audio", "audio-volume-high-symbolic", "mint", ""),
     "audio_mixer": ("Open application mixer", "audio-volume-high-symbolic", "mint", ""),
+    "audio_mixer_channel": ("Application mixer channel", "audio-volume-high-symbolic", "mint", ""),
     "audio_output_cycle": ("Cycle audio output", "audio-speakers-symbolic", "mint", ""),
     "toggle_panel": ("Toggle on-screen controls", "input-dialpad-symbolic", "iris", ""),
     "brightness": ("Adjust brightness", "display-brightness-symbolic", "amber", "Percent per step"),
@@ -126,7 +127,7 @@ SWITCH_FACE_KINDS = {"hotkey_switch": "hotkey", "sequence_switch": "sequence"}
 ACTION_CATEGORIES = {
     "Applications and files": ("app", "close_app", "window_layout", "command", "file", "url"),
     "Keyboard and mouse": ("hotkey", KEY_MACRO, "hotkey_switch", "paste_text", "type_text", "scroll"),
-    "Audio and media": ("volume", "mute", "audio_device", "audio_app", "audio_mixer", "audio_output_cycle",
+    "Audio and media": ("volume", "mute", "audio_device", "audio_app", "audio_mixer", "audio_mixer_channel", "audio_output_cycle",
                         *MEDIA_PLAYER_ACTIONS,
                         "media_rack", "sound", "stop_sound"),
     "OBS Studio": tuple(kind for kind in ACTIONS if kind.startswith("obs_")),

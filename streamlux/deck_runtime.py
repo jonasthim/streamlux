@@ -66,6 +66,7 @@ class DeckRuntime:
     sdk_pages: dict = field(default_factory=dict)
     sdk_editor_origin: str | None = None
     mixer: object = None
+    mixer_dials: object = None
     folder_return: FolderReturn = field(default_factory=FolderReturn)
     pinned_folder_origins: dict[tuple[str, str], str] = field(default_factory=dict)
     page_history: dict[str, list[str]] = field(default_factory=dict)

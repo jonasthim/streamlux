@@ -65,7 +65,7 @@ class StreamControllerImportTest(unittest.TestCase):
             self.assertEqual([step.kind for step in mixer.keys["0,0"].steps], ["play", "empty", "page_history"])
             self.assertEqual([mixer.dials[f"0:{slot}"].kind for slot in ("ccw", "press", "cw")],
                              ["media_volume", "media_mute", "media_volume"])
-            self.assertEqual(mixer.dials["1:press"].kind, "audio_mixer")
+            self.assertEqual(mixer.dials["1:press"].kind, "audio_mixer_channel")
             self.assertTrue(any("Choose a Linux action" in message for message in notes))
             staging.save(Workspace(profiles=profiles))
             self.assertEqual(staging.load().profile.pages, profile.pages)
