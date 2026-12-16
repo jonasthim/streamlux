@@ -49,7 +49,7 @@ def appimage_menu_entries():
     managed_ids = {f"{DESKTOP_NAME}.desktop", f"{PORTABLE_NAME}.desktop"}
     for entry in Gio.AppInfo.get_all():
         if (not isinstance(entry, GioUnix.DesktopAppInfo) or entry.get_id() in managed_ids
-                or entry.get_startup_wm_class() != DESKTOP_NAME):
+                or entry.get_string("StartupWMClass") != DESKTOP_NAME):
             continue
         if (command := desktop_executable(entry)) and command.casefold().endswith(".appimage"):
             yield entry, command
