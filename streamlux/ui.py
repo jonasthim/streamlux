@@ -213,6 +213,7 @@ from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_controls import control_editor_page, profile_controls
 from .profile_fitting import keys_outside, prepare_fitted_profile
 from .profile_import import elgato_pack_entries, prepare_elgato_import
+from .streamcontroller_import import is_streamcontroller_export, prepare_streamcontroller_import
 from .profile_setup import application_setup, binding_setup, setup_issues
 from .profile_sharing import (
     PROFILE_EXTENSION,
@@ -4524,6 +4525,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(choose_ha)
         choose_claude = button("Choose session", lambda _: self.choose_claude_session(value), "quiet")
         self.editor.append(choose_claude)
+        slot = binding.settings.get("claude_slot") if binding.kind == "claude_session" else None
+        slot_caption = label(f"Follows session {slot} in the Claude Code rack" if type(slot) is int else "", "subtle")
+        self.editor.append(slot_caption)
         ha_amount = Gtk.SpinButton.new_with_range(1, 100, 1)
         ha_amount.set_value(binding.settings.get("ha_step", 10) if type(binding.settings.get("ha_step")) is int else 10)
         ha_amount.set_tooltip_text("Brightness change per detent, in percent")
@@ -4879,6 +4883,7 @@ class MainWindow(Gtk.ApplicationWindow):
             choose_ha.set_visible(kind in HA_ACTIONS)
             choose_ha.set_label("Choose room" if kind in ROOM_ACTIONS else "Choose entity")
             choose_claude.set_visible(kind == "claude_session")
+            slot_caption.set_visible(kind == "claude_session" and type(slot) is int and not value.get_text().strip())
             ha_amount.set_visible(kind == "ha_brightness")
             ha_amount_label.set_visible(kind == "ha_brightness")
             if kind in SYSTEM_HOLD_ACTIONS:
@@ -5073,9 +5078,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 if kind == "ha_brightness":
                     ha_amount.update()
                     action_settings = {"ha_step": ha_amount.get_value_as_int()}
-            elif kind == "claude_session" and argument and not SESSION_ID.fullmatch(argument):
-                self.flash("Enter a Claude Code session ID or leave it empty for the most recent session", True)
-                return
+            elif kind == "claude_session":
+                if argument and not SESSION_ID.fullmatch(argument):
+                    self.flash("Enter a Claude Code session ID or leave it empty for the most recent session", True)
+                    return
+                if not argument and binding.kind == kind and (slot := binding.settings.get("claude_slot")):
+                    action_settings = {"claude_slot": slot}
             elif kind == "window_layout":
                 try:
                     argument = layout_picker.read(validate=True)
@@ -6386,7 +6394,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def import_profiles(self):
         self.pick_file("Import profile", [f"*{PROFILE_EXTENSION}", "*.streamDeckProfile", f"*{ELGATO_BACKUP_EXTENSION}",
                                          "*.streamdeckprofile", f"*{CLASSIC_LAYOUT_EXTENSION}",
-                                         f"*{CLASSIC_LAYOUT_EXTENSION.upper()}", "*.zip", "*.ZIP"],
+                                         f"*{CLASSIC_LAYOUT_EXTENSION.upper()}", "*.scpage", "*.json", "*.zip", "*.ZIP"],
                        self.import_file)
 
     def queue_profile_file(self, path):
@@ -6503,6 +6511,10 @@ class MainWindow(Gtk.ApplicationWindow):
             self.review_elgato_file(path)
             return
         try:
+            if is_streamcontroller_export(path):
+                self.review_external_profiles("Review StreamController import", lambda staging:
+                    prepare_streamcontroller_import(path, staging, self.workspace, self.plugins))
+                return
             entries = elgato_pack_entries(path)
             profiles = [] if entries else elgato_archive_profiles(path)
         except (OSError, TypeError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
@@ -6575,12 +6587,16 @@ class MainWindow(Gtk.ApplicationWindow):
         dialog.present()
 
     def review_elgato_file(self, path, entries=None, *, selected_roots=None, include_linked=False):
+        self.review_external_profiles("Review Elgato import", lambda staging:
+            prepare_elgato_import(path, staging, self.workspace, self.plugins, entries=entries,
+                                  selected_roots=selected_roots, include_linked=include_linked))
+
+    def review_external_profiles(self, title, prepare):
         temporary = None
         try:
             temporary = TemporaryDirectory(prefix="streamlux-profile-")
             staging = Store(Path(temporary.name) / "workspace.json")
-            profiles, contents, notes = prepare_elgato_import(path, staging, self.workspace, self.plugins, entries=entries,
-                                                             selected_roots=selected_roots, include_linked=include_linked)
+            profiles, contents, notes = prepare(staging)
         except (OSError, TypeError, KeyError, IndexError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
             if temporary is not None:
                 temporary.cleanup()
@@ -6603,7 +6619,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         if notes:
             contents.extend(["Setup needed", *notes])
-        self.review_profile_changes("Review Elgato import", "Profiles to add", contents, "Add profiles", finish,
+        self.review_profile_changes(title, "Profiles to add", contents, "Add profiles", finish,
                                     cleanup=temporary.cleanup)
 
     def import_streamlux_profiles(self, path):
@@ -7163,7 +7179,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def claude_binding_session(self, binding):
         if binding and binding.kind in CLAUDE_SESSION_ACTIONS:
-            return self.claude_sessions.select(binding.value, waiting=binding.kind == "claude_continue")
+            return self.claude_sessions.select(binding.value, waiting=binding.kind == "claude_continue",
+                                               slot=binding.settings.get("claude_slot"))
 
     def waiting_claude_dial(self, profile, page, index):
         source = profile.dial_source(page, index)
@@ -8275,7 +8292,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash(f"{sum(session.tokens for session in snapshot):,} output tokens in recent transcripts")
                 delivery.finish()
                 return
-            session = sessions.select(binding.value, waiting=kind == "claude_continue")
+            session = self.claude_binding_session(binding)
             if session is None:
                 delivery.finish("No matching Claude Code session")
                 return
