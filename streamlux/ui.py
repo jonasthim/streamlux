@@ -224,7 +224,7 @@ from .streamcontroller_import import (
     append_streamcontroller_pages, is_streamcontroller_export, prepare_streamcontroller_import,
     save_streamcontroller_append,
 )
-from .profile_setup import application_setup, binding_setup, setup_issues
+from .profile_setup import STREAMCONTROLLER_PAGE, application_setup, binding_setup, setup_issues
 from .profile_sharing import (
     PROFILE_EXTENSION,
     add_profile_bundle,
@@ -4767,12 +4767,24 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(inspector_button)
         files_button = button("Plugin files", lambda _: self.edit_plugin_files(binding), "quiet")
         self.editor.append(files_button)
-        destinations = self.profile.pages
+        destinations = tuple(self.profile.pages)
         page_ids = [page.id for page in destinations]
-        target = Gtk.DropDown.new_from_strings([p.name for p in destinations])
-        target.set_selected(page_ids.index(binding.value) if binding.value in page_ids
-                            else Gtk.INVALID_LIST_POSITION)
+        create_destination = len(destinations) + 1
+        target = Gtk.DropDown.new_from_strings(["Choose a destination", *(page.name for page in destinations),
+                                                "Create a page…"])
+        target.set_enable_search(True)
+        target.update_property([Gtk.AccessibleProperty.LABEL], ["Destination page"])
+        target.set_selected(page_ids.index(binding.value) + 1 if binding.value in page_ids else 0)
         self.editor.append(target)
+        imported_page_name = binding.settings.get(STREAMCONTROLLER_PAGE) if binding.value not in page_ids else ""
+        if not isinstance(imported_page_name, str):
+            imported_page_name = ""
+        imported_page_hint = label(f"Original destination · {imported_page_name}", "subtle")
+        imported_page_hint.set_wrap(True)
+        self.editor.append(imported_page_hint)
+        destination_name = Gtk.Entry(text=imported_page_name, max_length=80, placeholder_text="New page name")
+        destination_name.update_property([Gtk.AccessibleProperty.LABEL], ["New page name"])
+        self.editor.append(destination_name)
         profile_switch = ProfileSwitchField(self, binding)
         self.editor.append(profile_switch)
         sleep_deck = SleepTargetField(self, binding)
@@ -5132,6 +5144,9 @@ class MainWindow(Gtk.ApplicationWindow):
             original_caption.set_visible(show_original)
             original.set_visible(show_original)
             target.set_visible(kind == "page")
+            add_destination = kind == "page" and target.get_selected() == create_destination
+            imported_page_hint.set_visible(kind == "page" and bool(imported_page_name) and not add_destination)
+            destination_name.set_visible(add_destination)
             profile_switch.set_visible(kind == "switch_profile")
             sleep_deck.set_visible(kind == "sleep_deck")
             toggle_panel.set_visible(kind == "toggle_panel")
@@ -5188,6 +5203,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash(f"Enter or choose an OBS {OBS_TARGETS[kind]}", True)
                 return
             action_settings = None
+            created_destination = None
             if kind == "url":
                 try:
                     argument = website_url(argument)
@@ -5317,10 +5333,22 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.flash("Choose a local file or folder", True)
                 return
             elif kind == "page":
-                if target.get_selected() >= len(destinations):
+                position = target.get_selected()
+                if position == create_destination:
+                    page_name = destination_name.get_text().strip()
+                    if not page_name:
+                        self.flash("Enter a name for the new page", True)
+                        return
+                    created_destination = Page(page_name)
+                    back_address = self.editor_layout.key_address(0, 0)
+                    created_destination.keys[back_address] = Binding("page_history", "Back")
+                    argument = created_destination.id
+                    display_title = display_title or created_destination.name
+                elif 0 < position < create_destination and destinations[position - 1] in self.profile.pages:
+                    argument = destinations[position - 1].id
+                else:
                     self.flash("Choose a destination page", True)
                     return
-                argument = destinations[target.get_selected()].id
             elif kind == "switch_profile":
                 try:
                     argument, action_settings = profile_switch.read(validate=True)
@@ -5554,7 +5582,11 @@ class MainWindow(Gtk.ApplicationWindow):
                             setattr(binding, attribute, appearance)
                         updated = binding
                 source[binding_address] = updated
-            if self.commit_edit("edit binding", before, f"{name} saved", preserve_inputs=appearance_only):
+            description, message = "edit binding", f"{name} saved"
+            if created_destination is not None:
+                self.profile.pages.append(created_destination)
+                description, message = "create linked page", f"Created and linked {created_destination.name}"
+            if self.commit_edit(description, before, message, preserve_inputs=appearance_only):
                 for state, text_changed in changed_titles.items():
                     self.plugins.notify_title_changed(updated, text_changed=text_changed, state=state)
 
@@ -5575,12 +5607,14 @@ class MainWindow(Gtk.ApplicationWindow):
             plugin_settings.set_text(json.dumps(binding.settings) if action == binding.value else "{}")
 
         kind_picker.connect("notify::selected", update_draft)
+        target.connect("notify::selected", visibility)
         clock_face.connect("notify::selected", visibility)
         media_role.connect("notify::selected", visibility)
         audio.operation.connect("notify::selected", visibility)
         timer_alarm.connect("notify::selected", visibility)
         title.connect("activate", lambda _: save_binding())
         value.connect("activate", lambda _: save_binding())
+        destination_name.connect("activate", lambda _: save_binding())
         second_shortcut.connect("activate", lambda _: save_binding())
         self.refresh_binding_controls = visibility
         visibility()

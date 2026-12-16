@@ -785,6 +785,69 @@ def exercise_starter_profile(win, deck, wait_until):
     print("New profile created an editable Plus starter and opened all five native control pages")
 
 
+def exercise_linked_page_creation(win, deck, wait_until):
+    from streamlux.model import Binding
+    from streamlux.profile_setup import STREAMCONTROLLER_PAGE
+    from streamlux.ui import Gtk
+
+    def widgets(root):
+        while root is not None:
+            yield root
+            yield from widgets(root.get_first_child())
+            root = root.get_next_sibling()
+
+    start = win.page
+    original = start.keys.get("0,0")
+    missing = Binding("page", "Voice chat", settings={STREAMCONTROLLER_PAGE: "Voice chat"})
+    start.keys["0,0"] = missing
+    win.review_profile_setup()
+    dialog = next(item for item in Gtk.Window.list_toplevels() if item.get_title() == "Review profile setup")
+    row = next(item for item in widgets(dialog.get_content_area().get_first_child())
+               if isinstance(item, Gtk.Label) and "Original StreamController destination · Voice chat" in item.get_text())
+    row.get_parent().get_parent().emit("clicked")
+    assert win.selection == ("keys", "0,0")
+    hint = next(item for item in win.editor if isinstance(item, Gtk.Label)
+                and item.get_text() == "Original destination · Voice chat")
+    assert hint.get_visible()
+    target = next(item for item in win.editor if isinstance(item, Gtk.DropDown)
+                  and isinstance(model := item.get_model(), Gtk.StringList) and model.get_n_items()
+                  and model.get_string(model.get_n_items() - 1) == "Create a page…")
+    assert target.get_selected_item().get_string() == "Choose a destination"
+    page_count = len(win.profile.pages)
+    save = next(item for item in win.editor if isinstance(item, Gtk.Button) and item.get_label() == "Save binding")
+    save.emit("clicked")
+    assert len(win.profile.pages) == page_count and start.keys["0,0"] == missing
+    target.set_selected(target.get_model().get_n_items() - 1)
+    name = next(item for item in win.editor if isinstance(item, Gtk.Entry)
+                and item.get_placeholder_text() == "New page name")
+    assert name.get_visible() and name.get_text() == "Voice chat"
+    assert len(win.profile.pages) == page_count and start.keys["0,0"] == missing
+
+    save.emit("clicked")
+    destination = win.profile.pages[-1]
+    assert destination.name == "Voice chat"
+    assert start.keys["0,0"] == Binding("page", "Voice chat", destination.id)
+    assert win.store.load().profile.pages[-1] == destination
+    deck.key_callback(deck, 0, True)
+    deck.key_callback(deck, 0, False)
+    wait_until(lambda: win.page is destination)
+    deck.key_callback(deck, 0, True)
+    deck.key_callback(deck, 0, False)
+    wait_until(lambda: win.page is start)
+
+    win.change_history(True)
+    assert len(win.profile.pages) == page_count and win.page.keys["0,0"] == missing
+    win.change_history(False)
+    assert win.profile.pages[-1] == destination
+    assert win.page.keys["0,0"].value == destination.id
+    win.change_history(True)
+    if original is None:
+        win.page.keys.pop("0,0")
+    else:
+        win.page.keys["0,0"] = original
+    print("Created and linked an imported missing destination in one undoable edit")
+
+
 def exercise_page_mixer(win, deck, origin, wait_until):
     from streamlux.audio_editor import MixerOptions
     from streamlux.audio_monitor import audio_target
@@ -2072,6 +2135,7 @@ def exercise(directory, desktop, compact):
         assert win.profile.id == alternate.id and win.page.id == alternate.page.id
         assert win.workspace.deck_assignments[relocated.identity.sdk_id] == setup_b
         exercise_starter_profile(win, moved, wait_until)
+        exercise_linked_page_creation(win, moved, wait_until)
     finally:
         app.close_application()
 
