@@ -732,6 +732,59 @@ def exercise_native_controls(win, deck, wait_until):
     exercise_page_mixer(win, deck, origin, wait_until)
 
 
+def exercise_starter_profile(win, deck, wait_until):
+    from streamlux.ui import Gtk
+
+    def create(name, template_index):
+        win.new_profile()
+        dialog = next(item for item in Gtk.Window.list_toplevels() if item.get_title() == "New profile")
+        form = dialog.get_content_area().get_first_child()
+        entry = next(item for item in form if isinstance(item, Gtk.Entry))
+        template = next(item for fields in form if isinstance(fields, Gtk.Box) for item in fields
+                        if isinstance(item, Gtk.DropDown))
+        assert template.get_selected() == 0
+        entry.set_text(name)
+        template.set_selected(template_index)
+        dialog.response(Gtk.ResponseType.OK)
+
+    original = win.profile.id
+    create("Blank fixture", 0)
+    assert len(win.profile.pages) == 1 and not win.profile.page.keys and not win.profile.page.dials
+    win.change_history(True)
+    assert win.profile.id == original
+    create("Starter fixture", 1)
+    starter = win.profile
+    home = starter.page
+    names = ("Mixer", "Media", "Home Assistant", "Claude Code", "Desktop")
+    assert starter.preview_model == "Stream Deck +"
+    assert [page.name for page in starter.pages] == ["Home", *names]
+    assert all(binding.kind != "plugin" for binding in starter.bindings())
+    assert win.store.load().profile == starter
+
+    def key(index):
+        deck.key_callback(deck, index, True)
+        deck.key_callback(deck, index, False)
+
+    for index, (page, dial_kind) in enumerate(zip(starter.pages[1:], (
+            "audio_mixer_channel", "media_dial", "ha_room_channel", "claude_session_channel", None), strict=True)):
+        key(index)
+        wait_until(lambda: win.deck_page is page)
+        if dial_kind is None:
+            assert not page.dials
+        else:
+            assert [page.dial_binding(dial, "press").kind for dial in range(4)] == [dial_kind] * 4
+        key(0)
+        wait_until(lambda: win.deck_page is home)
+
+    win.change_history(True)
+    assert win.profile.id == original
+    assert all(profile.id != starter.id for profile in win.workspace.profiles)
+    win.change_history(False)
+    assert win.profile == starter
+    win.change_history(True)
+    print("New profile created an editable Plus starter and opened all five native control pages")
+
+
 def exercise_page_mixer(win, deck, origin, wait_until):
     from streamlux.audio_editor import MixerOptions
     from streamlux.audio_monitor import audio_target
@@ -2018,6 +2071,7 @@ def exercise(directory, desktop, compact):
         wait_until(lambda: win.hardware.deck is moved and win.hardware.last_brightness == 33)
         assert win.profile.id == alternate.id and win.page.id == alternate.page.id
         assert win.workspace.deck_assignments[relocated.identity.sdk_id] == setup_b
+        exercise_starter_profile(win, moved, wait_until)
     finally:
         app.close_application()
 
