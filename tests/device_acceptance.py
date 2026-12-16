@@ -729,6 +729,78 @@ def exercise_native_controls(win, deck, wait_until):
         origin.keys["0,0"] = old_binding
     win.sync_deck_controls()
     print("Native controls exercised media scrub, room dials, light sequences, Claude session selection, navigation and power confirmation")
+    exercise_page_mixer(win, deck, origin, wait_until)
+
+
+def exercise_page_mixer(win, deck, origin, wait_until):
+    from streamlux.audio_editor import MixerOptions
+    from streamlux.audio_monitor import audio_target
+    from streamlux.model import Binding, Page
+    from streamlux.ui import Gtk
+
+    fixture = Page("Mixer dials", keys={"0,0": Binding("page", "Home", origin.id)},
+                   dials={f"{index}:press": Binding("audio_mixer_channel") for index in (0, 1, 3)})
+    win.profile.pages.append(fixture)
+    monitor = win.audio_monitor
+    applications = {"music": ("Music", ""), "game": ("Game", ""), "silent": ("Silent", "")}
+    hidden = {"game": {"label": "Game", "mode": "hidden"}}
+
+    def dial(index, mode):
+        controls = win.deck_controls(win.deck_view, win.deck_profile, win.deck_page)
+        return controls.dial_binding(index, mode)
+
+    def options():
+        return next(field for field in win.editor if isinstance(field, MixerOptions) and field.get_visible())
+
+    def save():
+        next(child for child in win.editor if isinstance(child, Gtk.Button)
+             and child.get_label() == "Save binding").emit("clicked")
+
+    with (patch.object(monitor, "watch"), patch.object(monitor, "applications", applications),
+          patch.object(monitor, "playing", frozenset({"music", "game"})),
+          patch.object(win.audio_devices, "control", side_effect=lambda *a, **k: SimpleNamespace(callback=None))
+          as control):
+        win.choose_page(fixture)
+        assert audio_target(dial(0, "cw")) == ("input", "")
+        assert audio_target(dial(3, "cw")) == ("output", "")
+        win.pick("dials", "1:press")
+        field = options()
+        field.microphone.set_active(False)
+        field.active_only.set_active(True)
+        field.channels.channels = hidden
+        field.step.set_value(9)
+        save()
+        assert win.page.mixer_settings["mixer_channels"] == hidden
+        assert audio_target(dial(0, "cw")) == ("output", "")
+        assert audio_target(dial(1, "ccw")) == "music"
+        assert dial(3, "cw") is None
+        turn = SimpleNamespace(name="TURN")
+        deck.dial_callback(deck, 1, turn, -1)
+        deck.dial_callback(deck, 1, turn, 1)
+        wait_until(lambda: control.call_count == 2)
+        assert [(call.args[0].value, call.args[1]) for call in control.call_args_list] == [("9", -1), ("9", 1)]
+        win.pick("dials", "3:press")
+        assert options().step.get_value_as_int() == 9
+        assert win.store.load().profile.page.mixer_settings == win.page.mixer_settings
+        win.change_history(True)
+        assert not win.page.mixer_settings and audio_target(dial(0, "cw")) == ("input", "")
+        win.change_history(False)
+        assert win.page.mixer_settings["mixer_step"] == 9 and audio_target(dial(1, "cw")) == "music"
+
+        win.pick("dials", "3:press")
+        options().channels.channels = {"music": {"label": "Music", "mode": "last"}}
+        save()
+        assert audio_target(dial(0, "cw")) == ("output", "")
+        assert audio_target(dial(1, "cw")) == "game"
+        assert audio_target(dial(3, "cw")) == "music"
+
+        deck.key_callback(deck, 0, True)
+        deck.key_callback(deck, 0, False)
+        wait_until(lambda: win.deck_page.id == origin.id)
+        assert not win.page.mixer_settings
+        win.profile.pages = [page for page in win.profile.pages if page.id != fixture.id]
+    win.sync_deck_controls()
+    print("Page mixer options controlled both turn directions, hid channels and survived undo and reload")
 
 
 def exercise_claude_usage(win, deck, origin, wait_until, session):
