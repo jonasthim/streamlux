@@ -351,8 +351,9 @@ def service_missing(error):
 
 def request_gnome(bus, display, method, argument, request):
     display_name = display.get_name()
-    parameters = GLib.Variant("(ss)", (display_name, argument))
-    if method in {"CloseWindows", "FocusApplication"}:
+    if method == "PlaceWindow":
+        parameters = GLib.Variant("(ss)", (display_name, argument))
+    else:
         control = Path(GLib.get_user_runtime_dir()) / f"streamlux-window-{Path(display_name).name}.token"
         try:
             token = control.read_text(encoding="ascii")
@@ -360,15 +361,25 @@ def request_gnome(bus, display, method, argument, request):
             if method == "FocusApplication":
                 GLib.idle_add(request.finish, NO_WINDOW)
                 return
+            if method == "FocusClaudeSession":
+                raise ValueError("Install or reload Streamlux App Profiles in GNOME to focus this Claude Code session") from error
             raise ValueError("Install or reload the Streamlux GNOME integration to close windows") from error
-        parameters = GLib.Variant("(sss)", (display_name, argument, token))
+        if method == "FocusClaudeSession":
+            identity, title, pids = argument
+            parameters = GLib.Variant("(ssssau)", (display_name, token, identity, title, pids))
+        else:
+            parameters = GLib.Variant("(sss)", (display_name, argument, token))
 
     def received(connection, result):
         try:
             error, = connection.call_finish(result).unpack()
         except GLib.Error as failure:
-            error = (NO_WINDOW if method == "FocusApplication" and service_missing(failure)
-                     else "Install or reload the Streamlux GNOME integration for window controls")
+            if method == "FocusApplication" and service_missing(failure):
+                error = NO_WINDOW
+            elif method == "FocusClaudeSession" and service_missing(failure):
+                error = "Install or reload Streamlux App Profiles in GNOME to focus this Claude Code session"
+            else:
+                error = "Install or reload the Streamlux GNOME integration for window controls"
         request.report(error or None)
 
     bus.call(GNOME_SHELL, "/dev/streamlux/GnomeFocus", GNOME_FOCUS, method,
@@ -517,8 +528,13 @@ class WindowActions:
         return None
 
     def focus_session(self, identity, title, launch, *, pids=(), available=None):
-        if "wayland" not in type(self.display).__name__.casefold() or is_gnome_wayland(self.display):
+        if "wayland" not in type(self.display).__name__.casefold():
             return None
+        if is_gnome_wayland(self.display):
+            if not pids:
+                return None
+            return self._wayland("FocusClaudeSession", (identity, title, list(pids)), "",
+                                 fallback=launch, available=available)
         data = json.dumps([identity.lower(), title.lower(), list(pids)]).replace("@", "\\u0040")
         return self._wayland("", "", KWIN_FOCUS_SESSION.replace("@SESSION@", data),
                              fallback=launch, available=available)

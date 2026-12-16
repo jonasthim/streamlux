@@ -70,7 +70,7 @@ SYMBOLS = {
     "file": "▰", "play": "▶", "hotkey": "⌨", KEY_MACRO: "⌨", "paste_text": "T", "type_text": "T",
     "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
-    "media_seek": "⇆", "media_volume": "♪", "media_shuffle": "⇄", "media_repeat": "↻",
+    "media_seek": "⇆", "media_volume": "♪", "media_mute": "×", "media_shuffle": "⇄", "media_repeat": "↻",
     "media_now_playing": "♫", "media_cover": "◉", "media_rack": "♫",
     "audio_app": "♪", "audio_mixer": "≋", "toggle_panel": "▦",
     "brightness": "☀", "set_brightness": "☀", "sleep_deck": "☾", "page": "▣", "switch_profile": "▣",

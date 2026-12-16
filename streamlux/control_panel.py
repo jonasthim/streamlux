@@ -32,15 +32,17 @@ from .actions import (
 )
 from .animated_image import AnimatedImage, artwork_image
 from .audio_devices import AUDIO_KINDS
-from .audio_mixer import mixer_step_key
+from .audio_mixer import ApplicationMixer, mixer_step_key
 from .audio_monitor import audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .dial_presentation import dial_trigger_label, independent_dial_actions
 from .folder_exit import can_exit_folder
 from .gestures import HOLD_MS, KeyGestures, has_native_dial_hold
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
+from .home_assistant import ENTITY_STATE_ACTIONS
 from .image_animation import AnimationSample, elapsed_ms
 from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES, PANEL_KEY_SIZES
+from .native_rack import NativeRack
 from .panel_appearance import PanelAppearance
 from .panel_dock import MARGIN, PanelDock
 from .panel_finder import PanelFinder, assigned_controls
@@ -943,6 +945,9 @@ class ControlPanel(Gtk.ApplicationWindow):
                 touch.update_property([Gtk.AccessibleProperty.LABEL], [label_text])
                 touch.set_sensitive(bool(action))
         self.paint_keys(controls, now)
+        rack = view.mixer
+        mixer = isinstance(rack, ApplicationMixer)
+        media_labels = owner.media.strip_labels(rack.media) if isinstance(rack, NativeRack) and rack.media else ()
         for index in range(layout.dials):
             address = f"{index}:press"
             binding = controls.dial_binding(index, "press")
@@ -961,8 +966,26 @@ class ControlPanel(Gtk.ApplicationWindow):
             if encoder or frame is not None:
                 if feedback.get_child() is not preview:
                     feedback.set_child(preview)
-                if frame is not None and not encoder and binding is not None:
+                if mixer:
+                    description = "No app on this dial"
+                    if reading := audio_reading(binding, owner.audio_monitor.readings):
+                        operation = "Unmute" if reading.text == "Muted" else "Mute"
+                        description = f"{audio_title(binding)} · {reading.summary}\nTap to {operation.lower()}"
+                        if has_native_dial_hold(binding):
+                            description += " · Hold to toggle solo"
+                    if len(siblings) > 1:
+                        description += f"\nMixer page {position + 1} of {len(siblings)}"
+                elif frame is not None and not encoder and binding is not None:
                     description = f"Tap {name.lower()} · {ACTIONS[binding.kind][0]}"
+                    if index < len(media_labels):
+                        description += f"\n{media_labels[index]}"
+                    if binding.kind in ENTITY_STATE_ACTIONS:
+                        name, detail = owner.home_assistant.state_text(binding.value)
+                        description += f"\n{binding.title or name} · {detail}"
+                    if session := owner.claude_binding_session(binding):
+                        description += f"\n{session.title} · {session.status.value}"
+                        if session.question:
+                            description += f"\n{session.question}"
                     if has_native_dial_hold(binding):
                         description += " · Hold for full brightness"
             elif tap is not None:
@@ -982,6 +1005,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             if feedback.get_tooltip_text() != description:
                 feedback.set_tooltip_text(description)
                 feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
+            feedback.set_sensitive(not mixer or binding is not None)
             feedback.set_visible(encoder or frame is not None or tap is not None)
         self.schedule_artwork()
         return GLib.SOURCE_REMOVE

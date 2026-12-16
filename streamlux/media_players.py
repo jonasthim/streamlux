@@ -2,11 +2,12 @@
 
 import re
 from collections import deque
+from math import isfinite
 from time import monotonic
 
 from gi.repository import Gio, GLib
 
-from .action_status import PlaybackStatus
+from .action_status import MediaControlStatus, PlaybackStatus
 from .actions import MEDIA_PLAY_PAUSE, PLAYBACK_ACTIONS
 
 NAMESPACE = "org.mpris.MediaPlayer2"
@@ -20,6 +21,11 @@ DBUS_PATH = "/org/freedesktop/DBus"
 TIMEOUT_MS = 3000
 METHODS = {"play": "PlayPause", "prev_track": "Previous", "next_track": "Next", "media_stop": "Stop"}
 CAPABILITIES = {"prev_track": "CanGoPrevious", "next_track": "CanGoNext"}
+REPEAT_MODES = ("None", "Playlist", "Track")
+REPEAT_STATUSES = dict(zip(REPEAT_MODES, (MediaControlStatus.REPEAT_OFF, MediaControlStatus.REPEAT_PLAYLIST,
+                                        MediaControlStatus.REPEAT_TRACK), strict=True))
+MEDIA_SETTINGS_ACTIONS = {"media_mute", "media_repeat", "media_shuffle"}
+MEDIA_LEGEND = ("Track", "Seek", "Volume", "Mode")
 PLAYBACK_STATES = {
     "Playing": PlaybackStatus.PLAYING,
     "Paused": PlaybackStatus.PAUSED,
@@ -36,7 +42,7 @@ def media_step(kind, value):
     return amount
 
 
-def player_operation(player, binding, direction):
+def player_operation(player, binding, direction, *, restore_volume=.5):
     kind = binding.kind
     if kind in MEDIA_PLAY_PAUSE:
         kind = "play"
@@ -50,11 +56,15 @@ def player_operation(player, binding, direction):
         return PLAYER_INTERFACE, "Seek", GLib.Variant("(x)", (direction * media_step(kind, binding.value) * 1_000_000,))
     if kind == "media_shuffle" and type(current := property_value(player, "Shuffle")) is bool:
         name, signature, value = "Shuffle", "b", not current
-    elif kind == "media_repeat" and (current := property_value(player, "LoopStatus")) in ("None", "Playlist", "Track"):
-        name, signature, value = "LoopStatus", "s", {"None": "Playlist", "Playlist": "Track", "Track": "None"}[current]
-    elif kind == "media_volume" and type(current := property_value(player, "Volume")) in (int, float):
+    elif kind == "media_repeat" and (current := property_value(player, "LoopStatus")) in REPEAT_MODES:
+        index = (REPEAT_MODES.index(current) + direction) % len(REPEAT_MODES)
+        name, signature, value = "LoopStatus", "s", REPEAT_MODES[index]
+    elif kind in {"media_volume", "media_mute"} and (current := volume_level(player)) is not None:
         name, signature = "Volume", "d"
-        value = max(0.0, min(1.0, current + direction * media_step(kind, binding.value) / 100))
+        if kind == "media_mute":
+            value = 0.0 if current > 0 else restore_volume
+        else:
+            value = max(0.0, min(1.0, current + direction * media_step(kind, binding.value) / 100))
     else:
         raise ValueError("This player does not expose that control")
     return PROPERTIES, "Set", GLib.Variant("(ssv)", (PLAYER_INTERFACE, name, GLib.Variant(signature, value)))
@@ -73,6 +83,12 @@ def family(bus_name):
 def property_value(proxy, name):
     value = proxy.get_cached_property(name)
     return value.unpack() if value is not None else None
+
+
+def volume_level(player):
+    value = property_value(player, "Volume")
+    if type(value) in (float, int) and isfinite(value) and value >= 0:
+        return value
 
 
 def playback_state(proxy):
@@ -118,6 +134,7 @@ class MediaPlayers:
         self.loading = {}
         self.requests = set()
         self.property_queues = {}
+        self.muted_volumes = {}
 
     def start(self):
         Gio.bus_get(Gio.BusType.SESSION, self.lifetime, self.connected)
@@ -159,6 +176,7 @@ class MediaPlayers:
         if self.players.pop(name, None) is not None:
             self.last_active.pop(name, None)
             self.positions.pop(name, None)
+            self.muted_volumes.pop(name, None)
             self.changed()
         if owner:
             self.add(name)
@@ -209,10 +227,10 @@ class MediaPlayers:
         return sorted({family(name) for name, player in self.players.items()
                        if name != PLAYERCTLD and player.get_name_owner()}, key=str.casefold)
 
-    def select(self, preference):
+    def select(self, preference, *, direct=False):
         if preference is None:
             return None
-        if preference == "" and (daemon := self.players.get(PLAYERCTLD)) is not None:
+        if not direct and preference == "" and (daemon := self.players.get(PLAYERCTLD)) is not None:
             if daemon.get_name_owner() and property_value(daemon, "CanControl") is True:
                 return daemon
         players = [player for name, player in self.players.items()
@@ -226,16 +244,54 @@ class MediaPlayers:
 
         return min(players, key=rank, default=None)
 
+    def binding_player(self, binding):
+        direct = binding.kind == "media_mute" or binding.settings.get("media_direct") is True
+        return self.select(player_preference(binding.settings), direct=direct)
+
     def status(self, binding):
-        if binding is not None and binding.kind in (*PLAYBACK_ACTIONS, *MEDIA_PLAY_PAUSE):
-            player = self.select(player_preference(binding.settings))
-            operation = "play" if binding.kind in MEDIA_PLAY_PAUSE else binding.kind
-            if player is not None and can_deliver(player, operation):
+        if binding is None:
+            return None
+        kind = binding.kind
+        if kind in (*PLAYBACK_ACTIONS, *MEDIA_PLAY_PAUSE, *MEDIA_SETTINGS_ACTIONS):
+            player = self.binding_player(binding)
+            operation = "play" if kind in MEDIA_PLAY_PAUSE else kind
+            if player is None or not can_deliver(player, operation):
+                return PlaybackStatus.UNAVAILABLE
+            if kind == "media_mute":
+                if (volume := volume_level(player)) is not None:
+                    return MediaControlStatus.AUDIBLE if volume else MediaControlStatus.MUTED
+            elif kind == "media_shuffle":
+                if type(shuffle := property_value(player, "Shuffle")) is bool:
+                    return MediaControlStatus.SHUFFLE_ON if shuffle else MediaControlStatus.SHUFFLE_OFF
+            elif kind == "media_repeat":
+                if (repeat := property_value(player, "LoopStatus")) in REPEAT_MODES:
+                    return REPEAT_STATUSES[repeat]
+            else:
                 return playback_state(player)
             return PlaybackStatus.UNAVAILABLE
 
+    def strip_labels(self, binding):
+        player = self.binding_player(binding)
+        if player is None:
+            return MEDIA_LEGEND
+        playback = playback_state(player)
+        volume = volume_level(player)
+        shuffle = property_value(player, "Shuffle")
+        repeat = property_value(player, "LoopStatus")
+        track_label, seek_label, volume_label, mode_label = MEDIA_LEGEND
+        if playback is not PlaybackStatus.UNAVAILABLE:
+            track_label = f"Track · {playback.name.title()}"
+        if volume is not None:
+            volume_label = "Volume · Muted" if volume == 0 else f"Volume · {volume:.0%}"
+        mode = []
+        if type(shuffle) is bool:
+            mode.append("Shuffle on" if shuffle else "Shuffle off")
+        if repeat in REPEAT_MODES:
+            mode.append(REPEAT_STATUSES[repeat].value)
+        return track_label, seek_label, volume_label, " · ".join(mode) if mode else mode_label
+
     def track(self, binding):
-        player = self.select(player_preference(binding.settings))
+        player = self.binding_player(binding)
         metadata = property_value(player, "Metadata") if player is not None else None
         if not isinstance(metadata, dict):
             return "No track", "", None
@@ -245,7 +301,7 @@ class MediaPlayers:
                 subtitle[:180], art if isinstance(art, str) else None)
 
     def track_identity(self, binding):
-        player = self.select(player_preference(binding.settings))
+        player = self.binding_player(binding)
         if player is None:
             return None
         metadata = property_value(player, "Metadata")
@@ -253,7 +309,7 @@ class MediaPlayers:
             return (player.get_name_owner(), metadata.get("mpris:trackid"), metadata.get("xesam:title"))
 
     def progress(self, binding, offset=0):
-        player = self.select(player_preference(binding.settings))
+        player = self.binding_player(binding)
         metadata = property_value(player, "Metadata") if player is not None else None
         if not isinstance(metadata, dict) or type(length := metadata.get("mpris:length")) is not int or length <= 0:
             return None
@@ -263,7 +319,7 @@ class MediaPlayers:
         return max(0, min(1, (position + offset * 1_000_000) / length))
 
     def refresh_position(self, binding):
-        player = self.select(player_preference(binding.settings))
+        player = self.binding_player(binding)
         if player is None or not (owner := player.get_name_owner()):
             return
         name = player.get_name()
@@ -290,7 +346,7 @@ class MediaPlayers:
         preference = player_preference(binding.settings)
         if preference is None:
             raise ValueError("Choose a media player in the binding editor")
-        player = self.select(preference)
+        player = self.binding_player(binding)
         if player is None or not (owner := player.get_name_owner()):
             raise ValueError(f"Media player {preference} is unavailable" if preference else "No media player is running")
         interface, method, parameters = player_operation(player, binding, direction)
@@ -366,12 +422,24 @@ class MediaPlayers:
                 return
             player.set_cached_property(name, reading)
             try:
-                operation = player_operation(player, binding, direction)
+                player_name = player.get_name()
+                operation = player_operation(player, binding, direction,
+                                             restore_volume=self.muted_volumes.get(player_name, .5))
             except ValueError as error:
                 finish(str(error))
                 return
+
+            def applied(error):
+                if (error is None and binding.kind == "media_mute" and not request.cancellable.is_cancelled()
+                        and self.players.get(player_name) is player and player.get_name_owner() == owner):
+                    if volume := reading.unpack():
+                        self.muted_volumes[player_name] = volume
+                    else:
+                        self.muted_volumes.pop(player_name, None)
+                finish(error)
+
             # Use the player's confirmed value between changes, including when it clamps a step.
-            self.deliver(owner, operation, request, finish)
+            self.deliver(owner, operation, request, applied)
 
         self.connection.call(owner, OBJECT_PATH, PROPERTIES, "Get",
                              GLib.Variant("(ss)", (PLAYER_INTERFACE, name)), GLib.VariantType.new("(v)"),
@@ -387,6 +455,7 @@ class MediaPlayers:
         self.loading.clear()
         self.requests.clear()
         self.property_queues.clear()
+        self.muted_volumes.clear()
         self.players.clear()
         self.last_active.clear()
         self.positions.clear()

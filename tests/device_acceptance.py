@@ -325,6 +325,49 @@ def exercise_dial_clipboard(win):
     assert saved.pinned.dials["3:press"].title == "Pinned output"
 
 
+def exercise_home_assistant_setup(win, wait_until):
+    from streamlux.model import Binding
+    from streamlux.ui import Gtk
+
+    profile, page = win.profile, win.page
+    original = page.keys.get("0,0")
+    page.keys["0,0"] = Binding("ha_toggle", value="light.desk")
+    win.review_profile_setup()
+    dialog = next(window for window in Gtk.Window.list_toplevels() if window.get_title() == "Review profile setup")
+    connect = next(widget for widget in dialog.get_content_area()
+                   if isinstance(widget, Gtk.Button) and widget.get_label() == "Home Assistant settings")
+    connect.emit("clicked")
+    assert win.views.get_visible_child_name() == "settings"
+    wait_until(lambda: (focus := win.get_focus()) is not None
+               and (focus is win.home_assistant_url or focus.is_ancestor(win.home_assistant_url)))
+    card = win.home_assistant_url.get_parent()
+    save = next(widget for widget in card if isinstance(widget, Gtk.Button) and widget.get_label() == "Save connection")
+    win.home_assistant_url.set_text("https://homeassistant.example.org")
+    token = next(widget for widget in card if isinstance(widget, Gtk.PasswordEntry))
+    token.set_text("draft-token")
+    with patch.object(win.home_assistant, "save_connection") as request:
+        save.emit("clicked")
+        assert not save.get_sensitive()
+        assert any(isinstance(widget, Gtk.Label) and widget.get_text() == "Checking Home Assistant connection…"
+                   for widget in card)
+        url, secret, dashboard, done = request.call_args.args
+        assert (url, secret, dashboard) == ("https://homeassistant.example.org", "draft-token", "")
+        done("Home Assistant rejected the access token")
+        assert save.get_sensitive()
+        assert any(isinstance(widget, Gtk.Label) and widget.get_text() == "Home Assistant rejected the access token"
+                   for widget in card)
+
+    win.home_assistant_url.set_text("")
+    token.set_text("")
+    if original is None:
+        del page.keys["0,0"]
+    else:
+        page.keys["0,0"] = original
+    assert win.profile is profile
+    win.show_view("deck")
+    print("Home Assistant profile setup opened connection settings and showed the result in place")
+
+
 def exercise_launcher(win, deck, wait_until, executable):
     from streamlux.action_status import LauncherStatus
     from streamlux.model import Binding
@@ -367,7 +410,9 @@ def exercise_native_controls(win, deck, wait_until):
     from PIL import Image
 
     from streamlux.action_picker import ActionPicker
+    from streamlux.action_status import ClaudeStatus
     from streamlux.claude_sessions import ClaudeSession
+    from streamlux.hardware import DIAL_LAYOUT_SIZE
     from streamlux.model import Binding, Page
     from streamlux.sequence_editor import SequenceEditor
     from streamlux.ui import GLib, Gtk
@@ -390,14 +435,16 @@ def exercise_native_controls(win, deck, wait_until):
     cover = win.store.path.with_name("fixture-cover.png")
     Image.new("RGB", (192, 192), "#237fbc").save(cover)
     title = "Fixture Track with a title long enough to extend past the entire touch strip " * 2
+    media_labels = ("Track · Playing", "Seek", "Volume · 42%", "Shuffle off · Repeat off")
     with (patch.object(win.media, "track", return_value=(title, "Artist", cover.as_uri())),
           patch.object(win.media, "progress", return_value=.3),
           patch.object(win.media, "track_identity", return_value=("fixture", "id", "Fixture Track")),
+          patch.object(win.media, "strip_labels", return_value=media_labels) as labels,
           patch.object(win.media, "run", return_value=playback) as run):
         win.trigger(Binding("media_rack"), 1, deck=True)
         wait_until(lambda: deck.strip != initial_strip)
         wait_until(lambda: cover.as_uri() in win.media_artwork.cache and win.mixer.strip.scrolling)
-        assert win.media_marquee_source is not None
+        assert win.strip_animation_source is not None
         win.open_control_panel()
         wait_until(lambda: win.panel is not None and 0 in win.panel.dial_feedback
                    and win.panel.dial_feedback[0][0].get_visible())
@@ -406,6 +453,25 @@ def exercise_native_controls(win, deck, wait_until):
         deck.dial_callback(deck, 1, turn, -2)
         wait_until(lambda: run.call_count == 1)
         assert run.call_args.args[0].value == "-10"
+        push = SimpleNamespace(name="PUSH")
+        feedback, preview = win.panel.dial_feedback[2]
+        assert "Volume · 42%" in feedback.get_tooltip_text()
+        initial_legend = preview.frame[80 * DIAL_LAYOUT_SIZE[0] * 3:]
+        deck.dial_callback(deck, 2, push, True)
+        deck.dial_callback(deck, 2, push, False)
+        deck.dial_callback(deck, 3, turn, 2)
+        deck.dial_callback(deck, 3, turn, -1)
+        deck.dial_callback(deck, 3, push, True)
+        deck.dial_callback(deck, 3, push, False)
+        wait_until(lambda: run.call_count == 5)
+        assert [(call.args[0].kind, call.args[1]) for call in run.call_args_list[1:]] == [
+            ("media_mute", 1), ("media_repeat", 2), ("media_repeat", -1), ("media_shuffle", 1),
+        ]
+        assert all(call.args[0].settings.get("media_direct") is True for call in run.call_args_list)
+        labels.return_value = (*media_labels[:2], "Volume · Muted", "Shuffle on · Repeat playlist")
+        win.schedule_sync()
+        wait_until(lambda: "Volume · Muted" in feedback.get_tooltip_text())
+        assert preview.frame[80 * DIAL_LAYOUT_SIZE[0] * 3:] != initial_legend
         cover_key = 5
         assert win.deck_page.keys[win.layout.key_address_at(cover_key)].kind == "media_cover"
 
@@ -420,7 +486,7 @@ def exercise_native_controls(win, deck, wait_until):
         deck.key_callback(deck, 7, True)
         deck.key_callback(deck, 7, False)
         wait_until(lambda: win.mixer is None)
-        wait_until(lambda: win.media_marquee_source is None)
+        wait_until(lambda: win.strip_animation_source is None)
 
     room = Binding("ha_room", value="Office")
     hub = win.home_assistant
@@ -429,11 +495,27 @@ def exercise_native_controls(win, deck, wait_until):
     def request(payload, callback, *, available=None):
         requests.append((payload, callback))
 
-    with (patch.object(hub, "rooms", side_effect=lambda done: done({"Office": ("light.desk",)}, None)),
+    room_targets = {"Office": {"light.desk": "Desk lamp"}}
+    light = {"entity_id": "light.desk", "state": "on", "attributes": {"friendly_name": "Office fixture", "brightness": 108}}
+    with (patch.object(hub, "rooms", side_effect=lambda done: done(room_targets, None)),
+          patch.object(hub, "states", {}),
           patch.object(hub, "observe"), patch.object(hub, "request", side_effect=request),
           patch.object(hub, "url", "http://127.0.0.1"), patch.object(hub, "token", "fixture")):
+        hub.state_snapshot([{**light, "state": "off"}], None)
         win.trigger(room, 1, deck=True)
         wait_until(lambda: win.mixer is not None)
+        assert win.deck_page.dial_binding(0, "press").title == "Desk lamp"
+        win.open_control_panel()
+        panel = win.panel
+        wait_until(lambda: panel.get_mapped() and panel.dial_feedback.get(0) and panel.dial_feedback[0][1].frame)
+        feedback, preview = panel.dial_feedback[0]
+        assert "Desk lamp · off" in feedback.get_tooltip_text()
+        before, before_usb = preview.frame, deck.strip
+        hub.state_snapshot([light], None)
+        wait_until(lambda: "Desk lamp · on · 42%" in feedback.get_tooltip_text()
+                   and preview.frame != before and deck.strip != before_usb)
+        wait_until(lambda: "Desk lamp\non · 42%" in panel.rendered.get(0, ("",))[0])
+        win.close_control_panel(panel)
         deck.dial_callback(deck, 0, SimpleNamespace(name="TURN"), -1)
         wait_until(lambda: len(requests) == 1)
         assert requests[0][0]["service_data"] == {"brightness_step_pct": -10}
@@ -465,8 +547,9 @@ def exercise_native_controls(win, deck, wait_until):
                                                            for line, _ in win.activity))
     assert win.deck_page is origin
 
+    question = "Which branch should have the release build and the changes to the deployment notes?"
     session = ClaudeSession("30458b02-a38e-4e78-9ff2-b2b1ef349070", "Release work", "/tmp",
-                            "Waiting", "Which branch?", 12, 0)
+                            "Waiting", question, 12, 0, ((123, "fixture"),))
     def refresh_sessions(done=None):
         if done is not None:
             GLib.idle_add(lambda: done((session,)) or GLib.SOURCE_REMOVE)
@@ -477,8 +560,36 @@ def exercise_native_controls(win, deck, wait_until):
         win.trigger(Binding("claude_rack"), 1, deck=True)
         binding = win.deck_page.dial_binding(0, "press")
         assert binding.value == session.identity
-        assert win.dial_feedback(win.deck_page, 0, device=win.deck_view) is not None
+        assert win.key_status("0,0", binding) is ClaudeStatus.WAITING
+        win.open_control_panel()
+        panel = win.panel
+        wait_until(lambda: panel.get_mapped() and panel.dial_feedback.get(0)
+                   and panel.dial_feedback[0][1].frame)
+        feedback, preview = panel.dial_feedback[0]
+        assert question in feedback.get_tooltip_text()
+        assert ClaudeStatus.WAITING.value in panel.buttons[("keys", 0)].get_tooltip_text()
+        initial = preview.frame
+        initial_usb = deck.strip
+        detail = 58 * DIAL_LAYOUT_SIZE[0] * 3
+        wait_until(lambda: preview.frame[detail:] != initial[detail:] and deck.strip != initial_usb)
+        win.close_control_panel(panel)
         win.navigate("back", deck=True)
+        wait_until(lambda: win.strip_animation_source is None)
+        previous = origin.dials.get("0:press")
+        origin.dials["0:press"] = binding
+        win.build_console()
+        _, editor_preview = win.editor_dial_feedback[0]
+        assert question in editor_preview.get_tooltip_text()
+        initial = editor_preview.frame
+        wait_until(lambda: editor_preview.frame[detail:] != initial[detail:])
+        if previous is None:
+            del origin.dials["0:press"]
+        else:
+            origin.dials["0:press"] = previous
+        win.build_console()
+        win.sync_deck_controls()
+        wait_until(lambda: win.strip_animation_source is None)
+        print("Claude Code showed a waiting badge and scrolled the question on USB, the panel and editor")
         win.pick("keys", "1,0")
         controls = list(win.editor)
         actions = next(widget for widget in controls if isinstance(widget, ActionPicker))
@@ -645,6 +756,7 @@ def exercise(directory, desktop, compact):
     assert desktop in type(win.get_display()).__name__.casefold()
     GLib.source_remove(win.tick_source)
     win.tick_source = None
+    exercise_home_assistant_setup(win, wait_until)
     exercise_native_controls(win, original, wait_until)
     exercise_launcher(win, original, wait_until, executable)
     win.deck_page.keys.update({

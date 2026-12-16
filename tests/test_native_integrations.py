@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep
 from unittest.mock import patch
@@ -9,12 +10,21 @@ from gi.repository import GLib
 from PIL import Image
 
 from streamlux.audio_devices import AudioApplication, AudioDevices, AudioRequest, PlaybackStream, playback_mutes
+from streamlux.audio_monitor import AudioReading
 from streamlux.claude_sessions import ClaudeSession, decode_session, focus_claude_x11, scan_sessions, session_pids
 from streamlux.home_assistant import HomeAssistant, Soup, dashboard_rooms
-from streamlux.native_strip import MediaStrip
+from streamlux.native_strip import ClaudeStrip, MediaStrip, mixer_segment
 
 
 class MediaStripTests(unittest.TestCase):
+    def test_live_legend_changes_only_the_dial_label(self):
+        strip = MediaStrip()
+        start = strip.segment(1, 0, "Track", "Artist", None, .5, labels=("Volume · 42%",))
+        muted = strip.segment(1, 0, "Track", "Artist", None, .5, labels=("Volume · Muted",))
+        legend_offset = 80 * 200 * 3
+        self.assertEqual(start[:legend_offset], muted[:legend_offset])
+        self.assertNotEqual(start[legend_offset:], muted[legend_offset:])
+
     def test_scrolling_moves_only_the_overflowing_row_and_resets_on_track_change(self):
         strip = MediaStrip()
         title = "A track with a very long title spanning multiple measures"
@@ -35,12 +45,62 @@ class MediaStripTests(unittest.TestCase):
         self.assertEqual(static, render(50, identity="second", scrolling=False))
 
 
+class MixerStripTests(unittest.TestCase):
+    def test_volume_meter_and_page_indicator_are_independent(self):
+        audible = AudioReading("50%", "mint", level=50)
+        muted = AudioReading("Muted", "amber", "50%", 50)
+        zero = AudioReading("0%", "mint", level=0)
+        meter_offset = 70 * 200 * 3
+        page_offset = 88 * 200 * 3
+        first = mixer_segment(0, 4, 0, 2, "Music", audible)
+        second = mixer_segment(0, 4, 1, 2, "Music", audible)
+        silent = mixer_segment(0, 4, 0, 2, "Music", muted)
+        no_gain = mixer_segment(0, 4, 0, 2, "Music", zero)
+        self.assertEqual(first[:page_offset], second[:page_offset])
+        self.assertNotEqual(first[page_offset:], second[page_offset:])
+        self.assertEqual(first[page_offset:], silent[page_offset:])
+        self.assertNotEqual(first[meter_offset:page_offset], silent[meter_offset:page_offset])
+        self.assertNotEqual(silent[:page_offset], no_gain[:page_offset])
+        blank = mixer_segment(3, 4, 1, 2, "", None)
+        self.assertGreater(len(set(blank[page_offset:])), 3)
+
+
+class ClaudeStripTests(unittest.TestCase):
+    def test_waiting_question_scrolls_and_activity_stays_independent_per_session(self):
+        long_question = "Which branch should have the release build and the changes to the deployment notes?"
+        session = ClaudeSession("first", "Release work", "/tmp", "Waiting", long_question, 0, 0, ((21, "fixture"),))
+        other = replace(session, identity="second")
+        strip = ClaudeStrip()
+
+        def image(item, now):
+            return Image.frombytes("RGB", (200, 100), strip.segment(item, now=now))
+
+        start = image(session, 20)
+        next_session = image(other, 23)
+        pulsing = image(session, 20.75)
+        later = image(session, 23)
+        text = (0, 58, 200, 86)
+        indicator = (10, 10, 25, 25)
+        self.assertEqual(start.crop(text).tobytes(), next_session.crop(text).tobytes())
+        self.assertNotEqual(start.crop(text).tobytes(), later.crop(text).tobytes())
+        self.assertNotEqual(start.crop(indicator).tobytes(), pulsing.crop(indicator).tobytes())
+        self.assertEqual(start.crop((0, 30, 200, 58)).tobytes(), later.crop((0, 30, 200, 58)).tobytes())
+
+        saved = replace(session, processes=())
+        strip.retain_waiting((other, saved))
+        self.assertEqual(image(saved, 25).tobytes(), image(saved, 28).tobytes())
+        self.assertEqual(start.tobytes(), image(session, 29).tobytes())
+
+
 class HomeAssistantTests(unittest.TestCase):
     def test_dashboard_sections_find_titled_rooms_and_supported_entities(self):
-        layout = {"views": [{"sections": [{"cards": [None, {"title": "Office", "entities": [
-            "light.desk", {"entity": "switch.monitor"}, "light.desk", "sensor.temperature",
+        layout = {"views": [{"path": "lights", "sections": [{"cards": [None, {"title": "Office", "entities": [
+            "light.desk", {"entity": "switch.monitor"}, {"entity": "light.desk", "name": "Desk light"},
+            "sensor.temperature",
         ]}]}]}]}
-        self.assertEqual(dashboard_rooms(layout), {"Office": ("light.desk", "switch.monitor")})
+        rooms = dashboard_rooms(layout, "lights")
+        self.assertEqual(list(rooms["Office"].items()), [("light.desk", "Desk light"), ("switch.monitor", "")])
+        self.assertEqual(dashboard_rooms(layout), rooms)
 
     def test_loopback_room_registry_control_and_state_events(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -81,7 +141,7 @@ class HomeAssistantTests(unittest.TestCase):
                     complete(None, error)
                 else:
                     result.append(rooms)
-                    client.service("light", "toggle", rooms.get("office", ()), complete)
+                    client.service("light", "toggle", list(rooms.get("office", {})), complete)
 
             def complete(_data, error):
                 result.append(error)
@@ -95,7 +155,7 @@ class HomeAssistantTests(unittest.TestCase):
                 client.rooms(rooms_ready)
                 loop.run()
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-                self.assertEqual(result, [{"office": ("light.desk",), "Office": ("light.desk",)}, None])
+                self.assertEqual(result, [{"office": {"light.desk": ""}, "Office": {"light.desk": ""}}, None])
                 self.assertEqual(calls[0]["target"], {"entity_id": ["light.desk"]})
                 self.assertEqual(changes, [("Desk", "off"), ("Desk", "on")])
             finally:
@@ -114,8 +174,11 @@ class HomeAssistantControlTests(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.socket = None
         self.authenticated = False
+        self.received_token = None
         self.services = []
         self.replies = []
+        self.dashboard = None
+        self.dashboard_paths = []
         self.light = {"entity_id": "light.desk", "state": "off", "attributes": {}}
         server.add_websocket_handler("/api/websocket", None, None, self.accepted)
         server.listen_local(0, Soup.ServerListenOptions.IPV4_ONLY)
@@ -136,9 +199,13 @@ class HomeAssistantControlTests(unittest.TestCase):
         request = json.loads(data.get_data())
         kind = request["type"]
         if kind == "auth":
-            self.authenticated = request["access_token"] == "fixture-token"
+            self.received_token = request["access_token"]
+            self.authenticated = self.received_token == "fixture-token"
         elif kind == "call_service":
             self.services.append(request)
+        elif kind == "lovelace/config":
+            self.dashboard_paths.append(request["url_path"])
+            self.result(request, result=self.dashboard)
         else:
             result = [self.light] if kind == "get_states" else None
             self.result(request, result=result)
@@ -162,10 +229,80 @@ class HomeAssistantControlTests(unittest.TestCase):
         self.wait_until(lambda: self.authenticated)
         self.socket.send_text(json.dumps({"type": "auth_ok"}))
 
+    def test_saving_connection_checks_token_and_dashboard_before_replacing_active_settings(self):
+        stored = self.client.path.read_bytes()
+        completed = []
+        self.client.request({"type": "get_states"}, lambda value, error: completed.append(error))
+        self.allow_commands()
+        self.wait_until(lambda: completed == [None])
+        active = self.client.socket
+
+        finished = []
+        server = self.client.url
+        with self.assertRaisesRegex(ValueError, "Home Assistant server URL"):
+            self.client.save_connection("http://127.0.0.1:invalid", "fixture-token", "", finished.append)
+        self.assertEqual(self.client.path.read_bytes(), stored)
+        self.client.save_connection(server, "wrong-token", "", finished.append)
+        self.wait_until(lambda: self.received_token == "wrong-token")
+        self.socket.send_text(json.dumps({"type": "auth_invalid"}))
+        self.wait_until(lambda: bool(finished))
+        self.assertEqual(finished.pop(), "Home Assistant rejected the access token")
+        self.assertEqual(self.client.path.read_bytes(), stored)
+        self.assertIs(self.client.socket, active)
+
+        previous = self.socket
+        self.authenticated = False
+        self.client.save_connection(server, "fixture-token", "missing-dashboard", finished.append)
+        self.wait_until(lambda: self.socket is not previous)
+        self.allow_commands()
+        self.wait_until(lambda: bool(finished))
+        self.assertEqual(finished.pop(), "Home Assistant returned an invalid dashboard")
+        self.assertEqual(self.client.path.read_bytes(), stored)
+        self.assertIs(self.client.socket, active)
+
+        previous = self.socket
+        self.client.save_connection(server, "second-token", "", finished.append)
+        self.wait_until(lambda: self.socket is not previous)
+        self.wait_until(lambda: self.received_token == "second-token")
+        self.socket.send_text(json.dumps({"type": "auth_ok"}))
+        self.wait_until(lambda: finished == [None])
+        self.assertEqual(json.loads(self.client.path.read_text())["token"], "second-token")
+        self.assertEqual(self.client.state_text("light.desk"), ("light.desk", "off"))
+        self.assertIsNot(self.client.socket, active)
+
+        self.client.save_connection("", "", "", finished.append)
+        self.assertEqual(finished, [None, None])
+        self.assertEqual(json.loads(self.client.path.read_text()), {"url": "", "token": "", "dashboard": ""})
+
     def command(self, kind, target="light.desk"):
         action = self.client.control(kind, target, {}, 1)
         action.callback = lambda message, error: self.replies.append((message, error))
         return action
+
+    def test_dashboard_view_selects_room_names_and_commands_only_its_entities(self):
+        self.dashboard = {"views": [
+            {"path": "overview", "cards": [{"title": "Office", "entity": "switch.all"}]},
+            {"path": "lights", "title": "Lighting", "cards": [{"title": "Office", "entities": [
+                {"entity": "light.desk", "name": "Desk"}, "light.bookshelf",
+            ]}]},
+        ]}
+        self.client.configure(self.client.url, "fixture-token", "/dashboard-home/lights/")
+        results = []
+        self.client.rooms(lambda rooms, error: results.append((rooms, error)))
+        self.allow_commands()
+        self.wait_until(lambda: bool(results))
+        self.assertEqual(results, [({"Office": {"light.desk": "Desk", "light.bookshelf": ""}}, None)])
+        self.command("ha_room_toggle", "Office")
+        self.wait_until(lambda: bool(self.services))
+        self.assertEqual(self.dashboard_paths, ["dashboard-home", "dashboard-home"])
+        self.assertEqual(self.services[0]["target"], {"entity_id": ["light.desk", "light.bookshelf"]})
+        self.result(self.services[0])
+        self.wait_until(lambda: self.replies == [(None, None)])
+
+        self.client.dashboard = "dashboard-home/missing"
+        self.client.rooms(lambda rooms, error: results.append((rooms, error)))
+        self.wait_until(lambda: len(results) == 2)
+        self.assertEqual(results[1], ({}, "Home Assistant dashboard has no view named missing"))
 
     def test_quick_brightness_cycles_use_each_confirmed_state(self):
         self.command("ha_cycle")
@@ -177,6 +314,7 @@ class HomeAssistantControlTests(unittest.TestCase):
         self.result(self.services[0])
         self.wait_until(lambda: len(self.services) == 2)
         self.assertEqual(self.services[1]["service_data"], {"brightness_pct": 50})
+        self.assertEqual(self.client.state_text("light.desk"), ("light.desk", "on · 25%"))
         self.result(self.services[1])
         self.wait_until(lambda: len(self.replies) == 2)
         self.assertEqual(self.replies, [(None, None), (None, None)])

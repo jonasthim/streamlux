@@ -7,6 +7,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const OBJECT_PATH = '/dev/streamlux/GnomeFocus';
+const NO_WINDOW = 'no-application-window';
 const FOCUS_INTERFACE = `
 <node>
   <interface name="dev.streamlux.GnomeFocus">
@@ -39,6 +40,14 @@ const FOCUS_INTERFACE = `
       <arg type="s" name="wayland_display" direction="in"/>
       <arg type="s" name="desktop_id" direction="in"/>
       <arg type="s" name="token" direction="in"/>
+      <arg type="s" name="error" direction="out"/>
+    </method>
+    <method name="FocusClaudeSession">
+      <arg type="s" name="wayland_display" direction="in"/>
+      <arg type="s" name="token" direction="in"/>
+      <arg type="s" name="session_id" direction="in"/>
+      <arg type="s" name="session_title" direction="in"/>
+      <arg type="au" name="process_ids" direction="in"/>
       <arg type="s" name="error" direction="out"/>
     </method>
   </interface>
@@ -151,21 +160,59 @@ export default class StreamluxAppProfiles extends Extension {
         }
         const window = windows.find(w => w.get_window_type() === Meta.WindowType.NORMAL);
         if (!window) {
-            reply('no-application-window');
+            reply(NO_WINDOW);
             return;
         }
+        this._activateWindow(window, focus => app.get_windows().includes(focus), reply);
+    }
+
+    FocusClaudeSessionAsync([display, token, identity, title, processIds], invocation) {
+        const reply = (error = '') => invocation.return_value(new GLib.Variant('(s)', [error]));
+        if (!display || display !== GLib.getenv('WAYLAND_DISPLAY')) {
+            reply('GNOME window control belongs to a different display');
+            return;
+        }
+        if (token !== this._windowToken || Main.sessionMode.isLocked) {
+            reply('GNOME did not allow the Claude Code focus request');
+            return;
+        }
+        if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(identity)) {
+            reply('Invalid Claude Code session ID');
+            return;
+        }
+        const owners = new Set(processIds.filter(pid => pid > 0));
+        const owned = global.get_window_actors().map(actor => actor.meta_window).filter(window =>
+            window?.get_window_type() === Meta.WindowType.NORMAL && owners.has(window.get_pid()));
+        const caption = window => (window.get_title() ?? '').toLowerCase();
+        const exact = owned.filter(window => caption(window).includes(identity.toLowerCase()));
+        const expected = title.toLowerCase();
+        const named = expected.length >= 4 ? owned.filter(window => caption(window).includes(expected)) : [];
+        const matches = exact.length ? exact : named.length ? named : owned;
+        if (matches.length !== 1) {
+            reply(NO_WINDOW);
+            return;
+        }
+        const [target] = matches;
+        if (global.display.focus_window === target) {
+            reply();
+            return;
+        }
+        this._activateWindow(target, focus => focus === target, reply);
+    }
+
+    _activateWindow(window, isTarget, reply) {
         Main.activateWindow(window, global.get_current_time());
         const service = this._focus;
         const deadline = GLib.get_monotonic_time() + 1200000;
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
             if (service !== this._focus || Main.sessionMode.isLocked) {
-                reply('GNOME canceled the application focus request');
-            } else if (app.get_windows().includes(global.display.focus_window)) {
+                reply('GNOME canceled the window focus request');
+            } else if (isTarget(global.display.focus_window)) {
                 reply();
             } else if (GLib.get_monotonic_time() < deadline) {
                 return GLib.SOURCE_CONTINUE;
             } else {
-                reply('GNOME did not activate the selected application');
+                reply('GNOME did not activate the selected window');
             }
             return GLib.SOURCE_REMOVE;
         });

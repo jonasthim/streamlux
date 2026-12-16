@@ -15,9 +15,11 @@ from time import time
 
 from gi.repository import GLib
 
+from .action_status import ClaudeStatus
 from .x11 import X11Session
 
-CLAUDE_DEFERRED_ACTIONS = ("claude_session", "claude_continue", "claude_usage")
+CLAUDE_SESSION_ACTIONS = ("claude_session", "claude_continue")
+CLAUDE_DEFERRED_ACTIONS = (*CLAUDE_SESSION_ACTIONS, "claude_usage")
 CLAUDE_ACTIONS = (*CLAUDE_DEFERRED_ACTIONS, "claude_rack")
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z", re.IGNORECASE)
 TAIL_BYTES = 192 * 1024
@@ -43,6 +45,10 @@ class ClaudeSession:
     tokens: int
     modified: float
     processes: tuple[tuple[int, str], ...] = ()
+
+    @property
+    def status(self):
+        return ClaudeStatus[self.state.upper()] if self.processes else ClaudeStatus.SAVED
 
 
 @dataclass
@@ -208,7 +214,7 @@ def decode_session(path, modified, now, agent_paths=()):
                         continue
                     entries = payload.get("questions")
                     entries = entries if isinstance(entries, list) else []
-                    prompts = [visible_text(value.get("question")) for value in entries if isinstance(value, dict)]
+                    prompts = [visible_text(value.get("question"), limit=500) for value in entries if isinstance(value, dict)]
                     questions[identity] = next((prompt for prompt in prompts if prompt), "Waiting for your answer")
     if not state:
         return None

@@ -76,7 +76,36 @@ class LauncherStatus(Enum):
         return True
 
 
-LIVE_STATUSES = (ObsStatus, TwitchStatus, PlaybackStatus, LauncherStatus)
+class MediaControlStatus(Enum):
+    MUTED = "Player muted"
+    AUDIBLE = "Player volume on"
+    SHUFFLE_ON = "Shuffle on"
+    SHUFFLE_OFF = "Shuffle off"
+    REPEAT_OFF = "Repeat off"
+    REPEAT_PLAYLIST = "Repeat playlist"
+    REPEAT_TRACK = "Repeat track"
+
+    @property
+    def active(self):
+        return self in (self.MUTED, self.SHUFFLE_ON, self.REPEAT_PLAYLIST, self.REPEAT_TRACK)
+
+
+class ClaudeStatus(Enum):
+    WAITING = "Claude Code waiting for input"
+    WORKING = "Claude Code working"
+    IDLE = "Claude Code idle"
+    SAVED = "Saved Claude Code session"
+
+    @property
+    def active(self):
+        return self in (ClaudeStatus.WAITING, ClaudeStatus.WORKING)
+
+    @property
+    def color(self):
+        return {ClaudeStatus.WAITING: "#efa3d7", ClaudeStatus.WORKING: "#ffc465"}.get(self, "#b2b7c3")
+
+
+LIVE_STATUSES = (ObsStatus, TwitchStatus, PlaybackStatus, LauncherStatus, MediaControlStatus, ClaudeStatus)
 
 
 @lru_cache(maxsize=32)
@@ -86,7 +115,9 @@ def status_badge(status, size):
     active = status.active if isinstance(status, LIVE_STATUSES) else None
     transitional = status in (ObsStatus.OUTPUT_STARTING, ObsStatus.OUTPUT_STOPPING, ObsStatus.STREAM_RECONNECTING)
     paused = status in (ObsStatus.RECORDING_PAUSED, PlaybackStatus.PAUSED)
-    if transitional or paused:
+    if isinstance(status, ClaudeStatus):
+        color = status.color
+    elif transitional or paused:
         color = "#ffc465"
     else:
         color = "#82e1be" if active or status is ActionStatus.OK else "#c2c6cd" if active is False else "#ffc465"

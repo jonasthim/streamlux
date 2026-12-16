@@ -3,7 +3,7 @@ from time import monotonic, sleep
 
 from gi.repository import Gio, GLib
 
-from streamlux.action_status import PlaybackStatus
+from streamlux.action_status import MediaControlStatus, PlaybackStatus
 from streamlux.media_players import DBUS, DBUS_PATH, OBJECT_PATH, PLAYER_INTERFACE, PREFIX, MediaPlayers
 from streamlux.model import Binding
 
@@ -145,6 +145,38 @@ class MediaPlayerTests(unittest.TestCase):
         self.assertEqual(self.alpha.properties["LoopStatus"], "Playlist")
         self.run_action("media_repeat", selected="alpha")
         self.assertEqual(self.alpha.properties["LoopStatus"], "Track")
+        self.run_action("media_repeat", selected="alpha", direction=-1)
+        self.assertEqual(self.alpha.properties["LoopStatus"], "Playlist")
+        self.run_action("media_repeat", selected="alpha", direction=-2)
+        self.assertEqual(self.alpha.properties["LoopStatus"], "Track")
+        wait_until(lambda: self.media.strip_labels(binding) ==
+                   ("Track · Stopped", "Seek", "Volume · 30%", "Shuffle on · Repeat track"))
+
+    def test_player_mute_restores_each_player_and_never_uses_playerctld(self):
+        daemon = self.player("playerctld", "Paused")
+        self.alpha.changed(Volume=.37)
+        self.beta.changed(Volume=.62)
+        wait_until(lambda: self.media.status(Binding("play")) is PlaybackStatus.PAUSED)
+        beta_mute = Binding("media_mute")
+        self.run_action("media_mute")
+        wait_until(lambda: self.media.status(beta_mute) is MediaControlStatus.MUTED)
+        self.assertEqual(self.beta.properties["Volume"], 0)
+        self.assertEqual((self.alpha.properties["Volume"], daemon.properties["Volume"]), (.37, .5))
+        self.assertEqual(self.media.strip_labels(beta_mute)[2], "Volume · Muted")
+        self.run_action("media_mute", selected="alpha")
+        self.run_action("media_mute")
+        self.assertEqual((self.alpha.properties["Volume"], self.beta.properties["Volume"]), (0, .62))
+        self.run_action("media_mute", selected="alpha")
+        self.assertEqual(self.alpha.properties["Volume"], .37)
+
+        self.run_action("media_mute", selected="alpha")
+        self.alpha.close()
+        wait_until(lambda: "alpha" not in self.media.options())
+        replacement = self.player("alpha")
+        replacement.changed(Volume=0)
+        wait_until(lambda: "alpha" in self.media.options())
+        self.run_action("media_mute", selected="alpha")
+        self.assertEqual(replacement.properties["Volume"], .5)
 
     def test_quick_turns_in_both_directions_preserve_volume_step_order(self):
         self.alpha.changed(Volume=.95)

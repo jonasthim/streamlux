@@ -1,6 +1,7 @@
 """Draw native live feedback using the Streamlux dial canvas."""
 
 from collections import OrderedDict
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from threading import Thread
@@ -11,7 +12,10 @@ from urllib.request import HTTPRedirectHandler, build_opener
 from gi.repository import GLib
 from PIL import Image, ImageDraw, ImageOps
 
+from .action_status import ClaudeStatus
+from .actions import COLORS
 from .hardware import DIAL_LAYOUT_SIZE, fit, font
+from .media_players import MEDIA_LEGEND
 
 ART_LIMIT = 4 * 1024 * 1024
 ART_PIXELS = 4096 * 4096
@@ -113,7 +117,7 @@ class MediaStrip:
         self.scrolling = False
 
     def segment(self, count, index, title, artist, artwork, progress, *, scrubbing=False,
-                scrolling=True, identity=None, now=None):
+                scrolling=True, identity=None, labels=MEDIA_LEGEND, now=None):
         now = monotonic() if now is None else now
         track = identity, title, artist
         if self.track != track:
@@ -123,16 +127,59 @@ class MediaStrip:
         elapsed = tick * MARQUEE_INTERVAL_MS / 1000 if tick is not None else None
         width, _ = DIAL_LAYOUT_SIZE
         position = None if progress is None else round((width * count - 24) * progress)
-        signature = (count, track, artwork, position, scrubbing, scrolling)
-        if self.scrolling or not self.frames:
-            signature += (tick,)
+        inputs = (count, track, artwork, position, scrubbing, scrolling, labels)
+        signature = (*inputs, tick) if self.scrolling else inputs
         if signature != self.signature:
-            self.frames, self.scrolling = strip_frames(count, title, artist, artwork, position, scrubbing, elapsed)
-            self.signature = signature[:6] + (tick,) if self.scrolling else signature[:6]
+            self.frames, self.scrolling = strip_frames(count, title, artist, artwork, position, scrubbing, elapsed, labels)
+            self.signature = (*inputs, tick) if self.scrolling else inputs
         return self.frames[index]
 
 
-def strip_frames(count, title, artist, artwork, position, scrubbing, elapsed):
+class ClaudeStrip:
+    def __init__(self):
+        self.started = OrderedDict()
+
+    def segment(self, session, *, now=None):
+        status = session.status
+        tick = None
+        if status is ClaudeStatus.WAITING:
+            now = monotonic() if now is None else now
+            question, start = self.started.pop(session.identity, ("", now))
+            if question != session.question:
+                start = now
+            self.started[session.identity] = session.question, start
+            while len(self.started) > 64:
+                self.started.popitem(last=False)
+            tick = int(max(0, now - start) * 1000 / MARQUEE_INTERVAL_MS)
+        else:
+            self.started.pop(session.identity, None)
+        return claude_segment(session.title, session.question, status, tick)
+
+    def retain_waiting(self, sessions):
+        waiting = {session.identity for session in sessions if session.status is ClaudeStatus.WAITING}
+        for identity in tuple(self.started):
+            if identity not in waiting:
+                del self.started[identity]
+
+
+@lru_cache(maxsize=128)
+def claude_segment(title, question, status, tick):
+    width, height = DIAL_LAYOUT_SIZE
+    frame = Image.new("RGB", (width, height), STRIP_COLOR)
+    draw = ImageDraw.Draw(frame)
+    color = status.color
+    radius = 4 if tick is None else 3 + min(tick % 16, 16 - tick % 16) // 3
+    draw.ellipse((17 - radius, 17 - radius, 17 + radius, 17 + radius), fill=color)
+    draw.text((30, 17), status.name.title(), font=font(12), anchor="lm", fill=color)
+    title_face = font(17)
+    draw.text((12, 42), fit(draw, title, width - 24, title_face), font=title_face, anchor="lm", fill="#f4f4f5")
+    elapsed = tick * MARQUEE_INTERVAL_MS / 1000 if tick is not None else None
+    detail, _ = track_row(question, width - 24, 14, "#d4d4d8", elapsed)
+    frame.paste(detail, (12, 58))
+    return frame.tobytes()
+
+
+def strip_frames(count, title, artist, artwork, position, scrubbing, elapsed, labels):
     width, height = DIAL_LAYOUT_SIZE
     canvas = Image.new("RGB", (width * count, height), STRIP_COLOR)
     draw = ImageDraw.Draw(canvas)
@@ -154,20 +201,49 @@ def strip_frames(count, title, artist, artwork, position, scrubbing, elapsed):
             draw.rounded_rectangle((12, 72, end, 77), radius=2, fill="#d2f65a")
         if scrubbing:
             draw.ellipse((end - 3, 70, end + 3, 79), fill="#f4f4f5")
-    for offset, role in enumerate(("Track", "Seek", "Volume", "Mode")[:count]):
-        draw.text((width * offset + width / 2, 90), role, font=font(12), anchor="mm", fill="#a1a1aa")
+    face = font(12)
+    for offset, role in enumerate(labels[:count]):
+        draw.text((width * offset + width / 2, 90), fit(draw, role, width - 12, face),
+                  font=face, anchor="mm", fill="#a1a1aa")
     return tuple(canvas.crop((index * width, 0, (index + 1) * width, height)).tobytes()
                  for index in range(count)), scrolling
 
 
-def status_segment(title, detail, *, state=None, accent="#a1a1aa"):
+def status_segment(title, detail):
     width, height = DIAL_LAYOUT_SIZE
     frame = Image.new("RGB", (width, height), "#18191d")
     draw = ImageDraw.Draw(frame)
     rows = ((title, 31, 16, "#f4f4f5"), (detail, 66, 14, "#a1a1aa"))
-    if state:
-        rows = ((state, 17, 12, accent), (title, 42, 16, "#f4f4f5"), (detail, 72, 14, "#d4d4d8"))
     for text, y, size, color in rows:
         face = font(size)
         draw.text((width / 2, y), fit(draw, text, width - 18, face), font=face, anchor="mm", fill=color)
+    return frame.tobytes()
+
+
+@lru_cache(maxsize=128)
+def mixer_segment(index, count, position, pages, title, reading):
+    width, height = DIAL_LAYOUT_SIZE
+    frame = Image.new("RGB", (width, height), STRIP_COLOR)
+    draw = ImageDraw.Draw(frame)
+    if reading is not None:
+        face = font(15)
+        draw.text((width / 2, 22), fit(draw, title, width - 24, face), font=face,
+                  anchor="mm", fill="#e4e4e7")
+        face = font(20)
+        color = COLORS[reading.color][1]
+        draw.text((width / 2, 51), fit(draw, reading.summary, width - 24, face), font=face,
+                  anchor="mm", fill=color)
+        if reading.level is not None:
+            draw.rounded_rectangle((14, 72, width - 15, 77), radius=2, fill="#393c44")
+            level = round((width - 28) * max(0, min(100, reading.level)) / 100)
+            if level:
+                draw.rounded_rectangle((14, 72, 13 + level, 77), radius=2, fill=color)
+    if pages > 1:
+        left, right = 12, width * count - 12
+        length = right - left
+        offset = index * width
+        thumb = min(length, max(10, round(length / pages)))
+        start = left + round((length - thumb) * position / (pages - 1))
+        draw.rectangle((left - offset, 90, right - 1 - offset, 93), fill="#393c44")
+        draw.rectangle((start - offset, 90, start + thumb - 1 - offset, 93), fill="#d2f65a")
     return frame.tobytes()

@@ -18,6 +18,7 @@ from gi.repository import Gio, GLib, Soup
 from .storage import atomic_file
 
 ENTITY_SWITCH_SERVICES = {"ha_toggle": "toggle", "ha_on": "turn_on", "ha_off": "turn_off"}
+ENTITY_STATE_ACTIONS = {*ENTITY_SWITCH_SERVICES, "ha_brightness", "ha_cycle", "ha_sensor"}
 HA_ACTIONS = (*ENTITY_SWITCH_SERVICES, "ha_brightness", "ha_cycle", "ha_scene", "ha_sensor", "ha_room", "ha_room_toggle")
 HA_CONTROL_ACTIONS = tuple(kind for kind in HA_ACTIONS if kind != "ha_room")
 ROOM_ACTIONS = {"ha_room", "ha_room_toggle"}
@@ -28,10 +29,15 @@ ENTITY_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]+\Z")
 
 
 def websocket_url(value):
-    parts = urlsplit(value.strip())
+    invalid = "Enter the Home Assistant server URL, such as https://homeassistant.example.org"
+    try:
+        parts = urlsplit(value.strip())
+        port = parts.port
+    except ValueError as error:
+        raise ValueError(invalid) from error
     if (parts.scheme not in {"http", "https", "ws", "wss"} or not parts.hostname or parts.username is not None
-            or parts.query or parts.fragment or any(char.isspace() for char in parts.netloc)):
-        raise ValueError("Enter the Home Assistant server URL, such as https://homeassistant.example.org")
+            or port == 0 or parts.query or parts.fragment or any(char.isspace() for char in parts.netloc)):
+        raise ValueError(invalid)
     endpoint = parts.path.rstrip("/")
     if not endpoint.endswith("/api/websocket"):
         endpoint += "/api/websocket"
@@ -71,49 +77,70 @@ class HomeAssistantAction:
         self.canceled = True
 
 
-def dashboard_rooms(document):
+def dashboard_rooms(document, view_path=""):
     rooms = {}
 
     def entities(value, depth=0):
         if depth > 12:
             return
         if isinstance(value, str) and ENTITY_ID.fullmatch(value):
-            yield value
+            yield value, ""
         elif isinstance(value, list):
             for item in value:
                 yield from entities(item, depth + 1)
         elif isinstance(value, dict):
-            for key in ("entity", "entities", "cards", "sections"):
+            entity, name = value.get("entity"), value.get("name")
+            if isinstance(entity, str) and ENTITY_ID.fullmatch(entity):
+                yield entity, " ".join(name.split()) if isinstance(name, str) else ""
+            for key in ("entities", "cards", "sections"):
                 yield from entities(value.get(key), depth + 1)
 
-    def collect(cards, depth=0):
+    def collect(cards, depth=0, *, titled=True):
         if depth > 12 or not isinstance(cards, list):
             return
         for card in cards:
             if not isinstance(card, dict):
                 continue
             title = card.get("title")
-            if isinstance(title, str) and title.strip():
-                controls = tuple(dict.fromkeys(entity for entity in entities(card)
-                                                if entity_domain(entity) in ROOM_DOMAINS))
+            if titled and isinstance(title, str) and title.strip():
+                controls = {}
+                for entity, name in entities(card):
+                    if entity_domain(entity) in ROOM_DOMAINS and not controls.get(entity):
+                        controls[entity] = name
                 if controls:
                     rooms.setdefault(title.strip(), controls)
-            for key in ("cards", "sections"):
-                collect(card.get(key), depth + 1)
+            collect(card.get("cards"), depth + 1)
+            collect(card.get("sections"), depth + 1, titled=not view_path)
 
-    collect(document.get("views"))
+    views = document.get("views")
+    views = [view for view in views if isinstance(view, dict)] if isinstance(views, list) else []
+    if view_path:
+        views = [view for view in views if view.get("path") == view_path]
+        if not views:
+            raise ValueError(f"Home Assistant dashboard has no view named {view_path}")
+    collect(views, titled=not view_path)
     return rooms
+
+
+def light_brightness(state):
+    attributes = state.get("attributes")
+    if state.get("state") == "on" and isinstance(attributes, dict):
+        value = attributes.get("brightness")
+        if type(value) is int and 0 <= value <= 255:
+            return round(value * 100 / 255)
 
 
 class HomeAssistant:
     def __init__(self, path, changed):
-        self.path = Path(path)
+        self.path = Path(path) if path is not None else None
         self.changed = changed
+        self.url = self.token = self.dashboard = ""
         try:
-            saved = json.loads(self.path.read_text())
-            self.url, self.token, self.dashboard = (str(saved.get(key, "")) for key in ("url", "token", "dashboard"))
-            if self.url:
-                websocket_url(self.url)
+            if self.path is not None:
+                saved = json.loads(self.path.read_text())
+                self.url, self.token, self.dashboard = (str(saved.get(key, "")) for key in ("url", "token", "dashboard"))
+                if self.url:
+                    websocket_url(self.url)
         except (OSError, ValueError, AttributeError):
             self.url = self.token = self.dashboard = ""
         self.soup = Soup.Session(timeout=8)
@@ -129,6 +156,7 @@ class HomeAssistant:
         self.control_queue = deque()
         self.active_control = None
         self.control_source = None
+        self.connection_probe = None
 
     def configure(self, url, token, dashboard=""):
         url, token, dashboard = (text.strip() for text in (url, token, dashboard))
@@ -136,11 +164,52 @@ class HomeAssistant:
             websocket_url(url)
             if not token or len(token) > 4096 or any(char.isspace() for char in token):
                 raise ValueError("Enter a Home Assistant long-lived access token")
-        with atomic_file(self.path, "w") as handle:
-            json.dump({"url": url, "token": token, "dashboard": dashboard}, handle)
+        if self.path is not None:
+            with atomic_file(self.path, "w") as handle:
+                json.dump({"url": url, "token": token, "dashboard": dashboard}, handle)
         self.close()
         self.url, self.token, self.dashboard = url, token, dashboard
         self.observed_at = float("-inf")
+
+    def save_connection(self, url, token, dashboard, done):
+        if not (url.strip() or token.strip()):
+            self.configure("", "", "")
+            done(None)
+            return
+
+        probe = HomeAssistant(None, lambda: None)
+        probe.configure(url, token, dashboard)
+        self.cancel_connection_probe()
+        self.connection_probe = probe
+
+        def finish(error, states=None):
+            if self.connection_probe is not probe:
+                return
+            self.connection_probe = None
+            probe.close()
+            if not error:
+                try:
+                    self.configure(probe.url, probe.token, probe.dashboard)
+                    self.state_snapshot(states, None)
+                    self.observe()
+                except (OSError, ValueError, GLib.Error) as failure:
+                    error = str(failure)
+            done(error)
+
+        def states_loaded(states, error):
+            if error or not isinstance(states, list):
+                finish(error or "Home Assistant returned invalid states")
+            elif probe.dashboard:
+                probe.rooms(lambda _rooms, failure: finish(failure, states))
+            else:
+                finish(None, states)
+
+        probe.request({"type": "get_states"}, states_loaded)
+
+    def cancel_connection_probe(self):
+        probe, self.connection_probe = self.connection_probe, None
+        if probe is not None:
+            probe.close()
 
     def observe(self):
         if self.url and self.token and not (self.socket or self.connecting) and monotonic() - self.observed_at >= 10:
@@ -160,8 +229,11 @@ class HomeAssistant:
                 self.connect()
 
     def connect(self):
-        connection = self.connecting = Gio.Cancellable.new()
         message = Soup.Message.new("GET", websocket_url(self.url))
+        if message is None:
+            self.disconnect("Could not use the Home Assistant server URL")
+            return
+        connection = self.connecting = Gio.Cancellable.new()
         message.add_flags(Soup.MessageFlags.NO_REDIRECT)
         self.timeout = GLib.timeout_add_seconds(8, self.expire)
 
@@ -170,7 +242,7 @@ class HomeAssistant:
                 socket = session.websocket_connect_finish(result)
             except GLib.Error:
                 if self.connecting is connection:
-                    self.close("Could not connect to Home Assistant")
+                    self.disconnect("Could not connect to Home Assistant")
                 return
             if self.connecting is not connection:
                 socket.close(Soup.WebsocketCloseCode.GOING_AWAY, None)
@@ -185,7 +257,7 @@ class HomeAssistant:
 
     def expire(self):
         self.timeout = None
-        self.close("Home Assistant authentication timed out")
+        self.disconnect("Home Assistant authentication timed out")
         return GLib.SOURCE_REMOVE
 
     def send(self, payload, callback, available=None):
@@ -216,14 +288,15 @@ class HomeAssistant:
         if kind == "auth_required" and not self.ready:
             self.socket.send_text(json.dumps({"type": "auth", "access_token": self.token}))
         elif kind == "auth_invalid":
-            self.close("Home Assistant rejected the access token")
+            self.disconnect("Home Assistant rejected the access token")
         elif kind == "auth_ok" and not self.ready:
             if self.timeout is not None:
                 GLib.source_remove(self.timeout)
                 self.timeout = None
             self.ready = True
-            self.send({"type": "subscribe_events", "event_type": "state_changed"}, lambda *_: None)
-            self.send({"type": "get_states"}, self.state_snapshot)
+            if self.path is not None:
+                self.send({"type": "subscribe_events", "event_type": "state_changed"}, lambda *_: None)
+                self.send({"type": "get_states"}, self.state_snapshot)
             waiting, self.waiting = self.waiting, []
             for payload, callback, available in waiting:
                 self.send(payload, callback, available)
@@ -259,6 +332,8 @@ class HomeAssistant:
         text = str(state.get("state", "Unknown"))
         if unit := attributes.get("unit_of_measurement"):
             text = f"{text} {unit}"
+        elif entity.startswith("light.") and (brightness := light_brightness(state)) is not None:
+            text = f"{text} · {brightness}%"
         return name, text
 
     def service(self, domain, service, targets, callback, *, available=None, **data):
@@ -348,9 +423,7 @@ class HomeAssistant:
             name, value = self.state_text(action.target)
             self.finish_control(action, message=f"{name} · {value}")
             return
-        attributes = state.get("attributes")
-        brightness = attributes.get("brightness", 0) if state.get("state") == "on" and isinstance(attributes, dict) else 0
-        percentage = round(brightness * 100 / 255) if type(brightness) is int else 0
+        percentage = light_brightness(state) or 0
         target = next((level for level in (25, 50, 75, 100) if level > percentage), 25)
         self.control_service(action, "light", "turn_on", action.target, brightness_pct=target)
 
@@ -373,12 +446,20 @@ class HomeAssistant:
 
     def rooms(self, done, *, available=None):
         if self.dashboard:
+            path, _, view = self.dashboard.strip("/").partition("/")
+
             def dashboard_loaded(result, error):
                 if error or not isinstance(result, dict):
                     done({}, error or "Home Assistant returned an invalid dashboard")
-                else:
-                    done(dashboard_rooms(result), None)
-            self.request({"type": "lovelace/config", "url_path": self.dashboard}, dashboard_loaded,
+                    return
+                try:
+                    rooms = dashboard_rooms(result, view)
+                except ValueError as failure:
+                    done({}, str(failure))
+                    return
+                done(rooms, None)
+
+            self.request({"type": "lovelace/config", "url_path": path}, dashboard_loaded,
                          available=available)
             return
         tables = {}
@@ -399,7 +480,7 @@ class HomeAssistant:
                 if not isinstance(area, dict) or not isinstance(area.get("area_id"), str):
                     continue
                 identity = area["area_id"]
-                group = []
+                controls = {}
                 for item in tables["entity"]:
                     if not isinstance(item, dict) or item.get("disabled_by"):
                         continue
@@ -407,8 +488,7 @@ class HomeAssistant:
                     item_area = item.get("area_id") or device_areas.get(item.get("device_id"))
                     if item_area == identity and isinstance(entity, str) and ENTITY_ID.fullmatch(entity):
                         if entity_domain(entity) in ROOM_DOMAINS:
-                            group.append(entity)
-                controls = tuple(dict.fromkeys(group))
+                            controls[entity] = ""
                 rooms[identity] = controls
                 if isinstance(area.get("name"), str):
                     rooms.setdefault(area["name"], controls)
@@ -420,9 +500,13 @@ class HomeAssistant:
 
     def disconnected(self, socket):
         if socket is self.socket:
-            self.close("Home Assistant disconnected")
+            self.disconnect("Home Assistant disconnected")
 
-    def close(self, error="Home Assistant connection changed"):
+    def close(self):
+        self.cancel_connection_probe()
+        self.disconnect("Home Assistant connection changed")
+
+    def disconnect(self, error):
         if self.connecting is not None:
             self.connecting.cancel()
             self.connecting = None

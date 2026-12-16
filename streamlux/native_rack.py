@@ -74,7 +74,8 @@ def media_rack(layout, settings):
 
     controls = [("media_now_playing", "Now playing"), ("prev_track", "Previous track"),
                 ("next_track", "Next track"), ("media_shuffle", "Shuffle"), ("media_repeat", "Repeat"),
-                ("media_seek", "Seek forward", "10"), ("media_seek", "Seek back", "-10")]
+                ("media_mute", "Toggle player mute"), ("media_seek", "Seek forward", "10"),
+                ("media_seek", "Seek back", "-10")]
     cover = ("media_cover", "Album artwork")
     size = layout.rows * layout.columns
     if size < 4:
@@ -88,9 +89,9 @@ def media_rack(layout, settings):
         {"ccw": action("media_seek", "Seek", "10"), "cw": action("media_seek", "Seek", "10"),
          "press": action("play", "Seek")},
         {"ccw": action("media_volume", "Volume", "5"), "cw": action("media_volume", "Volume", "5"),
-         "press": action("play", "Volume")},
-        {"ccw": action("media_repeat", "Repeat"), "cw": action("media_shuffle", "Shuffle"),
-         "press": action("media_repeat", "Mode")},
+         "press": action("media_mute", "Player mute")},
+        {"ccw": action("media_repeat", "Repeat"), "cw": action("media_repeat", "Repeat"),
+         "press": action("media_shuffle", "Shuffle")},
     ]
     for page in pages:
         for index, role in enumerate(roles[:layout.dials]):
@@ -99,8 +100,8 @@ def media_rack(layout, settings):
 
 
 def room_entries(entities, label):
-    for entity in entities:
-        name, _ = label(entity)
+    for entity, alias in entities.items():
+        name = alias or label(entity)[0]
         light = entity.startswith("light.")
         switch = Binding("ha_toggle", name, entity, settings={"ha_hold_full": True} if light else {})
         dials = {"press": switch}

@@ -30,6 +30,7 @@ from .action_picker import ActionPicker, action_choice
 from .claude_sessions import (
     CLAUDE_ACTIONS,
     CLAUDE_DEFERRED_ACTIONS,
+    CLAUDE_SESSION_ACTIONS,
     SESSION_ID,
     ClaudeDelivery,
     ClaudeSessions,
@@ -37,7 +38,7 @@ from .claude_sessions import (
     resume_command,
     session_pids,
 )
-from .action_status import LIVE_STATUSES
+from .action_status import LIVE_STATUSES, ClaudeStatus
 from .action_sharing import ACTION_EXTENSION, copy_control, copy_folders, export_action, prepare_action
 from .actions import (
     ACTIONS,
@@ -115,7 +116,7 @@ from .foreground import (
 )
 from .gestures import HOLD_MS, SYSTEM_HOLD_CONFIRMED, KeyGestures, has_native_dial_hold
 from .home_assistant import (
-    ENTITY_SWITCH_SERVICES,
+    ENTITY_STATE_ACTIONS,
     HA_ACTIONS,
     HA_CONTROL_ACTIONS,
     ROOM_ACTIONS,
@@ -177,9 +178,9 @@ from .model import (
     uid,
 )
 from .media_editor import MediaPlayerField
-from .media_players import MediaPlayers, media_step
+from .media_players import MEDIA_SETTINGS_ACTIONS, MediaPlayers, media_step
 from .native_rack import NativeRack, build_rack, media_rack, room_entries, session_entries
-from .native_strip import MARQUEE_INTERVAL_MS, MediaArtwork, status_segment
+from .native_strip import MARQUEE_INTERVAL_MS, ClaudeStrip, MediaArtwork, mixer_segment, status_segment
 from .obs import (
     OBS_ACTIONS,
     OBS_OUTPUT_ACTIONS,
@@ -209,7 +210,7 @@ from .panel_target import MAIN_PANEL, panel_profile, panel_target
 from .panel_target_editor import PanelTargetField
 from .plugin_logs import sdk_log_text
 from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
-from .profile_controls import control_editor_page
+from .profile_controls import control_editor_page, profile_controls
 from .profile_fitting import keys_outside, prepare_fitted_profile
 from .profile_import import elgato_pack_entries, prepare_elgato_import
 from .profile_setup import application_setup, binding_setup, setup_issues
@@ -564,7 +565,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_has_clock = False
         self.deck_has_second_clock = False
         self.deck_has_media_strip = False
-        self.media_marquee_source = None
+        self.strip_animation_source = None
         self.clock_source = None
         self.clock_minute = None
         self.countdowns = countdowns.Countdowns()
@@ -586,6 +587,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.session_actions = SessionActions(app, self)
         self.home_assistant = HomeAssistant(self.store.path.with_name("home-assistant.json"), self.redraw_plugin)
         self.claude_sessions = ClaudeSessions(self.refresh_claude_sessions)
+        self.claude_strip = ClaudeStrip()
         self.claude_timer = None
         self.audio_widgets = []
         self.audio_monitor = AudioMonitor(self.refresh_audio_feedback)
@@ -1821,6 +1823,7 @@ class MainWindow(Gtk.ApplicationWindow):
         return GLib.SOURCE_CONTINUE
 
     def refresh_claude_sessions(self):
+        self.claude_strip.retain_waiting(self.claude_sessions.sessions)
         self.sync_deck_controls()
         self.redraw_plugin()
 
@@ -2034,27 +2037,42 @@ class MainWindow(Gtk.ApplicationWindow):
         card.append(label("Home Assistant", "section-title"))
         hub = self.home_assistant
         url = Gtk.Entry(text=hub.url, placeholder_text="https://homeassistant.example.org")
+        self.home_assistant_url = url
         token = Gtk.PasswordEntry(text=hub.token, placeholder_text="Long-lived access token", show_peek_icon=True)
-        dashboard = Gtk.Entry(text=hub.dashboard, placeholder_text="Optional dashboard URL path")
+        dashboard = Gtk.Entry(text=hub.dashboard, placeholder_text="Optional, e.g. dashboard-home/lights")
         for caption, field in (("Server URL", url), ("Access token", token), ("Dashboard path", dashboard)):
             card.append(label(caption, "field-label"))
             card.append(field)
 
+        status = label("", "subtle")
+        status.set_wrap(True)
+        status.set_visible(False)
+
+        def display_status(text, *, busy=False):
+            status.set_text(text)
+            status.set_visible(True)
+            for field in (url, token, dashboard, save_button):
+                field.set_sensitive(not busy)
+
         def save(_):
+            display_status("Checking Home Assistant connection…", busy=True)
             try:
-                hub.configure(url.get_text(), token.get_text(), dashboard.get_text())
-                if hub.url:
-                    hub.request({"type": "get_states"}, checked)
-                else:
-                    self.flash("Home Assistant connection cleared")
+                hub.save_connection(url.get_text(), token.get_text(), dashboard.get_text(), checked)
             except (OSError, ValueError, GLib.Error) as error:
-                self.flash(str(error), True)
+                checked(str(error))
 
-        def checked(states, error):
-            hub.state_snapshot(states, error)
-            self.flash(error or "Home Assistant connected", bool(error))
+        def checked(error):
+            if not error:
+                url.set_text(hub.url)
+                token.set_text(hub.token)
+                dashboard.set_text(hub.dashboard)
+            message = error or ("Home Assistant connected" if hub.url else "Home Assistant connection cleared")
+            display_status(message)
+            self.flash(message, bool(error))
 
-        card.append(button("Save connection", save, "quiet"))
+        save_button = button("Save connection", save, "quiet")
+        card.append(save_button)
+        card.append(status)
         return card
 
     def obs_settings_card(self):
@@ -2341,7 +2359,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if not items:
                 self.flash(f"No matching Home Assistant {target}s found", True)
                 return
-            names = sorted(items, key=str.casefold)
+            names = list(items) if is_room and hub.dashboard else sorted(items, key=str.casefold)
             dialog = Gtk.Dialog(title=f"Choose Home Assistant {target}", modal=True, transient_for=owner, default_width=390)
             dialog.add_css_class("streamlux")
             dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
@@ -3519,8 +3537,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 name = layout.pedal_label(col, row) or f"Key {row * layout.columns + col + 1}"
                 item = self.make_key(binding, "keys", coordinate, name,
                                      compact=layout.columns > 5, pinned=inherited)
-                if (binding.kind in {"app", "plugin"} or binding.kind in OBS_KEY_STATES
-                        or binding.kind in TWITCH_MODE_STATES or binding.kind in PLAYBACK_ACTIONS):
+                if (binding.kind in {"app", "plugin", *CLAUDE_SESSION_ACTIONS} or binding.kind in OBS_KEY_STATES
+                        or binding.kind in TWITCH_MODE_STATES or binding.kind in PLAYBACK_ACTIONS
+                        or binding.kind in MEDIA_SETTINGS_ACTIONS):
                     content = item.get_child()
                     item.set_child(None)
                     overlay = StatusOverlay(content)
@@ -3631,7 +3650,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 else:
                     dial_text.append(label("◉", "dial-mark", .5))
                 dial_text.append(text)
-                if binding.kind == "plugin" and mode == "press" and not binding.dial_keypad and not (stack and stack.wheel):
+                has_feedback = (binding.kind == "plugin" and not binding.dial_keypad
+                                or binding.kind in CLAUDE_SESSION_ACTIONS)
+                if has_feedback and mode == "press" and not slots and not (stack and stack.wheel):
                     picture = DialFeedbackPicture()
                     face = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
                     face.add_named(dial_text, "caption")
@@ -6395,6 +6416,20 @@ class MainWindow(Gtk.ApplicationWindow):
             choose.set_halign(Gtk.Align.START)
             choose.set_sensitive(not profile.readonly)
             content.append(choose)
+        needs_home_assistant = (not (self.home_assistant.url and self.home_assistant.token)
+                                and any(binding.kind in HA_ACTIONS for _, _, binding in profile_controls(profile)))
+        if needs_home_assistant:
+            content.append(Gtk.Label(label="Connect Home Assistant to use this profile’s Home Assistant actions.",
+                                     wrap=True, xalign=0, css_classes=["subtle"]))
+
+            def open_connection_settings(_):
+                dialog.destroy()
+                self.show_view("settings")
+                self.home_assistant_url.grab_focus()
+
+            connect = button("Home Assistant settings", open_connection_settings, "quiet")
+            connect.set_halign(Gtk.Align.START)
+            content.append(connect)
         issues = list(setup_issues(profile, self.workspace.profiles, self.plugins, panels=self.workspace.virtual_panels))
         if issues:
             scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -6420,7 +6455,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 entry.set_sensitive(page is not None and not profile.readonly)
                 entry.update_property([Gtk.AccessibleProperty.LABEL], [f"{issue.location}. {detail}"])
                 rows.append(entry)
-        elif not application:
+        elif not (application or needs_home_assistant):
             content.append(label("No setup items for this profile.", "subtle"))
         dialog.add_button("Close", Gtk.ResponseType.CLOSE).add_css_class("quiet")
         dialog.connect("response", lambda *_: dialog.destroy())
@@ -7086,46 +7121,79 @@ class MainWindow(Gtk.ApplicationWindow):
         rack = device.mixer if device else None
         if isinstance(rack, NativeRack) and rack.media is not None:
             title, artist, artwork = self.media.track(rack.media)
+            track = self.media.track_identity(rack.media)
             identity, offset = rack.scrub or (None, 0)
-            scrubbing = bool(identity and identity == self.media.track_identity(rack.media))
+            scrubbing = bool(identity and identity == track)
             progress = self.media.progress(rack.media, offset if scrubbing else 0)
             count = self.deck_layout(device).dials
             options = rack.media.settings
             frame = rack.strip.segment(count, index, title if options.get("media_title") is not False else "",
                                        artist if options.get("media_artist") is not False else "",
                                        self.media_artwork.cover(artwork), progress, scrubbing=scrubbing,
-                                       identity=self.media.track_identity(rack.media),
+                                       identity=track, labels=self.media.strip_labels(rack.media),
                                        scrolling=options.get("media_scroll") is not False)
-            if rack.strip.scrolling and self.media_marquee_source is None and not self.app.exiting:
-                self.media_marquee_source = GLib.timeout_add(MARQUEE_INTERVAL_MS, self.tick_media_marquee)
+            if rack.strip.scrolling:
+                self.animate_strips()
             return frame
         binding = page.dial_binding(index, "press")
-        if binding and binding.kind == "ha_toggle":
+        if isinstance(rack, ApplicationMixer):
+            pages = rack.profile.pages
+            if binding is not None or len(pages) > 1:
+                reading = audio_reading(binding, self.audio_monitor.readings)
+                return mixer_segment(index, self.deck_layout(device).dials, pages.index(rack.profile.page),
+                                     len(pages), audio_title(binding) if reading else "", reading)
+        if binding and binding.kind in ENTITY_STATE_ACTIONS:
             name, detail = self.home_assistant.state_text(binding.value)
             return status_segment(binding.title or name, detail)
-        if binding and binding.kind in {"claude_session", "claude_continue"}:
-            session = self.claude_sessions.select(binding.value, waiting=binding.kind == "claude_continue")
-            if session:
-                accent = {"Waiting": "#e6aef7", "Working": "#80d9bf", "Idle": "#b2b7c3"}
-                state = session.state if session.processes else f"{session.state} · Saved"
-                return status_segment(session.title, session.question, state=state, accent=accent[session.state])
+        if session := self.claude_binding_session(binding):
+            if session.status is ClaudeStatus.WAITING:
+                self.animate_strips()
+            return self.claude_strip.segment(session)
         return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"),
                                            view=device.sdk_id if device else None, hardware=hardware)
 
-    def tick_media_marquee(self):
-        panels = [panel for panel in self.control_panels() if panel.get_visible()]
-        views = {view for view in self.active_deck_views() if view.hardware.deck and not view.hardware.sleeping}
-        active = {view for view in views.union(panel.view for panel in panels)
-                  if isinstance(view.mixer, NativeRack) and view.mixer.strip is not None
-                  and view.mixer.strip.scrolling and self.deck_layout(view).dials}
-        if not active or self.app.exiting:
-            self.media_marquee_source = None
+    def claude_binding_session(self, binding):
+        if binding and binding.kind in CLAUDE_SESSION_ACTIONS:
+            return self.claude_sessions.select(binding.value, waiting=binding.kind == "claude_continue")
+
+    def waiting_claude_dial(self, profile, page, index):
+        source = profile.dial_source(page, index)
+        session = self.claude_binding_session(source.dial_binding(index, "press"))
+        return session is not None and session.status is ClaudeStatus.WAITING
+
+    def strip_needs_animation(self, view, dials):
+        if not dials:
+            return False
+        if isinstance(view.mixer, NativeRack) and view.mixer.strip is not None:
+            return view.mixer.strip.scrolling
+        profile, page = self.deck_position(view)
+        return any(self.waiting_claude_dial(profile, page, index) for index in range(dials))
+
+    def animate_strips(self):
+        if self.strip_animation_source is None and not (self.app.exiting or self.input_paused):
+            self.strip_animation_source = GLib.timeout_add(MARQUEE_INTERVAL_MS, self.tick_strip_animation)
+
+    def tick_strip_animation(self):
+        if self.app.exiting or self.input_paused:
+            self.strip_animation_source = None
             return GLib.SOURCE_REMOVE
-        for view in active.intersection(views):
+        views = tuple(view for view in self.active_deck_views() if view.hardware.deck and not view.hardware.sleeping
+                      and self.strip_needs_animation(view, view.hardware.layout.dials))
+        panels = tuple(panel for panel in self.control_panels() if panel.get_visible()
+                       and self.strip_needs_animation(panel.view, panel.layout.dials))
+        editor = ()
+        if self.get_visible() and self.views.get_visible_child_name() == "deck":
+            editor = tuple(index for index in self.editor_dial_feedback
+                           if self.waiting_claude_dial(self.profile, self.page, index))
+        if not (views or panels or editor):
+            self.strip_animation_source = None
+            return GLib.SOURCE_REMOVE
+        for view in views:
             self.sync_usb_view(view)
         for panel in panels:
-            if panel.view in active:
-                panel.queue_sync()
+            panel.queue_sync()
+        if editor:
+            self.refresh_dial_feedback(only=editor)
         return GLib.SOURCE_CONTINUE
 
     def scrub_media(self, view, binding, ticks):
@@ -7167,7 +7235,7 @@ class MainWindow(Gtk.ApplicationWindow):
         profile, page = self.deck_position(view)
         source = profile.dial_source(page, index)
         binding = source.dial_binding(index, "press")
-        if (binding is not None and binding.kind in {"media_now_playing", "ha_toggle", "claude_session", "claude_continue"}
+        if (binding is not None and binding.kind in {"media_now_playing", *ENTITY_STATE_ACTIONS, *CLAUDE_SESSION_ACTIONS}
                 or isinstance(view.mixer, NativeRack) and view.mixer.media is not None
                 or source.dial_strip_action(index) is not None or self.plugins.is_active_encoder(
                     f"{index}:press", binding, view=view.sdk_id)):
@@ -7928,7 +7996,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_application_mixer(True, device=view, settings=binding.settings)
             return None
         if binding.kind == "media_rack":
-            rack = NativeRack("Media controls", lambda layout: media_rack(layout, binding.settings), media=binding)
+            media = replace(binding, settings={**binding.settings, "media_direct": True})
+            rack = NativeRack("Media controls", lambda layout: media_rack(layout, media.settings), media=media)
             self.set_application_mixer(True, device=view, rack=rack)
             return None
         if binding.kind in HA_CONTROL_ACTIONS:
@@ -8407,15 +8476,28 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.plugin_redraw is None:
             self.plugin_redraw = GLib.idle_add(self.flush_plugin_redraw)
 
-    def refresh_dial_feedback(self):
-        for index, (face, picture) in self.editor_dial_feedback.items():
-            frame = self.dial_feedback(self.profile.dial_source(self.page, index), index)
+    def refresh_dial_feedback(self, *, only=None):
+        for index in self.editor_dial_feedback if only is None else only:
+            face, picture = self.editor_dial_feedback[index]
+            source = self.profile.dial_source(self.page, index)
+            frame = self.dial_feedback(source, index)
             picture.sync(frame)
             face.set_visible_child_name("feedback" if frame is not None else "caption")
-        if self.refresh_dial_hint is not None:
+            if only is None:
+                binding = source.dial_binding(index, "press")
+                description = None
+                if session := self.claude_binding_session(binding):
+                    description = "\n".join(filter(None, (session.status.value, session.question)))
+                elif binding and binding.kind in ENTITY_STATE_ACTIONS:
+                    name, detail = self.home_assistant.state_text(binding.value)
+                    description = f"{binding.title or name} · {detail}"
+                picture.set_tooltip_text(description)
+        if only is None and self.refresh_dial_hint is not None:
             self.refresh_dial_hint()
 
     def key_status(self, address, binding, *, view=None):
+        if session := self.claude_binding_session(binding):
+            return session.status
         if (binding is not None and binding.kind == "app"
                 and (status := self.plugins.application_monitor.status(binding.value)) is not None):
             return status
@@ -8437,13 +8519,11 @@ class MainWindow(Gtk.ApplicationWindow):
             return replace(binding, title=text)
         if binding is not None and binding.kind == "keep_awake" and self.session_actions.inhibitor:
             return replace(binding, title="Awake")
-        if binding is not None and binding.kind in {"ha_sensor", *ENTITY_SWITCH_SERVICES}:
+        if binding is not None and binding.kind in ENTITY_STATE_ACTIONS:
             name, state = self.home_assistant.state_text(binding.value)
             return replace(binding, title=f"{binding.title or name}\n{state}")
-        if binding is not None and binding.kind in {"claude_session", "claude_continue"}:
-            session = self.claude_sessions.select(binding.value, waiting=binding.kind == "claude_continue")
-            if session is not None:
-                return replace(binding, title=f"{binding.title or session.title}\n{session.question or session.state}")
+        if session := self.claude_binding_session(binding):
+            return replace(binding, title=f"{binding.title or session.title}\n{session.question or session.status.name.title()}")
         if binding is not None and binding.kind == "claude_usage":
             return replace(binding, title=f"Claude output\n{sum(s.tokens for s in self.claude_sessions.sessions):,}")
         if face := self.live_key_alternate(binding):
@@ -8679,7 +8759,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.plugins.close()
         for source in (self.tick_source, self.sync_source, self.usb_artwork_source, self.deck_view.deck_idle_source,
                        self.note_source, self.plugin_redraw, self.profile_open_source,
-                       self.device_selection_source, self.clock_source, self.countdown_source, self.media_marquee_source,
+                       self.device_selection_source, self.clock_source, self.countdown_source, self.strip_animation_source,
                        self.power_hold_source):
             if source:
                 GLib.source_remove(source)
