@@ -30,7 +30,11 @@ def action_choice(kind, action, name, plugins):
     if kind == "media_cover":
         keywords += " album cover art"
     if kind == "audio_mixer":
-        keywords += " Volume Deck Plus per-app volume"
+        keywords += " Volume Deck Plus per-app volume pin hide channels"
+    if kind == "audio_device":
+        keywords += " microphone recording input playback output mute"
+    if kind == "audio_output_cycle":
+        keywords += " Volume Deck Plus switch output speaker headphones"
     return ActionChoice(name, icon, category, keywords)
 
 

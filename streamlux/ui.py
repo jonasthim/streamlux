@@ -74,8 +74,8 @@ from .audio_devices import (
     AUDIO_KINDS, MIXER_ACTIONS, AudioDevices, missing_volume_turn, shared_volume_turn, volume_dial_bindings,
     volume_turns_match,
 )
-from .audio_editor import AudioField
-from .audio_mixer import ApplicationMixer, mixer_step
+from .audio_editor import AudioField, MixerChannels
+from .audio_mixer import ApplicationMixer, mixer_channels, mixer_step
 from .audio_monitor import AudioMonitor, audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .classic_layout import (
     CLASSIC_REPLACEMENTS,
@@ -1097,7 +1097,8 @@ class MainWindow(Gtk.ApplicationWindow):
             view.mixer = rack or (ApplicationMixer(include_system=options.get("mixer_include_system") is True,
                                            include_microphone=options.get("mixer_include_microphone") is True,
                                            step=mixer_step(options),
-                                           active_only=options.get("mixer_active_only") is True) if enabled else None)
+                                           active_only=options.get("mixer_active_only") is True,
+                                           channels=mixer_channels(options)) if enabled else None)
             view.key_gestures.cancel()
             view.clear_presses()
             self.sequences.stop(deck_only=True, device=view)
@@ -4472,6 +4473,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                        active=binding.settings.get("mixer_active_only") is True)
         mixer_active.set_tooltip_text("Each app keeps its slot until you exit the mixer.")
         mixer_options.append(mixer_active)
+        mixer_channel_field = MixerChannels(binding.settings)
+        mixer_options.append(mixer_channel_field)
         step_row = box(spacing=8)
         step_row.append(label("Volume step (%)"))
         mixer_amount = Gtk.SpinButton.new_with_range(1, 25, 1)
@@ -5049,6 +5052,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                    "mixer_step": mixer_amount.get_value_as_int()}
                 if mixer_active.get_active():
                     action_settings["mixer_active_only"] = True
+                if mixer_channel_field.channels:
+                    action_settings["mixer_channels"] = mixer_channel_field.channels
             elif kind in {*MEDIA_PLAYER_ACTIONS, "media_rack"}:
                 action_settings = media.read()
                 if kind == "media_rack":

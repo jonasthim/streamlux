@@ -1,6 +1,6 @@
 import unittest
 
-from streamlux.audio_mixer import ApplicationMixer, mixer_step_key
+from streamlux.audio_mixer import ApplicationMixer, mixer_channels, mixer_step_key
 from streamlux.audio_monitor import audio_target
 from streamlux.hardware import PREVIEWS, Layout
 from streamlux.infobar import read_infobar
@@ -84,6 +84,42 @@ class ApplicationMixerTest(unittest.TestCase):
         self.assertTrue(mixer.update(layout, apps, None, playing={"Browser", "Music", "Call"}))
         self.assertEqual(targets(), [("output", ""), "Browser", "Music", "Call"])
         self.assertFalse(mixer.update(layout, apps, None, playing={"Browser", "Music", "Call"}))
+
+    def test_application_pins_and_hidden_channels_survive_playback_and_layout_changes(self):
+        channels = mixer_channels({"mixer_channels": {
+            "Music": {"mode": "first", "label": "Music"},
+            "Calls": {"mode": "last", "label": "Calls"},
+            "Alerts": {"mode": "hidden", "label": "Alerts"},
+            "Invalid": {"mode": ["first"], "label": "Bad"},
+        }})
+        self.assertEqual(list(channels), ["Music", "Calls", "Alerts"])
+        mixer = ApplicationMixer(channels=channels)
+        layout = PREVIEWS[0]
+        apps = {name: (name, f"app.{name}") for name in ("Alerts", "Browser", "Game", "Video")}
+        mixer.update(layout, apps, None)
+
+        def targets(page):
+            return [audio_target(page.dial_binding(index, "press")) for index in range(layout.dials)]
+
+        self.assertEqual([targets(page) for page in mixer.profile.pages],
+                         [["Music", "Browser", "Game", "Calls"], ["Music", "Video", None, "Calls"]])
+        apps["Music"] = ("Music Player", "app.Music")
+        mixer.update(layout, apps, None)
+        self.assertEqual(mixer.profile.page.dial_binding(0, "press").title, "Music Player")
+        self.assertEqual(targets(mixer.profile.page), ["Music", "Browser", "Game", "Calls"])
+
+        layout = Layout("Small deck", 2, 4, dials=2)
+        mixer.update(layout, apps, None)
+        self.assertEqual([targets(page) for page in mixer.profile.pages],
+                         [["Music", app] for app in ("Browser", "Game", "Video", "Calls")])
+
+        active = ApplicationMixer(channels=channels, active_only=True)
+        active.update(PREVIEWS[0], apps, None, playing={"Game"})
+        self.assertIsNone(active.profile.page.dial_binding(0, "press"))
+        self.assertEqual(audio_target(active.profile.page.dial_binding(1, "press")), "Game")
+        active.update(PREVIEWS[0], apps, None, playing={"Game", "Music"})
+        self.assertEqual(audio_target(active.profile.page.dial_binding(0, "press")), "Music")
+        self.assertEqual(audio_target(active.profile.page.dial_binding(1, "press")), "Game")
 
     def test_pedal_has_volume_mute_navigation_and_exit(self):
         mixer = ApplicationMixer()
