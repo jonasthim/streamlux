@@ -817,6 +817,19 @@ def exercise_claude_usage(win, deck, origin, wait_until, session):
         if done is not None:
             GLib.idle_add(lambda: done(win.claude_sessions.sessions) or GLib.SOURCE_REMOVE)
 
+    def usage_chooser():
+        win.pick("keys", "0,0")
+        controls = list(win.editor)
+        next(widget for widget in controls if isinstance(widget, Gtk.Button)
+             and widget.get_label() == "Choose session").emit("clicked")
+        dialog = next(item for item in Gtk.Window.list_toplevels() if item.get_title() == "Choose Claude Code session")
+        picker = next(widget for content in dialog.get_content_area() for widget in content
+                      if isinstance(widget, Gtk.DropDown))
+        wait_until(lambda: picker.get_model() is not None)
+        save = next(widget for widget in controls if isinstance(widget, Gtk.Button)
+                    and widget.get_label() == "Save binding")
+        return dialog, picker, save
+
     with (patch.object(win.claude_sessions, "refresh", side_effect=refresh),
           patch.object(win.claude_sessions, "sessions", (recorded,))):
         win.sync_deck_controls()
@@ -838,19 +851,11 @@ def exercise_claude_usage(win, deck, origin, wait_until, session):
         selected = replace(recorded, identity="7d22d016-3918-4dd4-9255-6d3ecdcc1eca", title="Mixer fixture",
                            tokens=712, input_tokens=14_250, processes=())
         win.claude_sessions.sessions = (*win.claude_sessions.sessions, selected)
-        win.pick("keys", "0,0")
-        controls = list(win.editor)
-        next(widget for widget in controls if isinstance(widget, Gtk.Button)
-             and widget.get_label() == "Choose session").emit("clicked")
-        dialog = next(item for item in Gtk.Window.list_toplevels() if item.get_title() == "Choose Claude Code session")
-        picker = next(widget for content in dialog.get_content_area() for widget in content
-                      if isinstance(widget, Gtk.DropDown))
-        wait_until(lambda: picker.get_model() is not None)
+        dialog, picker, save = usage_chooser()
         assert picker.get_model().get_string(0) == "All recent sessions"
         picker.set_selected(2)
         dialog.response(Gtk.ResponseType.OK)
-        next(widget for widget in controls if isinstance(widget, Gtk.Button)
-             and widget.get_label() == "Save binding").emit("clicked")
+        save.emit("clicked")
         assert win.store.load().profile.page.keys["0,0"].value == selected.identity
         summary = "Mixer fixture · Saved · 712 recent output tokens"
         wait_until(lambda: summary in key.get_tooltip_text())
@@ -860,6 +865,16 @@ def exercise_claude_usage(win, deck, origin, wait_until, session):
         win.claude_sessions.sessions = (recorded,)
         win.refresh_claude_sessions()
         wait_until(lambda: "Selected Claude Code session is unavailable" in key.get_tooltip_text())
+        dialog, picker, save = usage_chooser()
+        assert picker.get_selected_item().get_string().startswith("Unavailable session")
+        dialog.response(Gtk.ResponseType.OK)
+        save.emit("clicked")
+        assert win.store.load().profile.page.keys["0,0"].value == selected.identity
+        dialog, picker, save = usage_chooser()
+        picker.set_selected(0)
+        dialog.response(Gtk.ResponseType.OK)
+        save.emit("clicked")
+        wait_until(lambda: "4,800 recent output tokens" in key.get_tooltip_text())
         win.close_control_panel(panel)
 
     if saved is not None:

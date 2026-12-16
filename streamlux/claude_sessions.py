@@ -48,7 +48,7 @@ class ClaudeSession:
     modified: float
     processes: tuple[tuple[int, str], ...] = ()
     input_tokens: int | None = None
-    input_recorded_at: float | None = None
+    timestamped_input: tuple[float, int] | None = None
 
     @property
     def status(self):
@@ -216,19 +216,26 @@ def claude_usage_reading(sessions, identity=""):
     if selected is None:
         summary += f" · {len(active)} running · {waiting} waiting"
         status = f"{waiting} waiting" if waiting else f"{len(active)} running"
-        source = max((session for session in active if session.input_tokens is not None),
-                     key=lambda session: (session.input_recorded_at is not None,
-                                          session.input_recorded_at if session.input_recorded_at is not None
-                                          else session.modified),
-                     default=None)
+        source = max((session for session in active if session.timestamped_input is not None),
+                     key=lambda session: session.timestamped_input[0], default=None)
+        if source is not None:
+            input_count = source.timestamped_input[1]
+            request = "latest timestamped request"
+        else:
+            source = max((session for session in active if session.input_tokens is not None),
+                         key=lambda session: session.modified, default=None)
+            input_count = source.input_tokens if source is not None else None
+            request = "last recorded request"
+        if source is not None:
+            summary += f" · {source.title} used {input_count:,} input tokens in its {request}"
     else:
         status = selected.state if selected.processes else "Saved"
         summary = f"{selected.title} · {status} · {summary}"
-        source = selected if selected.input_tokens is not None else None
-    if source is not None:
-        lines.append(f"{compact_tokens(source.input_tokens)} input")
-        summary += (f" · {source.title} used " if selected is None else " · ")
-        summary += f"{source.input_tokens:,} input tokens in the last recorded request"
+        input_count = selected.input_tokens
+        if input_count is not None:
+            summary += f" · {input_count:,} input tokens in the last recorded request"
+    if input_count is not None:
+        lines.append(f"{compact_tokens(input_count)} input")
     lines.append(status)
     return Reading(tuple(lines), summary, "amber" if waiting else "iris")
 
@@ -251,7 +258,7 @@ def recent_agent_transcripts(transcripts, now):
 def decode_session(path, modified, now, agent_paths=()):
     title = directory = state = ""
     questions, usage = {}, {}
-    request_id = input_tokens = input_recorded_at = None
+    request_id = input_tokens = input_recorded_at = timestamped_input = None
     for record in transcript_records(path):
         if record.get("isSidechain") is True:
             continue
@@ -285,6 +292,9 @@ def decode_session(path, modified, now, agent_paths=()):
                 else:
                     request_id, input_tokens = identity, count
                     input_recorded_at = request_timestamp(record)
+                if input_recorded_at is not None and (timestamped_input is None
+                                                      or input_recorded_at >= timestamped_input[0]):
+                    timestamped_input = (input_recorded_at, input_tokens)
             for item in content:
                 if item.get("type") == "tool_use" and item.get("name") == "AskUserQuestion":
                     payload, identity = item.get("input"), item.get("id")
@@ -307,7 +317,7 @@ def decode_session(path, modified, now, agent_paths=()):
     state = "Waiting" if question else "Idle" if now - modified > IDLE_AFTER else state
     return ClaudeSession(path.stem, title or Path(directory).name or path.parent.name, directory, state,
                          question, sum(usage.values()), modified, input_tokens=input_tokens,
-                         input_recorded_at=input_recorded_at)
+                         timestamped_input=timestamped_input)
 
 
 def scan_sessions(home, *, now=None, proc=Path("/proc")):
@@ -351,7 +361,7 @@ def scan_sessions(home, *, now=None, proc=Path("/proc")):
                 registered, title=title, directory=registered.directory or transcript.directory,
                 state="Waiting" if transcript.question else registered.state,
                 question=transcript.question, tokens=transcript.tokens, input_tokens=transcript.input_tokens,
-                input_recorded_at=transcript.input_recorded_at,
+                timestamped_input=transcript.timestamped_input,
                 modified=max(registered.modified, transcript.modified),
             )
     return tuple(sorted(results.values(), key=lambda item: (STATE_ORDER[item.state], not item.processes, -item.modified)))

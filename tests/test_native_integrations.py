@@ -377,14 +377,15 @@ class ClaudeSessionTests(unittest.TestCase):
 
     def test_usage_can_follow_a_session_or_the_newest_measured_request(self):
         waiting = ClaudeSession("waiting", "Release work", "/tmp", "Waiting", "Which branch?", 4800, 900,
-                                ((21, "fixture"),), 40_250, 300.0)
+                                ((21, "fixture"),), 40_250, (300.0, 40_250))
         working = replace(waiting, identity="working", title="Mixer work", state="Working", tokens=3,
-                          input_tokens=100, input_recorded_at=600.0)
+                          input_tokens=900, timestamped_input=(600.0, 100))
         saved = replace(waiting, identity="saved", title="Previous work", processes=(), tokens=500)
         sessions = (waiting, working, saved)
         all_usage = claude_usage_reading(sessions)
         self.assertEqual(all_usage.lines, ("5.3k out", "100 input", "1 waiting"))
         self.assertIn("Mixer work used 100 input tokens", all_usage.summary)
+        self.assertEqual(claude_usage_reading(sessions, "working").lines, ("3 out", "900 input", "Working"))
         self.assertEqual(claude_usage_reading(sessions, "WAITING").lines, ("4.8k out", "40k input", "Waiting"))
         saved_usage = claude_usage_reading(sessions, "saved")
         self.assertEqual(saved_usage.lines, ("500 out", "40k input", "Saved"))
@@ -499,13 +500,19 @@ class ClaudeSessionTests(unittest.TestCase):
             self.assertEqual((session.title, session.state, session.question, session.tokens),
                              ("Release work", "Waiting", "Which branch?", 29))
             self.assertEqual(session.input_tokens, 900)
-            self.assertEqual(session.input_recorded_at, 1797440400)
+            self.assertEqual(session.timestamped_input, (1797440400, 900))
             with transcript.open("a") as file:
                 file.write(json.dumps({"type": "user", "message": {"content": [
                     {"type": "tool_result", "tool_use_id": "ask"},
                 ]}}))
             session = decode_session(transcript, session.modified, session.modified)
             self.assertEqual((session.state, session.question), ("Working", ""))
+            with transcript.open("a") as file:
+                file.write("\n" + json.dumps({"type": "assistant", "timestamp": "invalid", "message": {
+                    "id": "undated", "usage": {"input_tokens": 400},
+                }}))
+            session = decode_session(transcript, session.modified, session.modified)
+            self.assertEqual((session.input_tokens, session.timestamped_input), (400, (1797440400, 900)))
 
 
 class MixerSoloTests(unittest.TestCase):

@@ -2572,9 +2572,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 names.append(" · ".join(filter(None, (session.title, project, state))))
             options = [f"{name} · {session.identity[:8]}" if names.count(name) > 1 else name
                        for name, session in zip(names, sessions)]
-            picker.set_model(Gtk.StringList.new([default, *options]))
             selected = entry.get_text().strip().lower()
-            picker.set_selected(identities.index(selected) if selected in identities else 0)
+            if selected not in identities:
+                identities.append(selected)
+                options.append(f"Unavailable session · {selected[:8]}")
+            picker.set_model(Gtk.StringList.new([default, *options]))
+            picker.set_selected(identities.index(selected))
             picker.set_visible(True)
             hint.set_text("Open a Claude Code session to see it here.")
             hint.set_visible(not sessions)
