@@ -44,6 +44,7 @@ from .action_sharing import ACTION_EXTENSION, copy_control, copy_folders, export
 from .actions import (
     ACTIONS,
     APPLICATION_ACTIONS,
+    CLAUDE_USAGE_CAPTION,
     MEDIA_PLAYER_ACTIONS,
     MEDIA_PLAY_PAUSE,
     OPEN_APPLICATION_HINTS,
@@ -1942,7 +1943,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def telemetry_reading(self, binding):
         if binding is not None and binding.kind == "claude_usage":
-            return claude_usage_reading(self.claude_sessions.sessions)
+            return claude_usage_reading(self.claude_sessions.sessions, binding.value)
         return self.system_monitor.binding_reading(binding)
 
     def refresh_telemetry_widgets(self):
@@ -2539,7 +2540,7 @@ class MainWindow(Gtk.ApplicationWindow):
         except ValueError as error:
             self.flash(str(error), True)
 
-    def choose_claude_session(self, entry):
+    def choose_claude_session(self, entry, *, default="Most recent session"):
         owner = entry.get_root()
         if owner is None:
             return
@@ -2571,9 +2572,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 names.append(" · ".join(filter(None, (session.title, project, state))))
             options = [f"{name} · {session.identity[:8]}" if names.count(name) > 1 else name
                        for name, session in zip(names, sessions)]
-            picker.set_model(Gtk.StringList.new(["Most recent session", *options]))
             selected = entry.get_text().strip().lower()
-            picker.set_selected(identities.index(selected) if selected in identities else 0)
+            if selected not in identities:
+                identities.append(selected)
+                options.append(f"Unavailable session · {selected[:8]}")
+            picker.set_model(Gtk.StringList.new([default, *options]))
+            picker.set_selected(identities.index(selected))
             picker.set_visible(True)
             hint.set_text("Open a Claude Code session to see it here.")
             hint.set_visible(not sessions)
@@ -3900,9 +3904,13 @@ class MainWindow(Gtk.ApplicationWindow):
             content.append(graphic)
         title = None
         if binding.kind != "empty" and binding.show_title:
-            title = label(caption, "key-title", .5)
+            usage_default = binding.kind == "claude_usage" and not binding.title
+            display_caption = caption
+            if usage_default:
+                display_caption = "Usage" if compact else CLAUDE_USAGE_CAPTION
+            title = label(display_caption, "key-title", .5)
             title.set_ellipsize(3)
-            title.set_max_width_chars(6 if compact else 11)
+            title.set_max_width_chars(6 if compact else 12 if usage_default else 11)
             style_preview_title(title, binding.title_style)
         if binding.kind == "clock":
             content.append(self.clock_widget(binding, title, size=36))
@@ -4683,7 +4691,9 @@ class MainWindow(Gtk.ApplicationWindow):
         choose_ha = button("Choose Home Assistant target", lambda _: self.choose_home_assistant_target(
             value, actions[kind_picker.get_selected()][0]), "quiet")
         self.editor.append(choose_ha)
-        choose_claude = button("Choose session", lambda _: self.choose_claude_session(value), "quiet")
+        choose_claude = button("Choose session", lambda _: self.choose_claude_session(
+            value, default="All recent sessions" if actions[kind_picker.get_selected()][0] == "claude_usage"
+            else "Most recent session"), "quiet")
         self.editor.append(choose_claude)
         slot = binding.settings.get("claude_slot") if binding.kind == "claude_session" else None
         slot_caption = label(f"Follows session {slot} in the Claude Code rack" if type(slot) is int else "", "subtle")
@@ -5051,7 +5061,7 @@ class MainWindow(Gtk.ApplicationWindow):
             choose_ha.set_visible(kind in HA_ACTIONS)
             room_label = "Choose default room" if kind == "ha_room_channel" else "Choose room"
             choose_ha.set_label(room_label if kind in ROOM_ACTIONS else "Choose entity")
-            choose_claude.set_visible(kind == "claude_session")
+            choose_claude.set_visible(kind in {"claude_session", "claude_usage"})
             slot_caption.set_visible(kind == "claude_session" and type(slot) is int and not value.get_text().strip())
             ha_amount.set_visible(kind == "ha_brightness")
             ha_amount_label.set_visible(kind == "ha_brightness")
@@ -5251,11 +5261,12 @@ class MainWindow(Gtk.ApplicationWindow):
                 if kind == "ha_brightness":
                     ha_amount.update()
                     action_settings = {"ha_step": ha_amount.get_value_as_int()}
-            elif kind == "claude_session":
+            elif kind in {"claude_session", "claude_usage"}:
                 if argument and not SESSION_ID.fullmatch(argument):
-                    self.flash("Enter a Claude Code session ID or leave it empty for the most recent session", True)
+                    self.flash("Choose a Claude Code session or enter a valid session ID", True)
                     return
-                if not argument and binding.kind == kind and (slot := binding.settings.get("claude_slot")):
+                if kind == "claude_session" and not argument and binding.kind == kind and (
+                        slot := binding.settings.get("claude_slot")):
                     action_settings = {"claude_slot": slot}
             elif kind == "window_layout":
                 try:
@@ -8638,7 +8649,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 delivery.finish("The Claude Code action was canceled")
                 return
             if kind == "claude_usage":
-                self.flash(claude_usage_reading(snapshot).summary)
+                self.flash(claude_usage_reading(snapshot, binding.value).summary)
                 delivery.finish()
                 return
             session = self.claude_binding_session(binding)

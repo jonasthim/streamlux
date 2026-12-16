@@ -12,6 +12,7 @@ MEDIA_PLAYER_ACTIONS = (*PLAYBACK_ACTIONS, "media_seek", "media_restart", "media
 SYSTEM_SESSION_ACTIONS = ("session_lock", "screen_off", "keep_awake", "session_sleep", "session_logout",
                           "session_restart", "session_shutdown")
 SYSTEM_HOLD_ACTIONS = frozenset(SYSTEM_SESSION_ACTIONS[3:])
+CLAUDE_USAGE_CAPTION = "Claude usage"
 
 # label, icon, color, value label
 ACTIONS = {
@@ -107,7 +108,7 @@ ACTIONS = {
     "claude_session": ("Open Claude Code session", "utilities-terminal-symbolic", "iris", "Session ID (optional)"),
     "claude_session_channel": ("Claude Code session channel", "utilities-terminal-symbolic", "iris", ""),
     "claude_continue": ("Open waiting Claude Code session", "go-next-symbolic", "iris", ""),
-    "claude_usage": ("Claude Code usage", "utilities-system-monitor-symbolic", "iris", ""),
+    "claude_usage": ("Claude Code usage", "utilities-system-monitor-symbolic", "iris", "Session ID (optional)"),
     "claude_rack": ("Open Claude Code sessions", "utilities-terminal-symbolic", "iris", ""),
     "countdown": ("Countdown timer", "alarm-symbolic", "amber", "Duration (seconds)"),
     "sleep_deck": ("Sleep deck", "weather-clear-night-symbolic", "amber", ""),
