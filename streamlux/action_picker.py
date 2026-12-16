@@ -31,6 +31,8 @@ def action_choice(kind, action, name, plugins):
         keywords += " Deck"
     if kind == "media_cover":
         keywords += " album cover art"
+    if kind == "claude_usage":
+        keywords += " output tokens input context running waiting"
     if kind == "audio_mixer":
         keywords += " Volume Deck Plus per-app volume pin hide channels"
     if kind == "audio_device":
