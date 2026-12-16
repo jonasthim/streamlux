@@ -1,7 +1,9 @@
 """Translate StreamController page exports into editable native controls."""
 
 import json
+from collections import defaultdict
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import PurePosixPath
 from zipfile import ZipFile
@@ -10,8 +12,8 @@ from .backup import MAX_ARCHIVE_BYTES, MAX_ASSETS, MAX_WORKSPACE
 from .importer import MAX_IMAGE, MAX_MANIFEST, MAX_PROFILE_MANIFESTS, store_image
 from .media_players import MEDIA_DIAL_ROLES
 from .model import KEY_ADDRESS, MAX_STEPS, Binding, Page, Profile
-from .profile_setup import setup_issues
-from .profile_sharing import distinct_profile_name
+from .profile_setup import STREAMCONTROLLER_PAGE, setup_issues
+from .profile_sharing import distinct_profile_name, save_import
 
 PAGE_FORMAT = "streamcontroller-page"
 PAGES_FORMAT = "streamcontroller-pages"
@@ -140,18 +142,18 @@ def action_name(action):
     return (plugin if identity.startswith(PREFIX) else ""), name, identity
 
 
-def page_target(value, names):
+def page_link(value, names):
     name = text(value).replace("\\", "/").rpartition("/")[2].removesuffix(".json")
-    return names.get(name)
+    if target := names.get(name):
+        return Binding("page", target.name, target.id)
+    return Binding("page", name, settings={STREAMCONTROLLER_PAGE: name} if name else {})
 
 
 def key_binding(action, names):
     plugin, name, identity = action_name(action)
     settings = as_object(action.get("settings"))
     if plugin == "DeckNavigation" and name == "GoToPage":
-        if target := page_target(settings.get("page"), names):
-            return Binding("page", target.name, target.id)
-        return Binding("unavailable", "Choose a destination page", identity)
+        return page_link(settings.get("page"), names)
     if plugin == "VolumeStreamDeckPlus":
         if name in ("VolumeUp", "VolumeDown"):
             return Binding("volume", value="5" if name == "VolumeUp" else "-5")
@@ -183,10 +185,7 @@ def key_actions(state, names):
         binding = key_binding(action, names)
         legacy_link = settings.get("page-link-gesture")
         if plugin == "SpotifyDeck" and name == "NowPlaying" and legacy_link in ("press", "hold"):
-            target = page_target(settings.get("page-link"), names)
-            link = Binding("page", target.name, target.id) if target is not None else Binding(
-                "unavailable", "Choose a destination page", text(action.get("id")))
-            (hold if legacy_link == "hold" else press).append(link)
+            (hold if legacy_link == "hold" else press).append(page_link(settings.get("page-link"), names))
             if legacy_link == "press":
                 continue
         remaps = as_object(action.get("event-assignments"))
@@ -304,7 +303,7 @@ def populate_page(page, data, names, archive, images):
     return racks.values(), notes
 
 
-def prepare_streamcontroller_import(path, staging, workspace, plugins):
+def prepare_streamcontroller_import(path, staging, workspace, plugins, *, include_setup=True):
     manager = nullcontext() if path.suffix.casefold() == ".json" else ZipFile(path)
     with manager as archive:
         document = exported_pages(path, archive)
@@ -330,6 +329,41 @@ def prepare_streamcontroller_import(path, staging, workspace, plugins):
         if archive is None or bundle_manifest(archive).get("format") not in (PAGE_FORMAT, PAGES_FORMAT):
             notes.append("Use a .scpage or an Export All bundle to include key artwork.")
         contents = [f"{profile.name} · {len(pages)} pages", *(page.name for page in pages)]
-        notes.extend(f"{issue.location} · {issue.title}. {issue.message}" for issue in setup_issues(
-            profile, [profile, *workspace.profiles], plugins, panels=workspace.virtual_panels))
+        if include_setup:
+            notes.extend(f"{issue.location} · {issue.title}. {issue.message}" for issue in setup_issues(
+                profile, [profile, *workspace.profiles], plugins, panels=workspace.virtual_panels))
     return [profile], contents, notes
+
+
+def append_streamcontroller_pages(destination, imported):
+    profile = deepcopy(destination)
+    pages = deepcopy(imported.pages)
+    if profile.readonly or {item.id for item in profile.pages}.intersection(item.id for item in pages):
+        raise ValueError("Choose an editable profile and review these pages again before importing")
+    choices = defaultdict(list)
+    for page in (*profile.pages, *pages):
+        choices[page.name].append(page.id)
+    names = {page.name for page in profile.pages}
+    for page in pages:
+        page.name = distinct_profile_name(page.name, names)
+    profile.pages.extend(pages)
+    repaired = 0
+    for binding in profile.bindings():
+        for item in binding.walk():
+            name = text(item.settings.get(STREAMCONTROLLER_PAGE))
+            if item.kind == "page" and not item.value and name and len(choices[name]) == 1:
+                item.value = choices[name][0]
+                item.settings = {key: value for key, value in item.settings.items() if key != STREAMCONTROLLER_PAGE}
+                repaired += 1
+    return profile, pages, repaired
+
+
+def save_streamcontroller_append(store, workspace, profile, *, deck_layout=None):
+    if not any(item.id == profile.id and not item.readonly for item in workspace.profiles):
+        raise ValueError("The destination profile is unavailable")
+    staged = replace(workspace, profiles=[profile if item.id == profile.id else item for item in workspace.profiles],
+                     profile_id=profile.id, deck_assignments=workspace.deck_assignments.copy(),
+                     undo=workspace.undo.copy(), redo=workspace.redo.copy())
+    if deck_layout is not None:
+        staged.remember_deck(deck_layout)
+    save_import(store, workspace, staged, "append StreamController pages")

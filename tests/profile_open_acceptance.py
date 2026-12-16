@@ -236,6 +236,40 @@ def test_editor(app, entry, launcher, profile, backup, bundle, original_profiles
         picker.search.emit("activate")
         assert picker.choices[picker.get_selected()] is selected
         print(f"{desktop}: opened registered profiles and a plugin package, then searched compatible grouped actions")
+
+        def link(destination):
+            return {"states": {"0": {"actions": [{"id": "com_jonasthim_DeckNavigation::GoToPage",
+                                                   "settings": {"page": f"/pages/{destination}.json"}}]}}}
+
+        first = profile.with_name("Start.json")
+        rest = profile.with_name("Lights.json")
+        first.write_text(json.dumps({"keys": {"0x0": link("Lights")}}))
+        rest.write_text(json.dumps({"keys": {"0x0": link("Start")}}))
+        win.import_file(first)
+        review = dialog("Review StreamController import")
+        review.response(Gtk.ResponseType.OK)
+        assert win.profile.name == "Start" and not win.page.keys["0,0"].value
+        start = win.profile.id
+        profile_count = len(win.workspace.profiles)
+        win.import_file(rest)
+        review = dialog("Review StreamController import")
+        picker = next(widget for widget in review.get_content_area() if isinstance(widget, Gtk.DropDown))
+        choices = picker.get_model()
+        picker.set_selected(next(i for i in range(choices.get_n_items()) if choices.get_string(i) == "Start"))
+        assert review.get_widget_for_response(Gtk.ResponseType.OK).get_label() == "Add pages"
+        scroll = next(widget for widget in review.get_content_area() if isinstance(widget, Gtk.ScrolledWindow))
+        buffer = scroll.get_child().get_buffer()
+        preview = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
+        assert "Restores 2 page links" in preview
+        review.response(Gtk.ResponseType.OK)
+        assert len(win.workspace.profiles) == profile_count and win.profile.id == start
+        win.trigger(win.page.keys["0,0"], 1)
+        assert win.page.name == "Lights"
+        win.trigger(win.page.keys["0,0"], 1)
+        assert win.page.name == "Start"
+        win.change_history(True)
+        assert len(win.profile.pages) == 1 and not win.page.keys["0,0"].value
+        print(f"{desktop}: appended a StreamController page, restored both links and undid the import")
     finally:
         app.close_application()
 

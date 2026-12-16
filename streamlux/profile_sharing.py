@@ -187,6 +187,10 @@ def add_profiles(store, workspace, profiles, description, *, media=None, selecte
                      undo=workspace.undo.copy(), redo=workspace.redo.copy())
     if deck_layout is not None:
         staged.remember_deck(deck_layout)
+    save_import(store, workspace, staged, description, media=media)
+
+
+def save_import(store, workspace, staged, description, *, media=None):
     staged.record(description, workspace.snapshot())
     if media is not None:
         store_media(store, media)

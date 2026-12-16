@@ -218,7 +218,10 @@ from .plugins import PluginHost, PluginPackage, format_trigger_descriptions
 from .profile_controls import control_editor_page, profile_controls
 from .profile_fitting import keys_outside, prepare_fitted_profile
 from .profile_import import elgato_pack_entries, prepare_elgato_import
-from .streamcontroller_import import is_streamcontroller_export, prepare_streamcontroller_import
+from .streamcontroller_import import (
+    append_streamcontroller_pages, is_streamcontroller_export, prepare_streamcontroller_import,
+    save_streamcontroller_append,
+)
 from .profile_setup import application_setup, binding_setup, setup_issues
 from .profile_sharing import (
     PROFILE_EXTENSION,
@@ -6376,7 +6379,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                     [*archive.setup_notes, *archive.adjustments, *archive.omissions], caption,
                                     lambda: self.save_profile_export(archive, compatible_only=True))
 
-    def review_profile_changes(self, title, heading, changes, caption, finish, *, cleanup=None):
+    def review_profile_changes(self, title, heading, changes, caption, finish, *, cleanup=None,
+                               destinations=(), describe=None):
         dialog = Gtk.Dialog(title=title, transient_for=self, modal=True,
                             default_width=580, default_height=320)
         dialog.add_css_class("streamlux")
@@ -6385,6 +6389,12 @@ class MainWindow(Gtk.ApplicationWindow):
         title_label = label(heading, "field-label")
         title_label.set_wrap(True)
         content.append(title_label)
+        destination = None
+        if destinations:
+            content.append(label("Import into", "field-label"))
+            destination = Gtk.DropDown.new_from_strings([name for _, name in destinations])
+            destination.update_property([Gtk.AccessibleProperty.LABEL], ["Import into"])
+            content.append(destination)
         scroll = Gtk.ScrolledWindow(vexpand=True)
         details = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
                                top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
@@ -6392,13 +6402,28 @@ class MainWindow(Gtk.ApplicationWindow):
         scroll.set_child(details)
         content.append(scroll)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
-        dialog.add_button(caption, Gtk.ResponseType.OK).add_css_class("accent")
+        accept = dialog.add_button(caption, Gtk.ResponseType.OK)
+        accept.add_css_class("accent")
+
+        def destination_changed(picker, _):
+            profile_id, _ = destinations[picker.get_selected()]
+            target_heading, entries, button_text = describe(profile_id)
+            title_label.set_text(target_heading)
+            details.get_buffer().set_text("\n\n".join(entries))
+            accept.set_label(button_text)
+
+        if destination is not None:
+            destination.connect("notify::selected", destination_changed)
 
         def confirm(_, response):
+            target = destinations[destination.get_selected()][0] if destination is not None else None
             dialog.destroy()
             try:
                 if response == Gtk.ResponseType.OK:
-                    finish()
+                    if destination is not None:
+                        finish(target)
+                    else:
+                        finish()
             finally:
                 if cleanup is not None:
                     cleanup()
@@ -6708,7 +6733,8 @@ class MainWindow(Gtk.ApplicationWindow):
         try:
             if is_streamcontroller_export(path):
                 self.review_external_profiles("Review StreamController import", lambda staging:
-                    prepare_streamcontroller_import(path, staging, self.workspace, self.plugins))
+                    prepare_streamcontroller_import(path, staging, self.workspace, self.plugins, include_setup=False),
+                    streamcontroller=True)
                 return
             entries = elgato_pack_entries(path)
             profiles = [] if entries else elgato_archive_profiles(path)
@@ -6786,7 +6812,7 @@ class MainWindow(Gtk.ApplicationWindow):
             prepare_elgato_import(path, staging, self.workspace, self.plugins, entries=entries,
                                   selected_roots=selected_roots, include_linked=include_linked))
 
-    def review_external_profiles(self, title, prepare):
+    def review_external_profiles(self, title, prepare, *, streamcontroller=False):
         temporary = None
         try:
             temporary = TemporaryDirectory(prefix="streamlux-profile-")
@@ -6798,11 +6824,24 @@ class MainWindow(Gtk.ApplicationWindow):
             self.flash(f"Profile import failed. {error}", True)
             return
 
-        def finish():
+        def finish(destination=None):
+            deck_layout = self.hardware.layout if self.auto_connect else None
             try:
+                if destination is not None:
+                    target = self.profile_by_id(destination)
+                    if target is None:
+                        raise ValueError("The destination profile is unavailable")
+                    appended, pages, repaired = append_streamcontroller_pages(target, profiles[0])
                 store_assets(self.store, staged_assets(staging, Workspace(profiles=profiles)))
-                add_profiles(self.store, self.workspace, profiles, "import profiles", selected=profiles[0].id,
-                             deck_layout=self.hardware.layout if self.auto_connect else None)
+                if destination is None:
+                    add_profiles(self.store, self.workspace, profiles, "import profiles", selected=profiles[0].id,
+                                 deck_layout=deck_layout)
+                    message = f"Imported {len(profiles)} profile{'s' if len(profiles) != 1 else ''}"
+                else:
+                    save_streamcontroller_append(self.store, self.workspace, appended, deck_layout=deck_layout)
+                    message = f"Added {len(pages)} {'page' if len(pages) == 1 else 'pages'} to {appended.name}"
+                    if repaired:
+                        message += f" · Restored {repaired} {'link' if repaired == 1 else 'links'}"
             except (OSError, TypeError, ValueError) as error:
                 self.flash(f"Profile import failed. {error}", True)
                 return
@@ -6810,7 +6849,32 @@ class MainWindow(Gtk.ApplicationWindow):
             self.deck_view.sdk_pages.clear()
             self.deck_view.suppressed_focus = self.focus_identity
             self.refresh()
-            self.flash(f"Imported {len(profiles)} profile{'s' if len(profiles) != 1 else ''}")
+            self.flash(message)
+
+        if streamcontroller:
+            def describe(destination):
+                if destination is None:
+                    heading, entries, caption = "Profiles to add", contents, "Add profiles"
+                    preview = profiles[0]
+                else:
+                    target = self.profile_by_id(destination)
+                    if target is None:
+                        return "Destination profile unavailable", [], "Add pages"
+                    preview, pages, repaired = append_streamcontroller_pages(target, profiles[0])
+                    heading, entries, caption = f"Add pages to {preview.name}", [page.name for page in pages], "Add pages"
+                    if repaired:
+                        entries.append(f"Restores {repaired} {'page link' if repaired == 1 else 'page links'}")
+                issues = [f"{issue.location} · {issue.title}. {issue.message}" for issue in setup_issues(
+                    preview, [preview, *self.workspace.profiles], self.plugins, panels=self.workspace.virtual_panels)]
+                review = [*notes, *issues]
+                return heading, [*entries, "Setup needed", *review] if review else entries, caption
+
+            destinations = [(None, "New profile"), *((item.id, item.name) for item in self.workspace.profiles
+                                                     if not item.readonly)]
+            heading, entries, caption = describe(None)
+            self.review_profile_changes(title, heading, entries, caption, finish, cleanup=temporary.cleanup,
+                                        destinations=destinations if len(destinations) > 1 else (), describe=describe)
+            return
 
         if notes:
             contents.extend(["Setup needed", *notes])
