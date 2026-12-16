@@ -8,8 +8,9 @@ from time import monotonic
 
 from gi.repository import Gio, GLib
 
-from .actions import ACTIONS, PLAYBACK_ACTIONS, TEXT_ACTIONS, focus_existing_window
+from .actions import ACTIONS, MEDIA_PLAYER_ACTIONS, TEXT_ACTIONS, focus_existing_window
 from .audio_devices import MIXER_ACTIONS, AudioRequest
+from .home_assistant import HA_CONTROL_ACTIONS, HomeAssistantAction
 from .key_macro import KEY_MACRO
 from .media_players import MediaRequest
 from .obs import OBS_ACTIONS, ObsRequest
@@ -27,10 +28,10 @@ MULTI_ACTION_KINDS = {"sequence", "sequence_switch", "random_action"}
 SEQUENCE_KINDS = ("app", "close_app", "window_layout", "command", "hotkey", KEY_MACRO, "paste_text", "type_text", "scroll",
                   "sound", "stop_sound",
                   "url", "file", "tutorial", "delay",
-                  *PLAYBACK_ACTIONS, "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
+                  *MEDIA_PLAYER_ACTIONS, "mute", "volume", "audio_device", "audio_app", "brightness", "set_brightness",
                   "sleep_deck", "toggle_panel",
-                  "page", "next", "previous", "back", "switch_profile",
-                  *OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, *X_POST_ACTIONS)
+                  "page", "next", "previous", "back", "page_history", "page_home", "switch_profile",
+                  *OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, *X_POST_ACTIONS, *HA_CONTROL_ACTIONS)
 
 
 def delay_ms(value):
@@ -61,8 +62,8 @@ class Run:
     position: int = 0
     source: int | None = None
     process: Gio.Subprocess | None = None
-    pending: (ObsRequest | TipeeeRequest | TwitchChatRequest | XPostRequest | InputDelivery | PasteDelivery
-              | SoundDelivery | AudioRequest | MediaRequest | WindowRequest | None) = None
+    pending: (ObsRequest | TipeeeRequest | TwitchChatRequest | XPostRequest | HomeAssistantAction
+              | InputDelivery | PasteDelivery | SoundDelivery | AudioRequest | MediaRequest | WindowRequest | None) = None
 
 
 class Sequences:
@@ -113,8 +114,9 @@ class Sequences:
                 self.deliver_plugin(key, run, binding, monotonic() + PLUGIN_CONNECT_TIMEOUT)
             elif binding.kind in SEQUENCE_KINDS:
                 wait = (binding.kind in MIXER_ACTIONS
-                        or binding.kind in (*OBS_ACTIONS, *TEXT_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, X_PUBLISH,
-                                            "hotkey", KEY_MACRO, "sound", "window_layout", "close_app")
+                        or binding.kind in (*OBS_ACTIONS, *TEXT_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS,
+                                            X_PUBLISH, *HA_CONTROL_ACTIONS, "hotkey", KEY_MACRO,
+                                            "sound", "window_layout", "close_app")
                         or binding.kind == "app" and focus_existing_window(binding.settings)
                         or binding.settings.get("wait", binding.kind not in {"app", "url", "file"}))
                 options = {"wait": wait, "deck": run.deck, "slot": (key, run.position)}
@@ -131,7 +133,7 @@ class Sequences:
                 elif isinstance(result, TipeeeRequest):
                     run.pending = result
                     result.callback = lambda target, error: self.tipeee_done(key, run, target, error)
-                elif isinstance(result, (TwitchChatRequest, XPostRequest)):
+                elif isinstance(result, (TwitchChatRequest, XPostRequest, HomeAssistantAction)):
                     run.pending = result
                     result.callback = lambda message, error: self.service_done(key, run, message, error)
                 elif isinstance(result, (InputDelivery, PasteDelivery, SoundDelivery, AudioRequest,
@@ -184,7 +186,7 @@ class Sequences:
         self.action_done(key, run, error)
 
     def service_done(self, key, run, message, error):
-        if self.active.get(key) is run and not error:
+        if self.active.get(key) is run and not error and message:
             self.report(message, False)
         self.action_done(key, run, error)
 

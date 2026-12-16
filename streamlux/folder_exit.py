@@ -10,7 +10,8 @@ def valid_exit_delay(value, *, override=False):
 
 
 def can_exit_folder(kind):
-    return kind not in {"empty", "unavailable", "page", "back", "previous", "next", "delay", "page_indicator"}
+    return kind not in {"empty", "unavailable", "page", "back", "page_history", "page_home", "previous", "next",
+                        "delay", "page_indicator"}
 
 
 def elgato_exit_delay(data):

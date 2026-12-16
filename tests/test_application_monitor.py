@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from streamlux.application_monitor import MonitoredApplications, process_names
+from streamlux.application_monitor import MonitoredApplications, process_snapshot
 
 
 class ApplicationMonitorTest(unittest.TestCase):
@@ -18,16 +18,36 @@ class ApplicationMonitorTest(unittest.TestCase):
             (proc / "102/cmdline").write_bytes(b"/unrelated.exe\0")
             (proc / "self/exe").symlink_to("/usr/bin/ignored")
 
-            native, wine = process_names(proc)
-            self.assertEqual(native, {"obs", "CaseSensitive"})
-            self.assertEqual(wine, {"recorder long name.exe"})
+            snapshot = process_snapshot(proc)
+            self.assertEqual(snapshot.native, {"obs", "CaseSensitive"})
+            self.assertEqual(snapshot.wine, {"recorder long name.exe"})
             watch = MonitoredApplications.read({
                 "linux": ["CaseSensitive", "casesensitive", "/app/bin/CaseSensitive", None],
                 "windows": ["Recorder Long Name.exe", "OBS64.exe", "unrelated.exe", "ignored.exe"],
                 "mac": ["ignored"],
             })
-            self.assertEqual(watch.running(native, wine), {"CaseSensitive", "Recorder Long Name.exe", "OBS64.exe"})
+            self.assertEqual(watch.running(snapshot.native, snapshot.wine),
+                             {"CaseSensitive", "Recorder Long Name.exe", "OBS64.exe"})
+
+    def test_launcher_snapshot_uses_full_executable_paths_and_application_units(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            for pid, unit in {
+                "101": "app-KDE-org.kde.dolphin@4b802bef.service",
+                "102": "app-flatpak-org.mozilla.firefox-102.scope",
+                "103": r"app-foo\x2dbar.service",
+                "104": "background.scope",
+            }.items():
+                process = proc / pid
+                process.mkdir()
+                (process / "cgroup").write_text(f"0::/user.slice/app.slice/{unit}/main.scope\n")
+            (proc / "101/exe").symlink_to("/usr/bin/dolphin (deleted)")
+            (proc / "104/exe").symlink_to("/opt/other/dolphin")
+            snapshot = process_snapshot(proc, launchers=True)
+            self.assertEqual(snapshot.executables, {"/usr/bin/dolphin", "/opt/other/dolphin"})
+            self.assertEqual(snapshot.desktop_ids, {"org.kde.dolphin.desktop", "org.mozilla.firefox.desktop",
+                                                   "foo-bar.desktop"})
 
     def test_absent_process_view_is_not_an_empty_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
-            self.assertIsNone(process_names(Path(directory) / "missing"))
+            self.assertIsNone(process_snapshot(Path(directory) / "missing"))

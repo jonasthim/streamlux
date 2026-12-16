@@ -27,14 +27,28 @@ from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
 from .action_picker import ActionPicker, action_choice
+from .claude_sessions import (
+    CLAUDE_ACTIONS,
+    CLAUDE_DEFERRED_ACTIONS,
+    SESSION_ID,
+    ClaudeDelivery,
+    ClaudeSessions,
+    focus_claude_x11,
+    resume_command,
+    session_pids,
+)
 from .action_status import LIVE_STATUSES
 from .action_sharing import ACTION_EXTENSION, copy_control, copy_folders, export_action, prepare_action
 from .actions import (
     ACTIONS,
     APPLICATION_ACTIONS,
+    MEDIA_PLAYER_ACTIONS,
+    MEDIA_PLAY_PAUSE,
     OPEN_APPLICATION_HINTS,
     PLAYBACK_ACTIONS,
     SWITCH_FACE_KINDS,
+    SYSTEM_HOLD_ACTIONS,
+    SYSTEM_SESSION_ACTIONS,
     TEXT_ACTIONS,
     brightness_percent,
     command,
@@ -99,7 +113,16 @@ from .foreground import (
     match_profile,
     watch_focus,
 )
-from .gestures import HOLD_MS, KeyGestures
+from .gestures import HOLD_MS, SYSTEM_HOLD_CONFIRMED, KeyGestures, has_native_dial_hold
+from .home_assistant import (
+    ENTITY_SWITCH_SERVICES,
+    HA_ACTIONS,
+    HA_CONTROL_ACTIONS,
+    ROOM_ACTIONS,
+    HomeAssistant,
+    matching_room,
+    validate_entity,
+)
 from .gnome_extension import install_extension
 from .hardware import (
     AUTO,
@@ -154,7 +177,9 @@ from .model import (
     uid,
 )
 from .media_editor import MediaPlayerField
-from .media_players import MediaPlayers
+from .media_players import MediaPlayers, media_step
+from .native_rack import NativeRack, build_rack, media_rack, room_entries, session_entries
+from .native_strip import MARQUEE_INTERVAL_MS, MediaArtwork, status_segment
 from .obs import (
     OBS_ACTIONS,
     OBS_OUTPUT_ACTIONS,
@@ -228,6 +253,7 @@ from .text_editor import TextField
 from .tipeee import TIPEEE_TRIGGER, TipeeeClient, TipeeeSettings, TipeeeTarget
 from .tipeee_editor import TipeeeElementField
 from .system_monitor import SYSTEM_MONITORS, SYSTEM_NETWORK, SystemMonitor, interface_name, monitor_target
+from .system_actions import SessionActions
 from .twitch import TWITCH_VIEWERS, TwitchMonitor, channel_login, viewer_channel
 from .twitch_chat import CHAT_PERMISSIONS, TWITCH_CHAT_ACTIONS, TwitchChat
 from .twitch_chat_editor import TwitchChatField
@@ -317,7 +343,8 @@ class Application(Gtk.Application):
         self.set_accels_for_action("app.quit", ["<Control>q"])
 
     def close_application(self):
-        if self.window and self.window.text_paste.finish_before(self.close_application):
+        if self.window and (self.window.text_paste.finish_before(self.close_application)
+                            or self.window.finish_audio_before(self.close_application)):
             return
         self.exiting = True
         self.close_tray()
@@ -506,6 +533,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.device_handler = None
         self.device_selection_source = None
         self.sync_source = None
+        self.power_hold_source = None
         self.usb_artwork_source = None
         self.note_source = None
         self.clipboard = None
@@ -535,6 +563,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_dial_hint = None
         self.deck_has_clock = False
         self.deck_has_second_clock = False
+        self.deck_has_media_strip = False
+        self.media_marquee_source = None
         self.clock_source = None
         self.clock_minute = None
         self.countdowns = countdowns.Countdowns()
@@ -549,7 +579,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self.paste_from_deck = None
         self.soundboard = Soundboard(self.store.sounds, self.flash, self.update_soundboard)
         self.audio_devices = AudioDevices()
+        self.closing_audio = False
+        self.audio_close_pending = False
         self.media = MediaPlayers(self.refresh_live_key_feedback)
+        self.media_artwork = MediaArtwork(self.refresh_live_key_feedback)
+        self.session_actions = SessionActions(app, self)
+        self.home_assistant = HomeAssistant(self.store.path.with_name("home-assistant.json"), self.redraw_plugin)
+        self.claude_sessions = ClaudeSessions(self.refresh_claude_sessions)
+        self.claude_timer = None
         self.audio_widgets = []
         self.audio_monitor = AudioMonitor(self.refresh_audio_feedback)
         self.twitch_widgets = []
@@ -617,7 +654,8 @@ class MainWindow(Gtk.ApplicationWindow):
         hardware.locked_input = lambda *args: self.track_locked_input(view, *args)
         hardware.set_input_locked(self.input_paused)
         gestures = KeyGestures(lambda *args: self.trigger(*args, deck=True, device=view),
-                               plugin_event=lambda *args, **kwargs: self.gesture_plugin(*args, device=view, **kwargs))
+                               plugin_event=lambda *args, **kwargs: self.gesture_plugin(*args, device=view, **kwargs),
+                               power_changed=self.refresh_power_holds)
         view = DeckRuntime(hardware, gestures, panel_id=panel_id)
         return view
 
@@ -1030,6 +1068,7 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             del self.virtual_panels[panel.runtime.panel_id]
             panel.runtime.folder_return.cancel()
+            self.discard_mixer(panel.view)
         self.sequences.stop(panel=panel)
         panel.dispose_controls(save_appearance=save_appearance)
         panel.destroy()
@@ -1044,11 +1083,13 @@ class MainWindow(Gtk.ApplicationWindow):
                 and not (self.workspace.keep_running or getattr(self.app.args, "background", False))):
             self.app.close_application()
 
-    def set_application_mixer(self, enabled, *, show_panel=False, device=None, settings=None):
+    def set_application_mixer(self, enabled, *, show_panel=False, device=None, settings=None, rack=None):
         view = device or self.deck_view
-        if enabled != (view.mixer is not None):
+        if enabled != (view.mixer is not None) or rack is not None:
             options = settings or {}
-            view.mixer = (ApplicationMixer(include_system=options.get("mixer_include_system") is True,
+            self.discard_mixer(view)
+            view.mixer = rack or (ApplicationMixer(include_system=options.get("mixer_include_system") is True,
+                                           include_microphone=options.get("mixer_include_microphone") is True,
                                            step=mixer_step(options),
                                            active_only=options.get("mixer_active_only") is True) if enabled else None)
             view.key_gestures.cancel()
@@ -1063,8 +1104,20 @@ class MainWindow(Gtk.ApplicationWindow):
         if enabled and view is self.deck_view and (show_panel or self.hardware.deck is None):
             self.open_control_panel()
 
+    def discard_mixer(self, view):
+        mixer, view.mixer = view.mixer, None
+        if isinstance(mixer, NativeRack):
+            mixer.cancel_scrub()
+        elif isinstance(mixer, ApplicationMixer):
+            self.release_mixer_solo(mixer)
+
+    def release_mixer_solo(self, mixer):
+        restore = self.audio_devices.end_solo(owner=mixer)
+        if restore is not None and restore.callback is None:
+            restore.callback = self.audio_solo_finished
+
     def refresh_mixer_button(self):
-        caption = "Exit application mixer" if self.mixer is not None else "Open application mixer"
+        caption = (f"Exit {self.mixer.profile.name.lower()}" if self.mixer is not None else "Open application mixer")
         self.mixer_button.set_tooltip_text(caption)
         self.mixer_button.update_property([Gtk.AccessibleProperty.LABEL], [caption])
         if self.mixer is not None:
@@ -1165,6 +1218,7 @@ class MainWindow(Gtk.ApplicationWindow):
         install_button.set_halign(Gtk.Align.START)
         plugin_card.append(install_button)
         content.append(self.obs_settings_card())
+        content.append(self.home_assistant_settings_card())
         content.append(self.tipeee_settings_card())
         content.append(self.twitch_settings_card())
         self.x_settings = XSettingsCard(self.x_account)
@@ -1599,6 +1653,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.deck_has_second_clock = any(
             clocks.show_seconds(binding) for _, shown, _ in (*clock_pages, *additional)
             for binding in (*shown.keys.values(), *shown.visible_dials().values()))
+        visible = (*views, *panels) if deck_visible else (*views[1:], *panels)
+        self.deck_has_media_strip = any(isinstance(view.mixer, NativeRack) and view.mixer.media is not None
+                                        and self.deck_layout(view).dials for view in visible)
         self.update_clock_timer()
         self.update_visible_monitors()
         self.update_device_check()
@@ -1614,13 +1671,19 @@ class MainWindow(Gtk.ApplicationWindow):
     def update_visible_monitors(self, *_):
         targets, channels, moderation_channels, system = set(), set(), set(), set()
         obs_targets = set()
-        discover = False
+        launchers = set()
+        visible_mixers = set()
+        integrations = set()
 
         def watch(profile, page, layout):
             targets.update(self.displayed_audio_targets(profile, page, layout))
             keys = profile.visible_page(page).keys
             for index in range(layout.rows * layout.columns):
                 binding = keys.get(layout.key_address_at(index))
+                if binding is not None:
+                    integrations.add(binding.kind)
+                    if binding.kind == "app" and binding.value:
+                        launchers.add(binding.value)
                 channel = viewer_channel(binding)
                 if channel is not None:
                     channels.add(channel)
@@ -1631,26 +1694,44 @@ class MainWindow(Gtk.ApplicationWindow):
                     system.add(target)
                 if target := ObsFeedbackTarget.from_binding(binding):
                     obs_targets.add(target)
+            integrations.update(binding.kind for binding in page.visible_dials().values())
 
         if not self.app.exiting:
             if self.get_visible() and self.views.get_visible_child_name() == "deck":
                 watch(self.profile, self.page, self.editor_layout)
             if self.panel_visible:
                 watch(*self.deck_position(self.deck_view), self.panel_context[2])
-                discover = self.mixer is not None
+                if isinstance(self.mixer, ApplicationMixer):
+                    visible_mixers.add(self.mixer)
             for panel in self.virtual_panels.values():
                 if panel.get_visible():
                     watch(*self.deck_position(panel.view), self.virtual_panel_layout(panel.view))
-                    discover |= panel.view.mixer is not None
+                    if isinstance(panel.view.mixer, ApplicationMixer):
+                        visible_mixers.add(panel.view.mixer)
             for view in self.active_deck_views():
                 if view.hardware.deck and not view.hardware.sleeping:
                     watch(*self.deck_position(view), view.hardware.layout)
-                    discover |= view.mixer is not None
-        self.audio_monitor.watch(targets, discover=discover)
+                    if isinstance(view.mixer, ApplicationMixer):
+                        visible_mixers.add(view.mixer)
+        if not self.app.exiting and (owner := self.audio_devices.solo_owner) is not None and owner not in visible_mixers:
+            self.release_mixer_solo(owner)
+        self.audio_monitor.watch(targets, discover=bool(visible_mixers))
         self.twitch.watch(channels)
         self.twitch_modes.watch(moderation_channels)
         self.system_monitor.watch(system)
         self.obs_monitor.watch(None if self.obs_config_error else self.obs_settings, obs_targets)
+        self.plugins.application_monitor.watch_launchers(launchers, self.redraw_feedback)
+        if integrations.intersection(HA_ACTIONS) and not self.app.exiting:
+            self.home_assistant.observe()
+        tracking_claude = bool(integrations.intersection(CLAUDE_ACTIONS) or any(
+            isinstance(view.mixer, NativeRack) and view.mixer.kind == "claude_rack"
+            for view in (*self.active_deck_views(), *(panel.view for panel in self.virtual_panels.values()))))
+        if tracking_claude and self.claude_timer is None and not self.app.exiting:
+            self.claude_sessions.refresh()
+            self.claude_timer = GLib.timeout_add_seconds(3, self.refresh_claude_index)
+        elif not tracking_claude and self.claude_timer is not None:
+            GLib.source_remove(self.claude_timer)
+            self.claude_timer = None
 
     def update_mixer_page(self, view=None):
         view = view or self.deck_view
@@ -1658,7 +1739,10 @@ class MainWindow(Gtk.ApplicationWindow):
             return False
         monitor = self.audio_monitor
         status = monitor.status.text if monitor.status else None
-        changed = view.mixer.update(self.deck_layout(view), monitor.applications, status, playing=monitor.playing)
+        options = {"playing": monitor.playing}
+        if isinstance(view.mixer, ApplicationMixer):
+            options["solo"] = self.audio_devices.solo_target
+        changed = view.mixer.update(self.deck_layout(view), monitor.applications, status, **options)
         if changed:
             view.key_gestures.cancel()
         return changed
@@ -1682,6 +1766,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_audio_feedback(self):
         self.refresh_audio_widgets()
+        if (self.audio_monitor.discover and self.audio_monitor.status is None and not self.app.exiting
+                and (request := self.audio_devices.refresh_solo(self.audio_monitor.mutes))):
+            request.callback = self.audio_solo_streams_changed
         views = (*self.active_deck_views(), *(panel.view for panel in self.virtual_panels.values() if panel.get_visible()))
         changed = [self.update_mixer_page(view) for view in views]
         if any(changed):
@@ -1721,16 +1808,25 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def refresh_live_key_feedback(self):
         page = self.profile.visible_page(self.page)
-        if any(self.live_key_alternate(page.keys.get(address)) != face
+        if any(binding.kind in MEDIA_PLAY_PAUSE for binding in page.keys.values()) or any(
+               self.live_key_alternate(page.keys.get(address)) != face
                for address, face in self.editor_live_faces.items()):
             self.redraw_plugin()
         else:
             self.refresh_action_status(page)
         self.schedule_sync()
 
+    def refresh_claude_index(self):
+        self.claude_sessions.refresh()
+        return GLib.SOURCE_CONTINUE
+
+    def refresh_claude_sessions(self):
+        self.sync_deck_controls()
+        self.redraw_plugin()
+
     def update_clock_timer(self):
         bar = self.profile.infobar_source(self.page).infobar
-        if self.clock_widgets or self.deck_has_clock or (
+        if self.clock_widgets or self.deck_has_clock or self.deck_has_media_strip or (
                 self.editor_infobar is not None and bar and bar.kind == "clock"):
             if self.clock_source is None:
                 self.clock_source = GLib.timeout_add_seconds(1, self.tick_clocks)
@@ -1773,7 +1869,12 @@ class MainWindow(Gtk.ApplicationWindow):
         if minute_changed:
             self.clock_minute = minute
         self.refresh_clock_widgets(now, seconds_only=not minute_changed)
-        if self.deck_has_second_clock or (self.deck_has_clock and minute_changed):
+        if self.deck_has_media_strip:
+            for view in (*self.active_deck_views(), *(panel.view for panel in self.control_panels() if panel.get_visible())):
+                rack = view.mixer
+                if isinstance(rack, NativeRack) and rack.media is not None and not view.hardware.sleeping:
+                    self.media.refresh_position(rack.media)
+        if self.deck_has_media_strip or self.deck_has_second_clock or (self.deck_has_clock and minute_changed):
             self.schedule_sync()
         return GLib.SOURCE_CONTINUE
 
@@ -1811,6 +1912,26 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.countdowns.running:
             return GLib.SOURCE_CONTINUE
         self.countdown_source = None
+        return GLib.SOURCE_REMOVE
+
+    def power_hold_advancing(self):
+        gestures = [view.key_gestures for view in self.active_deck_views()]
+        gestures.extend(panel.gestures for panel in self.control_panels() if panel.get_visible())
+        return any(not hold.armed for source in gestures for hold in source.power_holds().values())
+
+    def refresh_power_holds(self):
+        if self.app.exiting:
+            return
+        self.schedule_sync()
+        if self.power_hold_source is None and self.power_hold_advancing():
+            self.power_hold_source = GLib.timeout_add(100, self.tick_power_holds)
+
+    def tick_power_holds(self):
+        if not self.app.exiting:
+            self.schedule_sync()
+            if self.power_hold_advancing():
+                return GLib.SOURCE_CONTINUE
+        self.power_hold_source = None
         return GLib.SOURCE_REMOVE
 
     def reset_countdown(self, binding):
@@ -1907,6 +2028,34 @@ class MainWindow(Gtk.ApplicationWindow):
         keys.connect("key-released", release)
         dialog.add_controller(keys)
         dialog.present()
+
+    def home_assistant_settings_card(self):
+        card = box(True, 8, "settings-card")
+        card.append(label("Home Assistant", "section-title"))
+        hub = self.home_assistant
+        url = Gtk.Entry(text=hub.url, placeholder_text="https://homeassistant.example.org")
+        token = Gtk.PasswordEntry(text=hub.token, placeholder_text="Long-lived access token", show_peek_icon=True)
+        dashboard = Gtk.Entry(text=hub.dashboard, placeholder_text="Optional dashboard URL path")
+        for caption, field in (("Server URL", url), ("Access token", token), ("Dashboard path", dashboard)):
+            card.append(label(caption, "field-label"))
+            card.append(field)
+
+        def save(_):
+            try:
+                hub.configure(url.get_text(), token.get_text(), dashboard.get_text())
+                if hub.url:
+                    hub.request({"type": "get_states"}, checked)
+                else:
+                    self.flash("Home Assistant connection cleared")
+            except (OSError, ValueError, GLib.Error) as error:
+                self.flash(str(error), True)
+
+        def checked(states, error):
+            hub.state_snapshot(states, error)
+            self.flash(error or "Home Assistant connected", bool(error))
+
+        card.append(button("Save connection", save, "quiet"))
+        return card
 
     def obs_settings_card(self):
         card = box(True, 12, "settings-card")
@@ -2164,6 +2313,110 @@ class MainWindow(Gtk.ApplicationWindow):
             self.request_obs("GetSceneList" if scene else "GetInputList", callback=selected)
         except ValueError as error:
             self.flash(str(error), True)
+
+    def choose_home_assistant_target(self, entry, kind):
+        hub = self.home_assistant
+        is_room = kind in ROOM_ACTIONS
+        target = "room" if is_room else "entity"
+
+        def loaded(values, error):
+            owner = entry.get_root()
+            if owner is None:
+                return
+            if error:
+                self.flash(error, True)
+                return
+            items = {}
+            if is_room:
+                items = {name: name for name, members in values.items() if members}
+            elif isinstance(values, list):
+                hub.state_snapshot(values, None)
+                for entity in hub.states:
+                    try:
+                        validate_entity(kind, entity)
+                    except ValueError:
+                        continue
+                    name, _ = hub.state_text(entity)
+                    items[f"{name} · {entity}" if name != entity else entity] = entity
+            if not items:
+                self.flash(f"No matching Home Assistant {target}s found", True)
+                return
+            names = sorted(items, key=str.casefold)
+            dialog = Gtk.Dialog(title=f"Choose Home Assistant {target}", modal=True, transient_for=owner, default_width=390)
+            dialog.add_css_class("streamlux")
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+            dialog.add_button(f"Use {target}", Gtk.ResponseType.OK).add_css_class("accent")
+            content = box(True, css="dialog-body")
+            picker = Gtk.DropDown.new_from_strings(names)
+            picker.set_enable_search(True)
+            content.append(picker)
+            dialog.get_content_area().append(content)
+
+            def use_target(_, response):
+                if response == Gtk.ResponseType.OK and entry.get_root() is owner:
+                    entry.set_text(items[names[picker.get_selected()]])
+                dialog.destroy()
+
+            dialog.connect("response", use_target)
+            dialog.present()
+
+        try:
+            if is_room:
+                hub.rooms(loaded)
+            else:
+                hub.request({"type": "get_states"}, loaded)
+        except ValueError as error:
+            self.flash(str(error), True)
+
+    def choose_claude_session(self, entry):
+        owner = entry.get_root()
+        if owner is None:
+            return
+        dialog = Gtk.Dialog(title="Choose Claude Code session", modal=True, transient_for=owner, default_width=460)
+        dialog.add_css_class("streamlux")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
+        use_button = dialog.add_button("Use session", Gtk.ResponseType.OK)
+        use_button.add_css_class("accent")
+        use_button.set_sensitive(False)
+        picker = Gtk.DropDown()
+        picker.set_enable_search(True)
+        picker.update_property([Gtk.AccessibleProperty.LABEL], ["Claude Code session"])
+        picker.set_visible(False)
+        hint = label("Reading local sessions…", "subtle")
+        content = box(True, 8, "dialog-body")
+        content.append(picker)
+        content.append(hint)
+        dialog.get_content_area().append(content)
+        identities = [""]
+
+        def loaded(sessions):
+            if not dialog.get_visible() or entry.get_root() is not owner or self.app.exiting:
+                return
+            identities[:] = ["", *(session.identity for session in sessions)]
+            names = []
+            for session in sessions:
+                state = session.state if session.processes else f"{session.state} (saved)"
+                project = Path(session.directory).name
+                names.append(" · ".join(filter(None, (session.title, project, state))))
+            options = [f"{name} · {session.identity[:8]}" if names.count(name) > 1 else name
+                       for name, session in zip(names, sessions)]
+            picker.set_model(Gtk.StringList.new(["Most recent session", *options]))
+            selected = entry.get_text().strip().lower()
+            picker.set_selected(identities.index(selected) if selected in identities else 0)
+            picker.set_visible(True)
+            hint.set_text("Open a Claude Code session to see it here.")
+            hint.set_visible(not sessions)
+            use_button.set_sensitive(True)
+
+        def use_session(_, response):
+            position = picker.get_selected()
+            if response == Gtk.ResponseType.OK and position < len(identities) and entry.get_root() is owner:
+                entry.set_text(identities[position])
+            dialog.destroy()
+
+        dialog.connect("response", use_session)
+        dialog.present()
+        self.claude_sessions.refresh(loaded)
 
     def toggle_background(self, switch):
         self.workspace.keep_running = switch.get_active()
@@ -2665,7 +2918,7 @@ class MainWindow(Gtk.ApplicationWindow):
         view.sdk_pages.clear()
         view.folder_return.cancel()
         view.suppressed_focus = None
-        view.mixer = None
+        self.discard_mixer(view)
         view.deck_session = None
         self.arm_deck_idle(view)
         self.sequences.stop(deck_only=True, device=view)
@@ -3266,7 +3519,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 name = layout.pedal_label(col, row) or f"Key {row * layout.columns + col + 1}"
                 item = self.make_key(binding, "keys", coordinate, name,
                                      compact=layout.columns > 5, pinned=inherited)
-                if (binding.kind == "plugin" or binding.kind in OBS_KEY_STATES
+                if (binding.kind in {"app", "plugin"} or binding.kind in OBS_KEY_STATES
                         or binding.kind in TWITCH_MODE_STATES or binding.kind in PLAYBACK_ACTIONS):
                     content = item.get_child()
                     item.set_child(None)
@@ -3458,7 +3711,13 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind not in {"clock", "countdown", *live_key_kinds} or (
                 binding.kind in live_key_kinds and binding.image):
             path = self.store.images / binding.image
-            if switch_state is not None and not (binding.image and path.is_file()):
+            if (cover := self.key_artwork(binding)) is not None:
+                width, height = cover.size
+                texture = Gdk.MemoryTexture.new(width, height, Gdk.MemoryFormat.R8G8B8,
+                                                GLib.Bytes.new(cover.tobytes()), width * 3)
+                graphic = Gtk.Image.new_from_paintable(texture)
+                graphic.set_pixel_size(36)
+            elif switch_state is not None and not (binding.image and path.is_file()):
                 graphic = label(str(switch_state + 1), "dial-mark", .5)
             else:
                 graphic = (artwork_image(path, 24) if binding.image and path.is_file()
@@ -4069,7 +4328,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(label(action_label, "field-label"))
         actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
-                   and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS, *SYSTEM_MONITORS})
+                   and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS, *SYSTEM_MONITORS, *SYSTEM_SESSION_ACTIONS})
                    and (group == "keys" or self.dial_mode == "press"
                         or (k not in SWITCH_FACE_KINDS and k not in {"random_action", "audio_mixer"}))]
         if group == "keys" or self.dial_mode == "press":
@@ -4181,6 +4440,9 @@ class MainWindow(Gtk.ApplicationWindow):
         mixer_system = Gtk.CheckButton(label="Include system volume",
                                        active=binding.settings.get("mixer_include_system") is True)
         mixer_options.append(mixer_system)
+        mixer_microphone = Gtk.CheckButton(label="Include microphone",
+                                           active=binding.settings.get("mixer_include_microphone") is True)
+        mixer_options.append(mixer_microphone)
         mixer_active = Gtk.CheckButton(label="Show only apps with active playback",
                                        active=binding.settings.get("mixer_active_only") is True)
         mixer_active.set_tooltip_text("Each app keeps its slot until you exit the mixer.")
@@ -4221,6 +4483,25 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(brightness_dial)
         media = MediaPlayerField(self.media, binding.settings)
         self.editor.append(media)
+        media_rows = box(True, 4)
+        media_options = {}
+        for key, caption in (("media_title", "Show track title"), ("media_artist", "Show artist"),
+                             ("media_scroll", "Scroll long track text")):
+            option = Gtk.CheckButton(label=caption, active=binding.settings.get(key) is not False)
+            media_rows.append(option)
+            media_options[key] = option
+        self.editor.append(media_rows)
+        choose_ha = button("Choose Home Assistant target", lambda _: self.choose_home_assistant_target(
+            value, actions[kind_picker.get_selected()][0]), "quiet")
+        self.editor.append(choose_ha)
+        choose_claude = button("Choose session", lambda _: self.choose_claude_session(value), "quiet")
+        self.editor.append(choose_claude)
+        ha_amount = Gtk.SpinButton.new_with_range(1, 100, 1)
+        ha_amount.set_value(binding.settings.get("ha_step", 10) if type(binding.settings.get("ha_step")) is int else 10)
+        ha_amount.set_tooltip_text("Brightness change per detent, in percent")
+        ha_amount_label = label("Brightness step (%)", "field-label")
+        self.editor.append(ha_amount_label)
+        self.editor.append(ha_amount)
         layout_picker = WindowLayoutPicker(binding.value)
         self.editor.append(layout_picker)
         obs_source = ObsSourceField(self, binding)
@@ -4565,7 +4846,17 @@ class MainWindow(Gtk.ApplicationWindow):
                 kind == "volume" or kind in AUDIO_KINDS and (
                     operation == "adjust" or operation == "toggle" and linked_turn is not None and kind == binding.kind)))
             brightness_dial.set_visible(bool(dial_slots) and kind == "brightness")
-            media.set_visible(kind in PLAYBACK_ACTIONS)
+            media.set_visible(kind in {*MEDIA_PLAYER_ACTIONS, "media_rack"})
+            media_rows.set_visible(kind == "media_rack")
+            choose_ha.set_visible(kind in HA_ACTIONS)
+            choose_ha.set_label("Choose room" if kind in ROOM_ACTIONS else "Choose entity")
+            choose_claude.set_visible(kind == "claude_session")
+            ha_amount.set_visible(kind == "ha_brightness")
+            ha_amount_label.set_visible(kind == "ha_brightness")
+            if kind in SYSTEM_HOLD_ACTIONS:
+                value_caption.set_text("Hold the key for 1.6 seconds, then release to run this action.")
+                value_caption.set_wrap(True)
+                value_caption.set_visible(True)
             layout_picker.set_visible(kind == "window_layout")
             obs_source.set_visible(kind == "obs_source")
             value.set_placeholder_text({"hotkey": "Ctrl+Shift+S", "hotkey_switch": "Ctrl+Shift+S", "volume": "5",
@@ -4652,7 +4943,7 @@ class MainWindow(Gtk.ApplicationWindow):
                                          and self.page is self.deck_page
                                          and (stack is None or self.editing_layer(stack) == stack.selected)
                                          and self.plugins.has_inspector(group, address))
-            test.set_sensitive(binding.kind not in {"empty", "unavailable"}
+            test.set_sensitive(binding.kind not in {"empty", "unavailable", *SYSTEM_HOLD_ACTIONS}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
                                and (binding.kind not in APPLICATION_ACTIONS | {"file"} or bool(binding.value)))
             if kind in {"plugin", "unavailable"}:
@@ -4729,11 +5020,32 @@ class MainWindow(Gtk.ApplicationWindow):
             elif kind == "audio_mixer":
                 mixer_amount.update()
                 action_settings = {"mixer_include_system": mixer_system.get_active(),
+                                   "mixer_include_microphone": mixer_microphone.get_active(),
                                    "mixer_step": mixer_amount.get_value_as_int()}
                 if mixer_active.get_active():
                     action_settings["mixer_active_only"] = True
-            elif kind in PLAYBACK_ACTIONS:
-                argument, action_settings = "", media.read()
+            elif kind in {*MEDIA_PLAYER_ACTIONS, "media_rack"}:
+                action_settings = media.read()
+                if kind == "media_rack":
+                    action_settings.update({key: False for key, option in media_options.items()
+                                            if not option.get_active()})
+                try:
+                    argument = str(media_step(kind, argument)) if kind in {"media_seek", "media_volume"} else ""
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+            elif kind in HA_ACTIONS:
+                try:
+                    validate_entity(kind, argument)
+                except ValueError as error:
+                    self.flash(str(error), True)
+                    return
+                if kind == "ha_brightness":
+                    ha_amount.update()
+                    action_settings = {"ha_step": ha_amount.get_value_as_int()}
+            elif kind == "claude_session" and argument and not SESSION_ID.fullmatch(argument):
+                self.flash("Enter a Claude Code session ID or leave it empty for the most recent session", True)
+                return
             elif kind == "window_layout":
                 try:
                     argument = layout_picker.read(validate=True)
@@ -6771,8 +7083,76 @@ class MainWindow(Gtk.ApplicationWindow):
         return True
 
     def dial_feedback(self, page, index, *, device=None, hardware=False):
+        rack = device.mixer if device else None
+        if isinstance(rack, NativeRack) and rack.media is not None:
+            title, artist, artwork = self.media.track(rack.media)
+            identity, offset = rack.scrub or (None, 0)
+            scrubbing = bool(identity and identity == self.media.track_identity(rack.media))
+            progress = self.media.progress(rack.media, offset if scrubbing else 0)
+            count = self.deck_layout(device).dials
+            options = rack.media.settings
+            frame = rack.strip.segment(count, index, title if options.get("media_title") is not False else "",
+                                       artist if options.get("media_artist") is not False else "",
+                                       self.media_artwork.cover(artwork), progress, scrubbing=scrubbing,
+                                       identity=self.media.track_identity(rack.media),
+                                       scrolling=options.get("media_scroll") is not False)
+            if rack.strip.scrolling and self.media_marquee_source is None and not self.app.exiting:
+                self.media_marquee_source = GLib.timeout_add(MARQUEE_INTERVAL_MS, self.tick_media_marquee)
+            return frame
+        binding = page.dial_binding(index, "press")
+        if binding and binding.kind == "ha_toggle":
+            name, detail = self.home_assistant.state_text(binding.value)
+            return status_segment(binding.title or name, detail)
+        if binding and binding.kind in {"claude_session", "claude_continue"}:
+            session = self.claude_sessions.select(binding.value, waiting=binding.kind == "claude_continue")
+            if session:
+                accent = {"Waiting": "#e6aef7", "Working": "#80d9bf", "Idle": "#b2b7c3"}
+                state = session.state if session.processes else f"{session.state} · Saved"
+                return status_segment(session.title, session.question, state=state, accent=accent[session.state])
         return self.plugins.feedback_frame("dials", f"{index}:press", page.dial_binding(index, "press"),
                                            view=device.sdk_id if device else None, hardware=hardware)
+
+    def tick_media_marquee(self):
+        panels = [panel for panel in self.control_panels() if panel.get_visible()]
+        views = {view for view in self.active_deck_views() if view.hardware.deck and not view.hardware.sleeping}
+        active = {view for view in views.union(panel.view for panel in panels)
+                  if isinstance(view.mixer, NativeRack) and view.mixer.strip is not None
+                  and view.mixer.strip.scrolling and self.deck_layout(view).dials}
+        if not active or self.app.exiting:
+            self.media_marquee_source = None
+            return GLib.SOURCE_REMOVE
+        for view in active.intersection(views):
+            self.sync_usb_view(view)
+        for panel in panels:
+            if panel.view in active:
+                panel.queue_sync()
+        return GLib.SOURCE_CONTINUE
+
+    def scrub_media(self, view, binding, ticks):
+        rack = view.mixer
+        identity = self.media.track_identity(binding)
+        if identity is None or self.media.progress(binding) is None:
+            self.trigger(binding, ticks, deck=True, device=view)
+            return
+        previous_identity, offset = rack.scrub or (None, 0)
+        rack.cancel_scrub()
+        offset = offset if previous_identity == identity else 0
+        offset = max(-600, min(600, offset + ticks * media_step(binding.kind, binding.value)))
+        rack.scrub = identity, offset
+        available = self.deck_input_guard(view)
+
+        def finish():
+            rack.scrub_timer = rack.scrub = None
+            if (offset and not self.app.exiting and not self.input_paused and view.mixer is rack
+                    and self.view_by_sdk_id(view.sdk_id) is view and not view.hardware.sleeping
+                    and (available is None or available())
+                    and identity == self.media.track_identity(binding)):
+                self.trigger(replace(binding, value=str(offset)), 1, deck=True, device=view)
+            self.schedule_sync()
+            return GLib.SOURCE_REMOVE
+
+        rack.scrub_timer = GLib.timeout_add(300, finish)
+        self.schedule_sync()
 
     def deck_dial_binding(self, index, mode, *, device=None):
         profile, page = self.deck_position(device or self.deck_view)
@@ -6787,8 +7167,10 @@ class MainWindow(Gtk.ApplicationWindow):
         profile, page = self.deck_position(view)
         source = profile.dial_source(page, index)
         binding = source.dial_binding(index, "press")
-        if source.dial_strip_action(index) is not None or self.plugins.is_active_encoder(
-                f"{index}:press", binding, view=view.sdk_id):
+        if (binding is not None and binding.kind in {"media_now_playing", "ha_toggle", "claude_session", "claude_continue"}
+                or isinstance(view.mixer, NativeRack) and view.mixer.media is not None
+                or source.dial_strip_action(index) is not None or self.plugins.is_active_encoder(
+                    f"{index}:press", binding, view=view.sdk_id)):
             self.tap_dial_strip(index, position, binding, hold=hold, panel=panel, device=view)
 
     def tap_dial_strip(self, index, position, binding, *, hold, device, panel=None):
@@ -6800,6 +7182,30 @@ class MainWindow(Gtk.ApplicationWindow):
             self.reset_countdown(binding)
             if panel and (dismiss := panel.after_action(binding)):
                 dismiss()
+        elif binding.settings.get("mixer_hold_solo") is True and binding.kind == "audio_app":
+            self.toggle_audio_solo(binding, device)
+        elif binding.kind == "ha_toggle" and binding.settings.get("ha_hold_full") is True:
+            self.trigger(replace(binding, kind="ha_brightness", settings={"ha_brightness_pct": 100}),
+                         1, ("dials", f"{index}:press"), deck=True, panel=panel, device=device)
+
+    def toggle_audio_solo(self, binding, view):
+        if not isinstance(view.mixer, ApplicationMixer):
+            return
+        try:
+            request = self.audio_devices.solo(binding.settings.get("audio_target"), owner=view.mixer)
+            request.callback = self.audio_solo_finished
+        except ValueError as error:
+            self.flash(str(error), True)
+
+    def audio_solo_finished(self, error):
+        self.flash(error or ("Application soloed" if self.audio_devices.solo_target else "Playback mute states restored"),
+                   bool(error))
+        self.refresh_audio_feedback()
+
+    def audio_solo_streams_changed(self, error):
+        if error or not self.audio_devices.solo_target:
+            self.flash(error or "Solo ended · playback mute states restored", bool(error))
+            self.sync_deck_controls()
 
     def plugin_dial_touch(self, index, position, *, hold, device=None, panel=None):
         address = f"{index}:press"
@@ -6829,6 +7235,19 @@ class MainWindow(Gtk.ApplicationWindow):
             binding = profile.key_binding(page, address)
             gestures = view.key_gestures if panel is None else panel.gestures
             available = self.deck_input_guard(view) if panel is None else panel.get_visible
+            if value and binding and binding.kind in SYSTEM_HOLD_ACTIONS:
+                source_available = available
+                action_kind = binding.kind
+
+                def available():
+                    if (self.app.exiting or self.input_paused or self.checking_device(view)
+                            or (source_available is not None and not source_available())):
+                        return False
+                    active_profile, active_page = self.deck_position(view)
+                    return (active_profile is profile and active_page is page
+                            and binding.kind == action_kind
+                            and active_profile.key_binding(active_page, address) is binding)
+
             if gestures.event(address, binding, bool(value), available=available):
                 return
         elif stack and stack.wheel:
@@ -6858,6 +7277,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 if not self.plugins.tap(group, address, view=sdk_id, source=panel, count=abs(value), keypad_only=True):
                     self.flash("Install a compatible keypad plugin to run this dial turn", True)
                 return
+            if binding.kind == "media_seek" and isinstance(view.mixer, NativeRack) and view.mixer.media is not None:
+                self.scrub_media(view, binding, value)
+                return
             if binding.kind == "scroll" and held_dial:
                 held_direction = binding.settings.get("wheel_held_direction")
                 if isinstance(held_direction, str) and held_direction:
@@ -6884,14 +7306,22 @@ class MainWindow(Gtk.ApplicationWindow):
             if self.plugins.event(group, address, "dialDown" if value else "dialUp", source=panel, view=sdk_id):
                 return
             binding = page.dial_binding(index, "press")
-        if mode == "press" and binding and binding.kind == "countdown":
+        dial_hold = group == "dials" and has_native_dial_hold(binding)
+        if mode == "press" and binding and (binding.kind == "countdown" or dial_hold):
             now = self.countdowns.clock()
             if value:
                 presses = view.countdown_presses if panel is None else panel.countdown_presses
                 presses.setdefault((group, index), (binding, now))
             elif held and held[0] is binding:
                 if now - held[1] >= HOLD_MS / 1000:
-                    self.reset_countdown(binding)
+                    if dial_hold and binding.kind == "audio_app":
+                        self.toggle_audio_solo(binding, view)
+                    elif dial_hold:
+                        self.trigger(replace(binding, kind="ha_brightness", settings={"ha_brightness_pct": 100}),
+                                     1, (group, address), deck=True, panel=panel, device=view)
+                        return
+                    else:
+                        self.reset_countdown(binding)
                     if panel and (dismiss := panel.after_action(binding)):
                         dismiss()
                 else:
@@ -7111,7 +7541,19 @@ class MainWindow(Gtk.ApplicationWindow):
         active = self.plugin_profile(view)
         pages = profile.pages
         target = value
-        if kind == "back":
+        history = view.page_history.setdefault(profile.id, [])
+        if kind == "page_history":
+            valid = {page.id for page in pages}
+            while history:
+                target = history.pop()
+                if target != current.id and target in valid:
+                    break
+            else:
+                self.flash("No previous page in this profile")
+                return
+        elif kind == "page_home":
+            target = next((page.id for page in pages if not page.parent), current.id)
+        elif kind == "back":
             target = self.folder_parent(profile, current, view)
             if deck and not target and profile is active:
                 self.return_from_plugin_profile(device=view)
@@ -7122,6 +7564,11 @@ class MainWindow(Gtk.ApplicationWindow):
             if 0 <= index < len(siblings):
                 target = siblings[index].id
         if page := next((p for p in pages if p.id == target), None):
+            if page is current:
+                return
+            if kind != "page_history" and view.mixer is None:
+                history.append(current.id)
+                del history[:-32]
             if kind == "page" and page.parent == PINNED_PARENT:
                 self.remember_folder_origin(profile, page, current, view)
             elif kind in {"next", "previous"} and page.parent == PINNED_PARENT:
@@ -7214,7 +7661,8 @@ class MainWindow(Gtk.ApplicationWindow):
                       and location[1].endswith((":cw", ":ccw")) else None)
         try:
             wait = ((completion is not None and (
-                binding.kind in TEXT_ACTIONS | {"hotkey", KEY_MACRO, "window_layout", "scroll", "close_app", *PLAYBACK_ACTIONS}
+                binding.kind in TEXT_ACTIONS | {"hotkey", KEY_MACRO, "window_layout", "scroll", "close_app",
+                                                *MEDIA_PLAYER_ACTIONS, *HA_CONTROL_ACTIONS, *CLAUDE_DEFERRED_ACTIONS}
                 or binding.kind == "app" and focus_existing_window(binding.settings)))
                 or (dismiss is not None and binding.kind in (*MIXER_ACTIONS, *OBS_ACTIONS, TIPEEE_TRIGGER,
                                                              *TWITCH_CHAT_ACTIONS, X_PUBLISH, "sound")))
@@ -7227,7 +7675,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if completion is None or binding.kind == "hotkey_switch":
             return
         if wait and delivery is not None:
-            if binding.kind in (*OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, X_PUBLISH):
+            if binding.kind in (*OBS_ACTIONS, TIPEEE_TRIGGER, *TWITCH_CHAT_ACTIONS, X_PUBLISH, *HA_CONTROL_ACTIONS):
                 report = delivery.callback
 
                 def delivered(data, error):
@@ -7265,8 +7713,11 @@ class MainWindow(Gtk.ApplicationWindow):
         elif kind in MIXER_ACTIONS:
             name = binding.title or ACTIONS[kind][0]
             self.flash(error or f"{name} applied", error is not None)
-        elif kind in PLAYBACK_ACTIONS:
+        elif kind in MEDIA_PLAYER_ACTIONS:
             self.report_playback(binding, error)
+        elif kind in CLAUDE_DEFERRED_ACTIONS:
+            if error:
+                self.flash(error, True)
         elif kind == "sound":
             self.flash(error or "Sound started", error is not None)
         else:
@@ -7354,7 +7805,7 @@ class MainWindow(Gtk.ApplicationWindow):
 
         view.sdk_profiles.clear()
         view.sdk_pages.clear()
-        view.mixer = None
+        self.discard_mixer(view)
         view.suppressed_focus = self.focus_identity
         view.key_gestures.cancel()
         view.clear_presses()
@@ -7476,6 +7927,20 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "audio_mixer":
             self.set_application_mixer(True, device=view, settings=binding.settings)
             return None
+        if binding.kind == "media_rack":
+            rack = NativeRack("Media controls", lambda layout: media_rack(layout, binding.settings), media=binding)
+            self.set_application_mixer(True, device=view, rack=rack)
+            return None
+        if binding.kind in HA_CONTROL_ACTIONS:
+            action = self.home_assistant.control(binding.kind, binding.value, binding.settings, direction)
+            action.callback = self.report_home_assistant
+            return action if wait else None
+        if binding.kind == "ha_room":
+            self.open_home_assistant_room(binding, view)
+            return None
+        if binding.kind in CLAUDE_ACTIONS:
+            delivery = self.run_claude_action(binding, view, panel=panel)
+            return delivery if wait else None
         if binding.kind == "toggle_panel":
             target = panel_target(binding.settings)
             if target is None:
@@ -7487,8 +7952,19 @@ class MainWindow(Gtk.ApplicationWindow):
         if binding.kind == "switch_profile":
             self.run_profile_switch(binding, view, sequence_key=sequence_key)
             return None
-        if binding.kind in {"page", "next", "previous", "back"}:
+        if binding.kind in {"page", "next", "previous", "back", "page_history", "page_home"}:
             self.navigate(binding.kind, binding.value, deck=deck, device=view)
+            return None
+        if binding.kind in SYSTEM_SESSION_ACTIONS:
+            if binding.kind in SYSTEM_HOLD_ACTIONS and binding.settings.get("system_hold") is not SYSTEM_HOLD_CONFIRMED:
+                raise ValueError("Hold and release the assigned key to run this action")
+            if binding.kind == "keep_awake":
+                enabled = self.session_actions.toggle_awake()
+                self.flash("Keeping the computer awake" if enabled else "Automatic sleep restored")
+                self.redraw_plugin()
+            else:
+                process = self.session_actions.run(binding.kind)
+                process.wait_async(None, self.action_finished, ACTIONS[binding.kind][0])
             return None
         if binding.kind == "brightness":
             value = self.deck_brightness(view) + signed_step(binding.value) * direction
@@ -7615,8 +8091,8 @@ class MainWindow(Gtk.ApplicationWindow):
             name = binding.title or ACTIONS[binding.kind][0]
             request.callback = lambda error: self.flash(error or f"{name} applied", error is not None)
             return None
-        if binding.kind in PLAYBACK_ACTIONS:
-            request = self.media.run(binding)
+        if binding.kind in MEDIA_PLAYER_ACTIONS:
+            request = self.media.run(binding, direction)
             if wait:
                 return request
             request.callback = lambda error: self.report_playback(binding, error)
@@ -7671,6 +8147,93 @@ class MainWindow(Gtk.ApplicationWindow):
         if not browser.launch_uris([url], self.get_display().get_app_launch_context()):
             raise ValueError(f"Could not open the {target.lower()} in {name}")
         self.flash(f"{target} requested in {name}")
+
+    def report_home_assistant(self, message, error):
+        self.flash(error or message or "Home Assistant action applied", bool(error))
+
+    def open_home_assistant_room(self, binding, view):
+        hub = self.home_assistant
+        validate_entity(binding.kind, binding.value)
+        origin = self.deck_position(view)[1]
+
+        def found(rooms, error):
+            if self.app.exiting or self.deck_position(view)[1] is not origin:
+                return
+            room = matching_room(rooms, binding.value)
+            targets = rooms.get(room)
+            if error or not targets:
+                self.flash(error or "No lights or switches found in that room", True)
+                return
+            rack = NativeRack(room, lambda layout: build_rack(
+                layout, room, room_entries(targets, hub.state_text), dial_controls=True))
+            self.set_application_mixer(True, device=view, rack=rack)
+
+        hub.rooms(found)
+
+    def run_claude_action(self, binding, view, *, panel=None):
+        kind = binding.kind
+        sessions = self.claude_sessions
+        if kind == "claude_rack":
+            sessions.refresh()
+            rack = NativeRack("Claude Code sessions", lambda layout: build_rack(
+                layout, "Claude Code sessions", session_entries(sessions.sessions), dial_controls=True), kind=kind)
+            self.set_application_mixer(True, device=view, rack=rack)
+            return
+        origin_rack = view.mixer if isinstance(view.mixer, NativeRack) and view.mixer.kind == "claude_rack" else None
+        origin = self.deck_position(view)[1]
+        input_available = panel.get_visible if panel is not None else self.deck_input_guard(view)
+        delivery = ClaudeDelivery(lambda error: self.flash(error, True) if error else None)
+
+        def available():
+            same_context = view.mixer is origin_rack if origin_rack is not None else self.deck_position(view)[1] is origin
+            return (not self.app.exiting and not self.input_paused and same_context
+                    and (input_available is None or input_available()))
+
+        def open_selected(snapshot):
+            if not available():
+                delivery.finish("The Claude Code action was canceled")
+                return
+            if kind == "claude_usage":
+                self.flash(f"{sum(session.tokens for session in snapshot):,} output tokens in recent transcripts")
+                delivery.finish()
+                return
+            session = sessions.select(binding.value, waiting=kind == "claude_continue")
+            if session is None:
+                delivery.finish("No matching Claude Code session")
+                return
+            try:
+                request = self.open_claude_session(session, available)
+            except (OSError, ValueError, GLib.Error) as error:
+                delivery.finish(str(error))
+                return
+            if request is None:
+                delivery.finish()
+            else:
+                request.callback = delivery.finish
+
+        sessions.refresh(open_selected)
+        return delivery
+
+    def open_claude_session(self, session, available):
+        pids = session_pids(session)
+        display = self.get_display()
+        if "x11" in type(display).__name__.casefold() and focus_claude_x11(display, session, pids):
+            return
+
+        def resume():
+            if session_pids(session):
+                raise ValueError("This Claude Code session is running. Streamlux could not identify its terminal window.")
+            launch = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
+            if session.directory and Path(session.directory).is_dir():
+                launch.set_cwd(session.directory)
+            launch.spawnv(resume_command(session.identity))
+            self.flash(f"Opened Claude Code session · {session.title}")
+
+        request = self.window_actions.focus_session(session.identity, session.title, resume,
+                                                    pids=pids, available=available)
+        if request is None:
+            resume()
+        return request
 
     def scroll_finished(self, error):
         if error is not None:
@@ -7853,6 +8416,9 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_dial_hint()
 
     def key_status(self, address, binding, *, view=None):
+        if (binding is not None and binding.kind == "app"
+                and (status := self.plugins.application_monitor.status(binding.value)) is not None):
+            return status
         return (self.obs_monitor.status(binding) or self.twitch_modes.status(binding) or self.media.status(binding)
                 or self.plugins.key_status(address, binding, view=view))
 
@@ -7865,10 +8431,30 @@ class MainWindow(Gtk.ApplicationWindow):
                 return binding.plugin_alternate
 
     def display_key(self, address, binding, *, view=None, hardware=False):
+        if binding is not None and binding.kind in MEDIA_PLAY_PAUSE:
+            title, artist, _ = self.media.track(binding)
+            text = "\n".join(filter(None, (title, artist)))
+            return replace(binding, title=text)
+        if binding is not None and binding.kind == "keep_awake" and self.session_actions.inhibitor:
+            return replace(binding, title="Awake")
+        if binding is not None and binding.kind in {"ha_sensor", *ENTITY_SWITCH_SERVICES}:
+            name, state = self.home_assistant.state_text(binding.value)
+            return replace(binding, title=f"{binding.title or name}\n{state}")
+        if binding is not None and binding.kind in {"claude_session", "claude_continue"}:
+            session = self.claude_sessions.select(binding.value, waiting=binding.kind == "claude_continue")
+            if session is not None:
+                return replace(binding, title=f"{binding.title or session.title}\n{session.question or session.state}")
+        if binding is not None and binding.kind == "claude_usage":
+            return replace(binding, title=f"Claude output\n{sum(s.tokens for s in self.claude_sessions.sessions):,}")
         if face := self.live_key_alternate(binding):
             return replace(binding, title=face.title, image=face.image, show_title=face.show_title,
                            title_style=face.title_style)
         return self.plugins.display("keys", address, binding, view=view, hardware=hardware)
+
+    def key_artwork(self, binding):
+        if binding is not None and binding.kind == "media_cover" and not binding.image:
+            _, _, artwork = self.media.track(binding)
+            return self.media_artwork.cover(artwork)
 
     def refresh_action_status(self, page):
         displays = [(widget, overlay, self.key_status(address, page.keys.get(address)))
@@ -7964,6 +8550,8 @@ class MainWindow(Gtk.ApplicationWindow):
                            timer_frames=self.countdown_frames, audio_frames=self.audio_monitor.readings,
                            viewer_reading=self.twitch.binding_reading,
                            system_reading=self.system_monitor.binding_reading,
+                           key_artwork=self.key_artwork,
+                           power_holds=view.key_gestures.power_holds(),
                            infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,
                            dial_frames={index: self.dial_feedback(page, index, device=view, hardware=True)
                                         for index in range(transport.layout.dials)},
@@ -8003,6 +8591,29 @@ class MainWindow(Gtk.ApplicationWindow):
             elif phase != check.phase:
                 self.update_device_check()
 
+    def finish_audio_before(self, close):
+        if self.audio_close_pending:
+            return True
+        if self.closing_audio or (request := self.audio_devices.end_solo()) is None:
+            return False
+        self.audio_close_pending = True
+
+        def finish():
+            request.callback = None
+            self.audio_close_pending = False
+            self.closing_audio = True
+            close()
+            return GLib.SOURCE_REMOVE
+
+        limit = GLib.timeout_add_seconds(3, finish)
+
+        def restored(_error):
+            GLib.source_remove(limit)
+            GLib.idle_add(finish)
+
+        request.callback = restored
+        return True
+
     def close_window(self, _):
         self.stop_usb_input_test()
         if self.checking_device(self.deck_view):
@@ -8014,6 +8625,11 @@ class MainWindow(Gtk.ApplicationWindow):
             return True
         if self.text_paste.finish_before(self.close):
             return True
+        if self.finish_audio_before(self.close):
+            return True
+        for view in (*self.active_deck_views(), *(panel.view for panel in self.control_panels())):
+            if isinstance(view.mixer, NativeRack):
+                view.mixer.cancel_scrub()
         if self.panel_shortcut is not None:
             self.panel_shortcut.close()
         for panel in self.control_panels():
@@ -8048,6 +8664,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.twitch_modes.close()
         self.twitch.close()
         self.media.close()
+        self.media_artwork.close()
+        self.session_actions.close()
+        self.home_assistant.close()
+        self.claude_sessions.close()
+        if self.claude_timer is not None:
+            GLib.source_remove(self.claude_timer)
+            self.claude_timer = None
         self.system_monitor.close()
         self.x_settings.close_login()
         self.x_account.close()
@@ -8056,7 +8679,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.plugins.close()
         for source in (self.tick_source, self.sync_source, self.usb_artwork_source, self.deck_view.deck_idle_source,
                        self.note_source, self.plugin_redraw, self.profile_open_source,
-                       self.device_selection_source, self.clock_source, self.countdown_source):
+                       self.device_selection_source, self.clock_source, self.countdown_source, self.media_marquee_source,
+                       self.power_hold_source):
             if source:
                 GLib.source_remove(source)
         self.hardware.close()

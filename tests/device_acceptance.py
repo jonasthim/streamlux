@@ -3,9 +3,12 @@
 import argparse
 import io
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -322,6 +325,232 @@ def exercise_dial_clipboard(win):
     assert saved.pinned.dials["3:press"].title == "Pinned output"
 
 
+def exercise_launcher(win, deck, wait_until, executable):
+    from streamlux.action_status import LauncherStatus
+    from streamlux.model import Binding
+
+    keys = win.deck_page.keys
+    original = keys.get("0,0")
+    keys["0,0"] = binding = Binding("app", "Fixture launcher", "dev.streamlux.FixtureLauncher.desktop")
+    win.build_console()
+    win.sync_deck_controls()
+    editor_key, _ = win.editor_key_status["0,0"]
+    win.open_control_panel()
+    panel = win.panel
+    wait_until(lambda: panel.get_mapped() and panel.buttons[("keys", 0)].get_tooltip_text())
+    button = panel.buttons[("keys", 0)]
+    wait_until(lambda: "Fixture launcher" in button.get_tooltip_text())
+    idle_image = deck.key_images[0]
+    with subprocess.Popen([executable, "20"]) as process:
+        try:
+            wait_until(lambda: win.key_status("0,0", binding) is LauncherStatus.RUNNING)
+            wait_until(lambda: button.get_tooltip_text().endswith("Application running")
+                       and editor_key.get_tooltip_text().endswith("Application running")
+                       and deck.key_images[0] != idle_image)
+        finally:
+            process.terminate()
+    wait_until(lambda: not button.get_tooltip_text().endswith("Application running")
+               and not editor_key.get_tooltip_text().endswith("Application running")
+               and deck.key_images[0] == idle_image)
+    win.close_control_panel(panel)
+    if original is None:
+        del keys["0,0"]
+    else:
+        keys["0,0"] = original
+    win.build_console()
+    win.sync_deck_controls()
+    assert not win.plugins.application_monitor.launchers and not win.plugins.application_monitor.timer
+    print("Application launcher updated the key image and panel state when the process started and exited")
+
+
+def exercise_native_controls(win, deck, wait_until):
+    from PIL import Image
+
+    from streamlux.action_picker import ActionPicker
+    from streamlux.claude_sessions import ClaudeSession
+    from streamlux.model import Binding, Page
+    from streamlux.sequence_editor import SequenceEditor
+    from streamlux.ui import GLib, Gtk
+
+    profile, origin = win.deck_position(win.deck_view)
+    destination = Page("Native navigation fixture")
+    profile.pages.append(destination)
+    win.navigate("page", destination.id, deck=True)
+    assert win.deck_page is destination
+    win.navigate("page_history", deck=True)
+    assert win.deck_page is origin
+    win.navigate("page", destination.id, deck=True)
+    win.navigate("page_home", deck=True)
+    assert win.deck_page is profile.pages[0]
+    win.navigate("page", origin.id, deck=True)
+    profile.pages.remove(destination)
+
+    initial_strip = deck.strip
+    playback = SimpleNamespace(callback=None)
+    cover = win.store.path.with_name("fixture-cover.png")
+    Image.new("RGB", (192, 192), "#237fbc").save(cover)
+    title = "Fixture Track with a title long enough to extend past the entire touch strip " * 2
+    with (patch.object(win.media, "track", return_value=(title, "Artist", cover.as_uri())),
+          patch.object(win.media, "progress", return_value=.3),
+          patch.object(win.media, "track_identity", return_value=("fixture", "id", "Fixture Track")),
+          patch.object(win.media, "run", return_value=playback) as run):
+        win.trigger(Binding("media_rack"), 1, deck=True)
+        wait_until(lambda: deck.strip != initial_strip)
+        wait_until(lambda: cover.as_uri() in win.media_artwork.cache and win.mixer.strip.scrolling)
+        assert win.media_marquee_source is not None
+        win.open_control_panel()
+        wait_until(lambda: win.panel is not None and 0 in win.panel.dial_feedback
+                   and win.panel.dial_feedback[0][0].get_visible())
+        turn = SimpleNamespace(name="TURN")
+        deck.dial_callback(deck, 1, turn, 1)
+        deck.dial_callback(deck, 1, turn, -2)
+        wait_until(lambda: run.call_count == 1)
+        assert run.call_args.args[0].value == "-10"
+        cover_key = 5
+        assert win.deck_page.keys[win.layout.key_address_at(cover_key)].kind == "media_cover"
+
+        def shows_album_cover():
+            with Image.open(io.BytesIO(deck.key_images[cover_key])) as image:
+                red, green, blue = image.convert("RGB").getpixel((36, 36))
+                return red < 50 and 110 <= green <= 140 and blue > 165
+
+        wait_until(shows_album_cover)
+        wait_until(lambda: win.panel.rendered.get(cover_key, ("",))[0].startswith(title))
+        win.close_control_panel(win.panel)
+        deck.key_callback(deck, 7, True)
+        deck.key_callback(deck, 7, False)
+        wait_until(lambda: win.mixer is None)
+        wait_until(lambda: win.media_marquee_source is None)
+
+    room = Binding("ha_room", value="Office")
+    hub = win.home_assistant
+    requests = []
+
+    def request(payload, callback, *, available=None):
+        requests.append((payload, callback))
+
+    with (patch.object(hub, "rooms", side_effect=lambda done: done({"Office": ("light.desk",)}, None)),
+          patch.object(hub, "observe"), patch.object(hub, "request", side_effect=request),
+          patch.object(hub, "url", "http://127.0.0.1"), patch.object(hub, "token", "fixture")):
+        win.trigger(room, 1, deck=True)
+        wait_until(lambda: win.mixer is not None)
+        deck.dial_callback(deck, 0, SimpleNamespace(name="TURN"), -1)
+        wait_until(lambda: len(requests) == 1)
+        assert requests[0][0]["service_data"] == {"brightness_step_pct": -10}
+        requests[0][1](None, None)
+        deck.touch_callback(deck, SimpleNamespace(name="LONG"), {"x": 85, "y": 45})
+        wait_until(lambda: len(requests) == 2)
+        assert requests[1][0]["service_data"] == {"brightness_pct": 100}
+        requests[1][1](None, None)
+        win.navigate("back", deck=True)
+        editor = SequenceEditor(win, [Binding("ha_on", value="light.desk"),
+                                      Binding("ha_brightness", value="light.desk", settings={"ha_step": 17})],
+                                lambda *_: None)
+        try:
+            draft = Binding("sequence", "Lighting sequence", steps=editor.read_steps(validate=True))
+            stored = Binding.from_data(asdict(draft))
+            assert [step.kind for step in stored.steps] == ["ha_on", "ha_brightness"]
+            assert stored.steps[1].settings["ha_step"] == 17
+        finally:
+            editor.destroy()
+        win.trigger(stored, 1, deck=True, device=win.deck_view)
+        wait_until(lambda: len(requests) == 3)
+        assert requests[2][0]["service"] == "turn_on" and requests[2][0]["service_data"] == {}
+        assert next(iter(win.sequences.active.values())).position == 1
+        requests[2][1](None, None)
+        wait_until(lambda: len(requests) == 4)
+        assert requests[3][0]["service_data"] == {"brightness_step_pct": 17}
+        requests[3][1](None, "Fixture server rejected the light")
+        wait_until(lambda: not win.sequences.active and any("Lighting sequence stopped at step 2" in line
+                                                           for line, _ in win.activity))
+    assert win.deck_page is origin
+
+    session = ClaudeSession("30458b02-a38e-4e78-9ff2-b2b1ef349070", "Release work", "/tmp",
+                            "Waiting", "Which branch?", 12, 0)
+    def refresh_sessions(done=None):
+        if done is not None:
+            GLib.idle_add(lambda: done((session,)) or GLib.SOURCE_REMOVE)
+
+    with (patch.object(win.claude_sessions, "refresh", side_effect=refresh_sessions),
+          patch.object(win.claude_sessions, "sessions", (session,)),
+          patch.object(win, "open_claude_session", return_value=None) as open_session):
+        win.trigger(Binding("claude_rack"), 1, deck=True)
+        binding = win.deck_page.dial_binding(0, "press")
+        assert binding.value == session.identity
+        assert win.dial_feedback(win.deck_page, 0, device=win.deck_view) is not None
+        win.navigate("back", deck=True)
+        win.pick("keys", "1,0")
+        controls = list(win.editor)
+        actions = next(widget for widget in controls if isinstance(widget, ActionPicker))
+        actions.set_selected([choice.name for choice in actions.choices].index("Open Claude Code session"))
+        choose = next(widget for widget in controls if isinstance(widget, Gtk.Button) and widget.get_label() == "Choose session")
+        choose.emit("clicked")
+        dialog = next(item for item in Gtk.Window.list_toplevels() if item.get_title() == "Choose Claude Code session")
+        picker = next(widget for content in dialog.get_content_area() for widget in content
+                      if isinstance(widget, Gtk.DropDown))
+        wait_until(lambda: picker.get_model() is not None)
+        assert "Release work" in picker.get_model().get_string(1)
+        picker.set_selected(1)
+        dialog.response(Gtk.ResponseType.OK)
+        assert any(isinstance(widget, Gtk.Entry) and widget.get_text() == session.identity for widget in controls)
+        win.trigger(binding, 1, deck=True)
+        wait_until(lambda: open_session.call_count == 1)
+        assert open_session.call_args.args[0] is session
+
+    old_binding = origin.keys.get("0,0")
+    power_binding = origin.keys["0,0"] = Binding("session_shutdown")
+    win.sync_deck_controls()
+    with patch.object(win.session_actions, "run", return_value=SimpleNamespace(wait_async=lambda *_: None)) as run:
+        win.open_control_panel()
+        panel = win.panel
+        wait_until(lambda: panel.get_mapped() and panel.buttons[("keys", 0)].get_tooltip_text().endswith("Hold to confirm"))
+        key = panel.buttons[("keys", 0)]
+        gesture = next(item for item in key.observe_controllers() if isinstance(item, Gtk.GestureClick))
+
+        def usb_power_armed():
+            with Image.open(io.BytesIO(deck.key_images[0])) as image:
+                red, green, _ = image.convert("RGB").getpixel((59, 57))
+                return green > red + 25
+
+        deck.key_callback(deck, 0, True)
+        deck.key_callback(deck, 0, False)
+        wait_until(lambda: not win.deck_view.key_gestures.pending)
+        run.assert_not_called()
+        deck.key_callback(deck, 0, True)
+        wait_until(usb_power_armed)
+        origin.keys["0,0"] = Binding("session_restart")
+        deck.key_callback(deck, 0, False)
+        wait_until(lambda: not win.deck_view.key_gestures.pending and not usb_power_armed())
+        run.assert_not_called()
+        origin.keys["0,0"] = power_binding
+        win.sync_deck_controls()
+
+        deck.key_callback(deck, 0, True)
+        wait_until(lambda: usb_power_armed())
+        run.assert_not_called()
+        deck.key_callback(deck, 0, False)
+        wait_until(lambda: run.call_count == 1)
+        run.assert_called_once_with("session_shutdown")
+        wait_until(lambda: not usb_power_armed())
+
+        gesture.emit("pressed", 1, 8, 8)
+        wait_until(lambda: key.get_tooltip_text().endswith("Release to confirm"))
+        gesture.emit("released", 1, -8, 8)
+        wait_until(lambda: key.get_tooltip_text().endswith("Hold to confirm"))
+        assert run.call_count == 1
+        gesture.emit("pressed", 1, 8, 8)
+        wait_until(lambda: key.get_tooltip_text().endswith("Release to confirm"))
+        gesture.emit("released", 1, 8, 8)
+        wait_until(lambda: run.call_count == 2)
+        win.close_control_panel(panel)
+    if old_binding is None:
+        del origin.keys["0,0"]
+    else:
+        origin.keys["0,0"] = old_binding
+    win.sync_deck_controls()
+    print("Native controls exercised media scrub, room dials, light sequences, Claude session selection, navigation and power confirmation")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", type=Path, required=True)
@@ -334,6 +563,15 @@ def main():
 
 
 def exercise(directory, desktop, compact):
+    executable = directory / "fixture-launcher"
+    shutil.copy2(shutil.which("sleep"), executable)
+    applications = directory / "data/applications"
+    applications.mkdir(parents=True)
+    os.environ["XDG_DATA_HOME"] = str(applications.parent)
+    (applications / "dev.streamlux.FixtureLauncher.desktop").write_text(
+        f'[Desktop Entry]\nType=Application\nName=Fixture launcher\nExec="{executable}" 20\n'
+    )
+
     from PIL import Image, ImageDraw
     from StreamDeck.Transport.Transport import TransportError
     from test_hardware import Deck
@@ -407,6 +645,8 @@ def exercise(directory, desktop, compact):
     assert desktop in type(win.get_display()).__name__.casefold()
     GLib.source_remove(win.tick_source)
     win.tick_source = None
+    exercise_native_controls(win, original, wait_until)
+    exercise_launcher(win, original, wait_until, executable)
     win.deck_page.keys.update({
         "0,0": Binding("key_gestures", steps=[Binding(), Binding(), Binding("brightness", value="10")]),
         "1,0": sequence("Unplug sequence", "20"),

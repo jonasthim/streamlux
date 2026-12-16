@@ -93,7 +93,7 @@ function closeWindows(ready) {
 }
 callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", closeWindows);
 """
-KWIN_FOCUS = KWIN_APPLICATION + """
+KWIN_FOCUS_WINDOW = """
 function focusWindow(ready) {
     if (!ready) return;
     try {
@@ -124,6 +124,37 @@ function focusWindow(ready) {
     }
 }
 callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", focusWindow);
+""".replace("@NO_WINDOW@", json.dumps(NO_WINDOW))
+KWIN_FOCUS = KWIN_APPLICATION + KWIN_FOCUS_WINDOW
+KWIN_FOCUS_SESSION = """
+function complete(message) {
+    callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Result", message);
+}
+function focusSession(ready) {
+    if (!ready) return;
+    try {
+        const [identity, title, pids] = @SESSION@;
+        const windows = workspace.windowList().filter(w => w.normalWindow);
+        const caption = w => String(w.caption || "").toLowerCase();
+        const exact = windows.filter(w => caption(w).includes(identity));
+        const owned = windows.filter(w => pids.includes(w.pid));
+        const titles = windows.filter(w => title.length >= 4
+            && caption(w).includes(title) && (owned.includes(w) || caption(w).includes("claude")));
+        const named = exact.length ? exact : titles;
+        const preferred = named.filter(w => owned.includes(w));
+        const matches = preferred.length ? preferred : exact.length ? exact : owned.length ? owned : titles;
+        if (matches.length !== 1) {
+            complete(@NO_WINDOW@);
+            return;
+        }
+        matches[0].minimized = false;
+        workspace.activeWindow = matches[0];
+        complete("");
+    } catch (error) {
+        complete("KDE could not bring the Claude Code session forward. " + String(error));
+    }
+}
+callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", focusSession);
 """.replace("@NO_WINDOW@", json.dumps(NO_WINDOW))
 
 
@@ -484,6 +515,13 @@ class WindowActions:
                                  fallback=launch, available=available)
         launch()
         return None
+
+    def focus_session(self, identity, title, launch, *, pids=(), available=None):
+        if "wayland" not in type(self.display).__name__.casefold() or is_gnome_wayland(self.display):
+            return None
+        data = json.dumps([identity.lower(), title.lower(), list(pids)]).replace("@", "\\u0040")
+        return self._wayland("", "", KWIN_FOCUS_SESSION.replace("@SESSION@", data),
+                             fallback=launch, available=available)
 
     def _request(self, **options):
         request = WindowRequest(self.active.discard, **options)

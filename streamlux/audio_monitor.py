@@ -14,6 +14,7 @@ from .audio_devices import (
     SYSTEM_VOLUME_ACTIONS,
     audio_nodes,
     playback_applications,
+    playback_mutes,
     read_device_volume,
 )
 
@@ -160,6 +161,7 @@ class AudioMonitor:
         self.applications = {}
         self.devices = {}
         self.playing = frozenset()
+        self.mutes = {}
         self.status = None
         self.readings = {}
         self.entries = {}
@@ -378,17 +380,20 @@ class AudioMonitor:
         readings = {target: summarize_application(applications.get(target)) if isinstance(target, str)
                     else self.device_readings.get(target, CHECKING) for target in targets}
         devices = audio_nodes(self.device_kind, self.entries.values()) if self.device_kind is not None else None
-        self.publish(readings, roster, None, playing=playing, devices=devices)
+        mutes = playback_mutes(applications) if self.discover else None
+        self.publish(readings, roster, None, playing=playing, devices=devices, mutes=mutes)
 
     def publish_status(self, reading):
         self.publish(dict.fromkeys(self.targets, reading), {}, reading)
 
-    def publish(self, readings, applications, status, *, playing=frozenset(), devices=None):
+    def publish(self, readings, applications, status, *, playing=frozenset(), devices=None, mutes=None):
         devices = devices or {}
-        if (readings, applications, status, playing, devices) != (
-            self.readings, self.applications, self.status, self.playing, self.devices,
+        mutes = mutes or {}
+        if (readings, applications, status, playing, devices, mutes) != (
+            self.readings, self.applications, self.status, self.playing, self.devices, self.mutes,
         ):
             self.readings, self.applications, self.status = readings, applications, status
             self.playing = playing
             self.devices = devices
+            self.mutes = mutes
             self.changed()

@@ -68,7 +68,15 @@ class PlaybackStatus(Enum):
             return self is PlaybackStatus.PLAYING
 
 
-LIVE_STATUSES = (ObsStatus, TwitchStatus, PlaybackStatus)
+class LauncherStatus(Enum):
+    RUNNING = "Application running"
+
+    @property
+    def active(self):
+        return True
+
+
+LIVE_STATUSES = (ObsStatus, TwitchStatus, PlaybackStatus, LauncherStatus)
 
 
 @lru_cache(maxsize=32)

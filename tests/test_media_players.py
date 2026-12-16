@@ -13,12 +13,19 @@ INTERFACE = Gio.DBusNodeInfo.new_for_xml(f"""<node>
     <method name="Next"/>
     <method name="Previous"/>
     <method name="Stop"/>
+    <method name="Seek"><arg name="Offset" type="x" direction="in"/></method>
     <property name="PlaybackStatus" type="s" access="read"/>
     <property name="CanControl" type="b" access="read"/>
     <property name="CanPlay" type="b" access="read"/>
     <property name="CanPause" type="b" access="read"/>
     <property name="CanGoNext" type="b" access="read"/>
     <property name="CanGoPrevious" type="b" access="read"/>
+    <property name="CanSeek" type="b" access="read"/>
+    <property name="Position" type="x" access="read"/>
+    <property name="Volume" type="d" access="readwrite"/>
+    <property name="LoopStatus" type="s" access="readwrite"/>
+    <property name="Shuffle" type="b" access="readwrite"/>
+    <property name="Metadata" type="a{{sv}}" access="read"/>
   </interface>
 </node>""").interfaces[0]
 
@@ -46,18 +53,27 @@ class FixturePlayer:
         self.methods = []
         self.unanswered = False
         self.properties = {"PlaybackStatus": playback, "CanControl": True, "CanPlay": True, "CanPause": True,
-                           "CanGoPrevious": True, "CanGoNext": True}
-        self.registration = self.connection.register_object(OBJECT_PATH, INTERFACE, self.invoke, self.get_property)
+                           "CanGoPrevious": True, "CanGoNext": True, "CanSeek": True, "Position": 20_000_000,
+                           "Volume": .5, "LoopStatus": "None", "Shuffle": False,
+                           "Metadata": {"xesam:title": GLib.Variant("s", "One"),
+                                        "xesam:artist": GLib.Variant("as", ["A", "B"]),
+                                        "mpris:length": GLib.Variant("x", 100_000_000)}}
+        self.registration = self.connection.register_object(OBJECT_PATH, INTERFACE, self.invoke,
+                                                           self.get_property, self.set_property)
         reply = self.connection.call_sync(DBUS, DBUS_PATH, DBUS, "RequestName", GLib.Variant("(su)", (PREFIX + name, 0)),
                                           None, Gio.DBusCallFlags.NONE, 1500, None)
         assert reply.unpack() == (1,)
 
     @staticmethod
     def variant(name, value):
-        return GLib.Variant("s" if name == "PlaybackStatus" else "b", value)
+        return GLib.Variant(INTERFACE.lookup_property(name).signature, value)
 
     def get_property(self, _connection, _sender, _path, _interface, name):
         return self.variant(name, self.properties[name])
+
+    def set_property(self, _connection, _sender, _path, _interface, name, value):
+        self.changed(**{name: value.unpack()})
+        return True
 
     def changed(self, **properties):
         self.properties.update(properties)
@@ -66,7 +82,7 @@ class FixturePlayer:
                                         name: self.variant(name, value) for name, value in properties.items()
                                     }, ())))
 
-    def invoke(self, _connection, _sender, _path, _interface, method, _parameters, call):
+    def invoke(self, _connection, _sender, _path, _interface, method, parameters, call):
         self.methods.append(method)
         if self.unanswered:
             return
@@ -75,6 +91,11 @@ class FixturePlayer:
             self.changed(PlaybackStatus=state)
         elif method == "Stop":
             self.changed(PlaybackStatus="Stopped")
+        elif method == "Seek":
+            offset, = parameters.unpack()
+            self.properties["Position"] += offset
+            self.connection.emit_signal(None, OBJECT_PATH, PLAYER_INTERFACE, "Seeked",
+                                        GLib.Variant("(x)", (self.properties["Position"],)))
         call.return_value(None)
 
     def close(self):
@@ -103,12 +124,38 @@ class MediaPlayerTests(unittest.TestCase):
         self.addCleanup(player.close)
         return player
 
-    def run_action(self, kind, *, selected=""):
+    def run_action(self, kind, *, selected="", value="", direction=1):
         results = []
-        request = self.media.run(Binding(kind, settings={"media_player": selected}))
+        request = self.media.run(Binding(kind, value=value, settings={"media_player": selected}), direction)
         request.callback = results.append
         wait_until(lambda: results)
         self.assertEqual(results, [None])
+
+    def test_native_player_controls_and_metadata(self):
+        binding = Binding("media_now_playing", settings={"media_player": "alpha"})
+        self.assertEqual(self.media.track(binding), ("One", "A, B", None))
+        self.assertEqual(self.media.progress(binding), .2)
+        self.run_action("media_seek", selected="alpha", value="5", direction=-2)
+        wait_until(lambda: self.media.progress(binding) == .1)
+        self.run_action("media_volume", selected="alpha", value="10", direction=-2)
+        self.assertAlmostEqual(self.alpha.properties["Volume"], .3)
+        self.run_action("media_shuffle", selected="alpha")
+        self.assertTrue(self.alpha.properties["Shuffle"])
+        self.run_action("media_repeat", selected="alpha")
+        self.assertEqual(self.alpha.properties["LoopStatus"], "Playlist")
+        self.run_action("media_repeat", selected="alpha")
+        self.assertEqual(self.alpha.properties["LoopStatus"], "Track")
+
+    def test_quick_turns_in_both_directions_preserve_volume_step_order(self):
+        self.alpha.changed(Volume=.95)
+        volume = Binding("media_volume", value="10", settings={"media_player": "alpha"})
+        results = []
+        requests = [self.media.run(volume, ticks) for ticks in (1, -1, -1, 1)]
+        for request in requests:
+            request.callback = results.append
+        wait_until(lambda: len(results) == 4)
+        self.assertEqual(results, [None] * 4)
+        self.assertAlmostEqual(self.alpha.properties["Volume"], .9)
 
     def test_playback_state_follows_automatic_selection_and_explicit_targets(self):
         play = Binding("play")

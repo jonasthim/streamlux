@@ -22,6 +22,7 @@ from . import clocks
 from .action_status import paint_status, status_badge
 from .actions import (
     ACTIONS,
+    SYSTEM_HOLD_ACTIONS,
     SWITCH_FACE_KINDS,
     dial_artwork_face,
     hold_to_close,
@@ -35,7 +36,7 @@ from .audio_mixer import mixer_step_key
 from .audio_monitor import audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .dial_presentation import dial_trigger_label, independent_dial_actions
 from .folder_exit import can_exit_folder
-from .gestures import HOLD_MS, KeyGestures
+from .gestures import HOLD_MS, KeyGestures, has_native_dial_hold
 from .hardware import DIAL_LAYOUT_SIZE, paint_infobar, paint_key
 from .image_animation import AnimationSample, elapsed_ms
 from .infobar import INFOBAR_SIZE, sibling_pages
@@ -216,7 +217,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.countdown_presses = {}
         self.gestures = KeyGestures(
             lambda *args: owner.trigger(*args, deck=True, panel=self, device=self.view),
-            plugin_event=lambda *args, **kwargs: owner.gesture_plugin(*args, panel=self, device=self.view, **kwargs))
+            plugin_event=lambda *args, **kwargs: owner.gesture_plugin(*args, panel=self, device=self.view, **kwargs),
+            power_changed=owner.refresh_power_holds)
         self.connect("close-request", self.close_panel)
         self.pointer_motion = Gtk.EventControllerMotion()
         self.pointer_motion.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -829,15 +831,21 @@ class ControlPanel(Gtk.ApplicationWindow):
             return
         profile, page = self.owner.deck_position(self.view)
         binding = profile.key_binding(page, self.layout.key_address_at(index))
-        if binding and (binding.kind in {"key_gestures", "countdown"}
+        if binding and (binding.kind in {"key_gestures", "countdown", "ha_room", *SYSTEM_HOLD_ACTIONS}
                         or binding.kind == "app" and hold_to_close(binding.settings)):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self.held.add(index)
             self.owner.on_panel_input(self, "keys", index, "press", True)
 
-    def key_released(self, _gesture, _count, _x, _y, index):
+    def key_released(self, gesture, _count, x, y, index):
         if index in self.held:
             self.held.remove(index)
+            address = self.layout.key_address_at(index)
+            if address in self.gestures.power_holds():
+                widget = gesture.get_widget()
+                if not (0 <= x < widget.get_width() and 0 <= y < widget.get_height()):
+                    self.gestures.cancel_key(address)
+                    return
             self.owner.on_panel_input(self, "keys", index, "press", False)
 
     def dial_pressed(self, gesture, _count, x, y, index):
@@ -853,7 +861,8 @@ class ControlPanel(Gtk.ApplicationWindow):
         if stack is not None:
             if stack.wheel or stack.routed:
                 return
-        elif not (self.owner.plugins.is_active_encoder(f"{index}:press", source.dial_binding(index, "press"),
+        elif not (has_native_dial_hold(source.dial_binding(index, "press"))
+                  or self.owner.plugins.is_active_encoder(f"{index}:press", source.dial_binding(index, "press"),
                                                        view=self.view.sdk_id)
                   or any(is_elgato_brightness_turn(source.dial_binding(index, mode)) for mode in ("cw", "ccw"))):
             return
@@ -949,9 +958,13 @@ class ControlPanel(Gtk.ApplicationWindow):
             touch = format_trigger_descriptions(descriptions, ("touch", "longTouch"))
             name = f"Touch strip above dial {index + 1}"
             description = f"{name}\n{touch}" if touch else f"Tap {name.lower()}"
-            if encoder:
+            if encoder or frame is not None:
                 if feedback.get_child() is not preview:
                     feedback.set_child(preview)
+                if frame is not None and not encoder and binding is not None:
+                    description = f"Tap {name.lower()} · {ACTIONS[binding.kind][0]}"
+                    if has_native_dial_hold(binding):
+                        description += " · Hold for full brightness"
             elif tap is not None:
                 operation = ACTIONS[tap.kind][0]
                 label = "Tap strip"
@@ -969,7 +982,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             if feedback.get_tooltip_text() != description:
                 feedback.set_tooltip_text(description)
                 feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
-            feedback.set_visible(encoder or tap is not None)
+            feedback.set_visible(encoder or frame is not None or tap is not None)
         self.schedule_artwork()
         return GLib.SOURCE_REMOVE
 
@@ -980,6 +993,7 @@ class ControlPanel(Gtk.ApplicationWindow):
         offset = {"small": -16, "standard": 0, "large": 20}[settings.panel_key_size]
         view = self.view.sdk_id
         size = (54 if self.layout.columns > 5 else 66) + offset
+        power_holds = self.gestures.power_holds()
         visible_keys = False
         indices = sorted(self.animated_keys) if animated_only else range(self.layout.rows * self.layout.columns)
         for index in indices:
@@ -1000,7 +1014,8 @@ class ControlPanel(Gtk.ApplicationWindow):
                     self.rendered.pop(index, None)
                     continue
             animation.deadline = None
-            self.paint_button(index, display, now, size, self.owner.key_status(address, binding, view=view), animation)
+            self.paint_button(index, display, now, size, self.owner.key_status(address, binding, view=view),
+                              animation, power_hold=power_holds.get(address))
             if animation.deadline is not None:
                 keys[index] = animation.deadline
         self.animated_keys = keys
@@ -1039,7 +1054,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             self.queue_sync()
         return GLib.SOURCE_REMOVE
 
-    def paint_button(self, index, binding, now, size, status, animation):
+    def paint_button(self, index, binding, now, size, status, animation, *, power_hold=None):
         control = self.buttons[("keys", index)]
         timer = self.owner.countdown_frames.get(id(binding))
         audio = audio_reading(binding, self.owner.audio_monitor.readings)
@@ -1048,6 +1063,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         face = binding.steps[switch_next(binding)] if binding and binding.kind in SWITCH_FACE_KINDS else binding
         title = (switch_face_title(face) if face is not binding else
                  (binding.title or ACTIONS[binding.kind][0]) if binding else "Unassigned")
+        if binding and binding.kind in SYSTEM_HOLD_ACTIONS:
+            detail = power_hold.label if power_hold else "Hold to confirm"
+            title = f"{title} · {detail}"
         if audio:
             step = mixer_step_key(binding)
             operation = {"−": "Lower ", "+": "Raise "}.get(step, "")
@@ -1060,7 +1078,8 @@ class ControlPanel(Gtk.ApplicationWindow):
             title = f"{title} · {telemetry.summary}"
         enabled = binding is not None and binding.kind != "empty"
         image = paint_key((96, 96), binding, self.owner.store.images, now, timer=timer, audio=audio, viewers=viewers,
-                          telemetry=telemetry, animation=animation)
+                          telemetry=telemetry, animation=animation, live_artwork=self.owner.key_artwork(binding),
+                          power_hold=power_hold)
         if status is not None:
             paint_status(image, status)
             title = f"{title} · {status.value}"
@@ -1072,8 +1091,9 @@ class ControlPanel(Gtk.ApplicationWindow):
         row, col = divmod(index, self.layout.columns)
         control_name = self.layout.pedal_label(col, row) or f"Key {index + 1}"
         name = f"{control_name} · {title}"
-        control.set_tooltip_text(name)
-        control.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        if control.get_tooltip_text() != name:
+            control.set_tooltip_text(name)
+            control.update_property([Gtk.AccessibleProperty.LABEL], [name])
         scaled = image.resize((size, size), Image.Resampling.LANCZOS)
         texture = Gdk.MemoryTexture.new(size, size, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(scaled.tobytes()), size * 3)
         picture = control.get_child()

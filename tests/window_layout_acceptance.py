@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -25,6 +27,36 @@ def main():
     sys.path.insert(0, str(args.payload.resolve()))
     with tempfile.TemporaryDirectory(prefix="streamlux-window-") as directory:
         exercise(Path(directory), args.desktop)
+
+
+def exercise_session_focus(win, target, wait_until, directory):
+    child_script = """
+import sys
+from pathlib import Path
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+window = Gtk.Window(title="Independent focus fixture", default_width=300, default_height=150)
+window.connect("notify::is-active", lambda window, _: Path(sys.argv[1]).touch() if window.is_active() else None)
+window.present()
+GLib.MainLoop().run()
+"""
+    marker = directory / "other-window-focused"
+    child = subprocess.Popen([sys.executable, "-I", "-c", child_script, str(marker)])
+    fallback, results = [], []
+    try:
+        wait_until(lambda: marker.is_file() and not target.is_active())
+        request = win.window_actions.focus_session(
+            "30458b02-a38e-4e78-9ff2-b2b1ef349070", "No matching caption",
+            lambda: fallback.append(True), pids=(os.getpid(),),
+        )
+        request.callback = results.append
+        wait_until(lambda: bool(results) and target.is_active())
+        assert results == [None] and not fallback, (results, fallback)
+        print("kde: raised a window by its owning process with a different window focused and no caption match")
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
 
 
 def exercise(directory, desktop):
@@ -137,6 +169,8 @@ def exercise(directory, desktop):
     if desktop != "gnome":
         wait_until(lambda: abs(position() - area.x) <= 1)
     print(f"{desktop}: placed a focused GTK window on both halves and maximized it twice")
+    if desktop == "kde":
+        exercise_session_focus(win, target, wait_until, directory)
     target.destroy()
     app.close_application()
 

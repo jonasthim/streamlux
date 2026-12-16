@@ -70,9 +70,17 @@ SYMBOLS = {
     "file": "▰", "play": "▶", "hotkey": "⌨", KEY_MACRO: "⌨", "paste_text": "T", "type_text": "T",
     "sound": "♪", "stop_sound": "■",
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
+    "media_seek": "⇆", "media_volume": "♪", "media_shuffle": "⇄", "media_repeat": "↻",
+    "media_now_playing": "♫", "media_cover": "◉", "media_rack": "♫",
     "audio_app": "♪", "audio_mixer": "≋", "toggle_panel": "▦",
     "brightness": "☀", "set_brightness": "☀", "sleep_deck": "☾", "page": "▣", "switch_profile": "▣",
-    "next": "→", "previous": "←",
+    "next": "→", "previous": "←", "page_history": "↶", "page_home": "⌂",
+    "session_lock": "◆", "screen_off": "□", "keep_awake": "☀", "session_sleep": "☾",
+    "session_logout": "↗", "session_restart": "↻", "session_shutdown": "⏻",
+    "ha_toggle": "◉", "ha_brightness": "☀", "ha_cycle": "↻", "ha_scene": "▦",
+    "ha_on": "●", "ha_off": "○",
+    "ha_sensor": "◷", "ha_room": "⌂", "ha_room_toggle": "⌂",
+    "claude_session": "›_", "claude_continue": "→", "claude_usage": "▤", "claude_rack": "≡",
     "back": "↑", "sequence": "≡", "random_action": "⚄", "key_gestures": "◇", "delay": "◷", "clock": "◷",
     "plugin": "◆", "unavailable": "!",
 }
@@ -201,9 +209,37 @@ def paint_countdown(size, binding, reading):
     return image
 
 
-def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, viewers=None, telemetry=None, animation=None):
+def paint_power_hold(size, binding, hold):
+    width, height = size
+    face = Image.new("RGB", size, "#191819")
+    draw = ImageDraw.Draw(face)
+    background = "#463726"
+    color = "#82e1be" if hold.armed else "#ffc465"
+    for text, y, font_size, ink in (
+        (ACTIONS[binding.kind][0], .25, max(9, width // 7), "#f4f4f5"),
+        ("Release" if hold.armed else "Hold", .54, max(12, width // 4), color),
+    ):
+        font_face = font(font_size)
+        draw.text((width / 2, height * y), fit(draw, text, width - 8, font_face),
+                  font=font_face, fill=ink, anchor="mm")
+    inset = max(2, round(width * .1))
+    available = max(1, width - 2 * inset)
+    top = round(height * .77)
+    bottom = min(height - 1, top + max(2, height // 12))
+    draw.rounded_rectangle((inset, top, inset + available, bottom), radius=2, fill=background)
+    if filled := round(available * hold.percent / 100):
+        draw.rounded_rectangle((inset, top, inset + filled, bottom), radius=2, fill=color)
+    return face
+
+
+def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, viewers=None,
+              telemetry=None, animation=None, live_artwork=None, power_hold=None):
     if not binding:
         return Image.new("RGB", size, "#0d0d0f")
+    if power_hold is not None:
+        return paint_power_hold(size, binding, power_hold)
+    if live_artwork is not None:
+        return ImageOps.fit(live_artwork, size, Image.Resampling.LANCZOS)
     if binding.kind == "clock":
         return paint_clock(size, binding, clocks.clock_reading(binding, now))
     if binding.kind == "countdown":
@@ -319,16 +355,16 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
     return image
 
 
-def generated_key_state(binding, audio, status, viewers=None, telemetry=None):
+def generated_key_state(binding, audio, status, viewers=None, telemetry=None, power_hold=None):
     """Snapshot the visible inputs to a text or symbol key."""
     if binding is None:
         return (None, status)
-    if binding.image or binding.kind in {"clock", "countdown"} or binding.kind in SWITCH_FACE_KINDS:
+    if binding.image or binding.kind in {"clock", "countdown", "media_cover"} or binding.kind in SWITCH_FACE_KINDS:
         return None
     return (binding.kind, binding.title, binding.value, binding.show_title, binding.title_style,
             mixer_step_key(binding), binding.settings.get("mixer_message") is True,
             audio, audio_key_title(binding) if audio else "", status, viewers,
-            (telemetry.lines, telemetry.color) if telemetry else None)
+            (telemetry.lines, telemetry.color) if telemetry else None, power_hold)
 
 
 def paint_infobar(size, reading):
@@ -596,7 +632,7 @@ class Hardware:
 
     def sync(self, page, brightness, image_dir, *, display_dials=None, timer_frames=None, audio_frames=None,
              infobar=None, dial_frames=None, key_statuses=None, dial_statuses=None, animated_only=False,
-             viewer_reading=None, system_reading=None):
+             viewer_reading=None, system_reading=None, key_artwork=None, power_holds=None):
         if self.sleeping:
             self.sync_idle()
             return
@@ -611,6 +647,7 @@ class Hardware:
         timer_frames = timer_frames or {}
         audio_frames = audio_frames or {}
         key_statuses = key_statuses or {}
+        power_holds = power_holds or {}
         animation = AnimationSample(usb=True)
         animated_keys = set()
         for index in range(deck.key_count()):
@@ -622,13 +659,15 @@ class Hardware:
             viewers = viewer_reading(binding) if viewer_reading else None
             telemetry = system_reading(binding) if system_reading else None
             status = key_statuses.get(address)
-            generated_state = generated_key_state(binding, audio, status, viewers, telemetry)
+            power_hold = power_holds.get(address)
+            generated_state = generated_key_state(binding, audio, status, viewers, telemetry, power_hold)
             if generated_state is not None and self.generated_keys.get(index) == generated_state:
                 continue
             self.generated_keys.pop(index, None)
             animation.deadline = None
             image = paint_key(key_size, binding, image_dir, now, timer=timer_frames.get(id(binding)),
-                              audio=audio, viewers=viewers, telemetry=telemetry, animation=animation)
+                              audio=audio, viewers=viewers, telemetry=telemetry, animation=animation,
+                              live_artwork=key_artwork(binding) if key_artwork else None, power_hold=power_hold)
             if animation.deadline is not None:
                 animated_keys.add(index)
             paint_status(image, status)

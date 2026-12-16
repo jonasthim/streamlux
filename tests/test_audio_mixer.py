@@ -45,6 +45,26 @@ class ApplicationMixerTest(unittest.TestCase):
         self.assertEqual(mixer.profile.page.keys["1,0"].settings["audio_target"], "Video")
         self.assertEqual([mixer_step_key(mixer.profile.page.keys[f"{column},0"]) for column in (0, 2)], ["−", "+"])
 
+    def test_pins_selected_audio_devices_across_pages(self):
+        apps = {name: (name, f"app.{name}") for name in ("Browser", "Calls", "Music", "Video", "Game")}
+        options = (
+            (ApplicationMixer(include_system=True), {0: ("output", "")}),
+            (ApplicationMixer(include_microphone=True), {0: ("input", "")}),
+            (ApplicationMixer(include_microphone=True, include_system=True), {0: ("input", ""), 3: ("output", "")}),
+        )
+        for mixer, pinned in options:
+            with self.subTest(pinned=pinned):
+                mixer.update(PREVIEWS[0], apps, None)
+                self.assertGreater(len(mixer.profile.pages), 1)
+                seen = set()
+                for page in mixer.profile.pages:
+                    for index, target in pinned.items():
+                        self.assertEqual(audio_target(page.dial_binding(index, "press")), target)
+                    for index in set(range(4)) - pinned.keys():
+                        if target := audio_target(page.dial_binding(index, "press")):
+                            seen.add(target)
+                self.assertEqual(seen, apps.keys())
+
     def test_active_only_reserves_the_slots_of_stopped_apps(self):
         mixer = ApplicationMixer(active_only=True, include_system=True)
         layout = PREVIEWS[0]

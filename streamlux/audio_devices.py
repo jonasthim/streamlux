@@ -41,6 +41,7 @@ class PlaybackStream:
     id: int
     muted: bool | None
     percent: int | None = None
+    serial: str = ""
 
 
 @dataclass
@@ -187,7 +188,9 @@ def playback_applications(graph):
         # Match the first-channel volume reported by the WirePlumber mixer.
         percent = round(100 * cbrt(max(0, volume))) if type(volume) in {int, float} and isfinite(volume) else None
         application = applications.setdefault(identity, AudioApplication(name or app_id or binary, app_id or binary, []))
-        application.streams.append(PlaybackStream(node, mixer.get("mute"), percent))
+        serial = props.get("object.serial")
+        application.streams.append(PlaybackStream(node, mixer.get("mute"), percent,
+                                                  str(serial) if type(serial) in (str, int) else ""))
         application.playing |= info.get("state") == "running"
     return applications
 
@@ -202,6 +205,11 @@ def _text_property(key, *sources):
 
 def list_applications(done):
     return _read_graph(playback_applications, done, "playback applications")
+
+
+def playback_mutes(applications):
+    return {(identity, stream.id, stream.serial): stream.muted
+            for identity, app in applications.items() for stream in app.streams}
 
 
 def audio_adjustment(operation, value, ticks):
@@ -299,6 +307,8 @@ class AudioRequest:
     canceled: bool = False
     turn_group: tuple | None = None
     turns: list[tuple[int, int]] = field(default_factory=list)
+    solo_restore: bool = False
+    solo_owner: object | None = None
 
     def cancel(self):
         self.callback = None
@@ -339,6 +349,51 @@ class AudioDevices:
         self.commands = deque()
         self.command_count = 0
         self.errors = []
+        self.solo_target = ""
+        self.solo_owner = None
+        self.solo_original = {}
+
+    def solo(self, target="", *, owner=None):
+        if not isinstance(target, str):
+            raise ValueError("Choose a playback application to solo")
+        request = self.submit("solo", target, lambda _: [])
+        request.solo_owner = owner
+        return request
+
+    def end_solo(self, *, owner=None):
+        owns_solo = owner is None or owner is self.solo_owner
+        self.queue = deque(request for request in self.queue if not (
+            request.kind == "solo" and request.target and (owner is None or owner is request.solo_owner)
+            or request.kind == "solo_refresh" and owns_solo))
+        active = self.active
+        if active is not None and active.kind == "solo" and active.target and (
+                owner is None or owner is active.solo_owner) and (
+                not self.solo_target or active.solo_owner is not self.solo_owner) and not active.solo_restore:
+            active.cancel()
+        if not self.solo_target or not owns_solo:
+            return None
+        if active is not None and active.solo_restore:
+            return active
+        for request in self.queue:
+            if request.kind == "solo" and not request.target:
+                if owner is None:
+                    request.solo_owner = None
+                return request
+        request = AudioRequest("solo", "", lambda _: [], solo_owner=owner)
+        self.queue.appendleft(request)
+        self.schedule()
+        return request
+
+    def refresh_solo(self, streams):
+        if not self.solo_target or self.active is not None and self.active.solo_restore:
+            return None
+        if any(request.kind in {"solo", "solo_refresh"} and not request.canceled for request in self.queue):
+            return None
+        target_present = any(key[0] == self.solo_target for key in streams)
+        new_stream = any(key not in self.solo_original and muted is not None for key, muted in streams.items())
+        if (target_present and not new_stream) or len(self.queue) >= 32:
+            return None
+        return self.submit("solo_refresh", "", lambda _: [])
 
     def control(self, binding, ticks, *, turn_group=None):
         if binding.kind in SYSTEM_VOLUME_ACTIONS:
@@ -402,8 +457,9 @@ class AudioDevices:
                     self.queue.appendleft(replace(request, turns=request.turns[1:]))
                     request.turns = request.turns[:1]
                 self.active = request
-                if request.kind == "application":
-                    self.process = list_applications(self.resolved_app)
+                if request.kind in {"application", "solo", "solo_refresh"}:
+                    resolved = self.resolved_app if request.kind == "application" else self.resolved_solo
+                    self.process = list_applications(resolved)
                 elif request.target:
                     self.process = list_devices(request.kind, self.resolved)
                 else:
@@ -439,6 +495,42 @@ class AudioDevices:
         else:
             self.run([command for stream in app.streams for command in request.commands_for(str(stream.id))])
 
+    def resolved_solo(self, applications, error):
+        request = self.active
+        if request.canceled or error:
+            self.finished(error)
+            return
+        streams = playback_mutes(applications)
+        refreshing = request.kind == "solo_refresh"
+        if not refreshing and not request.target and request.solo_owner is not None and (
+                request.solo_owner is not self.solo_owner):
+            self.finished(None)
+            return
+        if refreshing:
+            target = self.solo_target if self.solo_target in applications else ""
+        else:
+            target = "" if request.target == self.solo_target else request.target
+        request.solo_restore = not target
+        if target and target not in applications:
+            self.finished("The selected application has no active playback")
+            return
+        if target:
+            if not refreshing and any(muted is None for muted in streams.values()):
+                self.finished("Could not read the mute state of every playback stream")
+                return
+            ready = {key: muted for key, muted in streams.items() if muted is not None}
+            desired = {key: key[0] != target for key in ready if not refreshing or key not in self.solo_original}
+            self.solo_original = {key: self.solo_original.get(key, ready.get(key)) for key in streams
+                                  if key in self.solo_original or key in ready}
+            self.solo_target = target
+            if not refreshing:
+                self.solo_owner = request.solo_owner
+        else:
+            desired = {key: muted for key, muted in self.solo_original.items() if key in streams}
+        self.run([[
+            "wpctl", "set-mute", str(key[1]), "1" if muted else "0",
+        ] for key, muted in desired.items() if muted != streams[key]])
+
     def run(self, commands):
         self.commands.extend(commands)
         self.command_count = len(commands)
@@ -465,6 +557,10 @@ class AudioDevices:
 
     def finished(self, error):
         request, self.active = self.active, None
+        if request.solo_restore and not error and not request.canceled:
+            self.solo_target = ""
+            self.solo_owner = None
+            self.solo_original.clear()
         self.process = None
         self.commands.clear()
         self.errors.clear()
