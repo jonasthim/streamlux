@@ -29,6 +29,7 @@ def main():
 
 def exercise(directory, desktop):
     from streamlux.layout_editor import WindowLayoutPicker
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding, Store
     from streamlux.ui import Application, Gio, GLib, Gtk
     from streamlux.window_layout import WindowRequest, place_kwin
@@ -53,9 +54,8 @@ def exercise(directory, desktop):
     wait_until(win.get_mapped)
     win.pick("keys", "0,0")
     children = list(win.editor)
-    picker = next(widget for widget in children if isinstance(widget, Gtk.DropDown))
-    options = picker.get_model()
-    picker.set_selected([options.get_string(index) for index in range(options.get_n_items())]
+    picker = next(widget for widget in children if isinstance(widget, ActionPicker))
+    picker.set_selected([choice.name for choice in picker.choices]
                         .index("Place focused window"))
     layout = next(widget for widget in children if isinstance(widget, WindowLayoutPicker))
     layout.set_selected(0)

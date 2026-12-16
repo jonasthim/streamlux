@@ -171,7 +171,8 @@ button.dial-trigger.selected, button.dial-trigger:focus-visible {
 .panel-appearance-scale value { color: #ececef; }
 button.quiet.panel-color-preset { padding: 5px; }
 popover.panel-color-chooser > contents, popover.panel-color-chooser > arrow,
-popover.action-sharing > contents, popover.action-sharing > arrow {
+popover.action-sharing > contents, popover.action-sharing > arrow,
+popover.action-picker-popover > contents, popover.action-picker-popover > arrow {
   background: #19191c;
   color: #ececef;
   border-color: #323238;
@@ -312,3 +313,27 @@ textview.macro-events text selection {
   padding: 0 15px;
 }
 .status { font-family: "JetBrains Mono", monospace; font-size: 11px; }
+.action-picker-group {
+  padding: 4px 2px;
+}
+
+.action-picker-group > title {
+  font-weight: 600;
+}
+
+button.action-picker-row {
+  min-height: 28px;
+  padding: 2px 8px;
+  margin-left: 12px;
+  color: #ececef;
+}
+.action-picker-footer button {
+  color: #d3d3da;
+}
+button.action-picker-row:hover, .action-picker-footer button:hover {
+  background: #222226;
+}
+.action-picker searchentry:focus-within {
+  border-color: #9db83f;
+  outline-color: #9db83f;
+}

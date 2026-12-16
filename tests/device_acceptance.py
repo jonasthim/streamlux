@@ -344,6 +344,7 @@ def exercise(directory, desktop, compact):
     from streamlux.elgato_export import prepare_elgato_profile
     from streamlux.hardware import IDLE, Hardware
     from streamlux.importer import read_profiles
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding, Page, Profile, Store
     from streamlux.title_style import TitleStyle
     from streamlux.title_style_editor import TitleStyleField
@@ -400,8 +401,7 @@ def exercise(directory, desktop, compact):
         return next(widget for widget in candidates if name in {widget.get_label(), widget.get_tooltip_text()})
 
     def select_action(picker, name):
-        kinds = picker.get_model()
-        picker.set_selected(next(i for i in range(kinds.get_n_items()) if kinds.get_string(i) == name))
+        picker.set_selected([choice.name for choice in picker.choices].index(name))
 
     wait_until(lambda: win.get_mapped() and win.hardware.deck is original)
     assert desktop in type(win.get_display()).__name__.casefold()
@@ -594,7 +594,7 @@ def exercise(directory, desktop, compact):
     win.device_picker.set_selected(win.picker_ids.index(other.id()))
     wait_until(lambda: win.hardware.deck is other)
     win.pick("keys", "2,0")
-    select_action(next(editor_fields(Gtk.DropDown)), "Set deck brightness")
+    select_action(next(editor_fields(ActionPicker)), "Set deck brightness")
     _, amount, *_ = editor_fields(Gtk.Entry)
     save = editor_button("Save binding")
     amount.set_text("101")
@@ -732,7 +732,7 @@ def exercise(directory, desktop, compact):
     print(f"{desktop}: edited both turns of a reimported Windows volume dial and kept the press preset")
 
     win.choose_dial(2, "press")
-    _, action, *_ = editor_fields(Gtk.DropDown)
+    action = next(editor_fields(ActionPicker))
     select_action(action, "Adjust brightness")
     linked_brightness = next(toggle for toggle in editor_fields(Gtk.CheckButton) if toggle.get_label() == "Use both turns")
     assert linked_brightness.get_visible() and linked_brightness.get_active()
@@ -819,7 +819,8 @@ def exercise(directory, desktop, compact):
     editor_button("Create dial stack").emit("clicked")
     stack = win.deck_page.dial_stacks["0"]
     assert "0:press" not in win.deck_page.dials and stack.layers[0]["press"].title == "Night"
-    _, layer, action, *_ = editor_fields(Gtk.DropDown)
+    _, layer, *_ = editor_fields(Gtk.DropDown)
+    action = next(editor_fields(ActionPicker))
     assert layer.get_selected() == 1
     select_action(action, "Set deck brightness")
     title, amount, *_ = editor_fields(Gtk.Entry)
@@ -827,7 +828,8 @@ def exercise(directory, desktop, compact):
     amount.set_text("80")
     editor_button("Save binding").emit("clicked")
     next(editor_fields(Gtk.DropDown)).set_selected(1)
-    _, layer, action, *_ = editor_fields(Gtk.DropDown)
+    _, layer, *_ = editor_fields(Gtk.DropDown)
+    action = next(editor_fields(ActionPicker))
     select_action(action, "Adjust brightness")
     _, amount, *_ = editor_fields(Gtk.Entry)
     amount.set_text("4")
@@ -889,7 +891,7 @@ def exercise(directory, desktop, compact):
     for index, value in enumerate(("42", "60", "90")):
         if index:
             editor_button("Add action").emit("clicked")
-        _, action, *_ = editor_fields(Gtk.DropDown)
+        action = next(editor_fields(ActionPicker))
         select_action(action, "Set deck brightness")
         title, amount, *_ = editor_fields(Gtk.Entry)
         title.set_text(f"Deck {value}%")
@@ -948,7 +950,8 @@ def exercise(directory, desktop, compact):
     with patch("streamlux.clocks.clock_now") as now:
         now.return_value = datetime(2026, 12, 12, 9, 14, tzinfo=UTC)
         win.pick("keys", "3,0")
-        kind, face, *_ = editor_fields(Gtk.DropDown)
+        kind = next(editor_fields(ActionPicker))
+        face = next(editor_fields(Gtk.DropDown))
         select_action(kind, "World clock")
         face.set_selected(1)
         _, zones, *_ = editor_fields(Gtk.Entry)
@@ -992,7 +995,7 @@ def exercise(directory, desktop, compact):
         print(f"{desktop}: edited and rotated clocks and refreshed digital, analog and wheel displays at a minute boundary")
 
     win.pick("keys", "2,1")
-    select_action(next(editor_fields(Gtk.DropDown)), "Countdown timer")
+    select_action(next(editor_fields(ActionPicker)), "Countdown timer")
     title, amount, *_ = editor_fields(Gtk.Entry)
     title.set_text("Break")
     amount.set_text("0")

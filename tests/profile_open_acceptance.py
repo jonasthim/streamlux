@@ -18,6 +18,7 @@ DESKTOP_NAME = "dev.streamlux.Streamlux"
 PROFILE_MIME = "application/x-elgato-streamdeck-profile"
 BACKUP_MIME = "application/x-elgato-streamdeck-profile-backup"
 BUNDLE_MIME = "application/x-streamlux-profiles"
+PLUGIN_MIME = "application/x-elgato-streamdeck-plugin"
 
 
 def register(work, payload, portable):
@@ -96,6 +97,7 @@ def exercise(work, launcher, desktop_entry, desktop, compact):
 
 
 def test_editor(app, entry, launcher, profile, backup, bundle, original_profiles, desktop, compact):
+    from streamlux.action_picker import ActionPicker
     from streamlux.ui import Gio, GLib, Gtk
 
     context = GLib.MainContext.default()
@@ -133,7 +135,18 @@ def test_editor(app, entry, launcher, profile, backup, bundle, original_profiles
     info = Gio.DesktopAppInfo.new(entry)
     assert info is not None
     try:
-        for path, mime in ((profile, PROFILE_MIME), (backup, BACKUP_MIME), (bundle, BUNDLE_MIME)):
+        plugin = profile.with_name("Fixture.streamDeckPlugin")
+        identity = "test.streamlux.picker"
+        action = f"{identity}.key"
+        with ZipFile(plugin, "w") as archive:
+            archive.writestr(f"{identity}.sdPlugin/manifest.json", json.dumps({
+                "UUID": identity, "Name": "Picker fixture", "Category": "Test utilities", "CodePath": "main.js",
+                "Actions": [{"UUID": action, "Name": "Fixture key"},
+                            {"UUID": f"{identity}.dial", "Name": "Fixture dial", "Controllers": ["Encoder"]},
+                            {"UUID": f"{identity}.hidden", "Name": "Hidden fixture", "VisibleInActionsList": False}],
+            }))
+            archive.writestr(f"{identity}.sdPlugin/main.js", "// Installed package fixture")
+        for path, mime in ((profile, PROFILE_MIME), (backup, BACKUP_MIME), (bundle, BUNDLE_MIME), (plugin, PLUGIN_MIME)):
             file = Gio.File.new_for_path(str(path))
             found = file.query_info("standard::content-type", Gio.FileQueryInfoFlags.NONE, None)
             assert found.get_content_type() == mime, (file.get_basename(), found.get_content_type())
@@ -185,10 +198,38 @@ def test_editor(app, entry, launcher, profile, backup, bundle, original_profiles
         assert app.window is win and win.profile.name == "First profile"
         assert app.store.load().profile.page.keys["0,0"].value == "First profile"
         remote_uri = profile.as_uri().replace("file://", "file://elsewhere", 1)
-        assert "local profile archive" in command(remote_uri, expected=1)
-        assert "local profile archive" in command("https://example.test/a.streamDeckProfile", expected=1)
+        assert "local profile or plugin package" in command(remote_uri, expected=1)
+        assert "local profile or plugin package" in command("https://example.test/a.streamDeckProfile", expected=1)
         assert not dialogs() and not win.profile_files
-        print(f"{desktop}: opened three registered profile types, serialized reviews, and forwarded a relative path")
+
+        def plugin_prompt():
+            return next((window for window in Gtk.Window.list_toplevels()
+                         if isinstance(window, Gtk.MessageDialog) and window.get_visible()
+                         and window.get_property("text") == "Install Picker fixture?"), None)
+
+        assert info.launch_uris([plugin.as_uri()], None)
+        wait_until(plugin_prompt).response(Gtk.ResponseType.CANCEL)
+        assert identity not in win.plugins.installed
+        command("--", plugin.name)
+        wait_until(plugin_prompt).response(Gtk.ResponseType.OK)
+        win.pick("keys", "1,0")
+        picker = next(widget for widget in win.editor if isinstance(widget, ActionPicker))
+        categories = {heading.get_label() for heading, _ in picker.groups if heading is not None}
+        assert {"Audio and media", "Keyboard and mouse", "OBS Studio", "Test utilities (plugin)"} <= categories
+        names = {choice.name for choice in picker.choices}
+        assert "Fixture key" in names and "Fixture dial" not in names and "Hidden fixture" not in names
+        picker.search.set_text("adjust volume")
+        picker.search.emit("activate")
+        assert picker.choices[picker.get_selected()].name == "Adjust volume"
+        picker.search.set_text("picker fixture key")
+        picker.search.emit("activate")
+        selected = picker.choices[picker.get_selected()]
+        assert (selected.name, selected.category, selected.plugin) == ("Fixture key", "Test utilities", identity)
+        picker.search.set_text("no-action-with-this-name")
+        assert picker.no_results.get_visible()
+        picker.search.emit("activate")
+        assert picker.choices[picker.get_selected()] is selected
+        print(f"{desktop}: opened registered profiles and a plugin package, then searched compatible grouped actions")
     finally:
         app.close_application()
 

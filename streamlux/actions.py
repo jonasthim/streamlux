@@ -86,6 +86,19 @@ ACTIONS = {
 }
 
 SWITCH_FACE_KINDS = {"hotkey_switch": "hotkey", "sequence_switch": "sequence"}
+ACTION_CATEGORIES = {
+    "Applications and files": ("app", "close_app", "window_layout", "command", "file", "url"),
+    "Keyboard and mouse": ("hotkey", KEY_MACRO, "hotkey_switch", "paste_text", "type_text", "scroll"),
+    "Audio and media": ("volume", "mute", "audio_device", "audio_app", "audio_mixer", *PLAYBACK_ACTIONS,
+                        "sound", "stop_sound"),
+    "OBS Studio": tuple(kind for kind in ACTIONS if kind.startswith("obs_")),
+    "Streaming and social": tuple(kind for kind in ACTIONS if kind.startswith(("twitch_", "tipeee_", "x_"))),
+    "Profiles and pages": ("page", "back", "next", "previous", "switch_profile", "toggle_panel"),
+    "Sequences and gestures": ("sequence", "sequence_switch", "random_action", "key_gestures", "delay"),
+    "Deck and utilities": ("brightness", "set_brightness", "sleep_deck", "clock", "countdown", "system_cpu",
+                           "system_memory", "system_network", "tutorial"),
+}
+ACTION_CATEGORY = {kind: category for category, kinds in ACTION_CATEGORIES.items() for kind in kinds}
 APPLICATION_ACTIONS = {"app", "close_app"}
 TEXT_ACTIONS = {"paste_text", "type_text"}
 PASTE_LIMIT = 256 * 1024

@@ -44,6 +44,7 @@ def main():
 
     gi.require_version("Gtk", "4.0")
     from streamlux.hardware import DeviceIdentity, Hardware
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding
     from streamlux.portal_keyboard import DESKTOP, DESTINATION, REMOTE, Gio, GLib
     from streamlux.scroll_editor import ScrollField
@@ -94,9 +95,8 @@ def main():
     def edit(group, address, direction, steps, held=None):
         win.pick(group, address)
         children = list(win.editor)
-        pick = next(widget for widget in children if isinstance(widget, Gtk.DropDown)
-                    and any(item.get_string() == "Mouse wheel" for item in widget.get_model()))
-        pick.set_selected(next(i for i, item in enumerate(pick.get_model()) if item.get_string() == "Mouse wheel"))
+        pick = next(widget for widget in children if isinstance(widget, ActionPicker))
+        pick.set_selected([choice.name for choice in pick.choices].index("Mouse wheel"))
         field = next(widget for widget in children if isinstance(widget, ScrollField))
         assert field.get_visible()
         field.direction.set_selected(field.directions.index(direction))

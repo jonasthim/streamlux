@@ -26,6 +26,7 @@ from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
 from . import clocks, countdowns
+from .action_picker import ActionPicker, action_choice
 from .action_status import LIVE_STATUSES
 from .action_sharing import ACTION_EXTENSION, copy_control, copy_folders, export_action, prepare_action
 from .actions import (
@@ -349,7 +350,7 @@ class Application(Gtk.Application):
             scheme = (GLib.uri_parse_scheme(target) or "").casefold()
             if scheme == "streamdeck":
                 return self.open_plugin_link(target, command_line)
-            return self.open_profile_argument(target, scheme, command_line)
+            return self.open_local_argument(target, scheme, command_line)
         if any(options.contains(name) for name in ("panel", "toggle-panel", "mixer")):
             created = self.window is None
             if created:
@@ -378,22 +379,26 @@ class Application(Gtk.Application):
             self.activate()
         return 0
 
-    def open_profile_argument(self, target, scheme, command_line):
+    def open_local_argument(self, target, scheme, command_line):
         try:
             if scheme == "file":
                 filename, host = GLib.filename_from_uri(target)
                 if host and host.casefold() != "localhost":
-                    raise ValueError("Choose a local profile archive")
+                    raise ValueError("Choose a local profile or plugin package")
                 path = Path(filename)
             elif not scheme:
                 path = Path(command_line.create_file_for_arg(target).get_path())
             else:
-                raise ValueError("Choose a local profile archive or a Stream Deck plugin link")
-            if path.suffix.casefold() not in {PROFILE_EXTENSION, ELGATO_PROFILE_EXTENSION.casefold(),
-                                               ELGATO_BACKUP_EXTENSION.casefold(), CLASSIC_LAYOUT_EXTENSION, ".zip"}:
-                raise ValueError("Choose an Elgato layout, profile, profile backup, or Streamlux profile bundle")
+                raise ValueError("Choose a local profile or plugin package, or a Stream Deck plugin link")
+            suffix = path.suffix.casefold()
+            plugin_package = suffix == ".streamdeckplugin"
+            profile_extensions = {PROFILE_EXTENSION, ELGATO_PROFILE_EXTENSION.casefold(),
+                                  ELGATO_BACKUP_EXTENSION.casefold(), CLASSIC_LAYOUT_EXTENSION, ".zip"}
+            if not plugin_package and suffix not in profile_extensions:
+                raise ValueError("Choose an Elgato layout, profile, profile backup, plugin package, or Streamlux profile bundle")
             if not path.is_file():
-                raise ValueError(f"Profile archive could not be opened. {path}")
+                kind = "Plugin package" if plugin_package else "Profile archive"
+                raise ValueError(f"{kind} could not be opened. {path}")
         except (GLib.Error, OSError, ValueError) as error:
             command_line.printerr_literal(f"{error}\n")
             if self.window:
@@ -402,7 +407,10 @@ class Application(Gtk.Application):
         if self.window is None:
             self.create_editor()
         self.window.present()
-        self.window.queue_profile_file(path)
+        if plugin_package:
+            self.window.install_plugin(path)
+        else:
+            self.window.queue_profile_file(path)
         return 0
 
     def open_plugin_link(self, url, command_line):
@@ -4080,9 +4088,15 @@ class MainWindow(Gtk.ApplicationWindow):
         elif current not in [item[:3] for item in actions]:
             plugin_name = self.plugins.action_name(binding.value) if binding.kind == "plugin" else None
             actions.append((*current, plugin_name or ACTIONS[binding.kind][0]))
-        kind_picker = Gtk.DropDown.new_from_strings([item[3] for item in actions])
-        kind_picker.set_selected([item[:3] for item in actions].index(current))
-        kind_picker.update_property([Gtk.AccessibleProperty.LABEL], [action_label])
+        selection = [item[:3] for item in actions].index(current)
+        if setup_volume:
+            kind_picker = Gtk.DropDown.new_from_strings([item[3] for item in actions])
+            kind_picker.set_selected(selection)
+            kind_picker.update_property([Gtk.AccessibleProperty.LABEL], [action_label])
+        else:
+            choices = [action_choice(kind, action, name, self.plugins) for kind, action, _, name in actions]
+            kind_picker = ActionPicker(choices, selection, install=self.install_plugin,
+                                       marketplace=self.open_plugin_marketplace)
         self.editor.append(kind_picker)
         if group == "dials" and self.dial_mode == "press" and not wheel and binding.kind == "plugin" and not binding.dial_keypad:
             hint = label("", "subtle")
@@ -6395,7 +6409,14 @@ class MainWindow(Gtk.ApplicationWindow):
         refresh_logs()
         dialog.present()
 
-    def install_plugin(self):
+    def open_plugin_marketplace(self):
+        try:
+            if not Gio.AppInfo.launch_default_for_uri("https://marketplace.elgato.com/stream-deck/plugins", None):
+                raise OSError("No browser accepted the Marketplace link")
+        except (GLib.Error, OSError) as error:
+            self.flash(f"Marketplace could not open. {error}", True)
+
+    def install_plugin(self, path=None):
         def confirm(path):
             try:
                 package = PluginPackage(path, self.store.plugins)
@@ -6448,7 +6469,10 @@ class MainWindow(Gtk.ApplicationWindow):
             dialog.connect("response", response)
             dialog.present()
 
-        self.pick_file("Install SDK plugin", ["*.streamDeckPlugin", "*.streamdeckplugin", "*.zip"], confirm)
+        if path is None:
+            self.pick_file("Install SDK plugin", ["*.streamDeckPlugin", "*.streamdeckplugin", "*.zip"], confirm)
+        else:
+            confirm(path)
 
     def load_bundled_profile(self, plugin, declaration):
         source = PluginProfileSource(plugin.identity, declaration.name, declaration.device_type, declaration.readonly)

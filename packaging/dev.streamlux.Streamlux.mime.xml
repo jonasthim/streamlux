@@ -14,6 +14,11 @@
     <sub-class-of type="application/zip"/>
     <glob pattern="*.streamDeckProfilesBackup"/>
   </mime-type>
+  <mime-type type="application/x-elgato-streamdeck-plugin">
+    <comment>Elgato Stream Deck plugin package</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.streamDeckPlugin"/>
+  </mime-type>
   <mime-type type="application/x-streamlux-profiles">
     <comment>Streamlux profile bundle</comment>
     <sub-class-of type="application/zip"/>

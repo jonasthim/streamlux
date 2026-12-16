@@ -16,6 +16,7 @@ def exercise(folder, desktop, compact):
     from streamlux.backup import export_backup, read_backup
     from streamlux.foreground import Identity
     from streamlux.hardware import Hardware
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding, Layout, Page, Profile, Store, Workspace
     from streamlux.profile_switch_editor import ProfileSwitchField
     from streamlux.sequence_editor import SequenceEditor
@@ -123,7 +124,8 @@ def exercise(folder, desktop, compact):
 
         # Author a second, purely local binding through the direct action picker.
         win.pick("keys", "0,0")
-        select_item(next(descendants(win.editor, Gtk.DropDown)), "Switch profile")
+        picker = next(descendants(win.editor, ActionPicker))
+        picker.set_selected([choice.name for choice in picker.choices].index("Switch profile"))
         field = next(descendants(win.editor, ProfileSwitchField))
         field.device.set_selected(field.device_ids.index(right_id))
         select_item(field.profile, "Studio")

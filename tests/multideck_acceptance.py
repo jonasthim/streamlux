@@ -319,6 +319,7 @@ def exercise(folder, desktop, compact):
     from streamlux.elgato_export import export_elgato_action
     from streamlux.hardware import IDLE, Hardware
     from streamlux.importer import read_profiles
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding, Layout, Page, Profile, Store, Workspace
     from streamlux.plugins import install
     from streamlux.sequence_editor import SequenceEditor
@@ -617,8 +618,8 @@ def exercise(folder, desktop, compact):
         wait_until(lambda: toggle_events(toggle.context)[-2:] == [("keyDown", 0), ("keyUp", 0)])
 
         win.pick("keys", "1,1")
-        action_picker = next(descendants(win.editor, Gtk.DropDown))
-        select_option(action_picker, "Toggle")
+        action_picker = next(descendants(win.editor, ActionPicker))
+        action_picker.set_selected([choice.name for choice in action_picker.choices].index("Toggle"))
         select_option(start_picker(), "On")
         for state_name, color in (("Off", "#e83412"), ("On", "#3217ed")):
             field = editor_face(state_name)

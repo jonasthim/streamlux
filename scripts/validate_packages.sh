@@ -176,6 +176,7 @@ for extension, mime in (
     (".iic", "application/x-elgato-streamdeck-layout"),
     (".streamDeckProfile", "application/x-elgato-streamdeck-profile"),
     (".streamDeckProfilesBackup", "application/x-elgato-streamdeck-profile-backup"),
+    (".streamDeckPlugin", "application/x-elgato-streamdeck-plugin"),
     (".streamlux-profiles", "application/x-streamlux-profiles"),
 ):
     assert mime in native.get_supported_types()

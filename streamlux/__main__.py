@@ -25,7 +25,7 @@ def main():
     windows_checks.add_argument("--verify-windows-volume-check", nargs=2, metavar=("MODEL", "PROFILE"),
                                 help="Verify a Windows volume preset export for plus or plus-xl")
     parser.add_argument("--install-desktop", action="store_true", help="Register this copy in the application menu")
-    parser.add_argument("target", nargs="?", help="Review a local profile archive or open a Stream Deck plugin link")
+    parser.add_argument("target", nargs="?", help="Open a local profile or plugin package, or a Stream Deck plugin link")
     args = parser.parse_args()
     if args.panel_id is not None and (not args.panel_id or not (args.panel or args.toggle_panel) or args.mixer
                                       or args.target is not None):

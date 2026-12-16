@@ -861,6 +861,7 @@ def exercise(path, desktop, compact, xl):
     from streamlux.action_status import ActionStatus
     from streamlux.elgato_export import export_elgato_action
     from streamlux.hardware import DIAL_LAYOUT_SIZE, DeviceIdentity, Hardware
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import DIAL_MODES, Binding, Page, Store, Workspace
     from streamlux.ui import Application, GLib, Gtk
 
@@ -1141,13 +1142,9 @@ def exercise(path, desktop, compact, xl):
         assert [placed.dial_binding(1, mode).settings["trigger"] for mode in DIAL_MODES] == ["press", "right", "left"]
 
         def keypad_choice():
-            for child in controls(win.editor):
-                if isinstance(child, Gtk.DropDown):
-                    choices = child.get_model()
-                    names = [choices.get_string(i) for i in range(choices.get_n_items())]
-                    if "Automation · Keypad" in names:
-                        return child, names.index("Automation · Keypad")
-            raise AssertionError("Keypad plugin action is missing from the dial editor")
+            picker = next(child for child in controls(win.editor) if isinstance(child, ActionPicker))
+            names = [choice.name for choice in picker.choices]
+            return picker, names.index("Automation · Keypad")
 
         win.pick("dials", f"{dial}:cw")
         picker, index = keypad_choice()

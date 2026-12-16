@@ -10,6 +10,7 @@ import platform
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import zipfile
 from collections import OrderedDict, deque
@@ -97,6 +98,40 @@ def image_path(root, reference):
             if candidate.is_file():
                 return candidate
     return path
+
+
+def plugin_node(required=None):
+    primary = shutil.which("node")
+    if primary and required is None:
+        return primary
+
+    def version(executable):
+        try:
+            result = subprocess.run([executable, "--version"], capture_output=True, check=True, timeout=1)
+        except (OSError, subprocess.SubprocessError):
+            return 0
+        match = re.fullmatch(rb"v(\d+)\.\d+\.\d+\S*", result.stdout.strip())
+        return int(match[1]) if match else 0
+
+    if primary and version(primary) >= required:
+        return primary
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    roots = [data_home / "nvm", Path.home() / ".nvm"]
+    if directory := os.environ.get("NVM_DIR"):
+        roots.insert(0, Path(directory))
+    candidates = []
+    for root in dict.fromkeys(roots):
+        for binary in (root / "versions" / "node").glob("v*/bin/node"):
+            release = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", binary.parents[1].name)
+            if release and binary.is_file() and os.access(binary, os.X_OK):
+                parts = tuple(map(int, release.groups()))
+                if required is None or parts[0] >= required:
+                    candidates.append((parts, binary))
+    for _, binary in sorted(candidates, key=lambda item: item[0], reverse=True):
+        if required is None or version(binary) >= required:
+            return str(binary)
+    needed = f"Node.js {required} or newer" if required else "Node.js"
+    raise OSError(f"Install {needed} and make it available on your path")
 
 
 def decode_image(data, size, *, svg=False):
@@ -188,6 +223,8 @@ class Plugin:
     restarting: bool = False
     update: "PluginUpdate | None" = None
     log: PluginLog = field(default_factory=PluginLog)
+    category: str = ""
+    node_major: int | None = None
 
     @property
     def connected(self):
@@ -221,11 +258,15 @@ class Plugin:
         actions = {action["UUID"]: action for action in definitions if action.get("UUID")}
         if not actions:
             raise ValueError("Plugin has no actions")
-        name = manifest.get("Name")
+        name, category = (manifest.get(key) for key in ("Name", "Category"))
+        node = manifest.get("Nodejs")
+        required = str(node.get("Version", "")) if isinstance(node, dict) else ""
         return cls(root, script, actions, identity, version, manifest.get("PropertyInspectorPath"),
                    profiles=BundledProfile.read(root, manifest.get("Profiles") or []),
                    monitored_applications=MonitoredApplications.read(manifest.get("ApplicationsToMonitor")),
-                   name=name.strip() if isinstance(name, str) and name.strip() else root.stem)
+                   name=name.strip() if isinstance(name, str) and name.strip() else root.stem,
+                   category=category.strip() if isinstance(category, str) else "",
+                   node_major=int(required) if re.fullmatch(r"[1-9]\d{0,2}", required) else None)
 
 
 def unpack_plugin(archive_path, staging):
@@ -472,18 +513,20 @@ class PluginHost:
         if plugin is None:
             return False
         definition = plugin.actions[action]
-        return (CONTROLLERS[group] in definition.get("Controllers", ["Keypad"])
+        controllers = definition.get("Controllers", ("Keypad",))
+        return (isinstance(controllers, (list, tuple)) and CONTROLLERS[group] in controllers
                 and definition.get(ACTION_FLAGS.get(group), True) is not False)
 
     def choices(self, group):
-        return [(action, p.actions[action].get("Name") or action) for action, p in self.actions.items()
+        return [(action, self.action_name(action)) for action, p in self.actions.items()
                 if p.actions[action].get("VisibleInActionsList") is not False and self.supports(group, action)]
 
     def action_name(self, action):
         plugin = self.actions.get(action)
         if plugin is None:
             return None
-        return plugin.actions[action].get("Name") or action
+        name = plugin.actions[action].get("Name")
+        return name.strip() if isinstance(name, str) and name.strip() else action
 
     def user_title_enabled(self, action):
         plugin = self.actions.get(action)
@@ -539,6 +582,7 @@ class PluginHost:
             return
         plugin.log.add("Streamlux", f"Starting version {plugin.version}")
         try:
+            node = plugin_node(plugin.node_major)
             self._listen()
             plugin.token = uuid4().hex
             info = self.registration_info(plugin)
@@ -546,7 +590,7 @@ class PluginHost:
             launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
             launcher.set_cwd(str(plugin.root))
             process = plugin.process = launcher.spawnv([
-                "node", str(plugin.script), "-port", str(self.port),
+                node, str(plugin.script), "-port", str(self.port),
                 "-pluginUUID", plugin.token, "-registerEvent", "registerPlugin",
                 "-info", json.dumps(info)])
             self._process_outputs[process] = ProcessOutput(process, plugin.log, plugin.version,
@@ -661,6 +705,8 @@ class PluginHost:
         plugin.root, plugin.script = replacement.root, replacement.script
         plugin.actions, plugin.profiles = replacement.actions, replacement.profiles
         plugin.name, plugin.version, plugin.inspector = replacement.name, replacement.version, replacement.inspector
+        plugin.category = replacement.category
+        plugin.node_major = replacement.node_major
         plugin.monitored_applications = replacement.monitored_applications
         for action in plugin.actions:
             self.actions.setdefault(action, plugin)

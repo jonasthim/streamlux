@@ -126,6 +126,7 @@ def main():
 
 def exercise(work, runtime, desktop, compact):
     from streamlux.audio_devices import list_devices
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding, Store
     from streamlux.sound_editor import SoundField
     from streamlux.soundboard import Gst
@@ -170,9 +171,8 @@ def exercise(work, runtime, desktop, compact):
                 yield item
             item = item.get_next_sibling()
 
-    kind = next(children(win.editor, Gtk.DropDown))
-    labels = kind.get_model()
-    kind.set_selected([labels.get_string(i) for i in range(labels.get_n_items())].index("Play sound"))
+    kind = next(children(win.editor, ActionPicker))
+    kind.set_selected([choice.name for choice in kind.choices].index("Play sound"))
     field = next(children(win.editor, SoundField))
     field.path.set_text(str(medium))
     field.volume.set_value(40)
@@ -353,6 +353,7 @@ def exercise(work, runtime, desktop, compact):
 def exercise_devices(win, wait_until, children):
     from streamlux.audio_devices import list_devices
     from streamlux.audio_editor import AudioField
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding, Store
     from streamlux.ui import Gtk
 
@@ -403,9 +404,8 @@ def exercise_devices(win, wait_until, children):
         return Store(win.store.path).load().profile.page.keys["0,0"]
 
     win.pick("keys", "0,0")
-    combo = next(children(win.editor, Gtk.DropDown))
-    kinds = combo.get_model()
-    combo.set_selected([kinds.get_string(i) for i in range(kinds.get_n_items())].index("Control audio device"))
+    combo = next(children(win.editor, ActionPicker))
+    combo.set_selected([choice.name for choice in combo.choices].index("Control audio device"))
     audio = next(children(win.editor, AudioField))
     dialog, picker = output_picker(audio)
     picker.set_selected([item.get_string() for item in picker.get_model()].index("FixtureCapture"))
@@ -508,6 +508,7 @@ def exercise_applications(work, win, wait_until, children):
 
     from streamlux.audio_devices import list_applications
     from streamlux.audio_editor import AudioField
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding, Store
     from streamlux.ui import Gtk
 
@@ -545,9 +546,8 @@ def exercise_applications(work, win, wait_until, children):
                 and any(face.get_text() == lines for _, face in win.audio_widgets))
 
     win.pick("keys", "0,0")
-    combo = next(children(win.editor, Gtk.DropDown))
-    kinds = combo.get_model()
-    combo.set_selected([kinds.get_string(i) for i in range(kinds.get_n_items())].index("Control application audio"))
+    combo = next(children(win.editor, ActionPicker))
+    combo.set_selected([choice.name for choice in combo.choices].index("Control application audio"))
     audio = next(children(win.editor, AudioField))
     assert not audio.kind.get_visible()
     def editor_button(title):

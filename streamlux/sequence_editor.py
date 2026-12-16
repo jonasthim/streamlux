@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from gi.repository import Gtk
 
+from .action_picker import ActionPicker, action_choice
 from .actions import (
     ACTIONS,
     APPLICATION_ACTIONS,
@@ -79,7 +80,7 @@ class SequenceEditor(Gtk.Dialog):
         self.fields = []
         self.render()
         if focus_step is not None and 0 <= focus_step < len(self.fields):
-            self.set_focus(self.fields[focus_step][2])
+            self.set_focus(self.fields[focus_step][2].menu)
 
     def render(self):
         while child := self.rows.get_first_child():
@@ -104,9 +105,8 @@ class SequenceEditor(Gtk.Dialog):
             if selection == len(actions):
                 plugin_name = self.owner.plugins.action_name(binding.value) if binding.kind == "plugin" else None
                 actions.append((*current, plugin_name or binding.title or ACTIONS.get(binding.kind, ("Imported action",))[0]))
-            names = [action[2] for action in actions]
-            pick = Gtk.DropDown.new_from_strings(names)
-            pick.set_selected(selection)
+            choices = [action_choice(kind, action, name, self.owner.plugins) for kind, action, name in actions]
+            pick = ActionPicker(choices, selection)
             pick.set_hexpand(True)
             header.append(pick)
             if not self.gestures:

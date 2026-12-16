@@ -30,12 +30,27 @@ from streamlux.plugins import (
     PluginPackage,
     Soup,
     install,
+    plugin_node,
 )
 from streamlux.resource_assets import store_resource
 from streamlux.title_style import TitleStyle
 
 
 class PluginTest(unittest.TestCase):
+    def test_declared_node_requirement_can_use_nvm_outside_desktop_path(self):
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, {"XDG_DATA_HOME": work, "NVM_DIR": ""}):
+            old = Path(work) / "node"
+            new = Path(work) / "nvm/versions/node/v24.15.0/bin/node"
+            new.parent.mkdir(parents=True)
+            for path, version in ((old, "20.20.2"), (new, "24.15.0")):
+                path.write_text(f"#!/bin/sh\nprintf 'v{version}\\n'\n")
+                path.chmod(0o755)
+            with patch("streamlux.plugins.shutil.which", return_value=str(old)), patch.object(Path, "home", return_value=Path(work)):
+                self.assertEqual(plugin_node(20), str(old))
+                self.assertEqual(plugin_node(24), str(new))
+                with self.assertRaisesRegex(OSError, "Node.js 26"):
+                    plugin_node(26)
+
     def test_uninstall_archives_the_package_and_preserves_saved_actions(self):
         with tempfile.TemporaryDirectory() as work:
             plugins = Path(work) / "plugins"

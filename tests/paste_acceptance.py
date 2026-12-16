@@ -57,6 +57,7 @@ def main():
     sys.path.insert(0, str(args.payload.resolve()))
 
     from streamlux.foreground import KWinFocus
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding
     from streamlux.text_editor import TextField
     from streamlux.ui import Application, Gdk, GLib, Gtk
@@ -115,10 +116,9 @@ def main():
 
                 win.pick("keys", "0,0")
                 child = win.editor.get_first_child()
-                while not isinstance(child, Gtk.DropDown):
+                while not isinstance(child, ActionPicker):
                     child = child.get_next_sibling()
-                strings = child.get_model()
-                labels = [strings.get_string(index) for index in range(strings.get_n_items())]
+                labels = [choice.name for choice in child.choices]
                 child.set_selected(labels.index("Paste text"))
                 child = win.editor.get_first_child()
                 text_field = save = None
@@ -136,7 +136,7 @@ def main():
 
                 win.pick("keys", "1,0")
                 child = win.editor.get_first_child()
-                while not isinstance(child, Gtk.DropDown):
+                while not isinstance(child, ActionPicker):
                     child = child.get_next_sibling()
                 assert "Type text" in labels, "The action picker did not offer Type text"
                 child.set_selected(labels.index("Type text"))

@@ -69,6 +69,7 @@ def exercise(folder, desktop, compact):
     from PIL import Image
 
     from streamlux.backup import restore_backup
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding, KeyAppearance, Page, Store, Workspace
     from streamlux.title_style import TitleStyle
     from streamlux.ui import Application, GLib, Gtk
@@ -135,12 +136,12 @@ def exercise(folder, desktop, compact):
         assert display().show_title and display().title_style is None
         assert list(binding().resources) == ["image"]
         win.pick("keys", "1,0")
-        picker = next(descendants(win.editor, Gtk.DropDown))
-        names = [entry.get_string() for entry in picker.get_model()]
+        picker = next(descendants(win.editor, ActionPicker))
+        names = [choice.name for choice in picker.choices]
         assert "Visible fixture" in names and "Show attached image" not in names
         win.pick("keys", "0,0")
-        picker = next(descendants(win.editor, Gtk.DropDown))
-        assert picker.get_selected_item().get_string() == "Show attached image"
+        picker = next(descendants(win.editor, ActionPicker))
+        assert picker.choices[picker.get_selected()].name == "Show attached image"
         faces = [field for field in descendants(win.editor, Gtk.Expander) if field.get_label() in {
             "Idle appearance", "Active appearance",
         }]

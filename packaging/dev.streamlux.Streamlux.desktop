@@ -8,7 +8,7 @@ Terminal=false
 Categories=Settings;HardwareSettings;
 Keywords=Stream Deck;Elgato;Keypad;Macros;
 StartupWMClass=dev.streamlux.Streamlux
-MimeType=x-scheme-handler/streamdeck;application/x-elgato-streamdeck-layout;application/x-elgato-streamdeck-profile;application/x-elgato-streamdeck-profile-backup;application/x-streamlux-profiles;
+MimeType=x-scheme-handler/streamdeck;application/x-elgato-streamdeck-layout;application/x-elgato-streamdeck-profile;application/x-elgato-streamdeck-profile-backup;application/x-elgato-streamdeck-plugin;application/x-streamlux-profiles;
 Actions=Controls;Mixer;
 
 [Desktop Action Controls]

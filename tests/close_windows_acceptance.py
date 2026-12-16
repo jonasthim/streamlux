@@ -35,6 +35,7 @@ def exercise(path, backend, launch_marker):
         ApplicationField,
         ApplicationFocusField,
     )
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Binding, Store
     from streamlux.sequence_editor import SequenceEditor
     from streamlux.ui import Application, Gio, GLib, Gtk
@@ -75,9 +76,8 @@ def exercise(path, backend, launch_marker):
     wait_until(win.get_mapped)
     win.pick("keys", "0,0")
     children = list(win.editor)
-    choose = next(widget for widget in children if isinstance(widget, Gtk.DropDown))
-    options = choose.get_model()
-    choose.set_selected([item.get_string() for item in options].index("Close application windows"))
+    choose = next(widget for widget in children if isinstance(widget, ActionPicker))
+    choose.set_selected([choice.name for choice in choose.choices].index("Close application windows"))
     field = next(widget for widget in children if isinstance(widget, ApplicationField))
     assert field.get_visible()
     field.emit("clicked")

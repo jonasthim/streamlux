@@ -149,6 +149,7 @@ def main():
         from streamlux.elgato_export import prepare_elgato_profile
         from streamlux.gestures import HOLD_MS
         from streamlux.importer import read_profiles
+        from streamlux.action_picker import ActionPicker
         from streamlux.model import (
             Binding,
             DialStack,
@@ -694,9 +695,8 @@ def main():
 
         def assign_application(win):
             win.pick("keys", "3,1")
-            choices = next(descendants(win.editor, Gtk.DropDown))
-            models = choices.get_model()
-            kinds = [models.get_string(index) for index in range(models.get_n_items())]
+            choices = next(descendants(win.editor, ActionPicker))
+            kinds = [choice.name for choice in choices.choices]
             choices.set_selected(kinds.index("Launch application"))
             field = next(descendants(win.editor, ApplicationField))
             assert field.get_visible()
@@ -760,7 +760,7 @@ def main():
                           if window.get_title() == "Edit second sequence")
             focus = editor.get_focus()
             target = editor.fields[1][2]
-            assert focus is target or focus.get_ancestor(Gtk.DropDown) is target
+            assert focus is target or focus.get_ancestor(ActionPicker) is target
             assert win.selection == ("dials", "1:press")
             assert settings.dial_stacks["1"].selected == 0
             assert win.editing_layer(settings.dial_stacks["1"]) == 1
@@ -799,7 +799,7 @@ def main():
             assert settings.dial_stacks["1"].selected == 0
             target = editor.fields[1][2]
             focus = editor.get_focus()
-            assert focus is target or focus.get_ancestor(Gtk.DropDown) is target
+            assert focus is target or focus.get_ancestor(ActionPicker) is target
             editor.response(Gtk.ResponseType.CANCEL)
 
             finder = search("missing infobar")
@@ -1057,14 +1057,8 @@ def main():
 
         def assign_switch(win):
             win.pick("dials", "3:press")
-            for choices in descendants(win.editor, Gtk.DropDown):
-                models = choices.get_model()
-                kinds = [models.get_string(index) for index in range(models.get_n_items())]
-                if "Keyboard shortcut switch" in kinds:
-                    choices.set_selected(kinds.index("Keyboard shortcut switch"))
-                    break
-            else:
-                raise AssertionError("Keyboard shortcut switch is missing from the dial editor")
+            picker = next(descendants(win.editor, ActionPicker))
+            picker.set_selected([choice.name for choice in picker.choices].index("Keyboard shortcut switch"))
             next(item for item in descendants(win.editor, Gtk.Expander)
                  if item.get_label() == "Shortcut titles and images").set_expanded(True)
             entries = {item.get_placeholder_text(): item for item in descendants(win.editor, Gtk.Entry)
@@ -1084,9 +1078,8 @@ def main():
         def finish_shortcut():
             win = app.window
             win.pick("keys", "2,0")
-            choices = next(descendants(win.editor, Gtk.DropDown))
-            models = choices.get_model()
-            kinds = [models.get_string(index) for index in range(models.get_n_items())]
+            choices = next(descendants(win.editor, ActionPicker))
+            kinds = [choice.name for choice in choices.choices]
             choices.set_selected(kinds.index("Keyboard shortcut"))
             entry = next(item for item in descendants(win.editor, Gtk.Entry)
                          if item.get_placeholder_text() == "Ctrl+Shift+S")

@@ -22,6 +22,7 @@ def descendants(parent, kind):
 def exercise(config, output, desktop, compact):
     from streamlux.elgato_export import ELGATO_BACKUP_EXTENSION
     from streamlux.importer import read_profiles
+    from streamlux.action_picker import ActionPicker
     from streamlux.model import Store
     from streamlux.ui import Application, Gtk
 
@@ -70,10 +71,8 @@ def exercise(config, output, desktop, compact):
         window.close_control_panel(window.panel)
 
         window.pick("keys", "4,2")
-        action = next(descendants(window.editor, Gtk.DropDown))
-        titles = action.get_model()
-        action.set_selected(next(index for index in range(titles.get_n_items())
-                                 if titles.get_string(index) == "Paste text"))
+        action = next(descendants(window.editor, ActionPicker))
+        action.set_selected([choice.name for choice in action.choices].index("Paste text"))
         next(descendants(window.editor, Gtk.TextView)).get_buffer().set_text("Bottom right")
         click(window.editor, "Save binding")
         assert Store(config).load().profile.page.keys["4,2"].value == "Bottom right"
