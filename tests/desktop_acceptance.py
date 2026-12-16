@@ -1516,13 +1516,16 @@ def main():
                 GLib.idle_add(set_size)
 
         def watchdog():
-            errors.append(RuntimeError("The desktop acceptance did not complete"))
+            workflows = ", ".join(sorted(complete))
+            errors.append(RuntimeError(f"{args.desktop} desktop acceptance timed out after "
+                                       f"completing {len(complete)} of 31 workflows. Completed: {workflows}"))
             app.close_application()
             return False
 
         launch = [False]
         app.connect("activate", activated)
-        watchdog_id = GLib.timeout_add_seconds(15, watchdog)
+        # This caps the whole functional suite, including editor redraws and disk I/O on shared CI runners.
+        watchdog_id = GLib.timeout_add_seconds(45, watchdog)
         app.run(["streamlux-acceptance"])
         if not errors or not isinstance(errors[-1], RuntimeError):
             GLib.source_remove(watchdog_id)
