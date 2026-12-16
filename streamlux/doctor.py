@@ -28,9 +28,9 @@ def desktop_status():
                 yield f"{label} menu entry · absent"
             else:
                 yield f"{label} menu entry · desktop could not load {existing}"
-    for entry, _ in appimage_menu_entries():
+    for entry, _, filename in appimage_menu_entries():
         status = desktop_command_status(entry)
-        yield f"Streamlux (AppImage) menu entry · {status} · {entry.get_filename()}"
+        yield f"Streamlux (AppImage) menu entry · {status} · {filename}"
 
 
 def desktop_command_status(entry):

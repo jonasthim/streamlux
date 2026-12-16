@@ -48,17 +48,25 @@ def desktop_executable(entry):
 def appimage_menu_entries():
     managed_ids = {f"{DESKTOP_NAME}.desktop", f"{PORTABLE_NAME}.desktop"}
     for entry in Gio.AppInfo.get_all():
-        if (not isinstance(entry, GioUnix.DesktopAppInfo) or entry.get_id() in managed_ids
-                or entry.get_string("StartupWMClass") != DESKTOP_NAME):
+        if not isinstance(entry, GioUnix.DesktopAppInfo) or entry.get_id() in managed_ids:
             continue
-        if (command := desktop_executable(entry)) and command.casefold().endswith(".appimage"):
-            yield entry, command
+        command = desktop_executable(entry)
+        filename = entry.get_property("filename")
+        if not command or not command.casefold().endswith(".appimage") or not filename:
+            continue
+        keyfile = GLib.KeyFile.new()
+        try:
+            keyfile.load_from_file(filename, GLib.KeyFileFlags.NONE)
+            if keyfile.get_string(GROUP, "StartupWMClass") == DESKTOP_NAME:
+                yield entry, command, Path(filename)
+        except GLib.Error:
+            continue
 
 
 def integrated_appimage(executable):
-    for entry, command in appimage_menu_entries():
+    for entry, command, filename in appimage_menu_entries():
         if entry.should_show() and (path := shutil.which(command)) and Path(path).resolve() == executable:
-            return Path(entry.get_filename())
+            return filename
     return None
 
 
