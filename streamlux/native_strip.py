@@ -139,7 +139,7 @@ class ClaudeStrip:
     def __init__(self):
         self.started = OrderedDict()
 
-    def segment(self, session, *, now=None):
+    def segment(self, session, *, now=None, pager=()):
         status = session.status
         tick = None
         if status is ClaudeStatus.WAITING:
@@ -153,7 +153,7 @@ class ClaudeStrip:
             tick = int(max(0, now - start) * 1000 / MARQUEE_INTERVAL_MS)
         else:
             self.started.pop(session.identity, None)
-        return claude_segment(session.title, session.question, status, tick)
+        return claude_segment(session.title, session.question, status, tick, pager)
 
     def retain_waiting(self, sessions):
         waiting = {session.identity for session in sessions if session.status is ClaudeStatus.WAITING}
@@ -163,19 +163,22 @@ class ClaudeStrip:
 
 
 @lru_cache(maxsize=128)
-def claude_segment(title, question, status, tick):
+def claude_segment(title, question, status, tick, pager=()):
     width, height = DIAL_LAYOUT_SIZE
     frame = Image.new("RGB", (width, height), STRIP_COLOR)
     draw = ImageDraw.Draw(frame)
-    color = status.color
-    radius = 4 if tick is None else 3 + min(tick % 16, 16 - tick % 16) // 3
-    draw.ellipse((17 - radius, 17 - radius, 17 + radius, 17 + radius), fill=color)
-    draw.text((30, 17), status.name.title(), font=font(12), anchor="lm", fill=color)
+    if status is not None:
+        color = status.color
+        radius = 4 if tick is None else 3 + min(tick % 16, 16 - tick % 16) // 3
+        draw.ellipse((17 - radius, 17 - radius, 17 + radius, 17 + radius), fill=color)
+        draw.text((30, 17), status.name.title(), font=font(12), anchor="lm", fill=color)
     title_face = font(17)
     draw.text((12, 42), fit(draw, title, width - 24, title_face), font=title_face, anchor="lm", fill="#f4f4f5")
     elapsed = tick * MARQUEE_INTERVAL_MS / 1000 if tick is not None else None
     detail, _ = track_row(question, width - 24, 14, "#d4d4d8", elapsed)
     frame.paste(detail, (12, 58))
+    if pager:
+        draw_strip_pager(draw, width, *pager)
     return frame.tobytes()
 
 

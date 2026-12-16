@@ -614,6 +614,8 @@ def exercise_native_controls(win, deck, wait_until):
         wait_until(lambda: open_session.call_count == 1)
         assert open_session.call_args.args[0] is session
 
+    exercise_inline_claude(win, deck, origin, wait_until, session)
+
     old_binding = origin.keys.get("0,0")
     power_binding = origin.keys["0,0"] = Binding("session_shutdown")
     win.sync_deck_controls()
@@ -666,6 +668,69 @@ def exercise_native_controls(win, deck, wait_until):
         origin.keys["0,0"] = old_binding
     win.sync_deck_controls()
     print("Native controls exercised media scrub, room dials, light sequences, Claude session selection, navigation and power confirmation")
+
+
+def exercise_inline_claude(win, deck, origin, wait_until, waiting):
+    from dataclasses import replace
+
+    from streamlux.model import Binding, Page
+
+    working = replace(waiting, identity="plateau", title="Working fixture", state="Working", question="")
+    idle = replace(working, identity="junction", title="Idle fixture", state="Idle")
+    saved = replace(waiting, identity="archive", title="Saved fixture", processes=())
+    page = Page("Session dials", keys={"0,0": Binding("claude_usage"), "1,0": Binding("page", value=origin.id)}, dials={
+        "0:press": Binding("claude_session_channel"),
+        "1:press": Binding("volume", value="5"),
+        "2:press": Binding("claude_rack", "Open Claude Code sessions"),
+    })
+    win.profile.pages.append(page)
+    view = win.deck_view
+    pending = []
+
+    def refresh(done=None):
+        if done is not None:
+            pending.append(done)
+
+    def dial(index):
+        return win.deck_controls(view, win.deck_profile, win.deck_page).dial_binding(index, "press")
+
+    with (patch.object(win.claude_sessions, "refresh", side_effect=refresh),
+          patch.object(win.claude_sessions, "sessions", (saved, waiting, working, idle)),
+          patch.object(win, "open_claude_session", return_value=None) as focus):
+        win.choose_page(page)
+        assert dial(0).value == waiting.identity and dial(2).value == working.identity
+        assert dial(1) is page.dials["1:press"]
+        win.open_control_panel()
+        panel = win.panel
+        wait_until(lambda: panel.get_mapped() and panel.dial_feedback.get(0)
+                   and waiting.question in panel.dial_feedback[0][0].get_tooltip_text())
+        strip = deck.strip
+        deck.touch_callback(deck, SimpleNamespace(name="DRAG"), {"x": 180, "x_out": 40})
+        wait_until(lambda: dial(0).value == idle.identity and deck.strip != strip)
+        assert dial(2) is None and win.deck_page is page and win.mixer is None
+        win.panel_dial_touch(panel, 0, (45, 93), hold=False)
+        wait_until(lambda: dial(2) is not None and dial(2).value == working.identity)
+        win.panel_dial_touch(panel, 2, (80, 46), hold=False)
+        wait_until(lambda: len(pending) == 1)
+        pending.pop()(win.claude_sessions.sessions)
+        focus.assert_called_once()
+        assert focus.call_args.args[0] is working and focus.call_args.kwargs["focus_only"]
+
+        deck.dial_callback(deck, 0, SimpleNamespace(name="PUSH"), True)
+        deck.dial_callback(deck, 0, SimpleNamespace(name="PUSH"), False)
+        wait_until(lambda: len(pending) == 1)
+        win.claude_sessions.sessions = (replace(waiting, processes=()), working, idle)
+        win.refresh_claude_sessions()
+        pending.pop()(win.claude_sessions.sessions)
+        assert focus.call_count == 1 and dial(0).value == working.identity
+
+        deck.key_callback(deck, 1, True)
+        deck.key_callback(deck, 1, False)
+        wait_until(lambda: win.deck_page is origin)
+        assert view.claude_dials is None
+        win.close_control_panel(panel)
+        win.profile.pages.remove(page)
+    print("Claude session dials paged through live sessions and dismissed a stopped session without resuming it")
 
 
 def exercise_inline_rooms(win, deck, origin, wait_until):

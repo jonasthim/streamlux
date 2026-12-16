@@ -950,6 +950,7 @@ class ControlPanel(Gtk.ApplicationWindow):
             mixer_dials = view.mixer_dials if view.mixer_dials is not None and index in view.mixer_dials.slots else None
             mixer = standalone_mixer or mixer_dials is not None
             room = view.room_dials if view.room_dials is not None and index in view.room_dials.slots else None
+            claude = view.claude_dials if view.claude_dials is not None and index in view.claude_dials.slots else None
             media_strip = owner.media_strip_for(view, index)
             address = f"{index}:press"
             binding = controls.dial_binding(index, "press")
@@ -1011,6 +1012,10 @@ class ControlPanel(Gtk.ApplicationWindow):
                             description += f"\n{session.question}"
                     if has_native_dial_hold(binding):
                         description += " · Hold for full brightness"
+                elif claude is not None:
+                    description = "No running Claude Code session on this dial"
+                if claude is not None and claude.pages > 1:
+                    description += f"\nSession page {claude.position + 1} of {claude.pages} · Tap the bottom bar to browse"
             elif tap is not None:
                 operation = ACTIONS[tap.kind][0]
                 label = "Tap strip"
@@ -1028,9 +1033,10 @@ class ControlPanel(Gtk.ApplicationWindow):
             if feedback.get_tooltip_text() != description:
                 feedback.set_tooltip_text(description)
                 feedback.update_property([Gtk.AccessibleProperty.LABEL], [description])
-            feedback.set_sensitive(binding is not None or not mixer and room is None
+            feedback.set_sensitive(binding is not None or not mixer and room is None and claude is None
                                    or mixer_dials is not None and mixer_dials.pages > 1
-                                   or room is not None and room.pages > 1)
+                                   or room is not None and room.pages > 1
+                                   or claude is not None and claude.pages > 1)
             feedback.set_visible(encoder or frame is not None or tap is not None)
         self.schedule_artwork()
         return GLib.SOURCE_REMOVE

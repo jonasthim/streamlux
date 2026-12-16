@@ -81,6 +81,7 @@ SYMBOLS = {
     "ha_on": "●", "ha_off": "○",
     "ha_sensor": "◷", "ha_room": "⌂", "ha_room_toggle": "⌂", "ha_room_channel": "⌂",
     "claude_session": "›_", "claude_continue": "→", "claude_usage": "▤", "claude_rack": "≡",
+    "claude_session_channel": "›_",
     "back": "↑", "sequence": "≡", "random_action": "⚄", "key_gestures": "◇", "delay": "◷", "clock": "◷",
     "plugin": "◆", "unavailable": "!",
 }

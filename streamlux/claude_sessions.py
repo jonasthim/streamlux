@@ -20,7 +20,7 @@ from .x11 import X11Session
 
 CLAUDE_SESSION_ACTIONS = ("claude_session", "claude_continue")
 CLAUDE_DEFERRED_ACTIONS = (*CLAUDE_SESSION_ACTIONS, "claude_usage")
-CLAUDE_ACTIONS = (*CLAUDE_DEFERRED_ACTIONS, "claude_rack")
+CLAUDE_ACTIONS = (*CLAUDE_DEFERRED_ACTIONS, "claude_rack", "claude_session_channel")
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z", re.IGNORECASE)
 TAIL_BYTES = 192 * 1024
 IDLE_AFTER = 15 * 60
@@ -309,9 +309,9 @@ class ClaudeSessions:
             if not self.closed:
                 callback(sessions)
 
-    def select(self, value="", *, waiting=False, slot=None):
+    def select(self, value="", *, waiting=False, slot=None, running_only=False):
         matches = [session for session in self.sessions if (not value or value.lower() == session.identity)
-                   and (not waiting or session.state == "Waiting")]
+                   and (not waiting or session.state == "Waiting") and (not running_only or session.processes)]
         if not value and type(slot) is int and slot > 0:
             return matches[slot - 1] if slot <= len(matches) else None
         return max(matches, key=lambda session: (waiting and bool(session.processes), session.modified), default=None)
