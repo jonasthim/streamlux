@@ -238,12 +238,31 @@ def mixer_segment(index, count, position, pages, title, reading):
             level = round((width - 28) * max(0, min(100, reading.level)) / 100)
             if level:
                 draw.rounded_rectangle((14, 72, 13 + level, 77), radius=2, fill=color)
-    if pages > 1:
-        left, right = 12, width * count - 12
-        length = right - left
-        offset = index * width
-        thumb = min(length, max(10, round(length / pages)))
-        start = left + round((length - thumb) * position / (pages - 1))
-        draw.rectangle((left - offset, 90, right - 1 - offset, 93), fill="#393c44")
-        draw.rectangle((start - offset, 90, start + thumb - 1 - offset, 93), fill="#d2f65a")
+    draw_strip_pager(draw, width, index, count, position, pages)
     return frame.tobytes()
+
+
+@lru_cache(maxsize=128)
+def room_segment(index, count, position, pages, room, title, detail):
+    width, height = DIAL_LAYOUT_SIZE
+    frame = Image.new("RGB", (width, height), STRIP_COLOR)
+    draw = ImageDraw.Draw(frame)
+    active = detail == "on" or detail.startswith("on ·")
+    for text, y, size, color in ((room, 17, 12, "#a1a1aa"), (title, 43, 16, "#f4f4f5"),
+                                 (detail, 67, 14, "#d2f65a" if active else "#a1a1aa")):
+        face = font(size)
+        draw.text((width / 2, y), fit(draw, text, width - 18, face), font=face, anchor="mm", fill=color)
+    draw_strip_pager(draw, width, index, count, position, pages)
+    return frame.tobytes()
+
+
+def draw_strip_pager(draw, width, index, count, position, pages):
+    if pages <= 1:
+        return
+    left, right = 12, width * count - 12
+    length = right - left
+    offset = index * width
+    thumb = min(length, max(10, round(length / pages)))
+    start = left + round((length - thumb) * position / (pages - 1))
+    draw.rectangle((left - offset, 90, right - 1 - offset, 93), fill="#393c44")
+    draw.rectangle((start - offset, 90, start + thumb - 1 - offset, 93), fill="#d2f65a")

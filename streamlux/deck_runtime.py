@@ -67,6 +67,8 @@ class DeckRuntime:
     sdk_editor_origin: str | None = None
     mixer: object = None
     mixer_dials: object = None
+    room_dials: object = None
+    room_selections: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
     media_dials: dict = field(default_factory=dict)
     folder_return: FolderReturn = field(default_factory=FolderReturn)
     pinned_folder_origins: dict[tuple[str, str], str] = field(default_factory=dict)

@@ -38,7 +38,7 @@ from .claude_sessions import (
     resume_command,
     session_pids,
 )
-from .action_status import LIVE_STATUSES, ClaudeStatus
+from .action_status import LIVE_STATUSES, ClaudeStatus, RoomStatus
 from .action_sharing import ACTION_EXTENSION, copy_control, copy_folders, export_action, prepare_action
 from .actions import (
     ACTIONS,
@@ -179,8 +179,11 @@ from .model import (
 )
 from .media_editor import MediaPlayerField
 from .media_players import MEDIA_SETTINGS_ACTIONS, MediaPlayers, media_step, player_preference
-from .native_rack import MediaStripState, NativeRack, build_rack, media_rack, page_media_dials, room_entries, session_entries
-from .native_strip import MARQUEE_INTERVAL_MS, ClaudeStrip, MediaArtwork, mixer_segment, status_segment
+from .native_rack import (
+    MediaStripState, NativeRack, RoomDialGroup, build_rack, media_rack, page_media_dials, room_dial_config,
+    room_entries, session_entries,
+)
+from .native_strip import MARQUEE_INTERVAL_MS, ClaudeStrip, MediaArtwork, mixer_segment, room_segment, status_segment
 from .obs import (
     OBS_ACTIONS,
     OBS_OUTPUT_ACTIONS,
@@ -759,9 +762,11 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def deck_controls(self, view, profile, page):
         controls = profile.visible_page(page)
-        group = view.mixer_dials
-        if group is not None and group.context == (profile.id, page.id) and not self.checking_device(view):
-            return group.controls(controls)
+        if not self.checking_device(view):
+            context = profile.id, page.id
+            for group in (view.mixer_dials, view.room_dials):
+                if group is not None and group.context == context:
+                    controls = group.controls(controls)
         return controls
 
     def build(self):
@@ -1627,6 +1632,7 @@ class MainWindow(Gtk.ApplicationWindow):
         panels = tuple(panel.view for panel in self.virtual_panels.values() if panel.get_visible())
         for view in (*views, *panels):
             self.update_mixer_page(view)
+            self.update_room_dials(view)
             self.update_media_dials(view)
             profile, page = self.deck_position(view)
             view.folder_return.visit(self.folder_position(view, profile, page))
@@ -1713,6 +1719,8 @@ class MainWindow(Gtk.ApplicationWindow):
         def watch_view(view, layout):
             profile, current = self.deck_position(view)
             watch(self.deck_controls(view, profile, current), layout)
+            if view.room_dials is not None:
+                integrations.add("ha_room_channel")
             if isinstance(view.mixer, ApplicationMixer):
                 visible_mixers.add(view.mixer)
             elif view.mixer_dials is not None:
@@ -1783,6 +1791,63 @@ class MainWindow(Gtk.ApplicationWindow):
         monitor = self.audio_monitor
         status = monitor.status.text if monitor.status else None
         return group.update(layout, monitor.applications, status, solo=self.audio_devices.solo_target) or changed
+
+    def room_connection(self):
+        hub = self.home_assistant
+        return hub.url, hub.token, hub.dashboard
+
+    def update_room_dials(self, view):
+        if self.app.exiting or view.mixer is not None or self.checking_device(view):
+            view.room_dials = None
+            return
+        profile, page = self.deck_position(view)
+        slots, default = room_dial_config(profile.visible_page(page), self.deck_layout(view).dials)
+        if not slots:
+            view.room_dials = None
+            return
+        context, connection = (profile.id, page.id), self.room_connection()
+        group = view.room_dials
+        if group is None or (group.context, group.slots, group.default, group.connection) != (context, slots, default, connection):
+            view.room_dials = group = RoomDialGroup(context, slots, default, connection)
+        panel = self.panel_for_view(view)
+        visible = view.hardware.deck is not None or panel is not None and panel.get_visible()
+        saved_default, chosen = view.room_selections.get(context, (default, default))
+        target = chosen if saved_default == default else default
+        if visible and not group.target and target and all(connection[:2]):
+            self.select_inline_room(view, group, target, explicit=False)
+
+    def select_inline_room(self, view, group, target, *, explicit=True):
+        hub = self.home_assistant
+        request = group.begin(target)
+        self.clear_inline_dial_presses(view)
+        self.schedule_sync()
+
+        def available():
+            if (self.app.exiting or self.checking_device(view) or view.room_dials is not group
+                    or group.request is not request or group.connection != self.room_connection()):
+                return False
+            profile, page = self.deck_position(view)
+            return group.context == (profile.id, page.id)
+
+        def found(rooms, error):
+            if not available():
+                return
+            room = matching_room(rooms, target)
+            entities = {} if error else rooms.get(room, {})
+            if room is None and not error:
+                error = "Home Assistant room not found"
+            group.show(room, entities, hub.state_text, error)
+            if explicit:
+                if error:
+                    self.flash(error, True)
+                else:
+                    view.room_selections[group.context] = (group.default, target)
+            self.schedule_sync()
+
+        try:
+            hub.rooms(found, available=available)
+        except (OSError, ValueError, GLib.Error) as error:
+            found({}, str(error))
 
     def update_media_dials(self, view):
         profile, page = self.deck_position(view)
@@ -2125,6 +2190,10 @@ class MainWindow(Gtk.ApplicationWindow):
                 url.set_text(hub.url)
                 token.set_text(hub.token)
                 dashboard.set_text(hub.dashboard)
+                for view in (*self.active_deck_views(), *(panel.view for panel in self.virtual_panels.values())):
+                    view.room_selections.clear()
+                    view.room_dials = None
+                self.sync_deck_controls()
             message = error or ("Home Assistant connected" if hub.url else "Home Assistant connection cleared")
             display_status(message)
             self.flash(message, bool(error))
@@ -4408,7 +4477,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self.editor.append(label(action_label, "field-label"))
         actions = [(k, "", False, model[0]) for k, model in ACTIONS.items()
                    if k not in {"plugin", "unavailable", "delay"}
-                   and (k != "audio_mixer_channel" or (group == "dials" and self.dial_mode == "press" and not stack))
+                   and (k not in {"audio_mixer_channel", "ha_room_channel"}
+                        or (group == "dials" and self.dial_mode == "press" and not stack))
                    and (group == "keys" or k not in {"key_gestures", TWITCH_VIEWERS, *SYSTEM_MONITORS, *SYSTEM_SESSION_ACTIONS})
                    and (group == "keys" or self.dial_mode == "press"
                         or (k not in SWITCH_FACE_KINDS and k not in {"random_action", "audio_mixer"}))]
@@ -4935,7 +5005,8 @@ class MainWindow(Gtk.ApplicationWindow):
             media.set_visible(kind in {*MEDIA_PLAYER_ACTIONS, "media_rack"})
             media_rows.set_visible(kind == "media_rack")
             choose_ha.set_visible(kind in HA_ACTIONS)
-            choose_ha.set_label("Choose room" if kind in ROOM_ACTIONS else "Choose entity")
+            room_label = "Choose default room" if kind == "ha_room_channel" else "Choose room"
+            choose_ha.set_label(room_label if kind in ROOM_ACTIONS else "Choose entity")
             choose_claude.set_visible(kind == "claude_session")
             slot_caption.set_visible(kind == "claude_session" and type(slot) is int and not value.get_text().strip())
             ha_amount.set_visible(kind == "ha_brightness")
@@ -5030,7 +5101,8 @@ class MainWindow(Gtk.ApplicationWindow):
                                          and self.page is self.deck_page
                                          and (stack is None or self.editing_layer(stack) == stack.selected)
                                          and self.plugins.has_inspector(group, address))
-            test.set_sensitive(binding.kind not in {"empty", "unavailable", "audio_mixer_channel", *SYSTEM_HOLD_ACTIONS}
+            test.set_sensitive(binding.kind not in {"empty", "unavailable", "audio_mixer_channel", "ha_room_channel",
+                                                   *SYSTEM_HOLD_ACTIONS}
                                and (binding.kind != "plugin" or binding.value in self.plugins.actions)
                                and (binding.kind not in APPLICATION_ACTIONS | {"file"} or bool(binding.value)))
             if kind in {"plugin", "unavailable"}:
@@ -7157,12 +7229,11 @@ class MainWindow(Gtk.ApplicationWindow):
                                     hold=index == "LONG", device=view)
             elif index == "DRAG" and abs(value["x"] - value["x_out"]) > 70:
                 step = 1 if value["x_out"] < value["x"] else -1
-                mixer = view.mixer_dials
-                if mixer is not None and mixer.pages > 1:
+                if hardware.layout.dials:
                     width, _ = hardware.deck.touchscreen_image_format()["size"]
                     start = int(value["x"] * hardware.layout.dials / width)
-                    if start in mixer.slots:
-                        self.page_mixer_dials(view, mixer.position + step)
+                    if dials := self.paged_inline_dials(view, start):
+                        self.page_inline_dials(view, dials, dials.position + step)
                         return
                 self.navigate("next" if step > 0 else "previous", deck=True, device=view)
             return
@@ -7227,6 +7298,16 @@ class MainWindow(Gtk.ApplicationWindow):
                 self.animate_strips()
             return frame
         binding = page.dial_binding(index, "press")
+        room = device.room_dials if device else None
+        if room is not None and index in room.slots:
+            title, detail = "", ""
+            if binding is not None:
+                name, detail = self.home_assistant.state_text(binding.value)
+                title = binding.title if binding.title and binding.title != binding.value else name
+            elif room.status:
+                detail = room.status
+            return room_segment(room.slots.index(index), len(room.slots), room.position, room.pages,
+                                room.room or "Home Assistant", title, detail)
         mixer = device.mixer_dials if device else None
         if mixer is not None and index in mixer.slots:
             reading = audio_reading(binding, self.audio_monitor.readings)
@@ -7350,17 +7431,21 @@ class MainWindow(Gtk.ApplicationWindow):
         if (binding is not None and binding.kind in {"media_now_playing", *ENTITY_STATE_ACTIONS, *CLAUDE_SESSION_ACTIONS}
                 or self.media_strip_for(view, index) is not None
                 or view.mixer_dials is not None and index in view.mixer_dials.slots
+                or view.room_dials is not None and index in view.room_dials.slots
                 or source.dial_strip_action(index) is not None or self.plugins.is_active_encoder(
                     f"{index}:press", binding, view=view.sdk_id)):
             self.tap_dial_strip(index, position, binding, hold=hold, panel=panel, device=view)
 
     def tap_dial_strip(self, index, position, binding, *, hold, device, panel=None):
-        mixer = device.mixer_dials
         width, _ = DIAL_LAYOUT_SIZE
-        if not hold and mixer is not None and index in mixer.slots and mixer.pages > 1 and position[1] >= 88:
-            offset = mixer.slots.index(index) * width + position[0]
-            self.page_mixer_dials(device, min(mixer.pages - 1, offset * mixer.pages // (width * len(mixer.slots))))
-            return
+        if position[1] >= 88 and (dials := self.paged_inline_dials(device, index)):
+            if not hold:
+                offset = dials.slots.index(index) * width + position[0]
+                page = min(dials.pages - 1, offset * dials.pages // (width * len(dials.slots)))
+                self.page_inline_dials(device, dials, page)
+                return
+            if dials is device.room_dials:
+                return
         if self.plugin_dial_touch(index, position, hold=hold, panel=panel, device=device) or not binding:
             return
         if not hold:
@@ -7406,13 +7491,20 @@ class MainWindow(Gtk.ApplicationWindow):
         return self.plugins.event("dials", address, "touchTap", tapPos=list(position), hold=hold,
                                   view=view, source=panel)
 
-    def page_mixer_dials(self, view, position):
-        if not view.mixer_dials.choose_page(position):
-            return
+    @staticmethod
+    def paged_inline_dials(view, index):
+        return next((dials for dials in (view.mixer_dials, view.room_dials)
+                     if dials is not None and index in dials.slots and dials.pages > 1), None)
+
+    def clear_inline_dial_presses(self, view):
         view.clear_presses()
         if panel := self.panel_for_view(view):
             panel.cancel_inputs()
-        self.sync_deck_controls()
+
+    def page_inline_dials(self, view, dials, position):
+        if dials.choose_page(position):
+            self.clear_inline_dial_presses(view)
+            self.sync_deck_controls()
 
     def route_control(self, group, index, mode, value, held, *, panel=None, device=None):
         view = device or self.deck_view
@@ -8133,6 +8225,8 @@ class MainWindow(Gtk.ApplicationWindow):
             return None
         if binding.kind == "audio_mixer_channel":
             raise ValueError("Assign the mixer channel directly to a dial’s press action")
+        if binding.kind == "ha_room_channel":
+            raise ValueError("Assign the room channel directly to a dial’s press action")
         if binding.kind == "media_rack":
             media = replace(binding, settings={**binding.settings, "media_direct": True})
             rack = NativeRack("Media controls", lambda layout: media_rack(layout, media.settings), media=media)
@@ -8143,7 +8237,11 @@ class MainWindow(Gtk.ApplicationWindow):
             action.callback = self.report_home_assistant
             return action if wait else None
         if binding.kind == "ha_room":
-            self.open_home_assistant_room(binding, view)
+            if deck and view.room_dials is not None:
+                validate_entity(binding.kind, binding.value)
+                self.select_inline_room(view, view.room_dials, binding.value)
+            else:
+                self.open_home_assistant_room(binding, view)
             return None
         if binding.kind in CLAUDE_ACTIONS:
             delivery = self.run_claude_action(binding, view, panel=panel)
@@ -8633,14 +8731,18 @@ class MainWindow(Gtk.ApplicationWindow):
         if only is None and self.refresh_dial_hint is not None:
             self.refresh_dial_hint()
 
-    def key_status(self, address, binding, *, view=None):
+    def key_status(self, address, binding, *, device=None):
         if session := self.claude_binding_session(binding):
             return session.status
         if (binding is not None and binding.kind == "app"
                 and (status := self.plugins.application_monitor.status(binding.value)) is not None):
             return status
+        if (binding is not None and binding.kind == "ha_room" and device is not None
+                and (group := device.room_dials) is not None and group.target and not group.status
+                and binding.value.casefold() == group.target.casefold()):
+            return RoomStatus.SELECTED
         return (self.obs_monitor.status(binding) or self.twitch_modes.status(binding) or self.media.status(binding)
-                or self.plugins.key_status(address, binding, view=view))
+                or self.plugins.key_status(address, binding, view=device.sdk_id if device is not None else None))
 
     def live_key_alternate(self, binding):
         if binding is not None and binding.plugin_alternate is not None:
@@ -8773,7 +8875,7 @@ class MainWindow(Gtk.ApplicationWindow):
                            infobar=self.deck_infobar(device=view) if transport.layout.infobar else None,
                            dial_frames={index: self.dial_feedback(page, index, device=view, hardware=True)
                                         for index in range(transport.layout.dials)},
-                           key_statuses={address: self.key_status(address, binding, view=sdk_id)
+                           key_statuses={address: self.key_status(address, binding, device=view)
                                          for address, binding in page.keys.items()},
                            dial_statuses={index: self.plugins.dial_status(page, index, view=sdk_id)
                                           for index in range(transport.layout.dials)}, animated_only=animated_only)

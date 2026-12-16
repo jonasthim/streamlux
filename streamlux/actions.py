@@ -101,6 +101,7 @@ ACTIONS = {
     "ha_scene": ("Activate Home Assistant scene", "view-grid-symbolic", "mint", "Scene entity ID"),
     "ha_sensor": ("Home Assistant sensor", "utilities-system-monitor-symbolic", "mint", "Entity ID"),
     "ha_room": ("Open Home Assistant room", "folder-symbolic", "mint", "Area ID, name or dashboard room"),
+    "ha_room_channel": ("Home Assistant room channel", "display-brightness-symbolic", "mint", "Default room (optional)"),
     "ha_room_toggle": ("Toggle Home Assistant room", "system-switch-user-symbolic", "mint", "Area ID, name or dashboard room"),
     "claude_session": ("Open Claude Code session", "utilities-terminal-symbolic", "iris", "Session ID (optional)"),
     "claude_continue": ("Open waiting Claude Code session", "go-next-symbolic", "iris", ""),

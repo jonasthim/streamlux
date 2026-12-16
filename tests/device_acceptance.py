@@ -551,6 +551,8 @@ def exercise_native_controls(win, deck, wait_until):
                                                            for line, _ in win.activity))
     assert win.deck_page is origin
 
+    exercise_inline_rooms(win, deck, origin, wait_until)
+
     question = "Which branch should have the release build and the changes to the deployment notes?"
     session = ClaudeSession("30458b02-a38e-4e78-9ff2-b2b1ef349070", "Release work", "/tmp",
                             "Waiting", question, 12, 0, ((123, "fixture"),))
@@ -664,6 +666,115 @@ def exercise_native_controls(win, deck, wait_until):
         origin.keys["0,0"] = old_binding
     win.sync_deck_controls()
     print("Native controls exercised media scrub, room dials, light sequences, Claude session selection, navigation and power confirmation")
+
+
+def exercise_inline_rooms(win, deck, origin, wait_until):
+    from streamlux.action_status import RoomStatus
+    from streamlux.model import Binding, Page
+
+    hub = win.home_assistant
+    rooms = {
+        "Office": {"light.desk": "Desk lamp", "switch.monitor": "Monitor", "light.shelf": "Shelf lamp"},
+        "Hall": {"light.entry": "Entry lamp"},
+    }
+    reads, commands = [], []
+    office = Binding("ha_room", "Office", "card:office")
+    hall = Binding("ha_room", "Hall", "card:hall")
+    navigation = Binding("page", value=origin.id)
+    page = Page("Room dials", keys={"0,0": office, "1,0": hall, "2,0": navigation}, dials={
+        "0:press": Binding("ha_room_channel", value=office.value),
+        "1:press": Binding("volume", value="5"),
+        "2:press": Binding("ha_room", "Open Home Assistant room", office.value),
+    })
+    win.profile.pages.append(page)
+    view = win.deck_view
+    turn, push = SimpleNamespace(name="TURN"), SimpleNamespace(name="PUSH")
+
+    def select(index):
+        deck.key_callback(deck, index, True)
+        deck.key_callback(deck, index, False)
+
+    def reply(index):
+        reads[index][0](rooms, None)
+
+    def dial(index):
+        return win.deck_controls(view, win.deck_profile, win.deck_page).dial_binding(index, "press")
+
+    with (patch.object(hub, "rooms", side_effect=lambda done, *, available: reads.append((done, available))),
+          patch.object(hub, "observe"),
+          patch.object(hub, "request", side_effect=lambda payload, done, **_: commands.append((payload, done))),
+          patch.object(hub, "url", "http://127.0.0.1"), patch.object(hub, "token", "fixture")):
+        win.choose_page(page)
+        wait_until(lambda: len(reads) == 1)
+        assert dial(0) is None and dial(2) is None and dial(1) is page.dials["1:press"]
+        reply(0)
+        assert win.deck_page is page and win.mixer is None
+        assert dial(0).value == "light.desk" and dial(2).value == "switch.monitor"
+        assert win.key_status("0,0", office, device=view) is RoomStatus.SELECTED
+        assert not commands
+        win.open_control_panel()
+        panel = win.panel
+        wait_until(lambda: panel.get_mapped() and panel.dial_feedback.get(0)
+                   and "Desk lamp" in panel.dial_feedback[0][0].get_tooltip_text())
+        first_frame = panel.dial_feedback[0][1].frame
+        initial_strip = deck.strip
+
+        deck.touch_callback(deck, SimpleNamespace(name="DRAG"), {"x": 180, "x_out": 40})
+        wait_until(lambda: dial(0).value == "light.shelf" and dial(2) is None
+                   and deck.strip != initial_strip and panel.dial_feedback[0][1].frame != first_frame)
+        assert win.deck_page is page
+        win.panel_dial_touch(panel, 0, (45, 93), hold=False)
+        wait_until(lambda: dial(0).value == "light.desk")
+        win.panel_dial_touch(panel, 2, (80, 46), hold=False)
+        wait_until(lambda: len(commands) == 1)
+        assert commands[0][0]["service"] == "toggle" and commands[0][0]["target"] == {"entity_id": "switch.monitor"}
+        commands[0][1](None, None)
+
+        deck.dial_callback(deck, 0, push, True)
+        select(1)
+        wait_until(lambda: len(reads) == 2 and dial(0) is None)
+        select(0)
+        wait_until(lambda: len(reads) == 3)
+        assert not reads[1][1]() and reads[2][1]()
+        reply(2)
+        reply(1)
+        deck.dial_callback(deck, 0, push, False)
+        assert dial(0).value == "light.desk" and len(commands) == 1
+        select(1)
+        wait_until(lambda: len(reads) == 4)
+        reply(3)
+        assert dial(0).value == "light.entry" and dial(2) is None
+        assert win.key_status("1,0", hall, device=view) is RoomStatus.SELECTED
+        assert win.key_status("0,0", office, device=view) is None
+        assert win.deck_page is page and win.mixer is None
+
+        for ticks, expected in ((2, 20), (-1, -10)):
+            count = len(commands)
+            deck.dial_callback(deck, 0, turn, ticks)
+            wait_until(lambda: len(commands) == count + 1)
+            assert commands[-1][0]["target"] == {"entity_id": "light.entry"}
+            assert commands[-1][0]["service_data"] == {"brightness_step_pct": expected}
+            commands[-1][1](None, None)
+        deck.touch_callback(deck, SimpleNamespace(name="LONG"), {"x": 85, "y": 45})
+        wait_until(lambda: len(commands) == 4)
+        assert commands[-1][0]["service_data"] == {"brightness_pct": 100}
+        commands[-1][1](None, None)
+
+        select(0)
+        wait_until(lambda: len(reads) == 5)
+        select(2)
+        wait_until(lambda: win.deck_page is origin)
+        assert not reads[4][1]()
+        reply(4)
+        assert view.room_dials is None
+        win.choose_page(page)
+        wait_until(lambda: len(reads) == 6)
+        reply(5)
+        assert dial(0).value == "light.entry" and len(commands) == 4
+        win.close_control_panel(panel)
+        win.choose_page(origin)
+        win.profile.pages.remove(page)
+    print("Room dials changed in place, paged, and ignored late room lookups")
 
 
 def main():

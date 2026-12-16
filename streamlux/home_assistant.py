@@ -19,9 +19,10 @@ from .storage import atomic_file
 
 ENTITY_SWITCH_SERVICES = {"ha_toggle": "toggle", "ha_on": "turn_on", "ha_off": "turn_off"}
 ENTITY_STATE_ACTIONS = {*ENTITY_SWITCH_SERVICES, "ha_brightness", "ha_cycle", "ha_sensor"}
-HA_ACTIONS = (*ENTITY_SWITCH_SERVICES, "ha_brightness", "ha_cycle", "ha_scene", "ha_sensor", "ha_room", "ha_room_toggle")
-HA_CONTROL_ACTIONS = tuple(kind for kind in HA_ACTIONS if kind != "ha_room")
-ROOM_ACTIONS = {"ha_room", "ha_room_toggle"}
+HA_ACTIONS = (*ENTITY_SWITCH_SERVICES, "ha_brightness", "ha_cycle", "ha_scene", "ha_sensor",
+              "ha_room", "ha_room_toggle", "ha_room_channel")
+HA_CONTROL_ACTIONS = tuple(kind for kind in HA_ACTIONS if kind not in {"ha_room", "ha_room_channel"})
+ROOM_ACTIONS = {"ha_room", "ha_room_toggle", "ha_room_channel"}
 ROOM_DOMAINS = {"light", "switch"}
 CONTROL_DOMAINS = {kind: ROOM_DOMAINS | {"fan", "input_boolean"} for kind in ENTITY_SWITCH_SERVICES}
 CONTROL_DOMAINS.update(ha_brightness={"light"}, ha_cycle={"light"}, ha_scene={"scene"})
@@ -52,7 +53,7 @@ def entity_domain(value):
 
 def validate_entity(kind, value):
     if kind in ROOM_ACTIONS:
-        if not value.strip():
+        if not value.strip() and kind != "ha_room_channel":
             raise ValueError("Enter an area ID, area name, or dashboard room title")
         return
     domain = entity_domain(value)

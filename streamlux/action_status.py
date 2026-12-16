@@ -76,6 +76,14 @@ class LauncherStatus(Enum):
         return True
 
 
+class RoomStatus(Enum):
+    SELECTED = "Room selected"
+
+    @property
+    def active(self):
+        return True
+
+
 class MediaControlStatus(Enum):
     MUTED = "Player muted"
     AUDIBLE = "Player volume on"
@@ -105,7 +113,7 @@ class ClaudeStatus(Enum):
         return {ClaudeStatus.WAITING: "#efa3d7", ClaudeStatus.WORKING: "#ffc465"}.get(self, "#b2b7c3")
 
 
-LIVE_STATUSES = (ObsStatus, TwitchStatus, PlaybackStatus, LauncherStatus, MediaControlStatus, ClaudeStatus)
+LIVE_STATUSES = (ObsStatus, TwitchStatus, PlaybackStatus, LauncherStatus, RoomStatus, MediaControlStatus, ClaudeStatus)
 
 
 @lru_cache(maxsize=32)
