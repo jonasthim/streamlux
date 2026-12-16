@@ -738,7 +738,8 @@ def exercise_inline_claude(win, deck, origin, wait_until, waiting):
     working = replace(waiting, identity="plateau", title="Working fixture", state="Working", question="")
     idle = replace(working, identity="junction", title="Idle fixture", state="Idle")
     saved = replace(waiting, identity="archive", title="Saved fixture", processes=())
-    page = Page("Session dials", keys={"0,0": Binding("claude_usage"), "1,0": Binding("page", value=origin.id)}, dials={
+    session_key = Binding("claude_session", "Session 1", settings={"claude_slot": 1, "claude_running_only": True})
+    page = Page("Session dials", keys={"0,0": session_key, "1,0": Binding("page", value=origin.id)}, dials={
         "0:press": Binding("claude_session_channel"),
         "1:press": Binding("volume", value="5"),
         "2:press": Binding("claude_rack", "Open Claude Code sessions"),
@@ -764,6 +765,9 @@ def exercise_inline_claude(win, deck, origin, wait_until, waiting):
         panel = win.panel
         wait_until(lambda: panel.get_mapped() and panel.dial_feedback.get(0)
                    and waiting.question in panel.dial_feedback[0][0].get_tooltip_text())
+        win.claude_sessions.sessions = (working, saved, idle, waiting)
+        win.refresh_claude_sessions()
+        assert dial(0).value == waiting.identity and dial(2).value == working.identity
         strip = deck.strip
         deck.touch_callback(deck, SimpleNamespace(name="DRAG"), {"x": 180, "x_out": 40})
         wait_until(lambda: dial(0).value == idle.identity and deck.strip != strip)
@@ -782,7 +786,20 @@ def exercise_inline_claude(win, deck, origin, wait_until, waiting):
         win.claude_sessions.sessions = (replace(waiting, processes=()), working, idle)
         win.refresh_claude_sessions()
         pending.pop()(win.claude_sessions.sessions)
-        assert focus.call_count == 1 and dial(0).value == working.identity
+        assert focus.call_count == 1 and dial(0) is None and dial(2).value == working.identity
+
+        newcomer = replace(working, identity="concourse", title="New fixture")
+        win.claude_sessions.sessions = (newcomer, working, idle)
+        win.refresh_claude_sessions()
+        assert dial(0).value == newcomer.identity and win.claude_binding_session(session_key) is newcomer
+        deck.key_callback(deck, 0, True)
+        deck.key_callback(deck, 0, False)
+        wait_until(lambda: len(pending) == 1)
+        replacement = replace(newcomer, identity="platform", title="Replacement fixture")
+        win.claude_sessions.sessions = (replacement, idle, working)
+        win.refresh_claude_sessions()
+        pending.pop()(win.claude_sessions.sessions)
+        assert focus.call_count == 1 and dial(0).value == replacement.identity and dial(2).value == working.identity
 
         deck.key_callback(deck, 1, True)
         deck.key_callback(deck, 1, False)
