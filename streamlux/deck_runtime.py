@@ -68,6 +68,7 @@ class DeckRuntime:
     mixer: object = None
     folder_return: FolderReturn = field(default_factory=FolderReturn)
     pinned_folder_origins: dict[tuple[str, str], str] = field(default_factory=dict)
+    page_history: dict[str, list[str]] = field(default_factory=dict)
     panel_id: str = ""
 
     @property

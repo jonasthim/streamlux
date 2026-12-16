@@ -93,7 +93,7 @@ function closeWindows(ready) {
 }
 callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", closeWindows);
 """
-KWIN_FOCUS = KWIN_APPLICATION + """
+KWIN_FOCUS_WINDOW = """
 function focusWindow(ready) {
     if (!ready) return;
     try {
@@ -124,6 +124,37 @@ function focusWindow(ready) {
     }
 }
 callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", focusWindow);
+""".replace("@NO_WINDOW@", json.dumps(NO_WINDOW))
+KWIN_FOCUS = KWIN_APPLICATION + KWIN_FOCUS_WINDOW
+KWIN_FOCUS_SESSION = """
+function complete(message) {
+    callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Result", message);
+}
+function focusSession(ready) {
+    if (!ready) return;
+    try {
+        const [identity, title, pids] = @SESSION@;
+        const windows = workspace.windowList().filter(w => w.normalWindow);
+        const caption = w => String(w.caption || "").toLowerCase();
+        const exact = windows.filter(w => caption(w).includes(identity));
+        const owned = windows.filter(w => pids.includes(w.pid));
+        const titles = windows.filter(w => title.length >= 4
+            && caption(w).includes(title) && (owned.includes(w) || caption(w).includes("claude")));
+        const named = exact.length ? exact : titles;
+        const preferred = named.filter(w => owned.includes(w));
+        const matches = preferred.length ? preferred : exact.length ? exact : owned.length ? owned : titles;
+        if (matches.length !== 1) {
+            complete(@NO_WINDOW@);
+            return;
+        }
+        matches[0].minimized = false;
+        workspace.activeWindow = matches[0];
+        complete("");
+    } catch (error) {
+        complete("KDE could not bring the Claude Code session forward. " + String(error));
+    }
+}
+callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Ready", focusSession);
 """.replace("@NO_WINDOW@", json.dumps(NO_WINDOW))
 
 
@@ -320,8 +351,9 @@ def service_missing(error):
 
 def request_gnome(bus, display, method, argument, request):
     display_name = display.get_name()
-    parameters = GLib.Variant("(ss)", (display_name, argument))
-    if method in {"CloseWindows", "FocusApplication"}:
+    if method == "PlaceWindow":
+        parameters = GLib.Variant("(ss)", (display_name, argument))
+    else:
         control = Path(GLib.get_user_runtime_dir()) / f"streamlux-window-{Path(display_name).name}.token"
         try:
             token = control.read_text(encoding="ascii")
@@ -329,15 +361,25 @@ def request_gnome(bus, display, method, argument, request):
             if method == "FocusApplication":
                 GLib.idle_add(request.finish, NO_WINDOW)
                 return
+            if method == "FocusClaudeSession":
+                raise ValueError("Install or reload Streamlux App Profiles in GNOME to focus this Claude Code session") from error
             raise ValueError("Install or reload the Streamlux GNOME integration to close windows") from error
-        parameters = GLib.Variant("(sss)", (display_name, argument, token))
+        if method == "FocusClaudeSession":
+            identity, title, pids = argument
+            parameters = GLib.Variant("(ssssau)", (display_name, token, identity, title, pids))
+        else:
+            parameters = GLib.Variant("(sss)", (display_name, argument, token))
 
     def received(connection, result):
         try:
             error, = connection.call_finish(result).unpack()
         except GLib.Error as failure:
-            error = (NO_WINDOW if method == "FocusApplication" and service_missing(failure)
-                     else "Install or reload the Streamlux GNOME integration for window controls")
+            if method == "FocusApplication" and service_missing(failure):
+                error = NO_WINDOW
+            elif method == "FocusClaudeSession" and service_missing(failure):
+                error = "Install or reload Streamlux App Profiles in GNOME to focus this Claude Code session"
+            else:
+                error = "Install or reload the Streamlux GNOME integration for window controls"
         request.report(error or None)
 
     bus.call(GNOME_SHELL, "/dev/streamlux/GnomeFocus", GNOME_FOCUS, method,
@@ -484,6 +526,18 @@ class WindowActions:
                                  fallback=launch, available=available)
         launch()
         return None
+
+    def focus_session(self, identity, title, launch, *, pids=(), available=None):
+        if "wayland" not in type(self.display).__name__.casefold():
+            return None
+        if is_gnome_wayland(self.display):
+            if not pids:
+                return None
+            return self._wayland("FocusClaudeSession", (identity, title, list(pids)), "",
+                                 fallback=launch, available=available)
+        data = json.dumps([identity.lower(), title.lower(), list(pids)]).replace("@", "\\u0040")
+        return self._wayland("", "", KWIN_FOCUS_SESSION.replace("@SESSION@", data),
+                             fallback=launch, available=available)
 
     def _request(self, **options):
         request = WindowRequest(self.active.discard, **options)

@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -15,6 +17,30 @@ const rect = w.frameGeometry;
 callDBus(@BUS@, @PATH@, "dev.streamlux.WindowPlacement", "Result",
     JSON.stringify([rect.x, rect.y, rect.width, rect.height]));
 """
+GNOME_TARGET = "dev.streamlux.QaLayout"
+GNOME_OTHER = "dev.streamlux.QaOtherSession"
+GNOME_CHILD = "dev.streamlux.QaIndependentSession"
+
+
+def set_gnome_window_id(window, identity):
+    import gi
+
+    gi.require_version("GdkWayland", "4.0")
+    from gi.repository import GdkWayland
+
+    GdkWayland.WaylandToplevel.set_application_id(window.get_surface(), identity)
+
+
+def gnome_focused(identity):
+    from streamlux.foreground import GNOME_FOCUS, GNOME_FOCUS_PATH, GNOME_SHELL
+    from streamlux.ui import Gio, GLib
+
+    connection = Gio.bus_get_sync(Gio.BusType.SESSION)
+    _, desktop, window_class = connection.call_sync(
+        GNOME_SHELL, GNOME_FOCUS_PATH, GNOME_FOCUS, "GetFocus", None,
+        GLib.VariantType.new("(sss)"), Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
+    ).unpack()
+    return identity.casefold() in {desktop.removesuffix(".desktop").casefold(), window_class.casefold()}
 
 
 def main():
@@ -25,6 +51,107 @@ def main():
     sys.path.insert(0, str(args.payload.resolve()))
     with tempfile.TemporaryDirectory(prefix="streamlux-window-") as directory:
         exercise(Path(directory), args.desktop)
+
+
+def exercise_session_focus(win, target, wait_until, directory, desktop):
+    child_script = """
+import sys
+from pathlib import Path
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+window = Gtk.Window(title="Independent focus fixture", default_width=300, default_height=150)
+window.connect("notify::is-active", lambda window, _: Path(sys.argv[1]).touch() if window.is_active() else None)
+def mapped(window):
+    if sys.argv[3]:
+        gi.require_version("GdkWayland", "4.0")
+        from gi.repository import GdkWayland
+        GdkWayland.WaylandToplevel.set_application_id(window.get_surface(), sys.argv[3])
+    Path(sys.argv[2]).touch()
+
+window.connect("map", mapped)
+window.present()
+GLib.MainLoop().run()
+"""
+    marker = directory / "other-window-focused"
+    mapped = directory / "other-window-mapped"
+    child = subprocess.Popen([sys.executable, "-I", "-c", child_script, str(marker), str(mapped),
+                              GNOME_CHILD if desktop == "gnome" else ""])
+    identity = "30458b02-a38e-4e78-9ff2-b2b1ef349070"
+    fallback = []
+
+    def request_focus(title):
+        results = []
+        request = win.window_actions.focus_session(
+            identity, title, lambda: fallback.append(True), pids=(os.getpid(),),
+        )
+        request.callback = results.append
+        wait_until(lambda: bool(results))
+        assert results == [None], results
+
+    try:
+        if desktop == "gnome":
+            wait_until(mapped.is_file)
+            results = []
+            request = win.window_actions.focus_session(
+                identity, "Independent focus fixture", lambda: fallback.append(True), pids=(child.pid,),
+            )
+            request.callback = results.append
+            wait_until(lambda: bool(results))
+            assert results == [None] and not fallback, (results, fallback)
+            wait_until(lambda: gnome_focused(GNOME_CHILD))
+        else:
+            wait_until(lambda: marker.is_file() and not target.is_active())
+        request_focus("No matching caption")
+        wait_until(lambda: gnome_focused(GNOME_TARGET) if desktop == "gnome" else target.is_active())
+        assert not fallback
+        print(f"{desktop}: raised the window by its owning process while an independent window had focus")
+        if desktop == "gnome":
+            from streamlux.claude_sessions import ClaudeSession
+            from streamlux.model import Binding
+            from streamlux.ui import GLib, Gtk
+
+            other = Gtk.Window(application=win.get_application(), title="Other window from the same process",
+                               default_width=280, default_height=130)
+            try:
+                other.present()
+                wait_until(other.get_mapped)
+                set_gnome_window_id(other, GNOME_OTHER)
+                request_focus(other.get_title())
+                wait_until(lambda: gnome_focused(GNOME_OTHER))
+                blocked = subprocess.run(
+                    ["gdbus", "call", "--session", "--dest", "org.gnome.Shell", "--object-path",
+                     "/dev/streamlux/GnomeFocus", "--method", "dev.streamlux.GnomeFocus.FocusClaudeSession",
+                     os.environ["WAYLAND_DISPLAY"], "wrong-token", identity, target.get_title(), f"[{os.getpid()}]"],
+                    check=True, capture_output=True, text=True, timeout=4,
+                )
+                assert "did not allow the Claude Code focus request" in blocked.stdout
+                assert gnome_focused(GNOME_OTHER)
+                request_focus("No matching caption")
+                assert fallback == [True] and gnome_focused(GNOME_OTHER)
+
+                session = ClaudeSession(identity, target.get_title(), str(directory), "Waiting", "", 0, 0)
+                def refresh_sessions(done=None):
+                    if done is not None:
+                        GLib.idle_add(lambda: done((session,)) or GLib.SOURCE_REMOVE)
+
+                with (patch.object(win.claude_sessions, "sessions", (session,)),
+                      patch.object(win.claude_sessions, "refresh", side_effect=refresh_sessions),
+                      patch("streamlux.ui.session_pids", return_value=(os.getpid(),))):
+                    win.trigger(Binding("claude_session", value=identity), 1)
+                    wait_until(lambda: gnome_focused(GNOME_TARGET) and not win.window_actions.active)
+                target.minimize()
+                wait_until(lambda: not gnome_focused(GNOME_TARGET))
+                request_focus(target.get_title())
+                wait_until(lambda: gnome_focused(GNOME_TARGET))
+                assert fallback == [True]
+                assert win.window_actions.focus_session(identity, target.get_title(), lambda: None) is None
+                print("gnome: rejected an invalid token, resolved shared ownership, and restored the minimized target")
+            finally:
+                other.destroy()
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
 
 
 def exercise(directory, desktop):
@@ -69,7 +196,20 @@ def exercise(directory, desktop):
     target = Gtk.Window(application=app, title="Window Placement Fixture", decorated=False,
                         default_width=360, default_height=240)
     target.present()
-    wait_until(lambda: target.get_mapped() and target.is_active())
+    if desktop == "gnome":
+        wait_until(target.get_mapped)
+        set_gnome_window_id(target, GNOME_TARGET)
+        activated = []
+        request = win.window_actions.focus_session(
+            "30458b02-a38e-4e78-9ff2-b2b1ef349070", target.get_title(), lambda: activated.append("missing"),
+            pids=(os.getpid(),),
+        )
+        request.callback = activated.append
+        wait_until(lambda: bool(activated))
+        assert activated == [None], activated
+        wait_until(lambda: gnome_focused(GNOME_TARGET))
+    else:
+        wait_until(lambda: target.get_mapped() and target.is_active())
     display = target.get_display()
     monitor = display.get_monitor_at_surface(target.get_surface())
     area = monitor.get_workarea() if desktop == "x11" else monitor.get_geometry()
@@ -137,6 +277,8 @@ def exercise(directory, desktop):
     if desktop != "gnome":
         wait_until(lambda: abs(position() - area.x) <= 1)
     print(f"{desktop}: placed a focused GTK window on both halves and maximized it twice")
+    if desktop in {"gnome", "kde"}:
+        exercise_session_focus(win, target, wait_until, directory, desktop)
     target.destroy()
     app.close_application()
 

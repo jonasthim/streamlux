@@ -1,6 +1,6 @@
 import unittest
 
-from streamlux.gestures import DOUBLE_PRESS_MS, HOLD_MS, KeyGestures
+from streamlux.gestures import DOUBLE_PRESS_MS, HOLD_MS, SYSTEM_HOLD_CONFIRMED, SYSTEM_HOLD_MS, KeyGestures, PowerHold
 from streamlux.model import Binding
 from streamlux.obs_compat import OBS_OUTPUT_HOLD, OBS_OUTPUT_HOLD_MS, obs_output_hold
 
@@ -71,6 +71,41 @@ class GestureTest(unittest.TestCase):
         self.press(False)
         self.assertEqual(self.events, [("obs_stream", {OBS_OUTPUT_HOLD: False})])
         self.assertTrue(obs_output_hold(self.binding.kind, self.binding.settings))
+
+    def test_power_actions_wait_for_release_after_a_complete_hold(self):
+        self.binding = Binding("session_shutdown", settings={"system_hold": True})
+        self.gestures.dispatch = lambda action, *_: self.events.append(action)
+        self.tap()
+        self.press(True)
+        self.fire(SYSTEM_HOLD_MS)
+        self.gestures.cancel()
+        self.press(False)
+        self.assertEqual(self.events, [])
+        self.press(True)
+        self.fire(SYSTEM_HOLD_MS)
+        self.assertEqual(self.events, [])
+        self.press(False)
+        self.assertEqual(len(self.events), 1)
+        self.assertIs(self.events[0].settings["system_hold"], SYSTEM_HOLD_CONFIRMED)
+
+    def test_power_progress_displays_the_grace_period_and_clears_on_cancel(self):
+        readings = []
+        time_us = 0
+        self.gestures.clock = lambda: time_us
+        self.gestures.power_changed = lambda: readings.append(self.gestures.power_holds())
+        self.binding = Binding("session_restart")
+        self.press(True)
+        self.assertEqual(readings[-1], {"0,0": PowerHold(0, False)})
+        time_us = SYSTEM_HOLD_MS * 500
+        self.assertEqual(self.gestures.power_holds(), {"0,0": PowerHold(50, False)})
+        time_us = SYSTEM_HOLD_MS * 1000
+        self.assertEqual(self.gestures.power_holds(), {"0,0": PowerHold(99, False)})
+        self.fire(SYSTEM_HOLD_MS)
+        self.assertEqual(readings[-1], {"0,0": PowerHold(100, True)})
+        self.gestures.cancel_key("0,0")
+        self.assertEqual(readings[-1], {})
+        self.press(False)
+        self.assertEqual(self.events, [])
 
     def test_application_tap_and_hold_share_the_reassigned_desktop_entry(self):
         target = "dev.streamlux.QaClose.desktop"

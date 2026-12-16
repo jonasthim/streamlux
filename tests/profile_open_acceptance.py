@@ -221,6 +221,12 @@ def test_editor(app, entry, launcher, profile, backup, bundle, original_profiles
         picker.search.set_text("adjust volume")
         picker.search.emit("activate")
         assert picker.choices[picker.get_selected()].name == "Adjust volume"
+        picker.search.set_text("spotify album cover")
+        picker.search.emit("activate")
+        assert picker.choices[picker.get_selected()].name == "Album artwork"
+        picker.search.set_text("spotify deck")
+        picker.search.emit("activate")
+        assert picker.choices[picker.get_selected()].name == "Open media controls"
         picker.search.set_text("picker fixture key")
         picker.search.emit("activate")
         selected = picker.choices[picker.get_selected()]

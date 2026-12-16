@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from gi.repository import Gdk, GObject, Gtk, Pango
 
-from .actions import ACTION_CATEGORIES, ACTION_CATEGORY, ACTIONS
+from .actions import ACTION_CATEGORIES, ACTION_CATEGORY, ACTIONS, MEDIA_PLAYER_ACTIONS
 
 
 @dataclass(frozen=True)
@@ -22,7 +22,16 @@ def action_choice(kind, action, name, plugins):
     if kind == "plugin" and (plugin := plugins.actions.get(action)) is not None:
         return ActionChoice(name, icon, plugin.category or plugin.name, f"{plugin.name} {action} plugin", plugin.identity)
     category = ACTION_CATEGORY.get(kind, "" if kind == "empty" else "Imported actions")
-    return ActionChoice(name, icon, category, f"{kind.replace('_', ' ')} {action}")
+    keywords = f"{kind.replace('_', ' ')} {action}"
+    if kind in (*MEDIA_PLAYER_ACTIONS, "media_rack"):
+        keywords += " Spotify MPRIS"
+    if kind == "media_rack":
+        keywords += " Deck"
+    if kind == "media_cover":
+        keywords += " album cover art"
+    if kind == "audio_mixer":
+        keywords += " Volume Deck Plus per-app volume"
+    return ActionChoice(name, icon, category, keywords)
 
 
 def action_face(choice, *, title=None, tooltip=False):
@@ -169,10 +178,15 @@ class ActionPicker(Gtk.Box):
         return False
 
     def _first_visible(self):
+        query = self.search.get_text().strip().casefold()
+        first = None
         for heading, buttons in self.groups:
             if heading is not None and not (heading.get_visible() and heading.get_expanded()):
                 continue
             for index, row, _ in buttons:
                 if row.get_visible():
-                    return index, row
-        return None
+                    if self.choices[index].name.casefold() == query:
+                        return index, row
+                    if first is None:
+                        first = index, row
+        return first

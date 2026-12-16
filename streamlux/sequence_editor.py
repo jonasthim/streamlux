@@ -8,7 +8,7 @@ from .action_picker import ActionPicker, action_choice
 from .actions import (
     ACTIONS,
     APPLICATION_ACTIONS,
-    PLAYBACK_ACTIONS,
+    MEDIA_PLAYER_ACTIONS,
     TEXT_ACTIONS,
     brightness_percent,
     signed_step,
@@ -17,11 +17,13 @@ from .applications import ApplicationField, ApplicationFocusField
 from .audio_devices import AUDIO_KINDS
 from .audio_editor import AudioField
 from .browser_editor import BrowserField
+from .home_assistant import HA_CONTROL_ACTIONS, ROOM_ACTIONS, validate_entity
 from .key_macro import KEY_MACRO
 from .key_macro_editor import MacroField
 from .keyboard import parse as parse_shortcut
 from .layout_editor import WindowLayoutPicker
 from .media_editor import MediaPlayerField
+from .media_players import media_step
 from .model import KEY_GESTURES, MAX_STEPS, Binding
 from .obs import OBS_TARGETS
 from .obs_editor import ClassicObsTargetField, ObsSceneReturnField, ObsSourceField
@@ -140,6 +142,18 @@ class SequenceEditor(Gtk.Dialog):
             row.append(audio)
             media = MediaPlayerField(self.owner.media, binding.settings)
             row.append(media)
+            home_target = Gtk.Button(css_classes=["quiet"], halign=Gtk.Align.START)
+            home_target.connect("clicked", lambda _, entry=value, combo=pick, available=actions:
+                                self.owner.choose_home_assistant_target(entry, available[combo.get_selected()][0]))
+            row.append(home_target)
+            ha_brightness = Gtk.Box(spacing=8)
+            ha_brightness.append(Gtk.Label(label="Brightness step (%)", xalign=0))
+            ha_step = Gtk.SpinButton.new_with_range(1, 100, 1)
+            ha_step.update_property([Gtk.AccessibleProperty.LABEL], ["Brightness step (%)"])
+            amount = binding.settings.get("ha_step")
+            ha_step.set_value(amount if type(amount) is int and 1 <= amount <= 100 else 10)
+            ha_brightness.append(ha_step)
+            row.append(ha_brightness)
             layout = WindowLayoutPicker(binding.value)
             row.append(layout)
             obs_source = ObsSourceField(self.owner, binding)
@@ -209,7 +223,7 @@ class SequenceEditor(Gtk.Dialog):
                            text_field=text, macro_field=macro,
                            browser_field=browser, tutorial_field=tutorial,
                            scroll_field=scroll, sound_field=sound, audio_field=audio, media_field=media,
-                           layout_field=layout, files=path_buttons,
+                           layout_field=layout, files=path_buttons, home_picker=home_target, home_step=ha_brightness,
                            source_caption=original_caption, source=original, switch=profile_switch, sleep=sleep_deck,
                            panel=toggle_panel,
                            plugin_box=plugin_fields, plugin_input=plugin_settings, previous=binding,
@@ -234,7 +248,10 @@ class SequenceEditor(Gtk.Dialog):
                 audio_field.set_visible(kind in AUDIO_KINDS)
                 if kind in AUDIO_KINDS:
                     audio_field.set_application(kind == "audio_app")
-                media_field.set_visible(kind in PLAYBACK_ACTIONS)
+                media_field.set_visible(kind in MEDIA_PLAYER_ACTIONS)
+                home_picker.set_visible(kind in HA_CONTROL_ACTIONS)
+                home_picker.set_label("Choose room" if kind in ROOM_ACTIONS else "Choose entity")
+                home_step.set_visible(kind == "ha_brightness")
                 layout_field.set_visible(kind == "window_layout")
                 source_picker.set_visible(kind == "obs_source")
                 obs_picker.set_visible(kind in OBS_TARGETS)
@@ -266,16 +283,16 @@ class SequenceEditor(Gtk.Dialog):
             pick.connect("notify::selected", visibility)
             visibility()
             self.fields.append((binding, actions, pick, value, application, target, page_ids, wait, text, macro, sound, audio,
-                                media, scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post,
+                                media, ha_step, scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post,
                                 profile_switch, browser, tutorial, focus,
                                 sleep_deck, toggle_panel, state_picker, plugin_settings))
             self.rows.append(row)
 
     def read_steps(self, *, validate=False):
         steps = []
-        for (binding, actions, pick, value, application, target, page_ids, wait, text, macro, sound, audio, media, scroll, layout,
-             obs_source, obs_original, scene_return, tipeee, twitch, x_post, profile_switch, browser, tutorial, focus, sleep_deck,
-             toggle_panel, state_picker, plugin_settings) in self.fields:
+        for (binding, actions, pick, value, application, target, page_ids, wait, text, macro, sound, audio, media, ha_step,
+             scroll, layout, obs_source, obs_original, scene_return, tipeee, twitch, x_post, profile_switch, browser,
+             tutorial, focus, sleep_deck, toggle_panel, state_picker, plugin_settings) in self.fields:
             kind, action, name = actions[pick.get_selected()]
             argument = value.get_text()
             action_settings = {}
@@ -310,8 +327,20 @@ class SequenceEditor(Gtk.Dialog):
                 argument, action_settings = sound.read(validate=validate)
             elif kind in AUDIO_KINDS:
                 argument, action_settings = audio.read(validate=validate)
-            elif kind in PLAYBACK_ACTIONS:
-                argument, action_settings = "", media.read()
+            elif kind in MEDIA_PLAYER_ACTIONS:
+                action_settings = media.read()
+                if kind in {"media_seek", "media_volume"}:
+                    if validate:
+                        argument = str(media_step(kind, argument))
+                else:
+                    argument = ""
+            elif kind in HA_CONTROL_ACTIONS:
+                argument = argument.strip()
+                if validate:
+                    validate_entity(kind, argument)
+                if kind == "ha_brightness":
+                    ha_step.update()
+                    action_settings = {"ha_step": ha_step.get_value_as_int()}
             elif kind == "window_layout":
                 argument = layout.read(validate=validate)
             elif kind == "obs_source":

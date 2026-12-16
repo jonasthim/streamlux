@@ -21,6 +21,7 @@ from .classic_layout import (
     CLASSIC_X_POST,
     classic_scene_number,
 )
+from .home_assistant import HA_ACTIONS, validate_entity
 from .key_macro import CLASSIC_MACRO, KEY_MACRO, macro_events
 from .obs_compat import CLASSIC_OBS_REPLACEMENTS, OBS_INPUT_MUTE_STATES, ClassicObsTarget
 from .panel_target import MAIN_PANEL, panel_profile, panel_target
@@ -50,6 +51,11 @@ def application_setup(profile):
 
 def binding_setup(binding, group, profile, available, plugins, panels):
     kind, settings = binding.kind, binding.settings
+    if kind in HA_ACTIONS:
+        try:
+            validate_entity(kind, binding.value)
+        except ValueError as error:
+            return f"{str(error).rstrip('.')}."
     if kind == "unavailable":
         if binding.value == CLASSIC_FLASHBACK:
             seconds = settings.get("classic_flashback_seconds")

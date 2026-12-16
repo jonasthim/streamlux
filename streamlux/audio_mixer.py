@@ -7,6 +7,7 @@ from .model import Binding, Page, Profile
 MIXER_TITLE = "Application mixer"
 DEFAULT_MIXER_STEP = 5
 SYSTEM_VOLUME = "System volume"
+MICROPHONE = "Microphone"
 
 
 def mixer_step(settings):
@@ -15,8 +16,8 @@ def mixer_step(settings):
 
 
 def mixer_binding(target, title, operation, amount=""):
-    if target is None:
-        return Binding("audio_device", title, amount, settings={"audio_kind": "output", "audio_target": "",
+    if target in (None, "input"):
+        return Binding("audio_device", title, amount, settings={"audio_kind": target or "output", "audio_target": "",
                                                                 "audio_operation": operation})
     return Binding("audio_app", title, amount, settings={"audio_target": target, "audio_label": title,
                                                          "audio_operation": operation})
@@ -39,33 +40,36 @@ def key_groups(layout):
 
 
 class ApplicationMixer:
-    def __init__(self, *, include_system=False, step=DEFAULT_MIXER_STEP, active_only=False):
+    def __init__(self, *, include_system=False, include_microphone=False, step=DEFAULT_MIXER_STEP, active_only=False):
         self.profile = Profile(MIXER_TITLE)
         self.layout = None
         self.roster = {}
         self.status = None
         self.include_system = include_system
+        self.include_microphone = include_microphone
         self.step = str(step)
         self.active_only = active_only
         self.playing = frozenset() if active_only else None
+        self.solo = ""
 
-    def update(self, layout, applications, status, *, playing=()):
+    def update(self, layout, applications, status, *, playing=(), solo=""):
         # A slot keeps its app throughout the mixer session, including playback interruptions.
         playing = frozenset(playing) if self.active_only else None
         if playing is not None:
             applications = {key: info for key, info in applications.items() if key in playing}
         entries = sorted(applications.items(), key=lambda item: (item[1][0].casefold(), item[0]))
-        changed = (layout != self.layout or playing != self.playing
+        changed = (layout != self.layout or playing != self.playing or self.solo != solo
                    or any(self.roster.get(key) != info for key, info in entries))
         if not changed and (status == self.status or self.roster and not self.active_only):
             return False
         old_pages = self.profile.pages
         position = old_pages.index(self.profile.page)
         if self.layout is not None and layout != self.layout:
-            anchor = position * (len(key_groups(self.layout)) or 1)
-            position = anchor // (len(key_groups(layout)) or 1)
+            anchor = position * self.page_capacity(self.layout, len(key_groups(self.layout)) or 1)
+            position = anchor // self.page_capacity(layout, len(key_groups(layout)) or 1)
         self.layout, self.status = layout, status
         self.playing = playing
+        self.solo = solo
         self.roster.update(entries)
         pages = self.build_pages()
         for index, page in enumerate(pages):
@@ -85,17 +89,27 @@ class ApplicationMixer:
         compact = not groups and count >= 3
         labels = Counter(label for label, _ in self.roster.values())
         applications = [
-            (identity, f"{label} · {detail}" if labels[label] > 1 else label)
+            (identity, self.channel_title(identity, label, detail if labels[label] > 1 else ""))
             if self.playing is None or identity in self.playing else None
             for identity, (label, detail) in self.roster.items()
         ]
-        if self.include_system:
+        per_page = self.page_capacity(layout, capacity)
+        pinned = per_page < capacity
+        if not pinned and self.include_system:
             applications.insert(0, (None, SYSTEM_VOLUME))
-        total = max(1, (len(applications) + capacity - 1) // capacity)
+        if not pinned and self.include_microphone:
+            applications.append(("input", MICROPHONE))
+        total = max(1, (len(applications) + per_page - 1) // per_page)
         empty_page = self.status or ("No apps playing on this page" if any(applications) else "No apps playing audio")
         pages = []
         for position in range(total):
-            apps = applications[position * capacity:(position + 1) * capacity]
+            apps = applications[position * per_page:(position + 1) * per_page]
+            if pinned:
+                apps += [None] * (per_page - len(apps))
+                if self.include_microphone:
+                    apps.insert(0, ("input", MICROPHONE))
+                if self.include_system:
+                    apps.insert(len(apps) if self.include_microphone else 0, (None, SYSTEM_VOLUME))
             has_apps = any(apps)
             page = Page(f"{position + 1} of {total}" if has_apps else empty_page)
             previous = Binding("previous", "Previous apps") if position else Binding()
@@ -115,6 +129,8 @@ class ApplicationMixer:
                     identity, name = app
                     mute = mixer_binding(identity, name, "toggle")
                     if layout.dials:
+                        if mute.kind == "audio_app":
+                            mute.settings["mixer_hold_solo"] = True
                         self.set_key(page, keys[0], mute)
                         page.dials[f"{index}:press"] = mute
                         for mode in ("cw", "ccw"):
@@ -136,6 +152,14 @@ class ApplicationMixer:
                             self.set_key(page, key, binding)
             pages.append(page)
         return pages
+
+    def page_capacity(self, layout, slots):
+        fixed = int(self.include_system) + int(self.include_microphone)
+        return slots - fixed if layout.dials and fixed < slots else slots
+
+    def channel_title(self, identity, label, detail):
+        title = f"{label} · {detail}" if detail else label
+        return f"Solo · {title}" if identity == self.solo else title
 
     def set_key(self, page, index, binding):
         page.keys[self.layout.key_address_at(index)] = binding

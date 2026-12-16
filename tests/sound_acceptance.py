@@ -766,17 +766,28 @@ def exercise_mixer(work, win, wait_until):
         wpctl("set-mute", first_id, "0")
         deck.dial_callback(deck, 0, SimpleNamespace(name="TURN"), 2)
         wait_until(lambda: feedback("50%"))
+        volume_button, volume_preview = panel.dial_feedback[0]
+        wait_until(lambda: volume_preview.frame is not None and "50%" in volume_button.get_tooltip_text())
+        unmuted_frame = volume_preview.frame
+        unmuted_strip = deck.strip
         deck.touch_callback(deck, SimpleNamespace(name="SHORT"), {"x": 75, "y": 20})
         wait_until(lambda: feedback("Muted · 50%")
                    and panel.buttons[("dials", 0)].get_child().caption.get_label() == "Unmute")
+        wait_until(lambda: "Muted · 50%" in volume_button.get_tooltip_text()
+                   and volume_preview.frame != unmuted_frame and deck.strip != unmuted_strip)
         assert wpctl("get-volume", first_id) == "Volume: 0.50 [MUTED]"
 
         for tag in ("Apple", "Blue", "Cyan", "Gold"):
             playback.enter_context(player(tag))
         wait_until(lambda: win.deck_page.name == "1 of 2" and panel.pages["next"].get_sensitive())
         assert win.deck_page.dials["0:press"].settings["audio_target"] == first_target
-        press(7)
+        page_offset = 88 * 200 * 3
+        wait_until(lambda: "Mixer page 1 of 2" in volume_button.get_tooltip_text())
+        first_page = volume_preview.frame[page_offset:]
+        deck.touch_callback(deck, SimpleNamespace(name="DRAG"), {"x": 686, "y": 91, "x_out": 94, "y_out": 91})
         wait_until(lambda: win.deck_page.name == "2 of 2" and panel.title_text.get_label().endswith("2 of 2"))
+        assert "Mixer page 2 of 2" in volume_button.get_tooltip_text()
+        assert volume_preview.frame[page_offset:] != first_page
         second_target = win.deck_page.dials["0:press"].settings["audio_target"]
         assert second_target != first_target
         second_id = stream_id(second_target)
@@ -787,9 +798,31 @@ def exercise_mixer(work, win, wait_until):
 
         panel.pages["previous"].emit("clicked")
         wait_until(lambda: panel.title_text.get_label().endswith("1 of 2"))
+        assert volume_preview.frame[page_offset:] == first_page
+        apple = stream_id("id:org.streamlux.Apple")
+        blue = stream_id("id:org.streamlux.Blue")
+        wpctl("set-mute", apple, "0")
+        wpctl("set-mute", blue, "1")
+        deck.touch_callback(deck, SimpleNamespace(name="LONG"), {"x": 75, "y": 20})
+        wait_until(lambda: feedback("Solo · Player First") and "[MUTED]" in wpctl("get-volume", apple))
+        assert wpctl("get-volume", first_id) == "Volume: 0.50"
+        with player("Late"):
+            wait_until(lambda: "id:org.streamlux.Late" in win.audio_monitor.applications)
+            late = stream_id("id:org.streamlux.Late")
+            wait_until(lambda: "[MUTED]" in wpctl("get-volume", late))
+            panel.dial_touch(0, (75, 20), hold=True)
+            wait_until(lambda: not win.audio_devices.solo_target and "[MUTED]" not in wpctl("get-volume", late))
+            assert "[MUTED]" not in wpctl("get-volume", apple)
+            assert "[MUTED]" in wpctl("get-volume", blue)
+            assert wpctl("get-volume", first_id) == "Volume: 0.50 [MUTED]"
+
+        deck.touch_callback(deck, SimpleNamespace(name="LONG"), {"x": 75, "y": 20})
+        wait_until(lambda: feedback("Solo · Player First") and "[MUTED]" in wpctl("get-volume", apple))
         first.terminate()
         first.wait(timeout=5)
-        wait_until(lambda: feedback("No playback"))
+        wait_until(lambda: feedback("No playback") and not win.audio_devices.solo_target)
+        assert "[MUTED]" not in wpctl("get-volume", apple)
+        assert "[MUTED]" in wpctl("get-volume", blue)
         assert win.deck_page.dials["0:press"].settings["audio_target"] == first_target
         playback.enter_context(player("First"))
         wait_until(lambda: first_target in win.audio_monitor.applications)
@@ -797,8 +830,13 @@ def exercise_mixer(work, win, wait_until):
         wpctl("set-volume", renewed, "43%")
         wpctl("set-mute", renewed, "0")
         wait_until(lambda: feedback("43%"))
+        deck.touch_callback(deck, SimpleNamespace(name="LONG"), {"x": 75, "y": 20})
+        wait_until(lambda: win.audio_devices.solo_target == first_target and "[MUTED]" in wpctl("get-volume", apple))
         press(6)
         wait_until(lambda: win.mixer is None and win.deck_page is home and not panel.pages["back"].get_sensitive())
+        wait_until(lambda: not win.audio_devices.solo_target)
+        assert "[MUTED]" not in wpctl("get-volume", apple)
+        assert "[MUTED]" in wpctl("get-volume", blue)
         assert win.store.path.read_bytes() == workspace
 
     win.hardware.close()
@@ -822,6 +860,7 @@ def exercise_mixer(work, win, wait_until):
     assert win.store.path.read_bytes() == workspace
     panel.close()
     print("Application mixer discovered and paged playback apps, retained slots, routed USB and virtual input, and restored the profile")
+    print("Solo followed new playback streams and restored original mute states on hold, app exit, and mixer close")
 
 
 if __name__ == "__main__":

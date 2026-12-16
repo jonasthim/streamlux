@@ -14,7 +14,8 @@ class MediaPlayerField(Gtk.Button):
         self.connect("clicked", self.choose)
 
     def update_label(self):
-        self.set_label(f"Media player · {self.name or 'Automatic'}")
+        name = "Spotify" if self.name == "spotify" else self.name or "Automatic"
+        self.set_label(f"Media player · {name}")
 
     def choose(self, _button):
         owner = self.get_root()
@@ -22,17 +23,19 @@ class MediaPlayerField(Gtk.Button):
         dialog.add_css_class("streamlux")
         controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["dialog-body"])
         dialog.get_content_area().append(controls)
-        names = ["", *self.players.options()]
-        labels = ["Automatic", *names[1:]]
-        if self.name not in names:
-            names.append(self.name)
-            labels.append(f"{self.name} (unavailable)")
+        active = set(self.players.options())
+        names = ["", *sorted((active | {"spotify", self.name}) - {""}, key=str.casefold)]
+        labels = ["Automatic"]
+        for name in names[1:]:
+            label = "Spotify" if name == "spotify" else name
+            labels.append(label if name in active else f"{label} (unavailable)")
         picker = Gtk.DropDown.new_from_strings(labels)
         picker.set_selected(names.index(self.name))
         picker.update_property([Gtk.AccessibleProperty.LABEL], ["Media player"])
         controls.append(picker)
-        if len(names) == 1:
-            controls.append(Gtk.Label(label="Open a media player to choose it here.", wrap=True, xalign=0))
+        if not active:
+            controls.append(Gtk.Label(label="Start a media player to make it available for playback.",
+                                      wrap=True, xalign=0))
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL).add_css_class("quiet")
         dialog.add_button("Use player", Gtk.ResponseType.OK).add_css_class("accent")
 

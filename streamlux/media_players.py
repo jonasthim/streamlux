@@ -1,12 +1,14 @@
 """Discover and control MPRIS players on the desktop session bus."""
 
 import re
+from collections import deque
+from math import isfinite
 from time import monotonic
 
 from gi.repository import Gio, GLib
 
-from .action_status import PlaybackStatus
-from .actions import PLAYBACK_ACTIONS
+from .action_status import MediaControlStatus, PlaybackStatus
+from .actions import MEDIA_PLAY_PAUSE, PLAYBACK_ACTIONS
 
 NAMESPACE = "org.mpris.MediaPlayer2"
 PREFIX = NAMESPACE + "."
@@ -14,16 +16,58 @@ PLAYERCTLD = PREFIX + "playerctld"
 PLAYER_INTERFACE = NAMESPACE + ".Player"
 OBJECT_PATH = "/org/mpris/MediaPlayer2"
 DBUS = "org.freedesktop.DBus"
+PROPERTIES = DBUS + ".Properties"
 DBUS_PATH = "/org/freedesktop/DBus"
 TIMEOUT_MS = 3000
 METHODS = {"play": "PlayPause", "prev_track": "Previous", "next_track": "Next", "media_stop": "Stop"}
 CAPABILITIES = {"prev_track": "CanGoPrevious", "next_track": "CanGoNext"}
+REPEAT_MODES = ("None", "Playlist", "Track")
+REPEAT_STATUSES = dict(zip(REPEAT_MODES, (MediaControlStatus.REPEAT_OFF, MediaControlStatus.REPEAT_PLAYLIST,
+                                        MediaControlStatus.REPEAT_TRACK), strict=True))
+MEDIA_SETTINGS_ACTIONS = {"media_mute", "media_repeat", "media_shuffle"}
+MEDIA_LEGEND = ("Track", "Seek", "Volume", "Mode")
 PLAYBACK_STATES = {
     "Playing": PlaybackStatus.PLAYING,
     "Paused": PlaybackStatus.PAUSED,
     "Stopped": PlaybackStatus.STOPPED,
 }
-WATCHED_PROPERTIES = {"PlaybackStatus", "CanControl", "CanPlay", "CanPause", *CAPABILITIES.values()}
+WATCHED_PROPERTIES = {"PlaybackStatus", "CanControl", "CanPlay", "CanPause", "CanSeek", "Metadata",
+                      "LoopStatus", "Shuffle", "Volume", *CAPABILITIES.values()}
+
+
+def media_step(kind, value):
+    amount = int(value or 5)
+    if not 1 <= abs(amount) <= (600 if kind == "media_seek" else 100):
+        raise ValueError("Enter a nonzero step within the player's range")
+    return amount
+
+
+def player_operation(player, binding, direction, *, restore_volume=.5):
+    kind = binding.kind
+    if kind in MEDIA_PLAY_PAUSE:
+        kind = "play"
+    if not can_deliver(player, kind):
+        raise ValueError("The media player cannot perform this action")
+    if kind in METHODS:
+        return PLAYER_INTERFACE, METHODS[kind], None
+    if kind == "media_seek":
+        if property_value(player, "CanSeek") is not True:
+            raise ValueError("This player does not support seeking")
+        return PLAYER_INTERFACE, "Seek", GLib.Variant("(x)", (direction * media_step(kind, binding.value) * 1_000_000,))
+    if kind == "media_shuffle" and type(current := property_value(player, "Shuffle")) is bool:
+        name, signature, value = "Shuffle", "b", not current
+    elif kind == "media_repeat" and (current := property_value(player, "LoopStatus")) in REPEAT_MODES:
+        index = (REPEAT_MODES.index(current) + direction) % len(REPEAT_MODES)
+        name, signature, value = "LoopStatus", "s", REPEAT_MODES[index]
+    elif kind in {"media_volume", "media_mute"} and (current := volume_level(player)) is not None:
+        name, signature = "Volume", "d"
+        if kind == "media_mute":
+            value = 0.0 if current > 0 else restore_volume
+        else:
+            value = max(0.0, min(1.0, current + direction * media_step(kind, binding.value) / 100))
+    else:
+        raise ValueError("This player does not expose that control")
+    return PROPERTIES, "Set", GLib.Variant("(ssv)", (PLAYER_INTERFACE, name, GLib.Variant(signature, value)))
 
 
 def player_preference(settings):
@@ -39,6 +83,12 @@ def family(bus_name):
 def property_value(proxy, name):
     value = proxy.get_cached_property(name)
     return value.unpack() if value is not None else None
+
+
+def volume_level(player):
+    value = property_value(player, "Volume")
+    if type(value) in (float, int) and isfinite(value) and value >= 0:
+        return value
 
 
 def playback_state(proxy):
@@ -79,8 +129,12 @@ class MediaPlayers:
         self.lifetime = Gio.Cancellable.new()
         self.players = {}
         self.last_active = {}
+        self.positions = {}
+        self.position_requests = set()
         self.loading = {}
         self.requests = set()
+        self.property_queues = {}
+        self.muted_volumes = {}
 
     def start(self):
         Gio.bus_get(Gio.BusType.SESSION, self.lifetime, self.connected)
@@ -121,6 +175,8 @@ class MediaPlayers:
             request.cancel()
         if self.players.pop(name, None) is not None:
             self.last_active.pop(name, None)
+            self.positions.pop(name, None)
+            self.muted_volumes.pop(name, None)
             self.changed()
         if owner:
             self.add(name)
@@ -141,6 +197,8 @@ class MediaPlayers:
             if proxy is not None and proxy.get_name_owner() is not None:
                 self.players[name] = proxy
                 proxy.connect("g-properties-changed", self.properties_changed)
+                proxy.connect("g-signal", self.player_signal)
+                self.positions[name] = (property_value(proxy, "Position") or 0, monotonic())
                 self.changed()
 
         flags = Gio.DBusProxyFlags.DO_NOT_AUTO_START | Gio.DBusProxyFlags.GET_INVALIDATED_PROPERTIES
@@ -152,16 +210,27 @@ class MediaPlayers:
         if self.players.get(name) is proxy and WATCHED_PROPERTIES.intersection(names):
             if "PlaybackStatus" in names:
                 self.last_active[name] = monotonic()
+            values = changed.unpack()
+            if names.intersection({"Metadata", "PlaybackStatus"}):
+                position = values.get("Position", property_value(proxy, "Position"))
+                self.positions[name] = (position if type(position) is int else 0, monotonic())
+            self.changed()
+
+    def player_signal(self, proxy, _sender, signal, parameters):
+        name = proxy.get_name()
+        if signal == "Seeked" and self.players.get(name) is proxy:
+            position, = parameters.unpack()
+            self.positions[name] = (position, monotonic())
             self.changed()
 
     def options(self):
         return sorted({family(name) for name, player in self.players.items()
                        if name != PLAYERCTLD and player.get_name_owner()}, key=str.casefold)
 
-    def select(self, preference):
+    def select(self, preference, *, direct=False):
         if preference is None:
             return None
-        if preference == "" and (daemon := self.players.get(PLAYERCTLD)) is not None:
+        if not direct and preference == "" and (daemon := self.players.get(PLAYERCTLD)) is not None:
             if daemon.get_name_owner() and property_value(daemon, "CanControl") is True:
                 return daemon
         players = [player for name, player in self.players.items()
@@ -175,42 +244,206 @@ class MediaPlayers:
 
         return min(players, key=rank, default=None)
 
+    def binding_player(self, binding):
+        direct = binding.kind == "media_mute" or binding.settings.get("media_direct") is True
+        return self.select(player_preference(binding.settings), direct=direct)
+
     def status(self, binding):
-        if binding is not None and binding.kind in PLAYBACK_ACTIONS:
-            player = self.select(player_preference(binding.settings))
-            if player is not None and can_deliver(player, binding.kind):
+        if binding is None:
+            return None
+        kind = binding.kind
+        if kind in (*PLAYBACK_ACTIONS, *MEDIA_PLAY_PAUSE, *MEDIA_SETTINGS_ACTIONS):
+            player = self.binding_player(binding)
+            operation = "play" if kind in MEDIA_PLAY_PAUSE else kind
+            if player is None or not can_deliver(player, operation):
+                return PlaybackStatus.UNAVAILABLE
+            if kind == "media_mute":
+                if (volume := volume_level(player)) is not None:
+                    return MediaControlStatus.AUDIBLE if volume else MediaControlStatus.MUTED
+            elif kind == "media_shuffle":
+                if type(shuffle := property_value(player, "Shuffle")) is bool:
+                    return MediaControlStatus.SHUFFLE_ON if shuffle else MediaControlStatus.SHUFFLE_OFF
+            elif kind == "media_repeat":
+                if (repeat := property_value(player, "LoopStatus")) in REPEAT_MODES:
+                    return REPEAT_STATUSES[repeat]
+            else:
                 return playback_state(player)
             return PlaybackStatus.UNAVAILABLE
 
-    def run(self, binding):
+    def strip_labels(self, binding):
+        player = self.binding_player(binding)
+        if player is None:
+            return MEDIA_LEGEND
+        playback = playback_state(player)
+        volume = volume_level(player)
+        shuffle = property_value(player, "Shuffle")
+        repeat = property_value(player, "LoopStatus")
+        track_label, seek_label, volume_label, mode_label = MEDIA_LEGEND
+        if playback is not PlaybackStatus.UNAVAILABLE:
+            track_label = f"Track · {playback.name.title()}"
+        if volume is not None:
+            volume_label = "Volume · Muted" if volume == 0 else f"Volume · {volume:.0%}"
+        mode = []
+        if type(shuffle) is bool:
+            mode.append("Shuffle on" if shuffle else "Shuffle off")
+        if repeat in REPEAT_MODES:
+            mode.append(REPEAT_STATUSES[repeat].value)
+        return track_label, seek_label, volume_label, " · ".join(mode) if mode else mode_label
+
+    def track(self, binding):
+        player = self.binding_player(binding)
+        metadata = property_value(player, "Metadata") if player is not None else None
+        if not isinstance(metadata, dict):
+            return "No track", "", None
+        title, artists, art = (metadata.get(key) for key in ("xesam:title", "xesam:artist", "mpris:artUrl"))
+        subtitle = ", ".join(artist for artist in artists if isinstance(artist, str)) if isinstance(artists, list) else ""
+        return (title[:180] if isinstance(title, str) and title else "No track",
+                subtitle[:180], art if isinstance(art, str) else None)
+
+    def track_identity(self, binding):
+        player = self.binding_player(binding)
+        if player is None:
+            return None
+        metadata = property_value(player, "Metadata")
+        if isinstance(metadata, dict):
+            return (player.get_name_owner(), metadata.get("mpris:trackid"), metadata.get("xesam:title"))
+
+    def progress(self, binding, offset=0):
+        player = self.binding_player(binding)
+        metadata = property_value(player, "Metadata") if player is not None else None
+        if not isinstance(metadata, dict) or type(length := metadata.get("mpris:length")) is not int or length <= 0:
+            return None
+        position, instant = self.positions.get(player.get_name(), (0, monotonic()))
+        if playback_state(player) is PlaybackStatus.PLAYING:
+            position += int((monotonic() - instant) * 1_000_000)
+        return max(0, min(1, (position + offset * 1_000_000) / length))
+
+    def refresh_position(self, binding):
+        player = self.binding_player(binding)
+        if player is None or not (owner := player.get_name_owner()):
+            return
+        name = player.get_name()
+        if name in self.position_requests:
+            return
+        self.position_requests.add(name)
+        previous = self.positions.get(name)
+
+        def loaded(connection, result):
+            self.position_requests.discard(name)
+            try:
+                value, = connection.call_finish(result).unpack()
+            except GLib.Error:
+                return
+            if (type(value) is int and self.players.get(name) is player
+                    and self.positions.get(name) is previous):
+                self.positions[name] = (value, monotonic())
+
+        self.connection.call(owner, OBJECT_PATH, PROPERTIES, "Get",
+                             GLib.Variant("(ss)", (PLAYER_INTERFACE, "Position")), GLib.VariantType.new("(v)"),
+                             Gio.DBusCallFlags.NO_AUTO_START, TIMEOUT_MS, self.lifetime, loaded)
+
+    def run(self, binding, direction=1):
         preference = player_preference(binding.settings)
         if preference is None:
             raise ValueError("Choose a media player in the binding editor")
-        player = self.select(preference)
+        player = self.binding_player(binding)
         if player is None or not (owner := player.get_name_owner()):
             raise ValueError(f"Media player {preference} is unavailable" if preference else "No media player is running")
-        if not can_deliver(player, binding.kind):
-            raise ValueError("The media player cannot perform this action")
+        interface, method, parameters = player_operation(player, binding, direction)
+        if interface == PROPERTIES:
+            name = parameters.get_child_value(1).get_string()
+            key = owner, name
+            queue = self.property_queues.setdefault(key, deque())
+            if len(queue) >= 32:
+                raise ValueError("Wait for the pending media controls")
+            request = MediaRequest()
+            self.requests.add(request)
+            queue.append((request, player, binding, direction))
+            if len(queue) == 1:
+                self.change_property(key)
+            return request
         request = MediaRequest()
         self.requests.add(request)
+        self.deliver(owner, (interface, method, parameters), request,
+                     lambda error: self.finished(player, request, error))
+        return request
+
+    def deliver(self, owner, operation, request, done):
+        interface, method, parameters = operation
 
         def completed(connection, result):
-            self.requests.discard(request)
             error = None
             try:
                 connection.call_finish(result)
             except GLib.Error:
                 error = "The media player did not confirm the action"
-            if (error is None and not request.cancellable.is_cancelled()
-                    and self.players.get(player.get_name()) is player):
-                self.last_active[player.get_name()] = monotonic()
-                self.changed()
-            if request.callback is not None:
-                request.callback(error)
+            done(error)
 
-        self.connection.call(owner, OBJECT_PATH, PLAYER_INTERFACE, METHODS[binding.kind], None, None,
+        self.connection.call(owner, OBJECT_PATH, interface, method, parameters, None,
                              Gio.DBusCallFlags.NO_AUTO_START, TIMEOUT_MS, request.cancellable, completed)
-        return request
+
+    def finished(self, player, request, error):
+        self.requests.discard(request)
+        if (error is None and not request.cancellable.is_cancelled()
+                and self.players.get(player.get_name()) is player):
+            self.last_active[player.get_name()] = monotonic()
+            self.changed()
+        if request.callback is not None:
+            request.callback(error)
+
+    def change_property(self, key):
+        owner, name = key
+        queue = self.property_queues[key]
+        while queue and queue[0][0].cancellable.is_cancelled():
+            self.requests.discard(queue.popleft()[0])
+        if not queue:
+            self.property_queues.pop(key)
+            return
+        request, player, binding, direction = queue[0]
+
+        def finish(error):
+            if self.property_queues.get(key) is not queue:
+                return
+            queue.popleft()
+            if not queue:
+                self.property_queues.pop(key)
+            self.finished(player, request, error)
+            if queue and self.property_queues.get(key) is queue:
+                self.change_property(key)
+
+        def received(connection, result):
+            try:
+                reading = connection.call_finish(result).get_child_value(0).get_variant()
+            except GLib.Error:
+                finish("The media player did not report its current setting")
+                return
+            if request.cancellable.is_cancelled() or player.get_name_owner() != owner:
+                finish("The media player is unavailable")
+                return
+            player.set_cached_property(name, reading)
+            try:
+                player_name = player.get_name()
+                operation = player_operation(player, binding, direction,
+                                             restore_volume=self.muted_volumes.get(player_name, .5))
+            except ValueError as error:
+                finish(str(error))
+                return
+
+            def applied(error):
+                if (error is None and binding.kind == "media_mute" and not request.cancellable.is_cancelled()
+                        and self.players.get(player_name) is player and player.get_name_owner() == owner):
+                    if volume := reading.unpack():
+                        self.muted_volumes[player_name] = volume
+                    else:
+                        self.muted_volumes.pop(player_name, None)
+                finish(error)
+
+            # Use the player's confirmed value between changes, including when it clamps a step.
+            self.deliver(owner, operation, request, applied)
+
+        self.connection.call(owner, OBJECT_PATH, PROPERTIES, "Get",
+                             GLib.Variant("(ss)", (PLAYER_INTERFACE, name)), GLib.VariantType.new("(v)"),
+                             Gio.DBusCallFlags.NO_AUTO_START, TIMEOUT_MS, request.cancellable, received)
 
     def close(self):
         self.lifetime.cancel()
@@ -221,5 +454,8 @@ class MediaPlayers:
             request.cancel()
         self.loading.clear()
         self.requests.clear()
+        self.property_queues.clear()
+        self.muted_volumes.clear()
         self.players.clear()
         self.last_active.clear()
+        self.positions.clear()

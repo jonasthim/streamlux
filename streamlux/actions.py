@@ -6,6 +6,12 @@ from .key_macro import KEY_MACRO
 from .web_links import website_url
 
 PLAYBACK_ACTIONS = ("play", "prev_track", "next_track", "media_stop")
+MEDIA_PLAY_PAUSE = ("media_now_playing", "media_cover")
+MEDIA_PLAYER_ACTIONS = (*PLAYBACK_ACTIONS, "media_seek", "media_volume", "media_mute", "media_shuffle", "media_repeat",
+                        *MEDIA_PLAY_PAUSE)
+SYSTEM_SESSION_ACTIONS = ("session_lock", "screen_off", "keep_awake", "session_sleep", "session_logout",
+                          "session_restart", "session_shutdown")
+SYSTEM_HOLD_ACTIONS = frozenset(SYSTEM_SESSION_ACTIONS[3:])
 
 # label, icon, color, value label
 ACTIONS = {
@@ -57,6 +63,14 @@ ACTIONS = {
     "next_track": ("Next track", "media-skip-forward-symbolic", "iris", ""),
     "prev_track": ("Previous track", "media-skip-backward-symbolic", "iris", ""),
     "media_stop": ("Stop playback", "media-playback-stop-symbolic", "iris", ""),
+    "media_seek": ("Seek in track", "media-seek-forward-symbolic", "iris", "Seconds per step"),
+    "media_volume": ("Adjust player volume", "audio-volume-high-symbolic", "mint", "Percent per step"),
+    "media_mute": ("Toggle player mute", "audio-volume-muted-symbolic", "mint", ""),
+    "media_shuffle": ("Toggle shuffle", "media-playlist-shuffle-symbolic", "iris", ""),
+    "media_repeat": ("Cycle repeat mode", "media-playlist-repeat-symbolic", "iris", ""),
+    "media_now_playing": ("Now playing", "audio-x-generic-symbolic", "iris", ""),
+    "media_cover": ("Album artwork", "image-x-generic-symbolic", "iris", ""),
+    "media_rack": ("Open media controls", "audio-x-generic-symbolic", "iris", ""),
     "mute": ("Toggle mute", "audio-volume-muted-symbolic", "mint", ""),
     "volume": ("Adjust volume", "audio-volume-high-symbolic", "mint", "Percent per step"),
     "audio_device": ("Control audio device", "audio-volume-high-symbolic", "mint", ""),
@@ -69,6 +83,26 @@ ACTIONS = {
     "system_cpu": ("CPU usage", "utilities-system-monitor-symbolic", "mint", ""),
     "system_memory": ("Memory usage", "drive-harddisk-symbolic", "iris", ""),
     "system_network": ("Network traffic", "network-transmit-receive-symbolic", "mint", ""),
+    "session_lock": ("Lock screen", "system-lock-screen-symbolic", "amber", ""),
+    "screen_off": ("Blank screen", "display-brightness-symbolic", "amber", ""),
+    "keep_awake": ("Keep computer awake", "weather-clear-symbolic", "amber", ""),
+    "session_sleep": ("Suspend computer", "weather-clear-night-symbolic", "amber", ""),
+    "session_logout": ("Log out", "system-log-out-symbolic", "amber", ""),
+    "session_restart": ("Restart computer", "system-reboot-symbolic", "amber", ""),
+    "session_shutdown": ("Shut down computer", "system-shutdown-symbolic", "amber", ""),
+    "ha_toggle": ("Toggle Home Assistant entity", "system-switch-user-symbolic", "mint", "Entity ID"),
+    "ha_on": ("Turn on Home Assistant entity", "media-playback-start-symbolic", "mint", "Entity ID"),
+    "ha_off": ("Turn off Home Assistant entity", "media-playback-stop-symbolic", "mint", "Entity ID"),
+    "ha_brightness": ("Adjust Home Assistant light", "display-brightness-symbolic", "mint", "Light entity ID"),
+    "ha_cycle": ("Cycle Home Assistant brightness", "display-brightness-symbolic", "mint", "Light entity ID"),
+    "ha_scene": ("Activate Home Assistant scene", "view-grid-symbolic", "mint", "Scene entity ID"),
+    "ha_sensor": ("Home Assistant sensor", "utilities-system-monitor-symbolic", "mint", "Entity ID"),
+    "ha_room": ("Open Home Assistant room", "folder-symbolic", "mint", "Area ID, name or dashboard room"),
+    "ha_room_toggle": ("Toggle Home Assistant room", "system-switch-user-symbolic", "mint", "Area ID, name or dashboard room"),
+    "claude_session": ("Open Claude Code session", "utilities-terminal-symbolic", "iris", "Session ID (optional)"),
+    "claude_continue": ("Open waiting Claude Code session", "go-next-symbolic", "iris", ""),
+    "claude_usage": ("Claude Code output tokens", "utilities-system-monitor-symbolic", "iris", ""),
+    "claude_rack": ("Open Claude Code sessions", "utilities-terminal-symbolic", "iris", ""),
     "countdown": ("Countdown timer", "alarm-symbolic", "amber", "Duration (seconds)"),
     "sleep_deck": ("Sleep deck", "weather-clear-night-symbolic", "amber", ""),
     "page": ("Go to page", "folder-symbolic", "amber", "Destination"),
@@ -76,6 +110,8 @@ ACTIONS = {
     "next": ("Next page", "go-next-symbolic", "amber", ""),
     "previous": ("Previous page", "go-previous-symbolic", "amber", ""),
     "back": ("Parent page", "go-up-symbolic", "amber", ""),
+    "page_history": ("Previous visited page", "go-previous-symbolic", "amber", ""),
+    "page_home": ("Home page", "go-home-symbolic", "amber", ""),
     "sequence": ("Action sequence", "view-list-symbolic", "amber", ""),
     "sequence_switch": ("Action sequence switch", "view-list-symbolic", "amber", ""),
     "random_action": ("Random action", "media-playlist-shuffle-symbolic", "amber", ""),
@@ -89,14 +125,16 @@ SWITCH_FACE_KINDS = {"hotkey_switch": "hotkey", "sequence_switch": "sequence"}
 ACTION_CATEGORIES = {
     "Applications and files": ("app", "close_app", "window_layout", "command", "file", "url"),
     "Keyboard and mouse": ("hotkey", KEY_MACRO, "hotkey_switch", "paste_text", "type_text", "scroll"),
-    "Audio and media": ("volume", "mute", "audio_device", "audio_app", "audio_mixer", *PLAYBACK_ACTIONS,
-                        "sound", "stop_sound"),
+    "Audio and media": ("volume", "mute", "audio_device", "audio_app", "audio_mixer", *MEDIA_PLAYER_ACTIONS,
+                        "media_rack", "sound", "stop_sound"),
     "OBS Studio": tuple(kind for kind in ACTIONS if kind.startswith("obs_")),
     "Streaming and social": tuple(kind for kind in ACTIONS if kind.startswith(("twitch_", "tipeee_", "x_"))),
-    "Profiles and pages": ("page", "back", "next", "previous", "switch_profile", "toggle_panel"),
+    "Home Assistant": tuple(kind for kind in ACTIONS if kind.startswith("ha_")),
+    "Claude Code": tuple(kind for kind in ACTIONS if kind.startswith("claude_")),
+    "Profiles and pages": ("page", "back", "page_history", "page_home", "next", "previous", "switch_profile", "toggle_panel"),
     "Sequences and gestures": ("sequence", "sequence_switch", "random_action", "key_gestures", "delay"),
     "Deck and utilities": ("brightness", "set_brightness", "sleep_deck", "clock", "countdown", "system_cpu",
-                           "system_memory", "system_network", "tutorial"),
+                           "system_memory", "system_network", *SYSTEM_SESSION_ACTIONS, "tutorial"),
 }
 ACTION_CATEGORY = {kind: category for category, kinds in ACTION_CATEGORIES.items() for kind in kinds}
 APPLICATION_ACTIONS = {"app", "close_app"}
