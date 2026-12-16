@@ -5,8 +5,6 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from gi.repository import GLib
-
 from streamlux.doctor import desktop_command_status
 from streamlux.launcher import desktop_exec_argument
 from streamlux.usb import usb_device_permissions
@@ -19,11 +17,11 @@ class DoctorTest(unittest.TestCase):
             path.touch(mode=0o755)
             command = f"env -- {desktop_exec_argument(path)} %u"
             entry = SimpleNamespace(should_show=lambda: True, get_commandline=lambda: command)
-            self.assertEqual(desktop_command_status(entry, GLib), f"launches {path}")
+            self.assertEqual(desktop_command_status(entry), f"launches {path}")
             path.unlink()
-            self.assertEqual(desktop_command_status(entry, GLib), f"command unavailable ({path})")
+            self.assertEqual(desktop_command_status(entry), f"command unavailable ({path})")
             entry.should_show = lambda: False
-            self.assertEqual(desktop_command_status(entry, GLib), "hidden by the desktop")
+            self.assertEqual(desktop_command_status(entry), "hidden by the desktop")
 
     def test_usb_permissions_follow_the_matching_interface_without_opening_it(self):
         with TemporaryDirectory() as work:

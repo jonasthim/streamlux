@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from streamlux import launcher
+from streamlux import doctor, launcher
 
 
 class LauncherTests(unittest.TestCase):
@@ -28,9 +28,23 @@ class LauncherTests(unittest.TestCase):
         shutil.copyfile(packaging / f"{launcher.DESKTOP_NAME}.svg", icons / f"{launcher.DESKTOP_NAME}.svg")
         (share / launcher.PROFILE_MIME).parent.mkdir(parents=True)
         shutil.copyfile(packaging / launcher.PROFILE_MIME.name, share / launcher.PROFILE_MIME)
-        self.enterContext(patch.dict(os.environ, {"STREAMLUX_LAUNCHER": str(binary)}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"STREAMLUX_LAUNCHER": str(binary), "XDG_DATA_HOME": str(self.data)},
+                                     clear=True))
         self.enterContext(patch.object(launcher.GLib, "get_user_data_dir", return_value=str(self.data)))
         self.binary = binary
+
+    def appimage_entry(self, *, wm_class=launcher.DESKTOP_NAME):
+        image = self.binary.with_name("Streamlux QA 50%.AppImage")
+        image.touch(mode=0o755)
+        entry = self.data / "applications" / f"appimage-{launcher.DESKTOP_NAME}.desktop"
+        command = f"env -- {launcher.desktop_exec_argument(image)} %u"
+        entry.write_text(f"[Desktop Entry]\nType=Application\nName=Streamlux\n"
+                         f"StartupWMClass={wm_class}\nExec={command}\n"
+                         "MimeType=application/x-elgato-streamdeck-profile;\n")
+        info = launcher.GioUnix.DesktopAppInfo.new_from_filename(str(entry))
+        self.enterContext(patch.object(launcher.Gio.AppInfo, "get_all", return_value=[info]))
+        self.enterContext(patch.dict(os.environ, {"APPIMAGE": str(image)}))
+        return image, entry
 
     def test_portable_reregistration_migrates_the_old_managed_entry(self):
         contents = self.system_entry.read_text().replace("Type=Application\n",
@@ -59,6 +73,34 @@ class LauncherTests(unittest.TestCase):
         keyfile.load_from_file(str(target), launcher.GLib.KeyFileFlags.NONE)
         self.assertEqual(keyfile.get_string("Desktop Entry", "TryExec"), str(appimage))
         self.assertEqual(entry.get_commandline(), f"env -- {launcher.desktop_exec_argument(appimage)} %u")
+
+    def test_existing_appimage_menu_entry_is_reported_and_reused(self):
+        image, entry = self.appimage_entry()
+        original = entry.read_bytes()
+        self.assertIn(f"Streamlux (AppImage) menu entry · launches {image} · {entry}", list(doctor.desktop_status()))
+        self.assertEqual(launcher.install_desktop(), (entry, None))
+        self.assertEqual(entry.read_bytes(), original)
+        self.assertEqual(list(entry.parent.glob("*.desktop")), [entry])
+        self.assertTrue((self.data / launcher.PROFILE_MIME).is_file())
+        self.assertIn(entry.name, entry.with_name("mimeinfo.cache").read_text())
+
+    def test_normal_appimage_start_repairs_missing_profile_file_types_once(self):
+        _, entry = self.appimage_entry()
+        original = entry.read_bytes()
+        with patch.object(launcher, "register_profile_mime", wraps=launcher.register_profile_mime) as register:
+            launcher.repair_appimage_associations()
+            launcher.repair_appimage_associations()
+            register.assert_called_once()
+        self.assertTrue((self.data / "mime/globs2").is_file())
+        self.assertEqual(entry.read_bytes(), original)
+        self.assertEqual(list(entry.parent.glob("*.desktop")), [entry])
+
+    def test_other_appimages_are_not_used_as_streamlux_menu_entries(self):
+        _, entry = self.appimage_entry(wm_class="org.example.OtherApp")
+        self.assertEqual(list(launcher.appimage_menu_entries()), [])
+        registered, _ = launcher.install_desktop()
+        self.assertEqual(registered.name, "dev.streamlux.Streamlux.Portable.desktop")
+        self.assertTrue(entry.is_file())
 
     def test_installed_launcher_recovers_the_known_legacy_bootstrap_but_preserves_custom_entries(self):
         with patch.object(launcher, "NATIVE_LAUNCHER", self.binary):

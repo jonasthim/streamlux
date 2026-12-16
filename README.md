@@ -16,7 +16,7 @@ These packages add **Streamlux** to the desktop menu and install active-seat USB
 
 For the Arch `makepkg -si` workflow, download the **`streamlux-bin-…-aur.tar.gz`** asset. Extract it into an empty directory and run `makepkg -si` there. The recipe downloads the pinned Arch package and verifies its checksum. Use the copyable command in the current release notes. The portable `-linux.tar.gz` contains an executable tree, so running `makepkg` after extracting it uses any `PKGBUILD` already in your working directory.
 
-For the AppImage, make the file executable and run it with `--install-desktop`. For the `-linux.tar.gz` portable build, unpack it into its own directory and run `./usr/bin/streamlux --install-desktop` there. Both add **Streamlux (Portable)** and use the host's Python and desktop libraries. Keep the registered executable at that location. If you pinned a previous portable entry, pin **Streamlux (Portable)** after registering it.
+For the AppImage, make the file executable and run it with `--install-desktop`. For the `-linux.tar.gz` portable build, unpack it into its own directory and run `./usr/bin/streamlux --install-desktop` there. This adds **Streamlux (Portable)** or uses the existing menu entry if your desktop already registered that AppImage. When started from a registered AppImage, Streamlux restores its profile and plugin file types if the desktop needs them. Keep the registered executable at that location.
 
 When the installed app starts, it restores the native menu entry if an older Streamlux launcher overrides it. The recognized old entry is kept under `$XDG_DATA_HOME/streamlux/launcher-backups`.
 

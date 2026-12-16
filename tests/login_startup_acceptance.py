@@ -42,6 +42,7 @@ def exercise(work, payload, desktop, compact, appimage):
     os.environ["XDG_DATA_HOME"] = str(work / "share")
     executable, manual = launcher_fixture(work, payload, appimage)
 
+    from streamlux.launcher import DESKTOP_NAME, PORTABLE_NAME, PROFILE_MIME, desktop_exec_argument
     from streamlux.login_startup import (
         GROUP,
         entry_path,
@@ -50,6 +51,17 @@ def exercise(work, payload, desktop, compact, appimage):
         set_login_enabled,
     )
     from streamlux.ui import Application, Gio, GLib
+
+    if appimage:
+        share = payload.parent.parent / "share"
+        launcher_path = Path(os.environ["XDG_DATA_HOME"]) / "applications" / f"appimage-{DESKTOP_NAME}.desktop"
+        launcher_path.parent.mkdir(parents=True)
+        entry = GLib.KeyFile.new()
+        entry.load_from_file(str(share / f"applications/{DESKTOP_NAME}.desktop"), GLib.KeyFileFlags.NONE)
+        entry.set_string(GROUP, "Exec", f"env -- {desktop_exec_argument(executable)} %u")
+        registered = entry.to_data()[0]
+        launcher_path.write_text(registered)
+        assert not (work / "share" / PROFILE_MIME).exists()
 
     requests = []
 
@@ -92,6 +104,12 @@ def exercise(work, payload, desktop, compact, appimage):
                     if process.poll() is None:
                         process.kill()
             assert process.returncode == 0
+            if appimage:
+                assert (work / "share" / PROFILE_MIME).read_bytes() == (share / PROFILE_MIME).read_bytes()
+                assert launcher_path.read_text() == registered
+                assert launcher_path.name in launcher_path.with_name("mimeinfo.cache").read_text()
+                assert not launcher_path.with_name(f"{PORTABLE_NAME}.desktop").exists()
+                print(f"{desktop}: the registered AppImage restored profile MIME types and reused its menu entry")
             info = Gio.DesktopAppInfo.new_from_filename(str(path))
             assert info.get_string("TryExec") == str(executable)
             print(f"{desktop}: opening Streamlux repaired the missing login launcher")
