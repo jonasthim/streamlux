@@ -18,7 +18,7 @@ from .actions import (
     switch_face_title,
     switch_next,
 )
-from .audio_devices import SYSTEM_VOLUME_ACTIONS
+from .audio_devices import OUTPUT_CYCLE, SYSTEM_VOLUME_ACTIONS
 from .audio_mixer import mixer_step_key
 from .audio_monitor import AudioReading, audio_key_title, audio_reading, audio_target, audio_title, dial_audio_binding
 from .dial_presentation import DIAL_TRIGGER_MARKS, dial_trigger_label, independent_dial_actions
@@ -72,7 +72,7 @@ SYMBOLS = {
     "next_track": "≫", "prev_track": "≪", "media_stop": "■", "mute": "×", "volume": "♪", "audio_device": "♪",
     "media_seek": "⇆", "media_volume": "♪", "media_mute": "×", "media_shuffle": "⇄", "media_repeat": "↻",
     "media_now_playing": "♫", "media_cover": "◉", "media_rack": "♫",
-    "audio_app": "♪", "audio_mixer": "≋", "toggle_panel": "▦",
+    "audio_app": "♪", "audio_mixer": "≋", OUTPUT_CYCLE: "⇄", "toggle_panel": "▦",
     "brightness": "☀", "set_brightness": "☀", "sleep_deck": "☾", "page": "▣", "switch_profile": "▣",
     "next": "→", "previous": "←", "page_history": "↶", "page_home": "⌂",
     "session_lock": "◆", "screen_off": "□", "keep_awake": "☀", "session_sleep": "☾",
@@ -286,7 +286,7 @@ def paint_key(size, binding, image_dir, now=None, *, timer=None, audio=None, vie
             audio_caption = "Volume −" if binding.value.lstrip().startswith("-") else "Volume +"
         elif binding.kind == "mute":
             audio_caption = "Unmute" if audio.text == "Muted" else "Mute"
-    if audio and has_artwork and binding.kind in SYSTEM_VOLUME_ACTIONS:
+    if audio and has_artwork and binding.kind in SYSTEM_VOLUME_ACTIONS | {OUTPUT_CYCLE}:
         face = font(max(8, min(width // 7, height // 7)))
         caption = " ".join(audio.lines.split())
         room = max(1, width - 12)

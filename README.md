@@ -231,6 +231,8 @@ Rapid turns on the same volume control share a queue entry while the audio servi
 
 Application audio faces show live volume and mute status in the editor, on-screen controls, and on the deck. Streams with different levels show a range. **Some muted** means the app has both muted and unmuted streams. Changes in your desktop mixer update the faces too.
 
+Assign **Cycle audio output** from **Audio and media** to switch between PipeWire outputs in name order. The key shows the current output. Assign it to both dial turns to step forward clockwise and backward counterclockwise. WirePlumber applies your choice as the desktop’s default playback device.
+
 Open the **Application mixer** from the toolbar, the desktop launcher, or a key or dial assigned to **Open application mixer**. It finds apps with active playback streams and gives each a volume control and a mute control. On a device with dials, turn to adjust volume by five percentage points and press or tap to toggle mute. On keys-only decks, use **−**, the app key, and **+**. On a three-key Pedal, tap an outer pedal to adjust volume, double-tap it to change pages, or hold it to exit. App positions stay fixed until you exit the mixer, even if playback stops. **Exit mixer** returns to the current profile.
 
 Enable **Show only apps with active playback** on a mixer key or dial to hide controls for apps with no running playback stream. Each app keeps its slot until you exit the mixer. Its controls return to that slot when playback resumes.

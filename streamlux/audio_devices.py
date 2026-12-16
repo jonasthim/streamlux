@@ -16,9 +16,11 @@ MEDIA_CLASSES = {"output": {"Audio/Sink"}, "input": {"Audio/Source", "Audio/Sour
 DEFAULT = {"output": "@DEFAULT_AUDIO_SINK@", "input": "@DEFAULT_AUDIO_SOURCE@"}
 AUDIO_KINDS = {"audio_device", "audio_app"}
 SYSTEM_VOLUME_ACTIONS = {"mute", "volume"}
-MIXER_ACTIONS = AUDIO_KINDS | SYSTEM_VOLUME_ACTIONS
+OUTPUT_CYCLE = "audio_output_cycle"
+MIXER_ACTIONS = AUDIO_KINDS | SYSTEM_VOLUME_ACTIONS | {OUTPUT_CYCLE}
 PIPEWIRE_NODE = "PipeWire:Interface:Node"
 PIPEWIRE_CLIENT = "PipeWire:Interface:Client"
+PIPEWIRE_METADATA = "PipeWire:Interface:Metadata"
 PLAYBACK_CLASS = "Stream/Output/Audio"
 MAX_VOLUME_RUNS = 64
 OPERATIONS = {
@@ -144,6 +146,24 @@ def audio_nodes(kind, graph):
 
 def list_devices(kind, done):
     return _read_graph(lambda graph: audio_nodes(kind, graph), done, "audio devices")
+
+
+def default_audio_output(graph):
+    for entry in graph:
+        if (entry.get("type") != PIPEWIRE_METADATA
+                or (entry.get("props") or {}).get("metadata.name") != "default"):
+            continue
+        for setting in entry.get("metadata") or ():
+            if setting.get("subject") == 0 and setting.get("key") == "default.audio.sink":
+                value = setting.get("value")
+                if isinstance(value, str):
+                    try:
+                        value = json.loads(value)
+                    except ValueError:
+                        return ""
+                if isinstance(value, dict) and isinstance(value.get("name"), str):
+                    return value["name"]
+    return ""
 
 
 def read_device_volume(identity, done):
@@ -309,6 +329,7 @@ class AudioRequest:
     turns: list[tuple[int, int]] = field(default_factory=list)
     solo_restore: bool = False
     solo_owner: object | None = None
+    cycle_steps: int = 1
 
     def cancel(self):
         self.callback = None
@@ -396,6 +417,9 @@ class AudioDevices:
         return self.submit("solo_refresh", "", lambda _: [])
 
     def control(self, binding, ticks, *, turn_group=None):
+        if binding.kind == OUTPUT_CYCLE:
+            return self.submit(OUTPUT_CYCLE, "", lambda identity: ["wpctl", "set-default", identity],
+                               cycle_steps=ticks)
         if binding.kind in SYSTEM_VOLUME_ACTIONS:
             args = command(binding, ticks)
             adjustment = signed_step(binding.value) * ticks if turn_group is not None and binding.kind == "volume" else 0
@@ -428,7 +452,7 @@ class AudioDevices:
                            group_toggle=application and operation == "toggle", turn_group=turn_group,
                            adjustment=adjustment)
 
-    def submit(self, kind, target, args, *, label="", group_toggle=False, turn_group=None, adjustment=0):
+    def submit(self, kind, target, args, *, label="", group_toggle=False, turn_group=None, adjustment=0, cycle_steps=1):
         group = (turn_group, kind, target) if turn_group is not None and adjustment else None
         if group is not None and self.queue:
             previous = self.queue[-1]
@@ -436,7 +460,7 @@ class AudioDevices:
                 return previous
         if len(self.queue) >= 32:
             raise ValueError("Too many pending audio controls")
-        request = AudioRequest(kind, target, args, label, group_toggle, turn_group=group)
+        request = AudioRequest(kind, target, args, label, group_toggle, turn_group=group, cycle_steps=cycle_steps)
         if group is not None:
             request.turns.append((adjustment, 0))
         self.queue.append(request)
@@ -460,12 +484,33 @@ class AudioDevices:
                 if request.kind in {"application", "solo", "solo_refresh"}:
                     resolved = self.resolved_app if request.kind == "application" else self.resolved_solo
                     self.process = list_applications(resolved)
+                elif request.kind == OUTPUT_CYCLE:
+                    self.process = _read_graph(lambda graph: (audio_nodes("output", graph), default_audio_output(graph)),
+                                               self.resolved_output, "audio outputs")
                 elif request.target:
                     self.process = list_devices(request.kind, self.resolved)
                 else:
                     self.run(request.commands_for(DEFAULT[request.kind]))
                 break
         return GLib.SOURCE_REMOVE
+
+    def resolved_output(self, selection, error):
+        request = self.active
+        if request.canceled or error:
+            self.finished(error)
+            return
+        nodes, current = selection
+        if len(nodes) < 2:
+            self.finished("Connect another audio output to switch")
+            return
+        names = sorted(nodes, key=lambda name: (nodes[name].label.casefold(), name))
+        steps = request.cycle_steps
+        start = names.index(current) if current in nodes else (-1 if steps > 0 else 0)
+        target = names[(start + steps) % len(names)]
+        if target == current:
+            self.finished(None)
+        else:
+            self.run(request.commands_for(str(nodes[target].id)))
 
     def resolved(self, nodes, error):
         request = self.active

@@ -8,11 +8,14 @@ from gi.repository import Gio, GLib
 from .audio_devices import (
     DEFAULT,
     MEDIA_CLASSES,
+    OUTPUT_CYCLE,
     PIPEWIRE_CLIENT,
+    PIPEWIRE_METADATA,
     PIPEWIRE_NODE,
     PLAYBACK_CLASS,
     SYSTEM_VOLUME_ACTIONS,
     audio_nodes,
+    default_audio_output,
     playback_applications,
     playback_mutes,
     read_device_volume,
@@ -62,6 +65,8 @@ def audio_target(binding):
             return kind, name
     if binding.kind in SYSTEM_VOLUME_ACTIONS:
         return "output", ""
+    if binding.kind == OUTPUT_CYCLE:
+        return OUTPUT_CYCLE
     return None
 
 
@@ -108,6 +113,8 @@ def audio_key_title(binding):
         return "Volume down" if binding.value.lstrip().startswith("-") else "Volume up"
     if binding.kind == "mute":
         return "Toggle mute"
+    if binding.kind == OUTPUT_CYCLE:
+        return "Cycle audio output"
     if binding.kind == "audio_device":
         kind = binding.settings.get("audio_kind")
         if kind in ("input", "output"):
@@ -149,7 +156,7 @@ def device_event(entry):
     props = (info or {}).get("props") or {}
     return ((kind == PIPEWIRE_NODE and props.get("media.class") in DEVICE_CLASSES)
             or (kind == "PipeWire:Interface:Device" and props.get("media.class") == "Audio/Device")
-            or (kind == "PipeWire:Interface:Metadata" and (entry.get("props") or {}).get("metadata.name") == "default"))
+            or (kind == PIPEWIRE_METADATA and (entry.get("props") or {}).get("metadata.name") == "default"))
 
 
 class AudioMonitor:
@@ -379,6 +386,10 @@ class AudioMonitor:
         playing = frozenset(target for target in roster if applications[target].playing)
         readings = {target: summarize_application(applications.get(target)) if isinstance(target, str)
                     else self.device_readings.get(target, CHECKING) for target in targets}
+        if OUTPUT_CYCLE in targets:
+            graph = self.entries.values()
+            node = audio_nodes("output", graph).get(default_audio_output(graph))
+            readings[OUTPUT_CYCLE] = AudioReading(node.label, "mint") if node else AudioReading("No audio output")
         devices = audio_nodes(self.device_kind, self.entries.values()) if self.device_kind is not None else None
         mutes = playback_mutes(applications) if self.discover else None
         self.publish(readings, roster, None, playing=playing, devices=devices, mutes=mutes)
