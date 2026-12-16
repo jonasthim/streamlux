@@ -42,7 +42,6 @@ from .home_assistant import ENTITY_STATE_ACTIONS
 from .image_animation import AnimationSample, elapsed_ms
 from .infobar import INFOBAR_SIZE, sibling_pages
 from .model import DIAL_MODES, PANEL_KEY_SIZES
-from .native_rack import NativeRack
 from .panel_appearance import PanelAppearance
 from .panel_dock import MARGIN, PanelDock
 from .panel_finder import PanelFinder, assigned_controls
@@ -947,10 +946,10 @@ class ControlPanel(Gtk.ApplicationWindow):
         self.paint_keys(controls, now)
         rack = view.mixer
         standalone_mixer = isinstance(rack, ApplicationMixer)
-        media_labels = owner.media.strip_labels(rack.media) if isinstance(rack, NativeRack) and rack.media else ()
         for index in range(layout.dials):
             mixer_dials = view.mixer_dials if view.mixer_dials is not None and index in view.mixer_dials.slots else None
             mixer = standalone_mixer or mixer_dials is not None
+            media_strip = owner.media_strip_for(view, index)
             address = f"{index}:press"
             binding = controls.dial_binding(index, "press")
             descriptions = owner.plugins.dial_trigger_descriptions(address, binding, view=view.sdk_id)
@@ -980,9 +979,16 @@ class ControlPanel(Gtk.ApplicationWindow):
                     elif standalone_mixer and len(siblings) > 1:
                         description += f"\nMixer page {position + 1} of {len(siblings)}"
                 elif frame is not None and not encoder and binding is not None:
-                    description = f"Tap {name.lower()} · {ACTIONS[binding.kind][0]}"
-                    if index < len(media_labels):
-                        description += f"\n{media_labels[index]}"
+                    caption = ACTIONS[binding.kind][0]
+                    if (binding.kind == "media_restart" and media_strip is not None and media_strip.scrub is not None
+                            and media_strip.scrub[0] == owner.media.track_identity(binding)):
+                        caption = "Commit seek preview"
+                    description = f"Tap {name.lower()} · {caption}"
+                    if media_strip is not None:
+                        labels = media_strip.labels(owner.media)
+                        offset = media_strip.slots.index(index) if media_strip.slots else index
+                        if offset < len(labels):
+                            description += f"\n{labels[offset]}"
                     if binding.kind in ENTITY_STATE_ACTIONS:
                         name, detail = owner.home_assistant.state_text(binding.value)
                         description += f"\n{binding.title or name} · {detail}"

@@ -438,12 +438,15 @@ def exercise_native_controls(win, deck, wait_until):
     media_labels = ("Track · Playing", "Seek", "Volume · 42%", "Shuffle off · Repeat off")
     with (patch.object(win.media, "track", return_value=(title, "Artist", cover.as_uri())),
           patch.object(win.media, "progress", return_value=.3),
+          patch.object(win.media, "position_and_length", return_value=(30_000_000, 100_000_000)),
           patch.object(win.media, "track_identity", return_value=("fixture", "id", "Fixture Track")),
+          patch.object(win.media, "can_preview_seek", return_value=True),
           patch.object(win.media, "strip_labels", return_value=media_labels) as labels,
+          patch.object(win.media, "seek", return_value=playback) as seek,
           patch.object(win.media, "run", return_value=playback) as run):
         win.trigger(Binding("media_rack"), 1, deck=True)
         wait_until(lambda: deck.strip != initial_strip)
-        wait_until(lambda: cover.as_uri() in win.media_artwork.cache and win.mixer.strip.scrolling)
+        wait_until(lambda: cover.as_uri() in win.media_artwork.cache and win.mixer.media_strip.strip.scrolling)
         assert win.strip_animation_source is not None
         win.open_control_panel()
         wait_until(lambda: win.panel is not None and 0 in win.panel.dial_feedback
@@ -451,8 +454,9 @@ def exercise_native_controls(win, deck, wait_until):
         turn = SimpleNamespace(name="TURN")
         deck.dial_callback(deck, 1, turn, 1)
         deck.dial_callback(deck, 1, turn, -2)
-        wait_until(lambda: run.call_count == 1)
-        assert run.call_args.args[0].value == "-10"
+        wait_until(lambda: seek.call_count == 1)
+        assert seek.call_args.args[2] == 20_000_000
+        assert seek.call_args.args[0].settings.get("media_direct") is True
         push = SimpleNamespace(name="PUSH")
         feedback, preview = win.panel.dial_feedback[2]
         assert "Volume · 42%" in feedback.get_tooltip_text()
@@ -463,8 +467,8 @@ def exercise_native_controls(win, deck, wait_until):
         deck.dial_callback(deck, 3, turn, -1)
         deck.dial_callback(deck, 3, push, True)
         deck.dial_callback(deck, 3, push, False)
-        wait_until(lambda: run.call_count == 5)
-        assert [(call.args[0].kind, call.args[1]) for call in run.call_args_list[1:]] == [
+        wait_until(lambda: run.call_count == 4)
+        assert [(call.args[0].kind, call.args[1]) for call in run.call_args_list] == [
             ("media_mute", 1), ("media_repeat", 2), ("media_repeat", -1), ("media_shuffle", 1),
         ]
         assert all(call.args[0].settings.get("media_direct") is True for call in run.call_args_list)

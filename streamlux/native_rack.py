@@ -2,17 +2,30 @@
 
 from gi.repository import GLib
 
+from .actions import MEDIA_PLAYER_ACTIONS
+from .media_players import MEDIA_DIAL_ROLES, player_preference
 from .model import Binding, Page, Profile
 from .native_strip import MediaStrip
 
 
-class NativeRack:
-    def __init__(self, title, pages, *, media=None, kind=""):
-        self.profile = Profile(title)
-        self.pages = pages
-        self.media = media
-        self.kind = kind
-        self.strip = MediaStrip() if media is not None else None
+def page_media_dials(page, count):
+    groups = {}
+    for dial in range(count):
+        binding = page.dial_binding(dial, "press")
+        if (binding is None or binding.kind not in MEDIA_PLAYER_ACTIONS
+                or (role := binding.settings.get("media_dial_role")) not in MEDIA_DIAL_ROLES):
+            continue
+        if (preference := player_preference(binding.settings)) is not None:
+            groups.setdefault(preference, []).append((dial, role))
+    return {player: tuple(roles) for player, roles in groups.items()}
+
+
+class MediaStripState:
+    def __init__(self, binding, *, roles=()):
+        self.binding = binding
+        self.roles = roles
+        self.slots = tuple(index for index, _ in roles)
+        self.strip = MediaStrip()
         self.scrub = None
         self.scrub_timer = None
 
@@ -20,6 +33,22 @@ class NativeRack:
         if self.scrub_timer is not None:
             GLib.source_remove(self.scrub_timer)
         self.scrub_timer = self.scrub = None
+
+    def labels(self, players):
+        labels = players.strip_labels(self.binding)
+        return tuple(labels[MEDIA_DIAL_ROLES.index(role)] for _, role in self.roles) if self.roles else labels
+
+
+class NativeRack:
+    def __init__(self, title, pages, *, media=None, kind=""):
+        self.profile = Profile(title)
+        self.pages = pages
+        self.media_strip = MediaStripState(media) if media is not None else None
+        self.kind = kind
+
+    def cancel_scrub(self):
+        if self.media_strip is not None:
+            self.media_strip.cancel_scrub()
 
     def update(self, layout, _applications, _status, *, playing=()):
         pages = self.pages(layout)

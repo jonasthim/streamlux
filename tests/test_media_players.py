@@ -14,6 +14,7 @@ INTERFACE = Gio.DBusNodeInfo.new_for_xml(f"""<node>
     <method name="Previous"/>
     <method name="Stop"/>
     <method name="Seek"><arg name="Offset" type="x" direction="in"/></method>
+    <method name="SetPosition"><arg name="TrackId" type="o" direction="in"/><arg name="Position" type="x" direction="in"/></method>
     <property name="PlaybackStatus" type="s" access="read"/>
     <property name="CanControl" type="b" access="read"/>
     <property name="CanPlay" type="b" access="read"/>
@@ -57,6 +58,7 @@ class FixturePlayer:
                            "Volume": .5, "LoopStatus": "None", "Shuffle": False,
                            "Metadata": {"xesam:title": GLib.Variant("s", "One"),
                                         "xesam:artist": GLib.Variant("as", ["A", "B"]),
+                                        "mpris:trackid": GLib.Variant("o", "/fixture/tracks/one"),
                                         "mpris:length": GLib.Variant("x", 100_000_000)}}
         self.registration = self.connection.register_object(OBJECT_PATH, INTERFACE, self.invoke,
                                                            self.get_property, self.set_property)
@@ -91,9 +93,16 @@ class FixturePlayer:
             self.changed(PlaybackStatus=state)
         elif method == "Stop":
             self.changed(PlaybackStatus="Stopped")
-        elif method == "Seek":
-            offset, = parameters.unpack()
-            self.properties["Position"] += offset
+        elif method in ("Seek", "SetPosition"):
+            if method == "SetPosition":
+                track, position = parameters.unpack()
+                if track != self.properties["Metadata"]["mpris:trackid"].unpack():
+                    call.return_value(None)
+                    return
+                self.properties["Position"] = position
+            else:
+                offset, = parameters.unpack()
+                self.properties["Position"] += offset
             self.connection.emit_signal(None, OBJECT_PATH, PLAYER_INTERFACE, "Seeked",
                                         GLib.Variant("(x)", (self.properties["Position"],)))
         call.return_value(None)
@@ -151,6 +160,23 @@ class MediaPlayerTests(unittest.TestCase):
         self.assertEqual(self.alpha.properties["LoopStatus"], "Track")
         wait_until(lambda: self.media.strip_labels(binding) ==
                    ("Track · Stopped", "Seek", "Volume · 30%", "Shuffle on · Repeat track"))
+
+    def test_seek_preview_commits_to_the_captured_track_and_restart_sets_zero(self):
+        binding = Binding("media_seek", settings={"media_player": "alpha"})
+        identity = self.media.track_identity(binding)
+        results = []
+        request = self.media.seek(binding, identity, 105_000_000)
+        request.callback = results.append
+        wait_until(lambda: results and self.media.progress(binding) == 1)
+        self.assertEqual(self.alpha.methods, ["SetPosition"])
+        self.run_action("media_restart", selected="alpha")
+        wait_until(lambda: self.media.progress(binding) == 0)
+        self.alpha.changed(Metadata={**self.alpha.properties["Metadata"],
+                                     "mpris:trackid": GLib.Variant("o", "/fixture/tracks/two")})
+        wait_until(lambda: self.media.track_identity(binding) != identity)
+        with self.assertRaisesRegex(ValueError, "track changed"):
+            self.media.seek(binding, identity, 10_000_000)
+        self.assertEqual(self.alpha.methods, ["SetPosition", "SetPosition"])
 
     def test_player_mute_restores_each_player_and_never_uses_playerctld(self):
         daemon = self.player("playerctld", "Paused")

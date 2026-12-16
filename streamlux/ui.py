@@ -178,8 +178,8 @@ from .model import (
     uid,
 )
 from .media_editor import MediaPlayerField
-from .media_players import MEDIA_SETTINGS_ACTIONS, MediaPlayers, media_step
-from .native_rack import NativeRack, build_rack, media_rack, room_entries, session_entries
+from .media_players import MEDIA_SETTINGS_ACTIONS, MediaPlayers, media_step, player_preference
+from .native_rack import MediaStripState, NativeRack, build_rack, media_rack, page_media_dials, room_entries, session_entries
 from .native_strip import MARQUEE_INTERVAL_MS, ClaudeStrip, MediaArtwork, mixer_segment, status_segment
 from .obs import (
     OBS_ACTIONS,
@@ -1627,6 +1627,7 @@ class MainWindow(Gtk.ApplicationWindow):
         panels = tuple(panel.view for panel in self.virtual_panels.values() if panel.get_visible())
         for view in (*views, *panels):
             self.update_mixer_page(view)
+            self.update_media_dials(view)
             profile, page = self.deck_position(view)
             view.folder_return.visit(self.folder_position(view, profile, page))
         self.refresh_mixer_button()
@@ -1669,8 +1670,7 @@ class MainWindow(Gtk.ApplicationWindow):
             clocks.show_seconds(binding) for _, shown, _ in (*clock_pages, *additional)
             for binding in (*shown.keys.values(), *shown.visible_dials().values()))
         visible = (*views, *panels) if deck_visible else (*views[1:], *panels)
-        self.deck_has_media_strip = any(isinstance(view.mixer, NativeRack) and view.mixer.media is not None
-                                        and self.deck_layout(view).dials for view in visible)
+        self.deck_has_media_strip = any(self.media_strips(view) and self.deck_layout(view).dials for view in visible)
         self.update_clock_timer()
         self.update_visible_monitors()
         self.update_device_check()
@@ -1783,6 +1783,30 @@ class MainWindow(Gtk.ApplicationWindow):
         monitor = self.audio_monitor
         status = monitor.status.text if monitor.status else None
         return group.update(layout, monitor.applications, status, solo=self.audio_devices.solo_target) or changed
+
+    def update_media_dials(self, view):
+        profile, page = self.deck_position(view)
+        old = view.media_dials
+        current = {}
+        if view.mixer is None and not self.checking_device(view):
+            controls = self.deck_controls(view, profile, page)
+            for player, roles in page_media_dials(controls, self.deck_layout(view).dials).items():
+                context = profile.id, page.id, player, roles
+                strip = old.pop(context, None)
+                current[context] = strip or MediaStripState(Binding("media_now_playing", settings={"media_player": player}),
+                                                           roles=roles)
+        for strip in old.values():
+            strip.cancel_scrub()
+        view.media_dials = current
+
+    @staticmethod
+    def media_strips(view):
+        if isinstance(view.mixer, NativeRack) and view.mixer.media_strip is not None:
+            return (view.mixer.media_strip,)
+        return tuple(view.media_dials.values())
+
+    def media_strip_for(self, view, index):
+        return next((strip for strip in self.media_strips(view) if not strip.slots or index in strip.slots), None)
 
     def audio_widget(self, binding, *, compact=False):
         face = label("", "audio-level", 1 if compact else .5)
@@ -1909,9 +1933,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.refresh_clock_widgets(now, seconds_only=not minute_changed)
         if self.deck_has_media_strip:
             for view in (*self.active_deck_views(), *(panel.view for panel in self.control_panels() if panel.get_visible())):
-                rack = view.mixer
-                if isinstance(rack, NativeRack) and rack.media is not None and not view.hardware.sleeping:
-                    self.media.refresh_position(rack.media)
+                if not view.hardware.sleeping:
+                    for strip in self.media_strips(view):
+                        self.media.refresh_position(strip.binding)
         if self.deck_has_media_strip or self.deck_has_second_clock or (self.deck_has_clock and minute_changed):
             self.schedule_sync()
         return GLib.SOURCE_CONTINUE
@@ -5091,6 +5115,8 @@ class MainWindow(Gtk.ApplicationWindow):
                     action_settings["mixer_channels"] = mixer_channel_field.channels
             elif kind in {*MEDIA_PLAYER_ACTIONS, "media_rack"}:
                 action_settings = media.read()
+                if kind == binding.kind and (role := binding.settings.get("media_dial_role")):
+                    action_settings["media_dial_role"] = role
                 if kind == "media_rack":
                     action_settings.update({key: False for key, option in media_options.items()
                                             if not option.get_active()})
@@ -7182,20 +7208,22 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def dial_feedback(self, page, index, *, device=None, hardware=False):
         rack = device.mixer if device else None
-        if isinstance(rack, NativeRack) and rack.media is not None:
-            title, artist, artwork = self.media.track(rack.media)
-            track = self.media.track_identity(rack.media)
-            identity, offset = rack.scrub or (None, 0)
+        if device is not None and (media_strip := self.media_strip_for(device, index)) is not None:
+            binding = media_strip.binding
+            title, artist, artwork = self.media.track(binding)
+            track = self.media.track_identity(binding)
+            identity, target = media_strip.scrub or (None, 0)
             scrubbing = bool(identity and identity == track)
-            progress = self.media.progress(rack.media, offset if scrubbing else 0)
-            count = self.deck_layout(device).dials
-            options = rack.media.settings
-            frame = rack.strip.segment(count, index, title if options.get("media_title") is not False else "",
-                                       artist if options.get("media_artist") is not False else "",
-                                       self.media_artwork.cover(artwork), progress, scrubbing=scrubbing,
-                                       identity=track, labels=self.media.strip_labels(rack.media),
-                                       scrolling=options.get("media_scroll") is not False)
-            if rack.strip.scrolling:
+            progress = self.media.progress(binding, preview=target if scrubbing else None)
+            count = len(media_strip.slots) or self.deck_layout(device).dials
+            offset = media_strip.slots.index(index) if media_strip.slots else index
+            options = binding.settings
+            frame = media_strip.strip.segment(count, offset, title if options.get("media_title") is not False else "",
+                                              artist if options.get("media_artist") is not False else "",
+                                              self.media_artwork.cover(artwork), progress, scrubbing=scrubbing,
+                                              identity=track, labels=media_strip.labels(self.media),
+                                              scrolling=options.get("media_scroll") is not False)
+            if media_strip.strip.scrolling:
                 self.animate_strips()
             return frame
         binding = page.dial_binding(index, "press")
@@ -7234,8 +7262,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def strip_needs_animation(self, view, dials):
         if not dials:
             return False
-        if isinstance(view.mixer, NativeRack) and view.mixer.strip is not None:
-            return view.mixer.strip.scrolling
+        if any(strip.strip.scrolling for strip in self.media_strips(view)):
+            return True
         profile, page = self.deck_position(view)
         return any(self.waiting_claude_dial(profile, page, index) for index in range(dials))
 
@@ -7266,31 +7294,44 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_dial_feedback(only=editor)
         return GLib.SOURCE_CONTINUE
 
-    def scrub_media(self, view, binding, ticks):
-        rack = view.mixer
+    def scrub_media(self, view, index, strip, binding, ticks, *, panel=None):
         identity = self.media.track_identity(binding)
-        if identity is None or self.media.progress(binding) is None:
-            self.trigger(binding, ticks, deck=True, device=view)
+        bounds = self.media.position_and_length(binding)
+        if identity is None or bounds is None or not self.media.can_preview_seek(binding):
+            self.trigger(binding, ticks, deck=True, device=view, panel=panel)
             return
-        previous_identity, offset = rack.scrub or (None, 0)
-        rack.cancel_scrub()
-        offset = offset if previous_identity == identity else 0
-        offset = max(-600, min(600, offset + ticks * media_step(binding.kind, binding.value)))
-        rack.scrub = identity, offset
-        available = self.deck_input_guard(view)
+        position, length = bounds
+        previous_identity, previous_target = strip.scrub or (None, 0)
+        strip.cancel_scrub()
+        start = previous_target if previous_identity == identity else position
+        target = max(0, min(length, start + ticks * media_step(binding.kind, binding.value) * 1_000_000))
+        strip.scrub = identity, target
 
         def finish():
-            rack.scrub_timer = rack.scrub = None
-            if (offset and not self.app.exiting and not self.input_paused and view.mixer is rack
-                    and self.view_by_sdk_id(view.sdk_id) is view and not view.hardware.sleeping
-                    and (available is None or available())
-                    and identity == self.media.track_identity(binding)):
-                self.trigger(replace(binding, value=str(offset)), 1, deck=True, device=view)
-            self.schedule_sync()
+            strip.scrub_timer = None
+            self.finish_media_scrub(view, index, strip, binding, panel=panel)
             return GLib.SOURCE_REMOVE
 
-        rack.scrub_timer = GLib.timeout_add(300, finish)
+        strip.scrub_timer = GLib.timeout_add(300, finish)
         self.schedule_sync()
+
+    def finish_media_scrub(self, view, index, strip, binding, *, panel=None):
+        if strip.scrub is None:
+            return False
+        identity, target = strip.scrub
+        strip.cancel_scrub()
+        if (not self.app.exiting and not self.input_paused and self.media_strip_for(view, index) is strip
+                and self.view_by_sdk_id(view.sdk_id) is view and not view.hardware.sleeping
+                and (panel is None or self.has_control_panel(panel) and panel.get_visible())
+                and identity == self.media.track_identity(binding)):
+            try:
+                request = self.media.seek(binding, identity, target)
+            except ValueError as error:
+                self.flash(str(error), True)
+            else:
+                request.callback = lambda error: self.report_playback(Binding("media_seek", settings=binding.settings), error)
+        self.schedule_sync()
+        return True
 
     def deck_dial_binding(self, index, mode, *, device=None):
         view = device or self.deck_view
@@ -7307,7 +7348,7 @@ class MainWindow(Gtk.ApplicationWindow):
         source = self.deck_controls(view, profile, page)
         binding = source.dial_binding(index, "press")
         if (binding is not None and binding.kind in {"media_now_playing", *ENTITY_STATE_ACTIONS, *CLAUDE_SESSION_ACTIONS}
-                or isinstance(view.mixer, NativeRack) and view.mixer.media is not None
+                or self.media_strip_for(view, index) is not None
                 or view.mixer_dials is not None and index in view.mixer_dials.slots
                 or source.dial_strip_action(index) is not None or self.plugins.is_active_encoder(
                     f"{index}:press", binding, view=view.sdk_id)):
@@ -7323,6 +7364,9 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.plugin_dial_touch(index, position, hold=hold, panel=panel, device=device) or not binding:
             return
         if not hold:
+            if (binding.kind == "media_restart" and (strip := self.media_strip_for(device, index)) is not None
+                    and self.finish_media_scrub(device, index, strip, binding, panel=panel)):
+                return
             self.trigger(binding, 1, ("dials", f"{index}:press"), deck=True, panel=panel, device=device)
         elif binding.kind == "countdown":
             self.reset_countdown(binding)
@@ -7432,8 +7476,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 if not self.plugins.tap(group, address, view=sdk_id, source=panel, count=abs(value), keypad_only=True):
                     self.flash("Install a compatible keypad plugin to run this dial turn", True)
                 return
-            if binding.kind == "media_seek" and isinstance(view.mixer, NativeRack) and view.mixer.media is not None:
-                self.scrub_media(view, binding, value)
+            if (binding.kind == "media_seek" and (strip := self.media_strip_for(view, index)) is not None
+                    and player_preference(binding.settings) == player_preference(strip.binding.settings)):
+                self.scrub_media(view, index, strip, binding, value, panel=panel)
                 return
             if binding.kind == "scroll" and held_dial:
                 held_direction = binding.settings.get("wheel_held_direction")
@@ -7485,6 +7530,10 @@ class MainWindow(Gtk.ApplicationWindow):
         if mode == "press" and not value:
             return
         if binding:
+            if (group == "dials" and mode == "press" and binding.kind == "media_restart"
+                    and (strip := self.media_strip_for(view, index)) is not None
+                    and self.finish_media_scrub(view, index, strip, binding, panel=panel)):
+                return
             self.trigger(binding, value if mode == "turn" else 1, (group, address), deck=True, panel=panel, device=view)
 
     def routed_dial_press(self, view, stack, index, down, panel):
@@ -8797,8 +8846,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if self.finish_audio_before(self.close):
             return True
         for view in (*self.active_deck_views(), *(panel.view for panel in self.control_panels())):
-            if isinstance(view.mixer, NativeRack):
-                view.mixer.cancel_scrub()
+            for strip in self.media_strips(view):
+                strip.cancel_scrub()
         if self.panel_shortcut is not None:
             self.panel_shortcut.close()
         for panel in self.control_panels():

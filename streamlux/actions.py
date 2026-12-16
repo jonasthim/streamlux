@@ -7,7 +7,7 @@ from .web_links import website_url
 
 PLAYBACK_ACTIONS = ("play", "prev_track", "next_track", "media_stop")
 MEDIA_PLAY_PAUSE = ("media_now_playing", "media_cover")
-MEDIA_PLAYER_ACTIONS = (*PLAYBACK_ACTIONS, "media_seek", "media_volume", "media_mute", "media_shuffle", "media_repeat",
+MEDIA_PLAYER_ACTIONS = (*PLAYBACK_ACTIONS, "media_seek", "media_restart", "media_volume", "media_mute", "media_shuffle", "media_repeat",
                         *MEDIA_PLAY_PAUSE)
 SYSTEM_SESSION_ACTIONS = ("session_lock", "screen_off", "keep_awake", "session_sleep", "session_logout",
                           "session_restart", "session_shutdown")
@@ -64,6 +64,7 @@ ACTIONS = {
     "prev_track": ("Previous track", "media-skip-backward-symbolic", "iris", ""),
     "media_stop": ("Stop playback", "media-playback-stop-symbolic", "iris", ""),
     "media_seek": ("Seek in track", "media-seek-forward-symbolic", "iris", "Seconds per step"),
+    "media_restart": ("Restart track", "media-skip-backward-symbolic", "iris", ""),
     "media_volume": ("Adjust player volume", "audio-volume-high-symbolic", "mint", "Percent per step"),
     "media_mute": ("Toggle player mute", "audio-volume-muted-symbolic", "mint", ""),
     "media_shuffle": ("Toggle shuffle", "media-playlist-shuffle-symbolic", "iris", ""),

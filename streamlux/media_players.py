@@ -26,6 +26,8 @@ REPEAT_STATUSES = dict(zip(REPEAT_MODES, (MediaControlStatus.REPEAT_OFF, MediaCo
                                         MediaControlStatus.REPEAT_TRACK), strict=True))
 MEDIA_SETTINGS_ACTIONS = {"media_mute", "media_repeat", "media_shuffle"}
 MEDIA_LEGEND = ("Track", "Seek", "Volume", "Mode")
+MEDIA_DIAL_ROLES = ("track", "seek", "vol", "mode")
+NO_TRACK = OBJECT_PATH + "/TrackList/NoTrack"
 PLAYBACK_STATES = {
     "Playing": PlaybackStatus.PLAYING,
     "Paused": PlaybackStatus.PAUSED,
@@ -54,6 +56,8 @@ def player_operation(player, binding, direction, *, restore_volume=.5):
         if property_value(player, "CanSeek") is not True:
             raise ValueError("This player does not support seeking")
         return PLAYER_INTERFACE, "Seek", GLib.Variant("(x)", (direction * media_step(kind, binding.value) * 1_000_000,))
+    if kind == "media_restart":
+        return seek_position_operation(player, 0)
     if kind == "media_shuffle" and type(current := property_value(player, "Shuffle")) is bool:
         name, signature, value = "Shuffle", "b", not current
     elif kind == "media_repeat" and (current := property_value(player, "LoopStatus")) in REPEAT_MODES:
@@ -83,6 +87,15 @@ def family(bus_name):
 def property_value(proxy, name):
     value = proxy.get_cached_property(name)
     return value.unpack() if value is not None else None
+
+
+def seek_position_operation(player, position):
+    metadata = property_value(player, "Metadata")
+    track = metadata.get("mpris:trackid") if isinstance(metadata, dict) else None
+    if (property_value(player, "CanSeek") is not True or not isinstance(track, str) or track == NO_TRACK
+            or not GLib.Variant.is_object_path(track)):
+        raise ValueError("The media player does not expose a seekable track")
+    return PLAYER_INTERFACE, "SetPosition", GLib.Variant("(ox)", (track, position))
 
 
 def volume_level(player):
@@ -252,11 +265,16 @@ class MediaPlayers:
         if binding is None:
             return None
         kind = binding.kind
-        if kind in (*PLAYBACK_ACTIONS, *MEDIA_PLAY_PAUSE, *MEDIA_SETTINGS_ACTIONS):
+        if kind in (*PLAYBACK_ACTIONS, *MEDIA_PLAY_PAUSE, *MEDIA_SETTINGS_ACTIONS, "media_restart"):
             player = self.binding_player(binding)
             operation = "play" if kind in MEDIA_PLAY_PAUSE else kind
             if player is None or not can_deliver(player, operation):
                 return PlaybackStatus.UNAVAILABLE
+            if kind == "media_restart":
+                try:
+                    seek_position_operation(player, 0)
+                except ValueError:
+                    return PlaybackStatus.UNAVAILABLE
             if kind == "media_mute":
                 if (volume := volume_level(player)) is not None:
                     return MediaControlStatus.AUDIBLE if volume else MediaControlStatus.MUTED
@@ -308,15 +326,31 @@ class MediaPlayers:
         if isinstance(metadata, dict):
             return (player.get_name_owner(), metadata.get("mpris:trackid"), metadata.get("xesam:title"))
 
-    def progress(self, binding, offset=0):
+    def can_preview_seek(self, binding):
+        player = self.binding_player(binding)
+        if player is None or not can_deliver(player, "media_seek"):
+            return False
+        try:
+            seek_position_operation(player, 0)
+        except ValueError:
+            return False
+        return True
+
+    def position_and_length(self, binding):
         player = self.binding_player(binding)
         metadata = property_value(player, "Metadata") if player is not None else None
         if not isinstance(metadata, dict) or type(length := metadata.get("mpris:length")) is not int or length <= 0:
             return None
         position, instant = self.positions.get(player.get_name(), (0, monotonic()))
         if playback_state(player) is PlaybackStatus.PLAYING:
-            position += int((monotonic() - instant) * 1_000_000)
-        return max(0, min(1, (position + offset * 1_000_000) / length))
+            rate = property_value(player, "Rate")
+            position += (monotonic() - instant) * 1_000_000 * (rate if type(rate) in (float, int) and isfinite(rate) else 1)
+        return int(max(0, min(length, position))), length
+
+    def progress(self, binding, *, preview=None):
+        if result := self.position_and_length(binding):
+            position, length = result
+            return max(0, min(length, position if preview is None else preview)) / length
 
     def refresh_position(self, binding):
         player = self.binding_player(binding)
@@ -362,10 +396,23 @@ class MediaPlayers:
             if len(queue) == 1:
                 self.change_property(key)
             return request
+        return self.send_to_player(player, owner, (interface, method, parameters))
+
+    def seek(self, binding, identity, position):
+        player = self.binding_player(binding)
+        if player is None or self.track_identity(binding) != identity or not (owner := player.get_name_owner()):
+            raise ValueError("The track changed before seeking")
+        if not can_deliver(player, "media_seek"):
+            raise ValueError("The media player cannot seek")
+        bounds = self.position_and_length(binding)
+        if bounds is None:
+            raise ValueError("The media player did not report the track length")
+        return self.send_to_player(player, owner, seek_position_operation(player, max(0, min(position, bounds[1]))))
+
+    def send_to_player(self, player, owner, operation):
         request = MediaRequest()
         self.requests.add(request)
-        self.deliver(owner, (interface, method, parameters), request,
-                     lambda error: self.finished(player, request, error))
+        self.deliver(owner, operation, request, lambda error: self.finished(player, request, error))
         return request
 
     def deliver(self, owner, operation, request, done):
