@@ -3,6 +3,7 @@
 import json
 import re
 from http.client import HTTPException
+from itertools import count
 from urllib.request import Request, urlopen
 
 from . import __version__
@@ -11,6 +12,7 @@ RELEASES = "https://github.com/jonasthim/streamlux/releases"
 API = "https://api.github.com/repos/jonasthim/streamlux/releases"
 VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)(?:-?rc\.?([0-9]+))?\Z")
 MAX_RESPONSE = 8 * 1024 * 1024
+PAGE_SIZE = 100
 
 
 def version_key(version):
@@ -50,13 +52,17 @@ def latest_release(include_prereleases=False):
     stable = release_tag(read_json(f"{API}/latest"))
     if stable is None or not version_key(stable)[3]:
         raise ValueError("The stable release response is invalid.")
-    candidates = [stable]
+    latest = stable
     if include_prereleases:
-        recent = read_json(f"{API}?per_page=30")
-        if not isinstance(recent, list):
-            raise ValueError("The release list is invalid.")
-        candidates.extend(tag for release in recent if (tag := release_tag(release)))
-    return max(candidates, key=version_key)
+        for page in count(1):
+            releases = read_json(f"{API}?per_page={PAGE_SIZE}&page={page}")
+            if not isinstance(releases, list) or len(releases) > PAGE_SIZE:
+                raise ValueError("The release list is invalid.")
+            tags = (tag for release in releases if (tag := release_tag(release)))
+            latest = max((latest, *tags), key=version_key)
+            if len(releases) < PAGE_SIZE:
+                break
+    return latest
 
 
 def check_result(tag, current=__version__):
