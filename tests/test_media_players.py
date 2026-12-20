@@ -239,7 +239,14 @@ class MediaPlayerTests(unittest.TestCase):
 
     def test_starter_media_keys_and_dials_use_the_same_direct_player(self):
         daemon = self.player("playerctld", "Paused")
-        wait_until(lambda: self.media.status(Binding("play")) is PlaybackStatus.PAUSED)
+        beta_art = "file:///fixture/beta.png"
+        daemon_art = "file:///fixture/proxy.png"
+        self.beta.changed(Metadata={**self.beta.properties["Metadata"],
+                                    "mpris:artUrl": GLib.Variant("s", beta_art)})
+        daemon.changed(Metadata={**daemon.properties["Metadata"],
+                                 "mpris:artUrl": GLib.Variant("s", daemon_art)})
+        wait_until(lambda: self.media.track(Binding("play"))[2] == daemon_art
+                   and self.media.track(Binding("play", settings={"media_player": "beta"}))[2] == beta_art)
         starter = stream_deck_plus_starter("Controls")
         media_page = media_dial_controls(next(page for page in starter.pages if page.name == "Media"))
         keys = [binding for binding in media_page.keys.values() if binding.kind != "page"]
@@ -249,6 +256,7 @@ class MediaPlayerTests(unittest.TestCase):
         self.assertTrue(all(self.media.binding_player(binding).get_name() == PREFIX + "beta.instance42"
                             for binding in (*keys, *media_page.dials.values())))
         self.assertIs(self.media.status(cover), PlaybackStatus.PLAYING)
+        self.assertEqual(self.media.track(cover)[2], beta_art)
         results = []
         request = self.media.run(transport)
         request.callback = results.append
