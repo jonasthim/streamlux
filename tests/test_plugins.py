@@ -1,7 +1,9 @@
 import json
 import os
 import shutil
+import sys
 import tempfile
+import textwrap
 import time
 import unittest
 import zipfile
@@ -819,6 +821,112 @@ class PluginTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 install(base / "fixture.zip", base / "plugins")
             self.assertFalse((base / "outside").exists())
+
+    def test_native_entry_accepts_elf_and_rejects_windows_executables(self):
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            path = base / "native.streamDeckPlugin"
+            manifest = {"UUID": "fixture.native", "CodePath": "plugin",
+                        "Actions": [{"UUID": "fixture.native.key"}]}
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("fixture.native.sdPlugin/manifest.json", json.dumps(manifest))
+                archive.write(Path(sys.executable).resolve(), "fixture.native.sdPlugin/plugin")
+            plugin = install(path, base / "plugins")
+            self.assertFalse(plugin.uses_node)
+            self.assertTrue(os.access(plugin.script, os.X_OK))
+
+            path = base / "windows.streamDeckPlugin"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("fixture.win.sdPlugin/manifest.json", json.dumps(manifest))
+                archive.writestr("fixture.win.sdPlugin/plugin", b"MZfixture")
+            with self.assertRaisesRegex(ValueError, "Linux executable entry point"):
+                install(path, base / "plugins")
+
+    def test_linux_executable_registers_and_receives_key_events_without_node(self):
+        action = "fixture.linux.key"
+        workspace = Workspace()
+        workspace.profile.page.keys["0,0"] = Binding("plugin", value=action)
+        messages = []
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            path = base / "linux.streamDeckPlugin"
+            root = "fixture.linux.sdPlugin"
+            manifest = {"UUID": "fixture.linux", "CodePath": "windows.exe", "CodePathLinux": "plugin",
+                        "Actions": [{"Name": "Linux action", "UUID": action}]}
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(f"{root}/manifest.json", json.dumps(manifest))
+                archive.writestr(f"{root}/windows.exe", b"MZ fixture")
+                helper = zipfile.ZipInfo(f"{root}/helper")
+                helper.create_system = 3
+                helper.external_attr = 0o104755 << 16
+                archive.writestr(helper, "#!/bin/sh\nexit 0\n")
+                script = f"#!{sys.executable}\n" + textwrap.dedent(r"""
+                    import json
+                    import os
+                    import sys
+                    import gi
+                    gi.require_version("Soup", "3.0")
+                    from gi.repository import GLib, Soup
+
+                    assert os.access("helper", os.X_OK)
+                    args = dict(zip(sys.argv[1::2], sys.argv[2::2], strict=True))
+                    client = Soup.Session()
+                    loop = GLib.MainLoop()
+                    sockets = []
+
+                    def received(conn, kind, packet):
+                        data = json.loads(packet.get_data())
+                        event = data["event"]
+                        context = data.get("context")
+                        if event in ("willAppear", "keyUp"):
+                            conn.send_text(json.dumps({
+                                "event": "setTitle", "context": context,
+                                "payload": {"title": "Released" if event == "keyUp" else "Linux ready"},
+                            }))
+                        if event == "keyDown":
+                            conn.send_text(json.dumps({
+                                "event": "setSettings", "context": context,
+                                "payload": {"received": True},
+                            }))
+
+                    def connected(session, result):
+                        connection = session.websocket_connect_finish(result)
+                        sockets.append(connection)
+                        connection.connect("message", received)
+                        connection.connect("closed", lambda *_: loop.quit())
+                        connection.send_text(json.dumps({
+                            "event": args["-registerEvent"], "uuid": args["-pluginUUID"],
+                        }))
+
+                    client.websocket_connect_async(
+                        Soup.Message.new("GET", "ws://127.0.0.1:" + args["-port"]),
+                        None, None, GLib.PRIORITY_DEFAULT, None, connected,
+                    )
+                    loop.run()
+                """)
+                archive.writestr(f"{root}/plugin", script)
+            directory = base / "plugins"
+            plugin = install(path, directory)
+            self.assertEqual(plugin.script.name, "plugin")
+            self.assertFalse(plugin.uses_node)
+            self.assertFalse((plugin.root / "helper").stat().st_mode & 0o4000)
+            host = PluginHost(directory, workspace, lambda: None, lambda: None,
+                              lambda message, error: messages.append(message))
+            self.addCleanup(host.close)
+            binding = workspace.profile.page.keys["0,0"]
+            with patch("streamlux.plugins.plugin_node", side_effect=AssertionError("Native plugin requested Node.js")):
+                host.sync(workspace.profile.page, "preview", PREVIEWS[0])
+                self.wait_for(lambda: host.display("keys", "0,0", binding).title == "Linux ready")
+                self.assertTrue(host.event("keys", "0,0", "keyDown"))
+                self.assertTrue(host.event("keys", "0,0", "keyUp"))
+                self.wait_for(lambda: host.display("keys", "0,0", binding).title == "Released")
+                installed = host.installed[plugin.identity]
+                process = installed.process
+                host.restart(installed)
+                self.wait_for(lambda: installed.process is not None and installed.process is not process
+                              and host.display("keys", "0,0", binding).title == "Linux ready")
+            self.assertEqual(binding.settings, {"received": True})
+            self.assertEqual(messages, [])
 
     def test_press_ends_with_the_plugin_context_that_received_it(self):
         with tempfile.TemporaryDirectory() as temp:
