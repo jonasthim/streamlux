@@ -325,9 +325,8 @@ h1 { font-size: clamp(2.1rem, 4.4vw, 3.25rem); font-weight: 800; }
   .hero-grid { grid-template-columns: 1fr; }
   .lede { max-width: none; }
   .features { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .features > .feature:nth-child(4) { grid-column: auto; }
-  .features > .feature:nth-child(5) { grid-column: 1 / -1; }
-  .features > .feature:nth-child(5) { grid-column: 1 / -1; }
+  .features > .feature:nth-child(4),
+  .features > .feature:nth-child(5) { grid-column: auto; }
 }
 
 @media (max-width: 640px) {
@@ -335,7 +334,6 @@ h1 { font-size: clamp(2.1rem, 4.4vw, 3.25rem); font-weight: 800; }
   .nav a { padding: 0.4rem 0.5rem; font-size: 0.9rem; }
   .nav li:last-child { display: none; } /* GitHub stays reachable from hero and footer */
   .features, .packages { grid-template-columns: 1fr; }
-  .features > .feature:nth-child(5) { grid-column: auto; }
   .actions .btn, .install-footer .btn { flex: 1 1 100%; }
 }
 
