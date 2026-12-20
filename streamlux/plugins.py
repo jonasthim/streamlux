@@ -1,4 +1,4 @@
-"""A loopback host for explicitly installed JavaScript Stream Deck SDK plugins."""
+"""A loopback host for explicitly installed Stream Deck SDK plugins."""
 
 import base64
 import binascii
@@ -51,6 +51,7 @@ from .title_style import TitleStyle
 from .web_links import plugin_link, website_url
 
 PLUGIN_SUFFIX = ".sdPlugin"
+NODE_ENTRY_EXTENSIONS = {".js", ".cjs", ".mjs"}
 PROFILE_SUFFIX = ".streamDeckProfile"
 CONTROLLERS = {"keys": "Keypad", "dials": "Encoder", "infobar": "Neo", "gestures": "Keypad", "multi": "Keypad"}
 ACTION_FLAGS = {"gestures": "SupportedInKeyLogicActions", "multi": "SupportedInMultiActions"}
@@ -227,6 +228,10 @@ class Plugin:
     node_major: int | None = None
 
     @property
+    def uses_node(self):
+        return self.script.suffix.casefold() in NODE_ENTRY_EXTENSIONS
+
+    @property
     def connected(self):
         return self.socket is not None and self.socket.get_state() == Soup.WebsocketState.OPEN
 
@@ -249,9 +254,17 @@ class Plugin:
         version = manifest.get("Version") or "1.0.0"
         if not isinstance(identity, str) or not isinstance(version, str):
             raise TypeError("Plugin UUID and version must be text")
-        script = plugin_path(root, manifest.get("CodePath") or "")
-        if script.suffix not in {".js", ".cjs", ".mjs"} or not script.is_file():
-            raise ValueError("This host can run JavaScript plugins with a bundled CodePath")
+        entry = manifest.get("CodePathLinux") or manifest.get("CodePath")
+        if not isinstance(entry, str) or not entry:
+            raise ValueError("A plugin requires a bundled CodePath or CodePathLinux")
+        script = plugin_path(root, entry)
+        if not script.is_file():
+            raise ValueError("The plugin entry point is missing")
+        if script.suffix.casefold() not in NODE_ENTRY_EXTENSIONS:
+            with script.open("rb") as handle:
+                header = handle.read(4)
+            if not (header == b"\x7fELF" or header.startswith(b"#!")):
+                raise ValueError("Use a bundled JavaScript or Linux executable entry point")
         definitions = manifest.get("Actions")
         if not isinstance(definitions, list) or any(not isinstance(action, dict) for action in definitions):
             raise ValueError("Plugin actions must be a list of objects")
@@ -287,7 +300,14 @@ def unpack_plugin(archive_path, staging):
         if not re.fullmatch(r"[a-zA-Z0-9._-]+\.sdPlugin", name):
             raise ValueError("Expected one .sdPlugin folder")
         archive.extractall(staging)
-    return Plugin.load(staging / name)
+        for entry in entries:
+            if entry.create_system == 3 and not entry.is_dir() and (entry.external_attr >> 16) & 0o111:
+                path = staging.joinpath(*PurePosixPath(entry.filename).parts)
+                path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IXUSR)
+    plugin = Plugin.load(staging / name)
+    if not plugin.uses_node:
+        plugin.script.chmod(stat.S_IMODE(plugin.script.stat().st_mode) | stat.S_IXUSR)
+    return plugin
 
 
 def exchange_plugin_directories(staged, installed):
@@ -582,7 +602,9 @@ class PluginHost:
             return
         plugin.log.add("Streamlux", f"Starting version {plugin.version}")
         try:
-            node = plugin_node(plugin.node_major)
+            command = [str(plugin.script)]
+            if plugin.uses_node:
+                command.insert(0, plugin_node(plugin.node_major))
             self._listen()
             plugin.token = uuid4().hex
             info = self.registration_info(plugin)
@@ -590,7 +612,7 @@ class PluginHost:
             launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
             launcher.set_cwd(str(plugin.root))
             process = plugin.process = launcher.spawnv([
-                node, str(plugin.script), "-port", str(self.port),
+                *command, "-port", str(self.port),
                 "-pluginUUID", plugin.token, "-registerEvent", "registerPlugin",
                 "-info", json.dumps(info)])
             self._process_outputs[process] = ProcessOutput(process, plugin.log, plugin.version,
