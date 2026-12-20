@@ -1257,6 +1257,39 @@ def exercise(directory, desktop, compact):
             time.sleep(.005)
         raise AssertionError(f"Device fixture timed out: {win.activity[-8:]}")
 
+    def descendants(parent, kind):
+        child = parent.get_first_child()
+        while child is not None:
+            if isinstance(child, kind):
+                yield child
+            yield from descendants(child, kind)
+            child = child.get_next_sibling()
+
+    from streamlux import __version__
+    from streamlux.release_check import RELEASES, version_key
+    settings = win.views.get_child_by_name("settings")
+    assert any(item.get_text() == f"Version {__version__}" for item in descendants(settings, Gtk.Label))
+    release_button = next(item for item in descendants(settings, Gtk.Button) if item.get_label() == "Check for updates")
+    release_link = next(item for item in descendants(settings, Gtk.LinkButton) if item.get_uri() == RELEASES)
+    include_previews = next(item for item in descendants(settings, Gtk.CheckButton) if item.get_label() == "Include prereleases")
+    assert include_previews.get_active() == (not version_key(__version__)[3])
+    include_previews.set_active(False)
+    with patch("streamlux.ui.latest_release", return_value="v99.0.0") as check:
+        release_button.emit("clicked")
+        assert not release_button.get_sensitive() and not include_previews.get_sensitive()
+        wait_until(release_button.get_sensitive)
+        check.assert_called_once_with(False)
+        assert release_link.get_uri() == f"{RELEASES}/tag/v99.0.0"
+        assert release_link.get_label() == "View update"
+    include_previews.set_active(True)
+    assert release_link.get_uri() == RELEASES
+    with patch("streamlux.ui.latest_release", side_effect=OSError("offline")) as check:
+        release_button.emit("clicked")
+        wait_until(release_button.get_sensitive)
+        check.assert_called_once_with(True)
+        assert include_previews.get_sensitive() and release_link.get_uri() == RELEASES
+        assert any("Could not check for updates" in item.get_text() for item in descendants(settings, Gtk.Label))
+
     def sequence(name, amount, delay="450"):
         return Binding("sequence", name, steps=[Binding("delay", value=delay), Binding("brightness", value=amount)])
 
