@@ -12,15 +12,20 @@ def stream_deck_plus_starter(name):
         "1,0": Binding("mute", "System mute"),
         "2,0": Binding("audio_output_cycle", "Next output"),
     }, dials={f"{index}:press": Binding("audio_mixer_channel") for index in range(4)})
-    media = Page("Media", keys={
-        "1,0": Binding("media_cover", "Album art"),
-        "2,0": Binding("prev_track", "Previous"),
-        "3,0": Binding("next_track", "Next"),
-        "1,1": Binding("play", "Play / pause"),
-        "2,1": Binding("media_shuffle", "Shuffle"),
-        "3,1": Binding("media_repeat", "Repeat"),
-    }, dials={f"{index}:press": Binding("media_dial", settings={"media_dial_role": role})
-              for index, role in enumerate(MEDIA_DIAL_ROLES)})
+    media_keys = (
+        ("1,0", "media_cover", "Album art"),
+        ("2,0", "prev_track", "Previous"),
+        ("3,0", "next_track", "Next"),
+        ("1,1", "play", "Play / pause"),
+        ("2,1", "media_shuffle", "Shuffle"),
+        ("3,1", "media_repeat", "Repeat"),
+    )
+    media = Page(
+        "Media",
+        keys={address: Binding(kind, title, settings={"media_direct": True}) for address, kind, title in media_keys},
+        dials={f"{index}:press": Binding("media_dial", settings={"media_dial_role": role})
+               for index, role in enumerate(MEDIA_DIAL_ROLES)},
+    )
     rooms = Page("Home Assistant", keys={
         "1,0": Binding("ha_room", "Room controls"),
     }, dials={f"{index}:press": Binding("ha_room_channel") for index in range(4)})

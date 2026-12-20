@@ -6,6 +6,8 @@ from gi.repository import Gio, GLib
 from streamlux.action_status import MediaControlStatus, PlaybackStatus
 from streamlux.media_players import DBUS, DBUS_PATH, OBJECT_PATH, PLAYER_INTERFACE, PREFIX, MediaPlayers
 from streamlux.model import Binding
+from streamlux.native_rack import media_dial_controls
+from streamlux.profile_templates import stream_deck_plus_starter
 
 INTERFACE = Gio.DBusNodeInfo.new_for_xml(f"""<node>
   <interface name="{PLAYER_INTERFACE}">
@@ -234,6 +236,35 @@ class MediaPlayerTests(unittest.TestCase):
         wait_until(lambda: self.media.status(play) is PlaybackStatus.PLAYING)
         with self.assertRaisesRegex(ValueError, "cannot perform"):
             self.media.run(Binding("next_track"))
+
+    def test_starter_media_keys_and_dials_use_the_same_direct_player(self):
+        daemon = self.player("playerctld", "Paused")
+        beta_art = "file:///fixture/beta.png"
+        daemon_art = "file:///fixture/proxy.png"
+        self.beta.changed(Metadata={**self.beta.properties["Metadata"],
+                                    "mpris:artUrl": GLib.Variant("s", beta_art)})
+        daemon.changed(Metadata={**daemon.properties["Metadata"],
+                                 "mpris:artUrl": GLib.Variant("s", daemon_art)})
+        wait_until(lambda: self.media.track(Binding("play"))[2] == daemon_art
+                   and self.media.track(Binding("play", settings={"media_player": "beta"}))[2] == beta_art)
+        starter = stream_deck_plus_starter("Controls")
+        media_page = media_dial_controls(next(page for page in starter.pages if page.name == "Media"))
+        keys = [binding for binding in media_page.keys.values() if binding.kind != "page"]
+        transport = next(binding for binding in keys if binding.kind == "next_track")
+        cover = next(binding for binding in keys if binding.kind == "media_cover")
+
+        self.assertTrue(all(self.media.binding_player(binding).get_name() == PREFIX + "beta.instance42"
+                            for binding in (*keys, *media_page.dials.values())))
+        self.assertIs(self.media.status(cover), PlaybackStatus.PLAYING)
+        self.assertEqual(self.media.track(cover)[2], beta_art)
+        results = []
+        request = self.media.run(transport)
+        request.callback = results.append
+        wait_until(lambda: results)
+        self.assertEqual(results, [None])
+        self.assertEqual(self.beta.methods, ["Next"])
+        self.assertEqual(self.alpha.methods, [])
+        self.assertEqual(daemon.methods, [])
 
     def test_playerctld_is_automatic_and_a_saved_player_does_not_redirect_after_disconnect(self):
         daemon = self.player("playerctld", "Paused")
