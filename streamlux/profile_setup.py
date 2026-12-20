@@ -176,7 +176,7 @@ def binding_setup(binding, group, profile, available, plugins, panels):
     if kind == "page" and not any(page.id == binding.value for page in profile.pages):
         source = settings.get(STREAMCONTROLLER_PAGE)
         if isinstance(source, str) and source:
-            return f"Original StreamController destination · {source}. Import that page here or choose a destination."
+            return f"Original StreamController destination · {source}. Choose, create, or import its destination page."
         return "Choose an available destination page."
     if kind == "switch_profile":
         target = switch_profile_target(binding, available)
