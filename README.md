@@ -4,7 +4,7 @@ Streamlux is a native GTK 4 application for configuring and using an Elgato Stre
 
 ## Install
 
-Download a versioned package and its checksums from [GitHub Releases](https://github.com/jonasthim/streamlux/releases).
+Download a versioned package and its checksums from [GitHub Releases](https://github.com/jonasthim/streamlux/releases). **Settings → Streamlux** shows the running version and launcher, and can check for published stable or prerelease updates without installing them.
 
 | Your system | Download and install |
 | --- | --- |

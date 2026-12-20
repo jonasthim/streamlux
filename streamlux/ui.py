@@ -9,6 +9,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 import gi
 
@@ -21,11 +22,12 @@ from .control_panel import (
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 from StreamDeck.DeviceManager import ProbeError
 from StreamDeck.Transport.Transport import TransportError
 
-from . import clocks, countdowns
+from . import __version__, clocks, countdowns
+from .release_check import RELEASES, check_result, latest_release, version_key
 from .action_picker import ActionPicker, action_choice
 from .claude_sessions import (
     CLAUDE_ACTIONS,
@@ -1155,6 +1157,7 @@ class MainWindow(Gtk.ApplicationWindow):
         scroll.set_child(content)
         self.views.add_named(scroll, "settings")
         content.append(label("Settings", "page-title"))
+        content.append(self.release_settings_card())
         card = box(True, 12, "settings-card")
         content.append(card)
         card.append(label("Device preview", "section-title"))
@@ -1249,6 +1252,65 @@ class MainWindow(Gtk.ApplicationWindow):
         content.append(self.x_settings)
         if self.keyboard.portal is not None:
             content.append(self.keyboard_settings_card())
+
+    def release_settings_card(self):
+        card = box(True, 12, "settings-card")
+        card.append(label("Streamlux", "section-title"))
+        card.append(label(f"Version {__version__}", "field-label"))
+        try:
+            path, appimage = running_launcher()
+            caption = "AppImage" if appimage else "Launcher"
+            source = label(f"{caption} · {path}", "subtle")
+        except ValueError:
+            source = label("Development launcher", "subtle")
+        source.set_wrap(True)
+        source.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        source.set_selectable(True)
+        card.append(source)
+        include_previews = Gtk.CheckButton(label="Include prereleases", active=not version_key(__version__)[3])
+        card.append(include_previews)
+        status = label("Check for a newer published version.", "subtle")
+        status.set_wrap(True)
+        card.append(status)
+        actions = box(spacing=8)
+        releases = Gtk.LinkButton(uri=RELEASES, label="View releases")
+
+        def reset(_):
+            status.set_text("Check for a newer published version.")
+            releases.set_uri(RELEASES)
+            releases.set_label("View releases")
+
+        def check(_):
+            include = include_previews.get_active()
+            check_button.set_sensitive(False)
+            include_previews.set_sensitive(False)
+            status.set_text("Checking GitHub for releases…")
+            releases.set_uri(RELEASES)
+            releases.set_label("View releases")
+
+            def finish(message, url=None):
+                status.set_text(message)
+                releases.set_uri(url or RELEASES)
+                releases.set_label("View update" if url else "View releases")
+                check_button.set_sensitive(True)
+                include_previews.set_sensitive(True)
+                return GLib.SOURCE_REMOVE
+
+            def work():
+                try:
+                    message, url = check_result(latest_release(include))
+                except (OSError, ValueError):
+                    message, url = "Could not check for updates. Please try again.", None
+                GLib.idle_add(finish, message, url)
+
+            Thread(target=work, daemon=True).start()
+
+        include_previews.connect("toggled", reset)
+        check_button = button("Check for updates", check, "quiet")
+        actions.append(check_button)
+        actions.append(releases)
+        card.append(actions)
+        return card
 
     def build_screensaver_settings(self):
         card = box(True, 12, "settings-card")
