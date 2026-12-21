@@ -14,7 +14,7 @@ cargo run --locked -- --preview --config /tmp/streamlux-rust-preview.json
 
 The `--probe` option opens an idle supported USB device, requests its identity and primary firmware version, and releases its handle. The protocol is owned by Streamlux. The generic Rust `hidapi` transport uses libusb; the Rust binary has no dependency on the Python Stream Deck package or Python interpreter. The desktop editor uses the Rust eframe stack, consistent with Razinux.
 
-The native GUI can load and edit existing workspace profiles, choose existing pages and actions, preserve opaque plugin settings for future runtime support, and preview basic key and encoder actions. Save is explicit and detects a file changed by another editor. USB display and input control require connecting the selected device in the editor. Keep development testing in a disposable workspace until the feature migration is accepted.
+The native GUI can load and edit existing workspace profiles, choose existing pages and actions, preserve opaque plugin settings for future runtime support, and preview basic key and encoder actions. It also imports original 1.0.0.708 `.iic` files through the native editor or `--import-classic PATH --config WORKSPACE`. The importer checks the original Qt checksum, reconstructs folder and key coordinates, imports embedded PNG artwork, and preserves unmigrated actions as unavailable records with their source settings. All 15 retained original-application layout fixtures were read successfully. Action conversion and execution parity remain in progress. Save is explicit and detects a file changed by another editor. USB display and input control require connecting the selected device in the editor. Keep development testing in a disposable workspace until the feature migration is accepted.
 
 ## Protocol evidence
 
@@ -24,7 +24,7 @@ The original layout and signed turn interpretation follow the existing reverse-e
 
 The migration is complete when the Rust app replaces the Python application and its packaged dependency, preserves existing workspace data and behavior, and passes equivalent package and desktop acceptance. The stable 1.1 release remains available throughout development.
 
-- Native device protocol and generic USB transport, including the remaining Studio and Galleon-specific commands and reconnect behavior.
+- Native device protocol and generic USB transport, including Studio and Galleon-specific commands, reconnect behavior, and hardware verification.
 - Native Rust profile editing, workspace backup/import/export, original Elgato and StreamController profile import and compatibility, key gestures, dial stacks and on-screen controls.
 - Native Linux actions, the six built-in integrations, audio and media feedback, application profile switching and platform input.
 - Stream Deck SDK plugin installation, runtime, browser property inspectors, feedback and lifecycle settings.

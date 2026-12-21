@@ -51,6 +51,7 @@ fn default_workspace() -> PathBuf {
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let mut preview = false;
+    let mut classic_import = None;
     let mut path = default_workspace();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -82,6 +83,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                 return Ok(());
             }
             Some("--preview") => preview = true,
+            Some("--import-classic") => {
+                classic_import = Some(
+                    args.next()
+                        .map(PathBuf::from)
+                        .ok_or("original layout path required")?,
+                );
+            }
             Some("--config") => {
                 path = args
                     .next()
@@ -90,13 +98,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--version",
+                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
             }
             _ => return Err("unknown option; use --help".into()),
         }
+    }
+    if let Some(source) = classic_import {
+        let mut workspace = streamlux_core::Workspace::open(path)?;
+        streamlux_core::import_classic(&mut workspace, &source)?;
+        workspace.save()?;
+        println!("Imported {}", workspace.profile_name());
+        return Ok(());
     }
     gui::run(path, preview).map_err(|error| error.to_string().into())
 }

@@ -60,6 +60,8 @@ pub fn run(path: PathBuf, preview: bool) -> eframe::Result {
 struct Editor {
     workspace: Workspace,
     path_edit: String,
+    import_path: String,
+    import_open: bool,
     selected: ControlAddress,
     binding: BindingEditor,
     search: String,
@@ -81,6 +83,8 @@ impl Editor {
         let mut editor = Self {
             workspace,
             path_edit: path.to_string_lossy().into(),
+            import_path: String::new(),
+            import_open: false,
             selected,
             binding,
             search: String::new(),
@@ -525,6 +529,9 @@ impl eframe::App for Editor {
                             Err(error) => self.status = error.to_string(),
                         }
                     }
+                    if ui.button("Import original layout").clicked() {
+                        self.import_open = true;
+                    }
                     if ui
                         .add(
                             egui::Button::new("Save workspace").fill(Color32::from_rgb(37, 84, 76)),
@@ -556,6 +563,32 @@ impl eframe::App for Editor {
                     }
                 });
             });
+        let mut import_open = self.import_open;
+        let mut imported = false;
+        egui::Window::new("Import Stream Deck 1.0 layout")
+            .open(&mut import_open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label("Path to the original .iic layout file");
+                ui.add(egui::TextEdit::singleline(&mut self.import_path).desired_width(420.0));
+                if ui.button("Import profile").clicked() {
+                    match streamlux_core::import_classic(
+                        &mut self.workspace,
+                        std::path::Path::new(&self.import_path),
+                    ) {
+                        Ok(()) => {
+                            self.select(ControlAddress::Key { column: 0, row: 0 });
+                            self.status =
+                                "Original layout imported. Save workspace to keep it.".into();
+                            self.send_frame();
+                            imported = true;
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+            });
+        self.import_open = import_open && !imported;
         egui::Panel::bottom("status")
             .resizable(false)
             .frame(surface)

@@ -241,6 +241,34 @@ impl Workspace {
             .position(|item| item["id"].as_str() == Some(id))
             .unwrap_or(0);
     }
+    pub(crate) fn add_imported_profile(
+        &mut self,
+        mut profile: Value,
+    ) -> Result<(), WorkspaceError> {
+        let original = profile["name"]
+            .as_str()
+            .unwrap_or("Imported profile")
+            .to_owned();
+        let mut name = original.clone();
+        let mut suffix = 2;
+        while self
+            .profiles()
+            .iter()
+            .any(|profile| profile["name"].as_str() == Some(&name))
+        {
+            name = format!("{original} ({suffix})");
+            suffix += 1;
+        }
+        profile["name"] = json!(name);
+        let index = self.profiles().len();
+        self.record("Import original Stream Deck layout");
+        self.data["profiles"]
+            .as_array_mut()
+            .expect("validated profiles")
+            .push(profile);
+        self.select_profile(index);
+        Ok(())
+    }
     pub fn path(&self) -> &Path {
         &self.path
     }
