@@ -22,6 +22,7 @@ mod sdk_feedback;
 mod sdk_host;
 mod system_worker;
 mod title_editor;
+mod update_dialog;
 mod windows_dial_check;
 
 use std::{env, error::Error, path::PathBuf};
@@ -154,6 +155,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 return Ok(());
             }
+            Some("--check-updates") | Some("--check-preview-updates") => {
+                let release =
+                    streamlux_platform::releases::check(arg == "--check-preview-updates")?;
+                println!(
+                    "{}\n{}",
+                    release.message(env!("CARGO_PKG_VERSION")),
+                    release.url()
+                );
+                return Ok(());
+            }
             Some("--version") => {
                 println!("Streamlux {} (Rust)", env!("CARGO_PKG_VERSION"));
                 return Ok(());
@@ -281,7 +292,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n[FILE | streamdeck://plugins/message/PLUGIN/MESSAGE]  Open a local file or route a plugin callback\n--install-desktop      Register this copy in the application menu\n--preview              Virtual deck without USB access\n--panel                Open on-screen controls\n--mixer                Open application mixer\n--background           Start without opening an editor window\n--toggle-panel         Show or hide on-screen controls\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--source-commit        Report the build's source identity\n--verify-windows-dial-check MODEL STANDARD FITTED  Check Windows dial exports\n--verify-windows-volume-check MODEL PROFILE       Check Windows volume preset export\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-elgato PATH   Export current profile for Windows Stream Deck\n--export-elgato-compatible PATH  Export supported controls and report omissions\n--export-action PATH   Share a key or complete dial (use --control key:0,0 or dial:0)\n--export-elgato-action PATH   Export selected control for Windows\n--import-action PATH   Import an action into the selected --control\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
+                    "Streamlux {} (Rust)\n\n[FILE | streamdeck://plugins/message/PLUGIN/MESSAGE]  Open a local file or route a plugin callback\n--install-desktop      Register this copy in the application menu\n--preview              Virtual deck without USB access\n--panel                Open on-screen controls\n--mixer                Open application mixer\n--background           Start without opening an editor window\n--toggle-panel         Show or hide on-screen controls\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--source-commit        Report the build's source identity\n--check-updates        Check the latest stable release\n--check-preview-updates Include preview releases\n--verify-windows-dial-check MODEL STANDARD FITTED  Check Windows dial exports\n--verify-windows-volume-check MODEL PROFILE       Check Windows volume preset export\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-elgato PATH   Export current profile for Windows Stream Deck\n--export-elgato-compatible PATH  Export supported controls and report omissions\n--export-action PATH   Share a key or complete dial (use --control key:0,0 or dial:0)\n--export-elgato-action PATH   Export selected control for Windows\n--import-action PATH   Import an action into the selected --control\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());

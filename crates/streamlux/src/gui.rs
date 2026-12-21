@@ -226,6 +226,7 @@ struct Editor {
     import_path: String,
     import_open: bool,
     transfer_open: bool,
+    updates: crate::update_dialog::Dialog,
     transfer_path: String,
     transfer_history: bool,
     elgato_export: Option<streamlux_core::ElgatoExport>,
@@ -335,6 +336,7 @@ impl Editor {
             import_path: String::new(),
             import_open: false,
             transfer_open: false,
+            updates: Default::default(),
             transfer_path: String::new(),
             transfer_history: true,
             elgato_export: None,
@@ -6172,11 +6174,13 @@ impl eframe::App for Editor {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new("Streamlux").size(25.0));
-                    ui.label(
-                        RichText::new("Rust · 2.0 alpha")
-                            .small()
-                            .color(Color32::GRAY),
-                    );
+                    if ui
+                        .button(env!("CARGO_PKG_VERSION"))
+                        .on_hover_text("Check for updates")
+                        .clicked()
+                    {
+                        self.updates.open = true;
+                    }
                     ui.separator();
                     if ui.button("Undo").clicked() {
                         self.cancel_macros();
@@ -6263,6 +6267,7 @@ impl eframe::App for Editor {
                     }
                 });
             });
+        self.updates.show(ui.ctx());
         self.ha_settings(ui.ctx());
         self.plugin_manager(ui.ctx());
         self.create_dialog(ui.ctx());

@@ -9,6 +9,7 @@ pub mod desktop_instance;
 pub mod home_assistant;
 mod host_mode;
 pub mod media;
+pub mod releases;
 pub mod sdk_inspector;
 pub mod sdk_package;
 pub mod sdk_resources;

@@ -3315,6 +3315,7 @@ dependencies = [
  "libloading",
  "percent-encoding",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

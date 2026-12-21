@@ -16,7 +16,7 @@ Use [GitHub Releases](https://github.com/jonasthim/streamlux/releases) or the [p
 
 For Arch `makepkg -si`, download the **`streamlux-bin-…-aur.tar.gz`** asset. Each release includes a command that downloads that recipe into a fresh directory, including when using Fish. The recipe verifies its pinned package checksum. In CachyOS Package Installer, choose **From GitHub** and enter `https://github.com/jonasthim/streamlux` to find the latest stable AppImage.
 
-The native packages install the desktop entry, profile/plugin MIME types, icon and active-seat USB access rules. Reconnect the deck after installation if needed. If a running copy is already open during an upgrade, quit it before launching the new executable.
+The native packages install the desktop entry, profile/plugin MIME types, icon and active-seat USB access rules. Reconnect the deck after installation if needed. If a running copy is already open during an upgrade, quit it before launching the new executable. Select the version button in the editor to check for stable or preview updates, or run `streamlux --check-updates`. The check links to the published release and installation instructions.
 
 ### AppImage and portable installation
 
