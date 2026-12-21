@@ -1,3 +1,4 @@
+use crate::claude_worker::Request as ClaudeRequest;
 use std::process::Command;
 use streamlux_core::{BindingEditor, DialDirection, Workspace};
 use streamlux_platform::{
@@ -189,6 +190,36 @@ pub const ACTIONS: &[Action] = &[
         default: "",
     },
     Action {
+        kind: "claude_session",
+        label: "Open Claude Code session",
+        category: "Claude Code",
+        default: "",
+    },
+    Action {
+        kind: "claude_continue",
+        label: "Open waiting session",
+        category: "Claude Code",
+        default: "",
+    },
+    Action {
+        kind: "claude_usage",
+        label: "Claude Code usage",
+        category: "Claude Code",
+        default: "",
+    },
+    Action {
+        kind: "claude_rack",
+        label: "Open session browser",
+        category: "Claude Code",
+        default: "",
+    },
+    Action {
+        kind: "claude_session_channel",
+        label: "Claude Code session channel",
+        category: "Claude Code",
+        default: "",
+    },
+    Action {
         kind: "brightness",
         label: "Adjust brightness",
         category: "Deck and utilities",
@@ -265,6 +296,8 @@ pub enum Outcome {
     Desktop(Command),
     Audio(AudioRequest),
     ShowMixer,
+    Claude(ClaudeRequest),
+    ShowClaude,
     HomeAssistant {
         action: HaAction,
         target: String,
@@ -438,6 +471,30 @@ pub fn ha_action(binding: &BindingEditor, direction: i32, ticks: i32) -> Result<
     Ok(action)
 }
 
+pub fn is_claude(kind: &str) -> bool {
+    matches!(
+        kind,
+        "claude_session"
+            | "claude_continue"
+            | "claude_usage"
+            | "claude_rack"
+            | "claude_session_channel"
+    )
+}
+pub fn claude_selection(binding: &BindingEditor) -> (bool, Option<usize>, bool) {
+    let waiting = binding.kind == "claude_continue";
+    let slot = binding
+        .setting("claude_slot")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|slot| usize::try_from(slot).ok())
+        .filter(|slot| *slot > 0);
+    let running_only = binding
+        .setting("claude_running_only")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    (waiting, slot, running_only)
+}
+
 pub fn execute(
     workspace: &mut Workspace,
     binding: &BindingEditor,
@@ -542,6 +599,23 @@ pub fn execute(
                 action,
                 target: target.into(),
             });
+        }
+        "claude_rack" => return Ok(Outcome::ShowClaude),
+        "claude_session_channel" => {
+            return Err("Assign the session channel to a dial's press action".into());
+        }
+        "claude_usage" => return Ok(Outcome::Claude(ClaudeRequest::Usage(binding.value.clone()))),
+        "claude_session" | "claude_continue" => {
+            let (waiting, slot, running_only) = claude_selection(binding);
+            if !binding.value.is_empty() && !streamlux_platform::claude::valid_id(&binding.value) {
+                return Err("Choose a valid Claude Code session".into());
+            }
+            return Ok(Outcome::Claude(ClaudeRequest::Open {
+                identity: binding.value.clone(),
+                waiting,
+                slot,
+                running_only,
+            }));
         }
         "audio_mixer" => return Ok(Outcome::ShowMixer),
         kind if is_media(kind) => {

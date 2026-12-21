@@ -48,6 +48,7 @@ impl OutputCache {
 
 enum Request {
     Frame(Frame),
+    Window(Vec<u8>),
     Stop,
 }
 pub enum Event {
@@ -76,6 +77,11 @@ impl Runtime {
                     loop {
                         match receive.try_recv() {
                             Ok(Request::Frame(frame)) => desired = Some(frame),
+                            Ok(Request::Window(window)) => {
+                                if let Some(frame) = &mut desired {
+                                    frame.window = Some(window);
+                                }
+                            }
                             Ok(Request::Stop) | Err(TryRecvError::Disconnected) => return Ok(()),
                             Err(TryRecvError::Empty) => break,
                         }
@@ -119,6 +125,9 @@ impl Runtime {
     }
     pub fn frame(&self, frame: Frame) -> bool {
         self.requests.send(Request::Frame(frame)).is_ok()
+    }
+    pub fn window(&self, window: Vec<u8>) -> bool {
+        self.requests.send(Request::Window(window)).is_ok()
     }
     pub fn events(&self) -> Vec<Event> {
         self.events.try_iter().collect()

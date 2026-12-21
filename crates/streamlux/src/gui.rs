@@ -1,8 +1,11 @@
 use crate::{
     actions::{self, ACTIONS, Outcome},
-    audio_worker, ha_worker, media_worker,
+    audio_worker, claude_worker, ha_worker, media_worker,
     mixer::Mixer,
-    rack::{InlineRoom, InlineRoomConfig, Rack, RoomRack},
+    rack::{
+        ClaudeRack, InlineClaude, InlineClaudeConfig, InlineRoom, InlineRoomConfig, Rack, RackData,
+        RoomRack,
+    },
     render,
     runtime::{self, Runtime},
 };
@@ -17,10 +20,51 @@ use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection, W
 use streamlux_platform::{
     DeckInfo, DeviceManager,
     audio::{AudioSnapshot, DeviceKind},
+    claude::{Inventory as ClaudeInventory, usage as claude_usage},
     home_assistant::{ConnectionConfig, matching_room},
     media::MediaPlayer,
 };
-use streamlux_protocol::{InputEvent, TouchGesture, encode_key_image, encode_window_image};
+use streamlux_protocol::{
+    DeviceSpec, InputEvent, TouchGesture, encode_key_image, encode_window_image,
+};
+
+fn preview_caption(text: &str, width: f32) -> String {
+    let max_chars = ((width - 14.0) / 6.0).floor().clamp(2.0, 30.0) as usize;
+    let max_lines = ((width - 10.0) / 15.0).floor().clamp(1.0, 3.0) as usize;
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let count = word.chars().count();
+            if !line.is_empty() && line.chars().count() + 1 + count > max_chars {
+                lines.push(std::mem::take(&mut line));
+            }
+            if count > max_chars {
+                let mut chars = word.chars();
+                while chars.clone().count() > max_chars {
+                    lines.push(chars.by_ref().take(max_chars).collect());
+                }
+                line.extend(chars);
+            } else {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(word);
+            }
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        let last = lines.last_mut().expect("at least one preview line");
+        let mut truncated: String = last.chars().take(max_chars.saturating_sub(1)).collect();
+        truncated.push('…');
+        *last = truncated;
+    }
+    lines.join("\n")
+}
 
 pub fn run(path: PathBuf, preview: bool) -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -100,6 +144,12 @@ struct Editor {
     room_request: u64,
     pending_room: Option<(u64, bool, (String, String))>,
     inline_room: Option<InlineRoom>,
+    claude: claude_worker::Worker,
+    claude_inventory: ClaudeInventory,
+    inline_claude: Option<InlineClaude>,
+    claude_watch_at: Instant,
+    claude_ticker: render::ClaudeTicker,
+    claude_animation_at: Instant,
     held_ha: Vec<(ControlAddress, Instant, BindingEditor)>,
 }
 impl Editor {
@@ -144,12 +194,18 @@ impl Editor {
             room_request: 0,
             pending_room: None,
             inline_room: None,
+            claude: claude_worker::Worker::start(),
+            claude_inventory: ClaudeInventory::default(),
+            inline_claude: None,
+            claude_watch_at: Instant::now(),
+            claude_ticker: render::ClaudeTicker::new(),
+            claude_animation_at: Instant::now(),
             held_ha: Vec::new(),
         };
         if !preview {
             editor.scan();
         }
-        editor.sync_inline_room();
+        editor.sync_inline_controls();
         Ok(editor)
     }
     fn scan(&mut self) {
@@ -181,7 +237,7 @@ impl Editor {
         self.binding = self.workspace.runtime_binding(self.selected);
         self.search.clear();
         self.action_category = actions::category(&self.binding.kind).into();
-        self.sync_inline_room();
+        self.sync_inline_controls();
         self.send_frame();
     }
     fn connect(&mut self) {
@@ -189,7 +245,7 @@ impl Editor {
             self.runtime = None;
             self.ready = false;
             self.held_ha.clear();
-            self.sync_inline_room();
+            self.sync_inline_controls();
             self.status = "Disconnected".into();
             return;
         }
@@ -234,6 +290,79 @@ impl Editor {
                 error
             }
         };
+    }
+    fn sync_inline_controls(&mut self) {
+        self.sync_inline_room();
+        self.sync_inline_claude();
+    }
+    fn sync_inline_claude(&mut self) {
+        let layout = self.active_layout();
+        let slots: Vec<_> = (0..layout.dials)
+            .filter(|index| {
+                !self.workspace.dial_has_stack(*index)
+                    && self
+                        .workspace
+                        .binding(ControlAddress::Dial {
+                            index: *index,
+                            direction: DialDirection::Press,
+                        })
+                        .kind
+                        == "claude_session_channel"
+            })
+            .collect();
+        if slots.is_empty() {
+            self.inline_claude = None;
+            return;
+        }
+        let (profile, page) = self.deck_context();
+        let config = InlineClaudeConfig {
+            profile,
+            page,
+            slots,
+        };
+        if self
+            .inline_claude
+            .as_ref()
+            .is_none_or(|group| group.config != config)
+        {
+            self.inline_claude = Some(InlineClaude::new(config));
+        }
+    }
+    fn rack_data(&self) -> RackData<'_> {
+        RackData {
+            audio: self.audio_inventory.as_ref(),
+            ha: self.ha_inventory.as_ref(),
+            claude: &self.claude_inventory,
+        }
+    }
+    fn watch_claude(&self) -> bool {
+        if actions::is_claude(&self.binding.kind)
+            || self.inline_claude.is_some()
+            || matches!(self.rack, Some(Rack::Claude(_)))
+        {
+            return true;
+        }
+        let layout = self.active_layout();
+        (0..layout.rows).any(|row| {
+            (0..layout.columns).any(|column| {
+                actions::is_claude(
+                    &self
+                        .workspace
+                        .binding(ControlAddress::Key { column, row })
+                        .kind,
+                )
+            })
+        }) || (0..layout.dials).any(|index| {
+            actions::is_claude(
+                &self
+                    .workspace
+                    .binding(ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    })
+                    .kind,
+            )
+        })
     }
     fn sync_inline_room(&mut self) {
         let layout = self.active_layout();
@@ -290,12 +419,7 @@ impl Editor {
     }
     fn effective_binding(&self, address: ControlAddress) -> BindingEditor {
         if let Some(mixer) = &self.rack {
-            mixer.binding(
-                &self.active_layout(),
-                address,
-                self.audio_inventory.as_ref(),
-                self.ha_inventory.as_ref(),
-            )
+            mixer.binding(&self.active_layout(), address, self.rack_data())
         } else {
             if let ControlAddress::Dial { index, direction } = address
                 && let Some(room) = &self.inline_room
@@ -321,6 +445,18 @@ impl Editor {
                     }
                 }
             }
+            if let ControlAddress::Dial {
+                index,
+                direction: DialDirection::Press,
+            } = address
+                && let Some(group) = &self.inline_claude
+                && group.config.slots.contains(&index)
+            {
+                if let Some(binding) = group.binding(index, &self.claude_inventory) {
+                    return binding;
+                }
+                return BindingEditor::new("claude_session_channel", "No running session", "");
+            }
             self.workspace.runtime_binding(address)
         }
     }
@@ -341,7 +477,15 @@ impl Editor {
         let layout = self.active_layout();
         if let Some(mixer) = &mut self.rack {
             self.held_ha.clear();
-            mixer.move_page(&layout, self.audio_inventory.as_ref(), direction);
+            mixer.move_page(
+                &layout,
+                RackData {
+                    audio: self.audio_inventory.as_ref(),
+                    ha: self.ha_inventory.as_ref(),
+                    claude: &self.claude_inventory,
+                },
+                direction,
+            );
             self.send_frame();
         }
     }
@@ -354,6 +498,44 @@ impl Editor {
     }
     fn displayed_binding(&self, address: ControlAddress) -> BindingEditor {
         let mut binding = self.effective_binding(address);
+        if binding.kind == "claude_usage" {
+            let reading = claude_usage(&self.claude_inventory.sessions, &binding.value);
+            let details = reading.lines.join("\n");
+            binding.title = if binding.title.is_empty() {
+                details
+            } else {
+                format!("{}\n{details}", binding.title)
+            };
+            return binding;
+        }
+        if matches!(binding.kind.as_str(), "claude_session" | "claude_continue") {
+            let (waiting, slot, running_only) = actions::claude_selection(&binding);
+            if let Some(session) =
+                self.claude_inventory
+                    .select(&binding.value, waiting, slot, running_only)
+            {
+                let title = if binding.title.is_empty() {
+                    session.title.clone()
+                } else {
+                    binding.title.clone()
+                };
+                let question = if session.state == streamlux_platform::claude::State::Waiting
+                    && !session.question.is_empty()
+                {
+                    format!("\n{}", session.question)
+                } else {
+                    String::new()
+                };
+                binding.title = format!("{title}\n{}{question}", session.status());
+            } else if binding.title.is_empty() {
+                binding.title = if waiting {
+                    "No waiting session".into()
+                } else {
+                    "Session unavailable".into()
+                };
+            }
+            return binding;
+        }
         if actions::is_ha(&binding.kind) {
             if let Some(inventory) = &self.ha_inventory {
                 if matches!(
@@ -447,6 +629,103 @@ impl Editor {
         }
         binding
     }
+    fn claude_dial_session(&self, index: u8) -> Option<&streamlux_platform::claude::Session> {
+        let binding = self.effective_binding(ControlAddress::Dial {
+            index,
+            direction: DialDirection::Press,
+        });
+        if !matches!(binding.kind.as_str(), "claude_session" | "claude_continue") {
+            return None;
+        }
+        let (waiting, slot, running_only) = actions::claude_selection(&binding);
+        self.claude_inventory
+            .select(&binding.value, waiting, slot, running_only)
+    }
+    fn render_window(&self, spec: DeviceSpec, image_dir: &std::path::Path) -> Option<Vec<u8>> {
+        let size = spec.window_image?;
+        let mut strip =
+            RgbImage::from_pixel(size.width.into(), size.height.into(), Rgb([23, 26, 27]));
+        if spec.encoders > 0 {
+            let width = size.width / u16::from(spec.encoders);
+            for index in 0..spec.encoders {
+                let size = streamlux_protocol::PixelSize::new(width, size.height);
+                let pager = if self.rack.is_none() {
+                    self.inline_claude
+                        .as_ref()
+                        .filter(|group| {
+                            group.config.slots.last() == Some(&index)
+                                && group.pages(&self.claude_inventory) > 1
+                        })
+                        .map(|group| {
+                            (
+                                group.page(&self.claude_inventory),
+                                group.pages(&self.claude_inventory),
+                            )
+                        })
+                } else {
+                    None
+                };
+                let cell = if let Some(session) = self.claude_dial_session(index) {
+                    render::claude_strip(
+                        session,
+                        size,
+                        self.claude_ticker.elapsed(session, Instant::now()),
+                        pager,
+                    )
+                } else {
+                    let mut binding = self.displayed_binding(ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    });
+                    if self.rack.is_none()
+                        && let Some(room) = &self.inline_room
+                        && room.config.slots.last() == Some(&index)
+                        && room.pages() > 1
+                    {
+                        binding.title =
+                            format!("{}\n{}/{}", binding.title, room.page() + 1, room.pages());
+                    }
+                    render::key(&binding, image_dir, size)
+                };
+                image::imageops::replace(&mut strip, &cell, i64::from(u16::from(index) * width), 0);
+            }
+        }
+        encode_window_image(spec, &strip).ok()
+    }
+    fn animate_claude_strip(&mut self) {
+        let now = Instant::now();
+        if !self.ready || now < self.claude_animation_at {
+            return;
+        }
+        self.claude_animation_at = now + Duration::from_millis(125);
+        let Some(runtime) = self.runtime.as_ref() else {
+            return;
+        };
+        let Some(deck) = self.devices.get(self.device_index) else {
+            return;
+        };
+        let spec = deck.spec();
+        if spec.window_image.is_none()
+            || !(0..spec.encoders).any(|index| {
+                self.claude_dial_session(index)
+                    .is_some_and(|session| self.claude_ticker.elapsed(session, now).is_some())
+            })
+        {
+            return;
+        }
+        let image_dir = self
+            .workspace
+            .path()
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join("images");
+        if let Some(window) = self.render_window(spec, &image_dir)
+            && !runtime.window(window)
+        {
+            self.ready = false;
+            self.status = "USB runtime disconnected".into();
+        }
+    }
     fn send_frame(&mut self) {
         if !self.ready {
             return;
@@ -480,40 +759,7 @@ impl Editor {
                 }
             }
         }
-        let window = spec.window_image.and_then(|size| {
-            let mut strip =
-                RgbImage::from_pixel(size.width.into(), size.height.into(), Rgb([23, 26, 27]));
-            if spec.encoders > 0 {
-                let width = size.width / u16::from(spec.encoders);
-                for index in 0..spec.encoders {
-                    let binding = self.displayed_binding(ControlAddress::Dial {
-                        index,
-                        direction: DialDirection::Press,
-                    });
-                    let mut binding = binding;
-                    if self.rack.is_none()
-                        && let Some(room) = &self.inline_room
-                        && room.config.slots.last() == Some(&index)
-                        && room.pages() > 1
-                    {
-                        binding.title =
-                            format!("{}\n{}/{}", binding.title, room.page() + 1, room.pages());
-                    }
-                    let cell = render::key(
-                        &binding,
-                        &image_dir,
-                        streamlux_protocol::PixelSize::new(width, size.height),
-                    );
-                    image::imageops::replace(
-                        &mut strip,
-                        &cell,
-                        i64::from(u16::from(index) * width),
-                        0,
-                    );
-                }
-            }
-            encode_window_image(spec, &strip).ok()
-        });
+        let window = self.render_window(spec, &image_dir);
         if !runtime.frame(runtime::Frame {
             brightness: self.workspace.brightness(),
             keys,
@@ -583,6 +829,27 @@ impl Editor {
                     return;
                 }
                 self.request_room(target, inline);
+            }
+            Ok(Outcome::Claude(request)) => {
+                self.status = match self.claude.request(request) {
+                    Ok(()) => "Checking Claude Code sessions…".into(),
+                    Err(error) => error,
+                };
+            }
+            Ok(Outcome::ShowClaude) => {
+                if RoomRack::capacity(&self.active_layout()) == 0 {
+                    self.status = "This deck has no room for session controls".into();
+                    return;
+                }
+                self.pending_room = None;
+                self.held_ha.clear();
+                self.rack = Some(Rack::Claude(ClaudeRack::default()));
+                self.claude.watch(true);
+                self.status = match self.claude.request(claude_worker::Request::Refresh) {
+                    Ok(()) => "Opening Claude Code sessions…".into(),
+                    Err(error) => error,
+                };
+                self.send_frame();
             }
             Ok(Outcome::Media { preference, action }) => {
                 self.status = match self.media.submit(preference, action) {
@@ -727,15 +994,21 @@ impl Editor {
                     let direction = if delta < 0 { 1 } else { -1 };
                     if self.rack.is_some() {
                         self.move_rack(direction);
-                    } else if let Some(room) = &mut self.inline_room
-                        && let Some(size) = spec.window_image
+                    } else if let Some(size) = spec.window_image
                         && spec.encoders > 0
                     {
                         let index = (u32::from(start.x) * u32::from(spec.encoders)
                             / u32::from(size.width)) as u8;
-                        if room.config.slots.contains(&index) {
+                        if let Some(room) = &mut self.inline_room
+                            && room.config.slots.contains(&index)
+                        {
                             self.held_ha.clear();
                             room.move_page(direction);
+                            self.send_frame();
+                        } else if let Some(group) = &mut self.inline_claude
+                            && group.config.slots.contains(&index)
+                        {
+                            group.move_page(&self.claude_inventory, direction);
                             self.send_frame();
                         }
                     }
@@ -767,11 +1040,8 @@ impl Editor {
             ui.heading(mixer.title());
             ui.label(format!(
                 "Page {} of {}",
-                mixer
-                    .page()
-                    .min(mixer.pages(&layout, self.audio_inventory.as_ref()) - 1)
-                    + 1,
-                mixer.pages(&layout, self.audio_inventory.as_ref())
+                mixer.page().min(mixer.pages(&layout, self.rack_data()) - 1) + 1,
+                mixer.pages(&layout, self.rack_data())
             ));
             ui.horizontal(|ui| {
                 if ui.button("Previous").clicked() {
@@ -817,10 +1087,13 @@ impl Editor {
                     if ui
                         .add_sized(
                             [key_size, key_size],
-                            egui::Button::new(RichText::new(caption).size(12.0))
-                                .wrap()
-                                .fill(fill),
+                            egui::Button::new(
+                                RichText::new(preview_caption(&caption, key_size)).size(12.0),
+                            )
+                            .wrap()
+                            .fill(fill),
                         )
+                        .on_hover_text(caption)
                         .clicked()
                     {
                         self.click_control(address);
@@ -831,6 +1104,15 @@ impl Editor {
         if layout.dials > 0 {
             ui.add_space(14.0);
             ui.label("Encoders");
+            if self.rack.is_none()
+                && let Some(group) = &self.inline_claude
+            {
+                ui.label(format!(
+                    "Claude Code sessions · page {} of {}",
+                    group.page(&self.claude_inventory) + 1,
+                    group.pages(&self.claude_inventory)
+                ));
+            }
             if self.rack.is_none()
                 && let Some(inline) = &self.inline_room
                 && let Some(room) = &inline.room
@@ -875,6 +1157,7 @@ impl Editor {
                         }
                         return;
                     }
+                    let cell_width = ((ui.available_width() - 16.0) / 3.0).max(28.0);
                     for (direction, label) in [
                         (DialDirection::Counterclockwise, "CCW"),
                         (DialDirection::Press, "Press"),
@@ -884,11 +1167,19 @@ impl Editor {
                         let binding = self.displayed_binding(address);
                         let text = if binding.kind == "empty" {
                             label.into()
+                        } else if actions::is_claude(&binding.kind) || actions::is_ha(&binding.kind)
+                        {
+                            format!("{label} · {}", binding.title.replace('\n', " · "))
                         } else {
                             format!("{label} · {}", actions::label(&binding))
                         };
                         if ui
-                            .selectable_label(self.selected == address, text)
+                            .add_sized(
+                                [cell_width, 24.0],
+                                egui::Button::selectable(self.selected == address, &text)
+                                    .truncate(),
+                            )
+                            .on_hover_text(text)
                             .clicked()
                         {
                             self.click_control(address);
@@ -1089,6 +1380,76 @@ impl Editor {
             ui.label("PipeWire is unavailable");
         }
     }
+    fn edit_claude(&mut self, ui: &mut egui::Ui) {
+        let kind = self.binding.kind.clone();
+        if !actions::is_claude(&kind) {
+            return;
+        }
+        if kind == "claude_session_channel" {
+            ui.label(
+                "Displays running sessions on this dial and opens the selected session on press.",
+            );
+            return;
+        }
+        if !matches!(kind.as_str(), "claude_session" | "claude_usage") {
+            return;
+        }
+        let mut identity = self.binding.value.clone();
+        let automatic = if kind == "claude_usage" {
+            "All recent sessions"
+        } else {
+            "Most recent session"
+        };
+        let label = self
+            .claude_inventory
+            .by_id(&identity)
+            .map(|session| session.title.as_str())
+            .unwrap_or(if identity.is_empty() {
+                automatic
+            } else {
+                &identity
+            });
+        ui.label("Claude Code session");
+        egui::ComboBox::from_id_salt("claude-session")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut identity, String::new(), automatic);
+                for session in &self.claude_inventory.sessions {
+                    ui.selectable_value(
+                        &mut identity,
+                        session.identity.clone(),
+                        format!("{} · {}", session.title, session.status()),
+                    );
+                }
+            });
+        self.binding.value = identity;
+        if kind == "claude_session" {
+            let mut running = self
+                .binding
+                .setting("claude_running_only")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if ui.checkbox(&mut running, "Running sessions only").changed() {
+                self.binding
+                    .set_setting("claude_running_only", serde_json::json!(running));
+            }
+            if self.binding.value.is_empty() {
+                let mut slot = self
+                    .binding
+                    .setting("claude_slot")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0)
+                    .min(64);
+                if ui
+                    .add(egui::Slider::new(&mut slot, 0..=64).text("Session slot (0 = automatic)"))
+                    .changed()
+                {
+                    self.binding
+                        .set_setting("claude_slot", serde_json::json!(slot));
+                }
+            }
+        }
+    }
     fn edit_ha(&mut self, ui: &mut egui::Ui) {
         if !actions::is_ha(&self.binding.kind) {
             return;
@@ -1258,7 +1619,7 @@ impl Editor {
     fn edit(&mut self, ui: &mut egui::Ui) {
         if let Some(rack) = &self.rack {
             ui.heading(rack.title());
-            ui.label(match rack {Rack::Mixer(_)=>"Turn a dial to adjust volume or press it to toggle mute. On the virtual deck, click the controls to operate the mixer.",Rack::HomeRoom(_)=>"Turn a light's dial to adjust brightness or press it to toggle the entity. Click the virtual controls to operate the room."});
+            ui.label(match rack {Rack::Mixer(_)=>"Turn a dial to adjust volume or press it to toggle mute. On the virtual deck, click the controls to operate the mixer.",Rack::HomeRoom(_)=>"Turn a light's dial to adjust brightness or press it to toggle the entity. Click the virtual controls to operate the room.",Rack::Claude(_)=>"Press a session to focus its running terminal or resume saved work. Browse further sessions with the page controls."});
             if ui.button("Return to profile").clicked() {
                 self.close_rack();
             }
@@ -1325,14 +1686,16 @@ impl Editor {
                                     || format!("{} {}", action.category, action.label)
                                         .to_lowercase()
                                         .contains(&filter))
-                                && (action.kind != "ha_room_channel"
-                                    || matches!(
-                                        selected,
-                                        ControlAddress::Dial {
-                                            direction: DialDirection::Press,
-                                            ..
-                                        }
-                                    ))
+                                && (!matches!(
+                                    action.kind,
+                                    "ha_room_channel" | "claude_session_channel"
+                                ) || matches!(
+                                    selected,
+                                    ControlAddress::Dial {
+                                        direction: DialDirection::Press,
+                                        ..
+                                    }
+                                ))
                         })
                         .collect();
                     if choices.is_empty() {
@@ -1378,6 +1741,8 @@ impl Editor {
         if !matches!(
             self.binding.kind.as_str(),
             "audio_mixer"
+                | "claude_rack"
+                | "claude_session_channel"
                 | "mute"
                 | "audio_output_cycle"
                 | "play"
@@ -1412,6 +1777,7 @@ impl Editor {
         }
         self.edit_audio(ui);
         self.edit_ha(ui);
+        self.edit_claude(ui);
         if actions::is_media(&self.binding.kind) {
             ui.label("Media player");
             let mut preference = self
@@ -1469,7 +1835,7 @@ impl Editor {
                 match self.workspace.assign(self.selected, &self.binding) {
                     Ok(()) => {
                         self.status = "Binding applied".into();
-                        self.sync_inline_room();
+                        self.sync_inline_controls();
                         self.send_frame();
                     }
                     Err(error) => self.status = error.to_string(),
@@ -1497,7 +1863,7 @@ impl eframe::App for Editor {
                 runtime::Event::Ready => {
                     self.ready = true;
                     self.status = "USB connected".into();
-                    self.sync_inline_room();
+                    self.sync_inline_controls();
                     self.send_frame();
                 }
                 runtime::Event::Input(event) => self.process_input(event),
@@ -1552,7 +1918,7 @@ impl eframe::App for Editor {
                             self.pending_room = None;
                             self.inline_room = None;
                             self.held_ha.clear();
-                            self.sync_inline_room();
+                            self.sync_inline_controls();
                             if matches!(self.rack, Some(Rack::HomeRoom(_))) {
                                 self.rack = None;
                                 ha_changed = true;
@@ -1591,6 +1957,25 @@ impl eframe::App for Editor {
                 ha_worker::Event::RoomOpened(_, _) => {}
             }
         }
+        let mut claude_changed = false;
+        for event in self.claude.events() {
+            match event {
+                claude_worker::Event::Inventory(inventory) => {
+                    self.claude_ticker
+                        .update(&inventory.sessions, Instant::now());
+                    self.claude_inventory = inventory;
+                    claude_changed = true;
+                }
+                claude_worker::Event::Status(status) => self.status = status,
+            }
+        }
+        if Instant::now() >= self.claude_watch_at {
+            self.claude.watch(self.watch_claude());
+            self.claude_watch_at = Instant::now() + Duration::from_secs(1);
+        }
+        if claude_changed {
+            self.send_frame();
+        }
         if ha_changed {
             self.send_frame();
         }
@@ -1600,6 +1985,7 @@ impl eframe::App for Editor {
         if media_changed {
             self.send_frame();
         }
+        self.animate_claude_strip();
         ctx.request_repaint_after(Duration::from_millis(250));
         if self.runtime.is_some() {
             ctx.request_repaint_after(Duration::from_millis(40));
@@ -1665,7 +2051,8 @@ impl eframe::App for Editor {
                                 self.workspace = workspace;
                                 self.rack = None;
                                 self.set_ha_workspace();
-                                self.sync_inline_room();
+                                self.inline_claude = None;
+                                self.sync_inline_controls();
                                 self.select(ControlAddress::Key { column: 0, row: 0 });
                                 self.status = "Workspace loaded".into();
                                 self.send_frame();
@@ -1810,5 +2197,24 @@ impl eframe::App for Editor {
                     .id_salt("controls-scroll")
                     .show(ui, |ui| self.controls(ui));
             });
+    }
+}
+
+#[cfg(test)]
+mod preview_caption_tests {
+    use super::preview_caption;
+    #[test]
+    fn live_feedback_keeps_key_preview_captions_bounded() {
+        let caption = preview_caption(
+            "Release work\nWaiting\nWhich branch should have the release build and the changes to the deployment notes?",
+            98.0,
+        );
+        assert_eq!(caption.lines().count(), 3);
+        assert!(caption.ends_with('…'));
+        assert!(caption.lines().all(|line| line.chars().count() <= 14));
+        assert_eq!(
+            preview_caption("5.3k out\n40k input\n1 waiting", 98.0),
+            "5.3k out\n40k input\n1 waiting"
+        );
     }
 }

@@ -1,63 +1,180 @@
 //! Temporary control pages for built-in integrations.
-use crate::{ha_worker::Inventory, mixer::Mixer};
+use crate::{ha_worker::Inventory as HaInventory, mixer::Mixer};
 use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection};
 use streamlux_platform::{
     audio::AudioSnapshot,
+    claude::{Inventory as ClaudeInventory, Session as ClaudeSession},
     home_assistant::{Room, RoomEntry},
 };
+
+#[derive(Clone, Copy)]
+pub struct RackData<'a> {
+    pub audio: Option<&'a AudioSnapshot>,
+    pub ha: Option<&'a HaInventory>,
+    pub claude: &'a ClaudeInventory,
+}
 
 pub enum Rack {
     Mixer(Mixer),
     HomeRoom(RoomRack),
+    Claude(ClaudeRack),
 }
-
 impl Rack {
     pub fn title(&self) -> &str {
         match self {
             Self::Mixer(_) => "Application mixer",
             Self::HomeRoom(room) => &room.room.name,
+            Self::Claude(_) => "Claude Code sessions",
         }
     }
     pub fn press_label(&self) -> &str {
         match self {
             Self::Mixer(_) => "Mute",
             Self::HomeRoom(_) => "Toggle",
+            Self::Claude(_) => "Open",
         }
     }
     pub fn page(&self) -> usize {
         match self {
             Self::Mixer(mixer) => mixer.page,
             Self::HomeRoom(room) => room.page,
+            Self::Claude(claude) => claude.page,
         }
     }
-    pub fn pages(&self, layout: &DeckLayout, audio: Option<&AudioSnapshot>) -> usize {
+    pub fn pages(&self, layout: &DeckLayout, data: RackData<'_>) -> usize {
         match self {
-            Self::Mixer(mixer) => mixer.pages(layout, audio),
+            Self::Mixer(mixer) => mixer.pages(layout, data.audio),
             Self::HomeRoom(room) => room.pages(layout),
+            Self::Claude(claude) => claude.pages(layout, data.claude),
         }
     }
-    pub fn move_page(
-        &mut self,
-        layout: &DeckLayout,
-        audio: Option<&AudioSnapshot>,
-        direction: i32,
-    ) {
+    pub fn move_page(&mut self, layout: &DeckLayout, data: RackData<'_>, direction: i32) {
         match self {
-            Self::Mixer(mixer) => mixer.move_page(layout, audio, direction),
+            Self::Mixer(mixer) => mixer.move_page(layout, data.audio, direction),
             Self::HomeRoom(room) => room.move_page(layout, direction),
+            Self::Claude(claude) => claude.move_page(layout, data.claude, direction),
         }
     }
     pub fn binding(
         &self,
         layout: &DeckLayout,
         address: ControlAddress,
-        audio: Option<&AudioSnapshot>,
-        ha: Option<&Inventory>,
+        data: RackData<'_>,
     ) -> BindingEditor {
         match self {
-            Self::Mixer(mixer) => mixer.binding(layout, address, audio),
-            Self::HomeRoom(room) => room.binding(layout, address, ha),
+            Self::Mixer(mixer) => mixer.binding(layout, address, data.audio),
+            Self::HomeRoom(room) => room.binding(layout, address, data.ha),
+            Self::Claude(claude) => claude.binding(layout, address, data.claude),
         }
+    }
+}
+
+#[derive(Default)]
+pub struct ClaudeRack {
+    page: usize,
+}
+fn claude_entry(session: &ClaudeSession, running_only: bool) -> BindingEditor {
+    let mut binding = BindingEditor::new("claude_session", &session.title, &session.identity);
+    if running_only {
+        binding.set_setting("claude_running_only", serde_json::json!(true));
+    }
+    binding
+}
+impl ClaudeRack {
+    pub fn pages(&self, layout: &DeckLayout, inventory: &ClaudeInventory) -> usize {
+        inventory
+            .sessions
+            .len()
+            .div_ceil(RoomRack::capacity(layout).max(1))
+            .max(1)
+    }
+    fn move_page(&mut self, layout: &DeckLayout, inventory: &ClaudeInventory, direction: i32) {
+        let pages = self.pages(layout, inventory);
+        self.page = (self.page.min(pages - 1) as i64 + i64::from(direction))
+            .rem_euclid(pages as i64) as usize;
+    }
+    fn binding(
+        &self,
+        layout: &DeckLayout,
+        address: ControlAddress,
+        inventory: &ClaudeInventory,
+    ) -> BindingEditor {
+        let empty = || BindingEditor::new("empty", "", "");
+        let keys = usize::from(layout.columns) * usize::from(layout.rows);
+        let capacity = RoomRack::capacity(layout);
+        if capacity == 0 {
+            return empty();
+        }
+        let index = match address {
+            ControlAddress::Key { column, row } if column < layout.columns && row < layout.rows => {
+                let index = usize::from(row) * usize::from(layout.columns) + usize::from(column);
+                if index == keys - 3 {
+                    return BindingEditor::new("rack_previous", "‹ Previous", "");
+                }
+                if index == keys - 2 {
+                    return BindingEditor::new("rack_close", "Close sessions", "");
+                }
+                if index == keys - 1 {
+                    return BindingEditor::new("rack_next", "Next ›", "");
+                }
+                index
+            }
+            ControlAddress::Dial {
+                index,
+                direction: DialDirection::Press,
+            } => usize::from(index),
+            _ => return empty(),
+        };
+        if index >= capacity {
+            return empty();
+        }
+        let start = self.page.min(self.pages(layout, inventory) - 1) * capacity;
+        inventory
+            .sessions
+            .get(start + index)
+            .map(|session| claude_entry(session, false))
+            .unwrap_or_else(empty)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineClaudeConfig {
+    pub profile: String,
+    pub page: String,
+    pub slots: Vec<u8>,
+}
+pub struct InlineClaude {
+    pub config: InlineClaudeConfig,
+    page: usize,
+}
+impl InlineClaude {
+    pub fn new(config: InlineClaudeConfig) -> Self {
+        Self { config, page: 0 }
+    }
+    pub fn pages(&self, inventory: &ClaudeInventory) -> usize {
+        inventory
+            .slots
+            .len()
+            .div_ceil(self.config.slots.len().max(1))
+            .max(1)
+    }
+    pub fn page(&self, inventory: &ClaudeInventory) -> usize {
+        self.page.min(self.pages(inventory) - 1)
+    }
+    pub fn move_page(&mut self, inventory: &ClaudeInventory, direction: i32) {
+        let pages = self.pages(inventory);
+        self.page =
+            (self.page(inventory) as i64 + i64::from(direction)).rem_euclid(pages as i64) as usize;
+    }
+    pub fn binding(&self, index: u8, inventory: &ClaudeInventory) -> Option<BindingEditor> {
+        let slot = self.config.slots.iter().position(|slot| *slot == index)?;
+        let id = inventory
+            .slots
+            .get(self.page(inventory) * self.config.slots.len() + slot)?
+            .as_deref()?;
+        inventory
+            .by_id(id)
+            .map(|session| claude_entry(session, true))
     }
 }
 
@@ -93,7 +210,7 @@ impl RoomRack {
     fn entry_binding(
         entry: &RoomEntry,
         direction: DialDirection,
-        inventory: Option<&Inventory>,
+        inventory: Option<&HaInventory>,
     ) -> BindingEditor {
         let label = if !entry.alias.is_empty() {
             entry.alias.as_str()
@@ -120,7 +237,7 @@ impl RoomRack {
         &self,
         layout: &DeckLayout,
         address: ControlAddress,
-        inventory: Option<&Inventory>,
+        inventory: Option<&HaInventory>,
     ) -> BindingEditor {
         let empty = || BindingEditor::new("empty", "", "");
         let capacity = Self::capacity(layout);
@@ -290,7 +407,7 @@ impl InlineRoom {
         &self,
         index: u8,
         direction: DialDirection,
-        inventory: Option<&Inventory>,
+        inventory: Option<&HaInventory>,
     ) -> Option<BindingEditor> {
         let slot = self.config.slots.iter().position(|slot| *slot == index)?;
         let room = self.room.as_ref()?;

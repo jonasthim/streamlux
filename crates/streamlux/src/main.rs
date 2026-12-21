@@ -1,5 +1,6 @@
 mod actions;
 mod audio_worker;
+mod claude_worker;
 mod gui;
 mod ha_worker;
 mod media_worker;
@@ -65,6 +66,26 @@ fn main() -> Result<(), Box<dyn Error>> {
                 return Ok(());
             }
             Some("--list-devices") => return list_devices(),
+            Some("--claude-status") => {
+                let sessions = streamlux_platform::claude::scan_sessions(
+                    &streamlux_platform::claude::home(),
+                    std::path::Path::new("/proc"),
+                    std::time::SystemTime::now(),
+                );
+                let running = sessions.iter().filter(|session| session.running()).count();
+                let waiting = sessions
+                    .iter()
+                    .filter(|session| {
+                        session.running()
+                            && session.state == streamlux_platform::claude::State::Waiting
+                    })
+                    .count();
+                println!(
+                    "{} recent Claude Code sessions · {running} running · {waiting} waiting",
+                    sessions.len()
+                );
+                return Ok(());
+            }
             Some("--audio-devices") => {
                 let graph = streamlux_platform::audio::snapshot()?;
                 println!(
@@ -133,7 +154,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--version",
+                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());

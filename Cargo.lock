@@ -558,6 +558,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3029,6 +3038,7 @@ dependencies = [
 name = "streamlux-platform"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "chrono",
  "hidapi",
  "libc",
  "serde",
@@ -3037,6 +3047,8 @@ dependencies = [
  "tempfile",
  "tungstenite",
  "url",
+ "uuid",
+ "x11rb",
  "zbus",
 ]
 
