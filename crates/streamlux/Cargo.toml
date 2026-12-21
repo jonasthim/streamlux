@@ -1,0 +1,15 @@
+[package]
+name = "streamlux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+streamlux-platform = { path = "../streamlux-platform" }
+streamlux-protocol = { path = "../streamlux-protocol" }
+serde_json = "1"
+streamlux-core = { path = "../streamlux-core" }
+eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "accesskit"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png"] }
+ab_glyph = "0.2"

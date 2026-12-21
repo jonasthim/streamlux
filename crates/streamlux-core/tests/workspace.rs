@@ -1,0 +1,93 @@
+use serde_json::{Value, json};
+use std::fs;
+use streamlux_core::{ControlAddress, DialDirection, Workspace, WorkspaceError};
+
+fn fixture() -> Value {
+    json!({"version":1,"profile_id":"p","brightness":70,"plugin_settings":{"test":{"nested":{"x":[1,2,3]}}},"future_field":{"preserve":true},"undo":[],"redo":[],"profiles":[{"id":"p","name":"Studio","source_model":"20GBX9901","page_id":"home","pinned":{"keys":{"0,0":{"kind":"plugin","title":"Pinned","value":"vendor.action","settings":{"keep":123}}},"dials":{"1:press":{"kind":"mute"},"1:cw":{"kind":"volume","value":"5"}},"dial_stacks":{}},"pages":[{"id":"home","name":"Home","parent":"","keys":{"1,0":{"kind":"plugin","title":"Original","value":"custom.action","settings":{"opaque":[1,2]},"future_binding":42}},"dials":{},"dial_stacks":{"0":{"selected":1,"layers":[{"press":{"kind":"mute"}},{"cw":{"kind":"volume","value":"7"},"press":{"kind":"set_brightness","value":"50"}}]}}}]}]})
+}
+#[test]
+fn edits_preserve_existing_settings_history_and_unrelated_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    let before = fixture();
+    fs::write(&path, serde_json::to_vec(&before).unwrap()).unwrap();
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    assert_eq!(workspace.layout().name, "Stream Deck + XL");
+    assert_eq!(workspace.layout().dials, 6);
+    let address = ControlAddress::Key { column: 1, row: 0 };
+    let mut binding = workspace.binding(address);
+    binding.title = "Renamed".into();
+    workspace.assign(address, &binding).unwrap();
+    assert!(workspace.move_history(true).unwrap());
+    assert_eq!(workspace.binding(address).title, "Original");
+    assert!(workspace.move_history(false).unwrap());
+    workspace.save().unwrap();
+    let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(after["future_field"], before["future_field"]);
+    assert_eq!(after["plugin_settings"], before["plugin_settings"]);
+    let saved = &after["profiles"][0]["pages"][0]["keys"]["1,0"];
+    assert_eq!(saved["future_binding"], 42);
+    assert_eq!(
+        saved["settings"],
+        before["profiles"][0]["pages"][0]["keys"]["1,0"]["settings"]
+    );
+    assert_eq!(saved["title"], "Renamed");
+}
+#[test]
+fn active_dial_stack_and_pinned_dial_override_are_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    fs::write(&path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    let address = ControlAddress::Dial {
+        index: 0,
+        direction: DialDirection::Clockwise,
+    };
+    let mut binding = workspace.binding(address);
+    assert_eq!(binding.value, "7");
+    binding.value = "9".into();
+    workspace.assign(address, &binding).unwrap();
+    let inherited = ControlAddress::Dial {
+        index: 1,
+        direction: DialDirection::Clockwise,
+    };
+    let mut binding = workspace.binding(inherited);
+    assert_eq!(binding.value, "5");
+    binding.value = "3".into();
+    workspace.assign(inherited, &binding).unwrap();
+    assert_eq!(
+        workspace
+            .binding(ControlAddress::Dial {
+                index: 1,
+                direction: DialDirection::Press
+            })
+            .kind,
+        "mute"
+    );
+    workspace.save().unwrap();
+    let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let profile = &after["profiles"][0];
+    assert_eq!(
+        profile["pages"][0]["dial_stacks"]["0"]["layers"][1]["cw"]["value"],
+        "9"
+    );
+    assert_eq!(
+        profile["pages"][0]["dial_stacks"]["0"]["layers"][0]["press"]["kind"],
+        "mute"
+    );
+    assert_eq!(profile["pinned"]["dials"]["1:cw"]["value"], "5");
+    assert_eq!(profile["pages"][0]["dials"]["1:cw"]["value"], "3");
+}
+#[test]
+fn a_modified_workspace_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    fs::write(&path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    fs::write(&path, b"new external content").unwrap();
+    assert!(matches!(
+        workspace.save(),
+        Err(WorkspaceError::ChangedOnDisk)
+    ));
+    assert_eq!(fs::read(path).unwrap(), b"new external content");
+}

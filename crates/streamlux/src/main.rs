@@ -1,0 +1,102 @@
+mod actions;
+mod gui;
+mod render;
+mod runtime;
+
+use std::{env, error::Error, path::PathBuf};
+use streamlux_platform::DeviceManager;
+
+fn list_devices() -> Result<(), Box<dyn Error>> {
+    let mut manager = DeviceManager::new()?;
+    let devices = manager.enumerate()?;
+    if devices.is_empty() {
+        println!("No supported Stream Deck connected");
+    }
+    for device in devices {
+        println!(
+            "{} ({:04x}:{:04x}) · {}",
+            device.spec().name,
+            device.vendor_id,
+            device.product_id,
+            device.path.to_string_lossy()
+        );
+    }
+    Ok(())
+}
+
+fn probe_devices() -> Result<(), Box<dyn Error>> {
+    let mut manager = DeviceManager::new()?;
+    for device in manager.enumerate()? {
+        let deck = manager.open(&device)?;
+        let serial = deck.query_identity(streamlux_protocol::IdentityQuery::SerialNumber)?;
+        let firmware = deck.query_identity(streamlux_protocol::IdentityQuery::FirmwareVersion)?;
+        let matches = device.serial.as_deref().is_none_or(|known| known == serial);
+        println!(
+            "{} · firmware {} · USB serial verified {}",
+            device.spec().name,
+            firmware,
+            matches
+        );
+    }
+    Ok(())
+}
+
+fn default_workspace() -> PathBuf {
+    env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("streamlux/workspace.json")
+}
+fn main() -> Result<(), Box<dyn Error>> {
+    let mut args = env::args_os().skip(1);
+    let mut preview = false;
+    let mut path = default_workspace();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--version") => {
+                println!("Streamlux {} (Rust)", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            Some("--list-devices") => return list_devices(),
+            Some("--probe") => return probe_devices(),
+            Some("--doctor") => {
+                println!("Streamlux {} (Rust)", env!("CARGO_PKG_VERSION"));
+                println!("Device protocol · Streamlux native HID");
+                return list_devices();
+            }
+            Some("--inspect-workspace") => {
+                let workspace = streamlux_core::Workspace::open(
+                    args.next()
+                        .map(PathBuf::from)
+                        .ok_or("workspace JSON path required")?,
+                )?;
+                println!("{} profiles", workspace.profiles().len());
+                for profile in workspace.profiles() {
+                    println!(
+                        "{} · {} pages",
+                        profile["name"].as_str().unwrap_or("Profile"),
+                        profile["pages"].as_array().map(Vec::len).unwrap_or(0)
+                    );
+                }
+                return Ok(());
+            }
+            Some("--preview") => preview = true,
+            Some("--config") => {
+                path = args
+                    .next()
+                    .map(PathBuf::from)
+                    .ok_or("workspace JSON path required")?
+            }
+            Some("--help") | Some("-h") => {
+                println!(
+                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--version",
+                    env!("CARGO_PKG_VERSION")
+                );
+                return Ok(());
+            }
+            _ => return Err("unknown option; use --help".into()),
+        }
+    }
+    gui::run(path, preview).map_err(|error| error.to_string().into())
+}

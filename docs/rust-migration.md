@@ -1,0 +1,32 @@
+# Streamlux 2.0 Rust migration
+
+The new executable is a Rust workspace. Its device protocol is implemented in `streamlux-protocol`, with USB discovery and device sessions in `streamlux-platform`. `streamlux-core` reads the existing version-one workspace format, including unknown fields, pinned controls, active dial layers and edit history. The `streamlux` binary contains the native editor and runtime.
+
+## Building the migration branch
+
+Install Rust 1.95 or newer, the system's libusb development files, and the Linux desktop development libraries required by eframe. Run:
+
+```sh
+cargo test --workspace --locked
+cargo run --locked -- --doctor
+cargo run --locked -- --preview --config /tmp/streamlux-rust-preview.json
+```
+
+The `--probe` option opens an idle supported USB device, requests its identity and primary firmware version, and releases its handle. The protocol is owned by Streamlux. The generic Rust `hidapi` transport uses libusb; the Rust binary has no dependency on the Python Stream Deck package or Python interpreter. The desktop editor uses the Rust eframe stack, consistent with Razinux.
+
+The native GUI can load and edit existing workspace profiles, choose existing pages and actions, preserve opaque plugin settings for future runtime support, and preview basic key and encoder actions. Save is explicit and detects a file changed by another editor. USB display and input control require connecting the selected device in the editor. Keep development testing in a disposable workspace until the feature migration is accepted.
+
+## Protocol evidence
+
+The original layout and signed turn interpretation follow the existing reverse-engineering records, including the REA 7.1.0 decompilation of the encoder input routine at `0x140f32910`, evidence `ev_1c3c1765f3e11d85e746c94b6eb437c0cb5f97e72da921a97ce374e44aea7971`. The 2017 model uses mirrored key addressing and two BMP chunks. The modern device families use their documented JPEG packet headers and signed encoder input reports. [Original protocol capture notes](https://gist.github.com/cliffrowley/d18a9c4569537b195f2b1eb6c68469e0) · [Elgato HID API](https://docs.elgato.com/streamdeck/hid/general/) · [Plus protocol](https://docs.elgato.com/streamdeck/hid/stream-deck-plus/) · [Mini protocol](https://docs.elgato.com/streamdeck/hid/mini/)
+
+## Release acceptance
+
+The migration is complete when the Rust app replaces the Python application and its packaged dependency, preserves existing workspace data and behavior, and passes equivalent package and desktop acceptance. The stable 1.1 release remains available throughout development.
+
+- Native device protocol and generic USB transport, including the remaining Studio and Galleon-specific commands and reconnect behavior.
+- Native Rust profile editing, workspace backup/import/export, original Elgato and StreamController profile import and compatibility, key gestures, dial stacks and on-screen controls.
+- Native Linux actions, the six built-in integrations, audio and media feedback, application profile switching and platform input.
+- Stream Deck SDK plugin installation, runtime, browser property inspectors, feedback and lifecycle settings.
+- Rust-only AppImage, Arch, Debian and RPM packaging, desktop registration, upgrades, update discovery and product-site release publication.
+- Existing automated acceptance workflows, original layout replay, official SDK sample verification and hardware checks.

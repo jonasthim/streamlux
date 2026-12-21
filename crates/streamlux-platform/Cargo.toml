@@ -1,0 +1,11 @@
+[package]
+name = "streamlux-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-libusb"] }
+streamlux-protocol = { path = "../streamlux-protocol" }
+libc = "0.2"
