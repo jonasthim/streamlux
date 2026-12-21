@@ -114,6 +114,24 @@ impl BindingEditor {
             data,
         }
     }
+    pub fn setting(&self, key: &str) -> Option<&Value> {
+        if self.data["kind"].as_str() == Some(self.kind.as_str()) {
+            self.data["settings"].get(key)
+        } else {
+            None
+        }
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: Value) {
+        if self.data["kind"].as_str() != Some(self.kind.as_str()) {
+            self.data = json!({"kind":self.kind,"settings":{},"steps":[],"resources":{}});
+        }
+        if !self.data["settings"].is_object() {
+            self.data["settings"] = json!({});
+        }
+        self.data["settings"][key] = value;
+    }
+
     fn to_data(&self) -> Value {
         let same_kind = self.data.get("kind").and_then(Value::as_str) == Some(self.kind.as_str());
         let mut data = if same_kind {

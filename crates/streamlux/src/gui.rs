@@ -1,13 +1,13 @@
 use crate::{
     actions::{self, ACTIONS, Outcome},
-    render,
+    media_worker, render,
     runtime::{self, Runtime},
 };
 use eframe::egui::{self, Color32, RichText};
 use image::{Rgb, RgbImage};
 use std::{path::PathBuf, sync::mpsc, time::Duration};
 use streamlux_core::{BindingEditor, ControlAddress, DialDirection, Workspace};
-use streamlux_platform::{DeckInfo, DeviceManager};
+use streamlux_platform::{DeckInfo, DeviceManager, media::MediaPlayer};
 use streamlux_protocol::{InputEvent, TouchGesture, encode_key_image, encode_window_image};
 
 pub fn run(path: PathBuf, preview: bool) -> eframe::Result {
@@ -73,6 +73,8 @@ struct Editor {
     preview: bool,
     status_tx: mpsc::Sender<String>,
     status_rx: mpsc::Receiver<String>,
+    media: media_worker::Worker,
+    media_players: Vec<MediaPlayer>,
 }
 impl Editor {
     fn new(path: PathBuf, preview: bool) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -96,6 +98,8 @@ impl Editor {
             preview,
             status_tx,
             status_rx,
+            media: media_worker::Worker::start(),
+            media_players: Vec::new(),
         };
         if !preview {
             editor.scan();
@@ -132,6 +136,47 @@ impl Editor {
             self.status = "Opening USB device…".into();
         }
     }
+    fn displayed_binding(&self, address: ControlAddress) -> BindingEditor {
+        let mut binding = self.workspace.binding(address);
+        if !actions::is_media(&binding.kind) || !binding.title.is_empty() {
+            return binding;
+        }
+        let preference = binding
+            .setting("media_player")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let Some(player) =
+            streamlux_platform::media::select_player(&self.media_players, preference)
+        else {
+            return binding;
+        };
+        let title = match binding.kind.as_str() {
+            "media_now_playing" => player
+                .title
+                .clone()
+                .unwrap_or_else(|| player.family.clone()),
+            "media_volume" => player
+                .volume
+                .map(|volume| format!("{}%", (volume * 100.0).round() as u32))
+                .unwrap_or_default(),
+            "media_mute" => player
+                .volume
+                .map(|volume| if volume == 0.0 { "Muted" } else { "Audible" }.to_owned())
+                .unwrap_or_default(),
+            "play" => {
+                if player.playback == "Playing" {
+                    "Pause".into()
+                } else {
+                    "Play".into()
+                }
+            }
+            _ => String::new(),
+        };
+        if !title.is_empty() {
+            binding.title = title;
+        }
+        binding
+    }
     fn send_frame(&mut self) {
         if !self.ready {
             return;
@@ -153,7 +198,7 @@ impl Editor {
         if let Some(size) = spec.key_image {
             for row in 0..spec.rows {
                 for column in 0..spec.columns {
-                    let binding = self.workspace.binding(ControlAddress::Key { column, row });
+                    let binding = self.displayed_binding(ControlAddress::Key { column, row });
                     let frame = render::key(&binding, &image_dir, size);
                     match encode_key_image(spec, &frame) {
                         Ok(data) => keys.push((row * spec.columns + column, data)),
@@ -171,7 +216,7 @@ impl Editor {
             if spec.encoders > 0 {
                 let width = size.width / u16::from(spec.encoders);
                 for index in 0..spec.encoders {
-                    let binding = self.workspace.binding(ControlAddress::Dial {
+                    let binding = self.displayed_binding(ControlAddress::Dial {
                         index,
                         direction: DialDirection::Press,
                     });
@@ -209,6 +254,12 @@ impl Editor {
             Ok(Outcome::Done(message)) => {
                 self.status = message;
                 self.refresh_selection();
+            }
+            Ok(Outcome::Media { preference, action }) => {
+                self.status = match self.media.submit(preference, action) {
+                    Ok(()) => "Sending media action…".into(),
+                    Err(error) => error,
+                };
             }
             Ok(Outcome::Desktop(mut command)) => {
                 let sender = self.status_tx.clone();
@@ -306,7 +357,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 for column in 0..layout.columns {
                     let address = ControlAddress::Key { column, row };
-                    let binding = self.workspace.binding(address);
+                    let binding = self.displayed_binding(address);
                     let caption = if binding.kind == "empty" {
                         format!(
                             "{}",
@@ -346,7 +397,7 @@ impl Editor {
                         (DialDirection::Clockwise, "CW"),
                     ] {
                         let address = ControlAddress::Dial { index, direction };
-                        let binding = self.workspace.binding(address);
+                        let binding = self.displayed_binding(address);
                         let text = if binding.kind == "empty" {
                             label.into()
                         } else {
@@ -440,6 +491,39 @@ impl Editor {
         ui.text_edit_singleline(&mut self.binding.title);
         ui.label("Value");
         ui.text_edit_singleline(&mut self.binding.value);
+        if actions::is_media(&self.binding.kind) {
+            ui.label("Media player");
+            let mut preference = self
+                .binding
+                .setting("media_player")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let previous = preference.clone();
+            let mut families: Vec<_> = self
+                .media_players
+                .iter()
+                .map(|player| player.family.as_str())
+                .collect();
+            families.sort_unstable();
+            families.dedup();
+            egui::ComboBox::from_id_salt("media-player")
+                .selected_text(if preference.is_empty() {
+                    "Automatic"
+                } else {
+                    &preference
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut preference, String::new(), "Automatic");
+                    for family in families {
+                        ui.selectable_value(&mut preference, family.to_owned(), family);
+                    }
+                });
+            if preference != previous {
+                self.binding
+                    .set_setting("media_player", serde_json::json!(preference));
+            }
+        }
         if self.binding.kind == "page" {
             ui.label("Destination");
             for page in self.workspace.pages() {
@@ -495,6 +579,21 @@ impl eframe::App for Editor {
         while let Ok(message) = self.status_rx.try_recv() {
             self.status = message;
         }
+        let mut media_changed = false;
+        for event in self.media.events() {
+            match event {
+                media_worker::Event::Inventory(players) if self.media_players != players => {
+                    self.media_players = players;
+                    media_changed = true;
+                }
+                media_worker::Event::Inventory(_) => {}
+                media_worker::Event::Status(status) => self.status = status,
+            }
+        }
+        if media_changed {
+            self.send_frame();
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
         if self.runtime.is_some() {
             ctx.request_repaint_after(Duration::from_millis(40));
         }

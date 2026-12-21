@@ -20,7 +20,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup override set stable
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libusb-1.0-0-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev pkg-config
+          sudo apt-get install -y --no-install-recommends dbus libusb-1.0-0-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev pkg-config
       - name: Verify native Rust source and tests
         run: |
           cargo fmt --all -- --check

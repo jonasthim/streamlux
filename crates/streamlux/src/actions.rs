@@ -1,5 +1,6 @@
 use std::process::Command;
 use streamlux_core::{BindingEditor, DialDirection, Workspace};
+use streamlux_platform::media::MediaAction;
 
 pub struct Action {
     pub kind: &'static str,
@@ -48,6 +49,54 @@ pub const ACTIONS: &[Action] = &[
     Action {
         kind: "media_stop",
         label: "Stop playback",
+        category: "Audio and media",
+        default: "",
+    },
+    Action {
+        kind: "media_seek",
+        label: "Seek in track",
+        category: "Audio and media",
+        default: "5",
+    },
+    Action {
+        kind: "media_restart",
+        label: "Restart track",
+        category: "Audio and media",
+        default: "",
+    },
+    Action {
+        kind: "media_volume",
+        label: "Adjust player volume",
+        category: "Audio and media",
+        default: "5",
+    },
+    Action {
+        kind: "media_mute",
+        label: "Toggle player mute",
+        category: "Audio and media",
+        default: "",
+    },
+    Action {
+        kind: "media_shuffle",
+        label: "Toggle shuffle",
+        category: "Audio and media",
+        default: "",
+    },
+    Action {
+        kind: "media_repeat",
+        label: "Cycle repeat mode",
+        category: "Audio and media",
+        default: "",
+    },
+    Action {
+        kind: "media_now_playing",
+        label: "Now playing",
+        category: "Audio and media",
+        default: "",
+    },
+    Action {
+        kind: "media_cover",
+        label: "Album artwork",
         category: "Audio and media",
         default: "",
     },
@@ -118,6 +167,28 @@ pub fn label(binding: &BindingEditor) -> &str {
 pub enum Outcome {
     Done(String),
     Desktop(Command),
+    Media {
+        preference: String,
+        action: MediaAction,
+    },
+}
+
+pub fn is_media(kind: &str) -> bool {
+    matches!(
+        kind,
+        "play"
+            | "prev_track"
+            | "next_track"
+            | "media_stop"
+            | "media_seek"
+            | "media_restart"
+            | "media_volume"
+            | "media_mute"
+            | "media_shuffle"
+            | "media_repeat"
+            | "media_now_playing"
+            | "media_cover"
+    )
 }
 
 pub fn execute(
@@ -224,15 +295,37 @@ pub fn execute(
             cmd.args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
             cmd
         }
-        "play" | "next_track" | "prev_track" | "media_stop" => {
-            let mut cmd = Command::new("playerctl");
-            cmd.arg(match binding.kind.as_str() {
-                "play" => "play-pause",
-                "next_track" => "next",
-                "prev_track" => "previous",
-                _ => "stop",
-            });
-            cmd
+        kind if is_media(kind) => {
+            let step = |maximum: i32| -> Result<i32, String> {
+                let value = if binding.value.trim().is_empty() {
+                    5
+                } else {
+                    amount()?
+                };
+                if value == 0 || value.unsigned_abs() > maximum as u32 {
+                    return Err(format!("Enter a nonzero step from -{maximum} to {maximum}"));
+                }
+                Ok(value.saturating_mul(direction).saturating_mul(ticks))
+            };
+            let action = match kind {
+                "play" | "media_now_playing" | "media_cover" => MediaAction::PlayPause,
+                "next_track" => MediaAction::Next,
+                "prev_track" => MediaAction::Previous,
+                "media_stop" => MediaAction::Stop,
+                "media_seek" => MediaAction::Seek(i64::from(step(600)?) * 1_000_000),
+                "media_restart" => MediaAction::Restart,
+                "media_volume" => MediaAction::Volume(step(100)?),
+                "media_mute" => MediaAction::Mute,
+                "media_shuffle" => MediaAction::Shuffle,
+                "media_repeat" => MediaAction::Repeat(direction.saturating_mul(ticks)),
+                _ => unreachable!(),
+            };
+            let preference = binding
+                .setting("media_player")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .into();
+            return Ok(Outcome::Media { preference, action });
         }
         "url" => {
             if !binding.value.starts_with("https://") && !binding.value.starts_with("http://") {

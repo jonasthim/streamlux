@@ -91,3 +91,22 @@ fn a_modified_workspace_is_not_overwritten() {
     ));
     assert_eq!(fs::read(path).unwrap(), b"new external content");
 }
+
+#[test]
+fn new_action_settings_survive_assign_without_carrying_old_plugin_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    fs::write(&path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    let address = ControlAddress::Key { column: 1, row: 0 };
+    let mut binding = workspace.binding(address);
+    binding.kind = "media_volume".into();
+    assert!(binding.setting("opaque").is_none());
+    binding.value = "5".into();
+    binding.set_setting("media_player", json!("spotify"));
+    workspace.assign(address, &binding).unwrap();
+    workspace.save().unwrap();
+    let restored = Workspace::open(path).unwrap().binding(address);
+    assert_eq!(restored.setting("media_player"), Some(&json!("spotify")));
+    assert!(restored.setting("opaque").is_none());
+}

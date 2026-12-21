@@ -9,3 +9,4 @@ license.workspace = true
 hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-libusb"] }
 streamlux-protocol = { path = "../streamlux-protocol" }
 libc = "0.2"
+zbus = "5.19"
