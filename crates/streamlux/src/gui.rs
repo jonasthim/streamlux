@@ -1,17 +1,23 @@
 use crate::{
     actions::{self, ACTIONS, Outcome},
-    audio_worker, media_worker,
+    audio_worker, ha_worker, media_worker,
     mixer::Mixer,
+    rack::{InlineRoom, InlineRoomConfig, Rack, RoomRack},
     render,
     runtime::{self, Runtime},
 };
 use eframe::egui::{self, Color32, RichText};
 use image::{Rgb, RgbImage};
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection, Workspace};
 use streamlux_platform::{
     DeckInfo, DeviceManager,
     audio::{AudioSnapshot, DeviceKind},
+    home_assistant::{ConnectionConfig, matching_room},
     media::MediaPlayer,
 };
 use streamlux_protocol::{InputEvent, TouchGesture, encode_key_image, encode_window_image};
@@ -71,6 +77,7 @@ struct Editor {
     selected: ControlAddress,
     binding: BindingEditor,
     search: String,
+    action_category: String,
     status: String,
     devices: Vec<DeckInfo>,
     device_index: usize,
@@ -83,7 +90,17 @@ struct Editor {
     media_players: Vec<MediaPlayer>,
     audio: audio_worker::Worker,
     audio_inventory: Option<AudioSnapshot>,
-    mixer: Option<Mixer>,
+    rack: Option<Rack>,
+    ha: ha_worker::Worker,
+    ha_inventory: Option<ha_worker::Inventory>,
+    ha_draft: ConnectionConfig,
+    ha_settings_open: bool,
+    ha_saving: bool,
+    ha_settings_result: String,
+    room_request: u64,
+    pending_room: Option<(u64, bool, (String, String))>,
+    inline_room: Option<InlineRoom>,
+    held_ha: Vec<(ControlAddress, Instant, BindingEditor)>,
 }
 impl Editor {
     fn new(path: PathBuf, preview: bool) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -91,12 +108,18 @@ impl Editor {
         let selected = ControlAddress::Key { column: 0, row: 0 };
         let binding = workspace.binding(selected);
         let (status_tx, status_rx) = mpsc::channel();
+        let ha_path = path.with_file_name("home-assistant.json");
+        let (ha_config, ha_settings_result) = match ConnectionConfig::load(&ha_path) {
+            Ok(config) => (config, String::new()),
+            Err(error) => (ConnectionConfig::default(), error),
+        };
         let mut editor = Self {
             workspace,
             path_edit: path.to_string_lossy().into(),
             import_path: String::new(),
             import_open: false,
             selected,
+            action_category: actions::category(&binding.kind).into(),
             binding,
             search: String::new(),
             status: "Ready".into(),
@@ -111,11 +134,22 @@ impl Editor {
             media_players: Vec::new(),
             audio: audio_worker::Worker::start(),
             audio_inventory: None,
-            mixer: None,
+            rack: None,
+            ha: ha_worker::Worker::start(ha_path, ha_config.clone()),
+            ha_inventory: None,
+            ha_draft: ha_config,
+            ha_settings_open: false,
+            ha_saving: false,
+            ha_settings_result,
+            room_request: 0,
+            pending_room: None,
+            inline_room: None,
+            held_ha: Vec::new(),
         };
         if !preview {
             editor.scan();
         }
+        editor.sync_inline_room();
         Ok(editor)
     }
     fn scan(&mut self) {
@@ -131,15 +165,31 @@ impl Editor {
     fn select(&mut self, address: ControlAddress) {
         self.selected = address;
         self.binding = self.workspace.runtime_binding(address);
+        self.search.clear();
+        self.action_category = actions::category(&self.binding.kind).into();
     }
     fn refresh_selection(&mut self) {
+        let context = self.deck_context();
+        if self
+            .pending_room
+            .as_ref()
+            .is_some_and(|(_, _, pending)| *pending != context)
+        {
+            self.pending_room = None;
+        }
+        self.held_ha.clear();
         self.binding = self.workspace.runtime_binding(self.selected);
+        self.search.clear();
+        self.action_category = actions::category(&self.binding.kind).into();
+        self.sync_inline_room();
         self.send_frame();
     }
     fn connect(&mut self) {
         if self.runtime.is_some() {
             self.runtime = None;
             self.ready = false;
+            self.held_ha.clear();
+            self.sync_inline_room();
             self.status = "Disconnected".into();
             return;
         }
@@ -162,31 +212,141 @@ impl Editor {
         }
         self.workspace.layout()
     }
+    fn deck_context(&self) -> (String, String) {
+        (
+            self.workspace.profiles()[self.workspace.active_profile()]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            self.workspace.pages()[self.workspace.active_page()]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+        )
+    }
+    fn request_room(&mut self, target: String, inline: bool) {
+        self.room_request = self.room_request.wrapping_add(1);
+        self.pending_room = Some((self.room_request, inline, self.deck_context()));
+        self.status = match self.ha.open_room(self.room_request, target) {
+            Ok(()) => "Loading Home Assistant room…".into(),
+            Err(error) => {
+                self.pending_room = None;
+                error
+            }
+        };
+    }
+    fn sync_inline_room(&mut self) {
+        let layout = self.active_layout();
+        let mut slots = Vec::new();
+        let mut default = String::new();
+        for index in 0..layout.dials {
+            let binding = self.workspace.binding(ControlAddress::Dial {
+                index,
+                direction: DialDirection::Press,
+            });
+            if !self.workspace.dial_has_stack(index) && binding.kind == "ha_room_channel" {
+                slots.push(index);
+                if default.is_empty() && !binding.value.trim().is_empty() {
+                    default = binding.value.trim().into();
+                }
+            }
+        }
+        if slots.is_empty() {
+            self.inline_room = None;
+            if self
+                .pending_room
+                .as_ref()
+                .is_some_and(|(_, inline, _)| *inline)
+            {
+                self.pending_room = None;
+            }
+            return;
+        }
+        let (profile, page) = self.deck_context();
+        let config = InlineRoomConfig {
+            profile,
+            page,
+            slots,
+            default: default.clone(),
+        };
+        if self
+            .inline_room
+            .as_ref()
+            .is_some_and(|room| room.config == config)
+        {
+            return;
+        }
+        if self
+            .pending_room
+            .as_ref()
+            .is_some_and(|(_, inline, _)| *inline)
+        {
+            self.pending_room = None;
+        }
+        self.inline_room = Some(InlineRoom::new(config));
+        if !default.is_empty() {
+            self.request_room(default, true);
+        }
+    }
     fn effective_binding(&self, address: ControlAddress) -> BindingEditor {
-        if let Some(mixer) = &self.mixer {
+        if let Some(mixer) = &self.rack {
             mixer.binding(
                 &self.active_layout(),
                 address,
                 self.audio_inventory.as_ref(),
+                self.ha_inventory.as_ref(),
             )
         } else {
+            if let ControlAddress::Dial { index, direction } = address
+                && let Some(room) = &self.inline_room
+                && room.config.slots.contains(&index)
+            {
+                let binding = self.workspace.binding(address);
+                if direction == DialDirection::Press || binding.kind == "empty" {
+                    if let Some(binding) =
+                        room.binding(index, direction, self.ha_inventory.as_ref())
+                    {
+                        return binding;
+                    }
+                    if direction == DialDirection::Press {
+                        let mut binding = binding;
+                        if binding.title.is_empty() {
+                            binding.title = if room.room.is_some() {
+                                "No entity".into()
+                            } else {
+                                "Choose room".into()
+                            };
+                        }
+                        return binding;
+                    }
+                }
+            }
             self.workspace.runtime_binding(address)
         }
     }
-    fn close_mixer(&mut self) {
-        self.mixer = None;
-        self.status = "Application mixer closed".into();
+    fn close_rack(&mut self) {
+        self.pending_room = None;
+        self.held_ha.clear();
+        let title = self
+            .rack
+            .as_ref()
+            .map(Rack::title)
+            .unwrap_or("Controls")
+            .to_owned();
+        self.rack = None;
+        self.status = format!("{title} closed");
         self.send_frame();
     }
-    fn move_mixer(&mut self, direction: i32) {
+    fn move_rack(&mut self, direction: i32) {
         let layout = self.active_layout();
-        if let Some(mixer) = &mut self.mixer {
+        if let Some(mixer) = &mut self.rack {
+            self.held_ha.clear();
             mixer.move_page(&layout, self.audio_inventory.as_ref(), direction);
             self.send_frame();
         }
     }
     fn click_control(&mut self, address: ControlAddress) {
-        if self.mixer.is_some() {
+        if self.rack.is_some() {
             self.run_control(address, 1);
         } else {
             self.select(address);
@@ -194,6 +354,41 @@ impl Editor {
     }
     fn displayed_binding(&self, address: ControlAddress) -> BindingEditor {
         let mut binding = self.effective_binding(address);
+        if actions::is_ha(&binding.kind) {
+            if let Some(inventory) = &self.ha_inventory {
+                if matches!(
+                    binding.kind.as_str(),
+                    "ha_room" | "ha_room_toggle" | "ha_room_channel"
+                ) {
+                    if let Some(room) = matching_room(&inventory.rooms, &binding.value) {
+                        let on = room
+                            .entries
+                            .iter()
+                            .filter(|entry| {
+                                inventory
+                                    .states
+                                    .get(&entry.entity)
+                                    .is_some_and(|state| state.state == "on")
+                            })
+                            .count();
+                        let title = if binding.title.is_empty() {
+                            room.name.clone()
+                        } else {
+                            binding.title.clone()
+                        };
+                        binding.title = format!("{title}\n{on}/{} on", room.entries.len());
+                    }
+                } else if let Some(state) = inventory.states.get(&binding.value) {
+                    let title = if binding.title.is_empty() {
+                        state.name.clone()
+                    } else {
+                        binding.title.clone()
+                    };
+                    binding.title = format!("{title}\n{}", state.reading());
+                }
+            }
+            return binding;
+        }
         if actions::is_audio(&binding.kind)
             && binding
                 .setting("mixer_step_key")
@@ -295,6 +490,15 @@ impl Editor {
                         index,
                         direction: DialDirection::Press,
                     });
+                    let mut binding = binding;
+                    if self.rack.is_none()
+                        && let Some(room) = &self.inline_room
+                        && room.config.slots.last() == Some(&index)
+                        && room.pages() > 1
+                    {
+                        binding.title =
+                            format!("{}\n{}/{}", binding.title, room.page() + 1, room.pages());
+                    }
                     let cell = render::key(
                         &binding,
                         &image_dir,
@@ -322,16 +526,16 @@ impl Editor {
     fn run_control(&mut self, address: ControlAddress, ticks: i32) {
         let binding = self.effective_binding(address);
         match binding.kind.as_str() {
-            "mixer_close" => {
-                self.close_mixer();
+            "rack_close" => {
+                self.close_rack();
                 return;
             }
-            "mixer_previous" => {
-                self.move_mixer(-1);
+            "rack_previous" => {
+                self.move_rack(-1);
                 return;
             }
-            "mixer_next" => {
-                self.move_mixer(1);
+            "rack_next" => {
+                self.move_rack(1);
                 return;
             }
             _ => {}
@@ -359,10 +563,26 @@ impl Editor {
                     self.status =
                         "This mixer needs a deck with room for at least one channel".into();
                 } else {
-                    self.mixer = Some(Mixer::new(binding));
+                    self.pending_room = None;
+                    self.held_ha.clear();
+                    self.rack = Some(Rack::Mixer(Mixer::new(binding)));
                     self.status = "Application mixer opened".into();
                     self.send_frame();
                 }
+            }
+            Ok(Outcome::HomeAssistant { action, target }) => {
+                self.status = match self.ha.control(action, target) {
+                    Ok(()) => "Sending Home Assistant action…".into(),
+                    Err(error) => error,
+                };
+            }
+            Ok(Outcome::HomeRoom(target)) => {
+                let inline = self.inline_room.is_some() && self.rack.is_none();
+                if !inline && RoomRack::capacity(&self.active_layout()) == 0 {
+                    self.status = "This deck has no room for entity controls".into();
+                    return;
+                }
+                self.request_room(target, inline);
             }
             Ok(Outcome::Media { preference, action }) => {
                 self.status = match self.media.submit(preference, action) {
@@ -386,62 +606,147 @@ impl Editor {
             Err(error) => self.status = error,
         }
     }
+    fn ha_hold_binding(binding: &BindingEditor) -> Option<BindingEditor> {
+        if binding.kind == "ha_room" {
+            return Some(BindingEditor::new(
+                "ha_room_toggle",
+                &binding.title,
+                &binding.value,
+            ));
+        }
+        if binding.kind == "ha_toggle"
+            && binding.value.starts_with("light.")
+            && binding
+                .setting("ha_hold_full")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        {
+            let mut action = BindingEditor::new("ha_brightness", &binding.title, &binding.value);
+            action.set_setting("ha_brightness_pct", serde_json::json!(100));
+            return Some(action);
+        }
+        None
+    }
+    fn press_event(&mut self, address: ControlAddress, pressed: bool) {
+        if pressed {
+            let binding = self.effective_binding(address);
+            if Self::ha_hold_binding(&binding).is_some() {
+                if !self.held_ha.iter().any(|(held, _, _)| *held == address) {
+                    self.held_ha.push((address, Instant::now(), binding));
+                }
+            } else {
+                self.run_control(address, 1);
+            }
+        } else if let Some(index) = self
+            .held_ha
+            .iter()
+            .position(|(held, _, _)| *held == address)
+        {
+            let (_, start, binding) = self.held_ha.remove(index);
+            let current = self.effective_binding(address);
+            if current.kind != binding.kind || current.value != binding.value {
+                return;
+            }
+            let action = if start.elapsed() >= Duration::from_millis(550) {
+                Self::ha_hold_binding(&binding).unwrap_or(binding)
+            } else {
+                binding
+            };
+            self.run_binding(action, DialDirection::Press, 1);
+        }
+    }
     fn process_input(&mut self, event: InputEvent) {
         let Some(device) = self.devices.get(self.device_index) else {
             return;
         };
         let spec = device.spec();
         match event {
-            InputEvent::Key {
-                index,
-                pressed: true,
-            } => self.run_control(
+            InputEvent::Key { index, pressed } => self.press_event(
                 ControlAddress::Key {
                     column: index % spec.columns,
                     row: index / spec.columns,
                 },
-                1,
+                pressed,
             ),
-            InputEvent::EncoderPress {
-                index,
-                pressed: true,
-            } => self.run_control(
+            InputEvent::EncoderPress { index, pressed } => self.press_event(
                 ControlAddress::Dial {
                     index,
                     direction: DialDirection::Press,
                 },
-                1,
+                pressed,
             ),
-            InputEvent::EncoderTurn { index, ticks, .. } => self.run_control(
-                ControlAddress::Dial {
-                    index,
-                    direction: if ticks < 0 {
-                        DialDirection::Counterclockwise
-                    } else {
-                        DialDirection::Clockwise
+            InputEvent::EncoderTurn { index, ticks, held } => {
+                if held {
+                    self.held_ha.retain(|(address, _, _)| {
+                        *address
+                            != ControlAddress::Dial {
+                                index,
+                                direction: DialDirection::Press,
+                            }
+                    });
+                }
+                self.run_control(
+                    ControlAddress::Dial {
+                        index,
+                        direction: if ticks < 0 {
+                            DialDirection::Counterclockwise
+                        } else {
+                            DialDirection::Clockwise
+                        },
                     },
-                },
-                i32::from(ticks).unsigned_abs() as i32,
-            ),
-            InputEvent::Touch(TouchGesture::Tap(point)) if spec.encoders > 0 => {
+                    i32::from(ticks).unsigned_abs() as i32,
+                );
+            }
+            InputEvent::Touch(TouchGesture::Tap(point) | TouchGesture::Hold(point))
+                if spec.encoders > 0 =>
+            {
                 if let Some(size) = spec.window_image {
                     let index = (u32::from(point.x) * u32::from(spec.encoders)
                         / u32::from(size.width)) as u8;
-                    self.run_control(
-                        ControlAddress::Dial {
-                            index,
-                            direction: DialDirection::Press,
-                        },
-                        1,
-                    );
+                    if index >= spec.encoders {
+                        return;
+                    }
+                    let address = ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    };
+                    if matches!(event, InputEvent::Touch(TouchGesture::Hold(_))) {
+                        if let Some(action) =
+                            Self::ha_hold_binding(&self.effective_binding(address))
+                        {
+                            self.run_binding(action, DialDirection::Press, 1);
+                        }
+                    } else {
+                        self.run_control(address, 1);
+                    }
+                }
+            }
+            InputEvent::Touch(TouchGesture::Swipe { start, end }) => {
+                let delta = i32::from(end.x) - i32::from(start.x);
+                if delta.unsigned_abs() > 30 {
+                    let direction = if delta < 0 { 1 } else { -1 };
+                    if self.rack.is_some() {
+                        self.move_rack(direction);
+                    } else if let Some(room) = &mut self.inline_room
+                        && let Some(size) = spec.window_image
+                        && spec.encoders > 0
+                    {
+                        let index = (u32::from(start.x) * u32::from(spec.encoders)
+                            / u32::from(size.width)) as u8;
+                        if room.config.slots.contains(&index) {
+                            self.held_ha.clear();
+                            room.move_page(direction);
+                            self.send_frame();
+                        }
+                    }
                 }
             }
             InputEvent::TouchPoint {
                 index,
                 pressed: true,
             } => {
-                if self.mixer.is_some() {
-                    self.move_mixer(if index == 0 { -1 } else { 1 });
+                if self.rack.is_some() {
+                    self.move_rack(if index == 0 { -1 } else { 1 });
                     return;
                 }
                 let n = self.workspace.pages().len();
@@ -458,25 +763,25 @@ impl Editor {
     }
     fn controls(&mut self, ui: &mut egui::Ui) {
         let layout = self.active_layout();
-        if let Some(mixer) = &self.mixer {
-            ui.heading("Application mixer");
+        if let Some(mixer) = &self.rack {
+            ui.heading(mixer.title());
             ui.label(format!(
                 "Page {} of {}",
                 mixer
-                    .page
+                    .page()
                     .min(mixer.pages(&layout, self.audio_inventory.as_ref()) - 1)
                     + 1,
                 mixer.pages(&layout, self.audio_inventory.as_ref())
             ));
             ui.horizontal(|ui| {
                 if ui.button("Previous").clicked() {
-                    self.move_mixer(-1);
+                    self.move_rack(-1);
                 }
-                if ui.button("Close mixer").clicked() {
-                    self.close_mixer();
+                if ui.button("Close controls").clicked() {
+                    self.close_rack();
                 }
                 if ui.button("Next").clicked() {
-                    self.move_mixer(1);
+                    self.move_rack(1);
                 }
             });
         } else {
@@ -526,10 +831,22 @@ impl Editor {
         if layout.dials > 0 {
             ui.add_space(14.0);
             ui.label("Encoders");
+            if self.rack.is_none()
+                && let Some(inline) = &self.inline_room
+                && let Some(room) = &inline.room
+            {
+                ui.label(format!(
+                    "{} · page {} of {}",
+                    room.name,
+                    inline.page() + 1,
+                    inline.pages()
+                ));
+            }
             for index in 0..layout.dials {
                 ui.horizontal(|ui| {
                     ui.label(format!("{}", index + 1));
-                    if self.mixer.is_some() {
+                    if let Some(rack) = &self.rack {
+                        let press_label = rack.press_label().to_owned();
                         let press = ControlAddress::Dial {
                             index,
                             direction: DialDirection::Press,
@@ -542,12 +859,15 @@ impl Editor {
                         );
                         for (direction, label) in [
                             (DialDirection::Counterclockwise, "−"),
-                            (DialDirection::Press, "Mute"),
+                            (DialDirection::Press, press_label.as_str()),
                             (DialDirection::Clockwise, "+"),
                         ] {
                             let address = ControlAddress::Dial { index, direction };
                             if ui
-                                .add_enabled(binding.kind != "empty", egui::Button::new(label))
+                                .add_enabled(
+                                    self.effective_binding(address).kind != "empty",
+                                    egui::Button::new(label),
+                                )
                                 .clicked()
                             {
                                 self.click_control(address);
@@ -769,12 +1089,178 @@ impl Editor {
             ui.label("PipeWire is unavailable");
         }
     }
+    fn edit_ha(&mut self, ui: &mut egui::Ui) {
+        if !actions::is_ha(&self.binding.kind) {
+            return;
+        }
+        if ui.button("Home Assistant settings").clicked() {
+            self.ha_settings_open = true;
+        }
+        if matches!(
+            self.binding.kind.as_str(),
+            "ha_room" | "ha_room_toggle" | "ha_room_channel"
+        ) {
+            ui.label("Room");
+            if let Some(inventory) = &self.ha_inventory {
+                let mut target = self.binding.value.clone();
+                let selected = matching_room(&inventory.rooms, &target)
+                    .map(|room| room.name.as_str())
+                    .unwrap_or(if target.is_empty() {
+                        "Choose room"
+                    } else {
+                        &target
+                    });
+                egui::ComboBox::from_id_salt("ha-room")
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        if self.binding.kind == "ha_room_channel" {
+                            ui.selectable_value(&mut target, String::new(), "Choose on the deck");
+                        }
+                        for room in &inventory.rooms {
+                            if !room.entries.is_empty() {
+                                ui.selectable_value(&mut target, room.id.clone(), &room.name);
+                            }
+                        }
+                    });
+                self.binding.value = target;
+                if ui.button("Refresh rooms").clicked()
+                    && let Err(error) = self.ha.refresh_rooms()
+                {
+                    self.status = error;
+                }
+            } else {
+                ui.label("Connect to Home Assistant to browse rooms");
+            }
+        } else {
+            ui.label("Entity");
+            if let Some(inventory) = &self.ha_inventory {
+                let mut target = self.binding.value.clone();
+                let selected = inventory
+                    .states
+                    .get(&target)
+                    .map(|state| state.name.as_str())
+                    .unwrap_or(if target.is_empty() {
+                        "Choose entity"
+                    } else {
+                        &target
+                    });
+                let action = actions::ha_action(&self.binding, 1, 1).ok();
+                egui::ComboBox::from_id_salt("ha-entity")
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        for state in inventory.states.values().filter(|state| {
+                            action
+                                .as_ref()
+                                .is_some_and(|action| action.accepts(&state.id))
+                        }) {
+                            ui.selectable_value(
+                                &mut target,
+                                state.id.clone(),
+                                format!("{} · {}", state.name, state.id),
+                            );
+                        }
+                    });
+                self.binding.value = target;
+            } else {
+                ui.label("Connect to Home Assistant to browse entities");
+            }
+        }
+        if self.binding.kind == "ha_brightness" {
+            let mut step = self
+                .binding
+                .setting("ha_step")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(10)
+                .clamp(1, 100);
+            let mut full = self
+                .binding
+                .setting("ha_brightness_pct")
+                .and_then(serde_json::Value::as_u64)
+                == Some(100);
+            if ui.checkbox(&mut full, "Set full brightness").changed() {
+                self.binding.set_setting(
+                    "ha_brightness_pct",
+                    if full {
+                        serde_json::json!(100)
+                    } else {
+                        serde_json::Value::Null
+                    },
+                );
+            }
+            if !full
+                && ui
+                    .add(egui::Slider::new(&mut step, 1..=100).text("Brightness step %"))
+                    .changed()
+            {
+                self.binding.set_setting("ha_step", serde_json::json!(step));
+            }
+        }
+    }
+    fn set_ha_workspace(&mut self) {
+        let path = self.workspace.path().with_file_name("home-assistant.json");
+        let (config, error) = match ConnectionConfig::load(&path) {
+            Ok(config) => (config, String::new()),
+            Err(error) => (ConnectionConfig::default(), error),
+        };
+        self.ha = ha_worker::Worker::start(path, config.clone());
+        self.ha_draft = config;
+        self.ha_inventory = None;
+        self.ha_saving = false;
+        self.ha_settings_result = error;
+        self.pending_room = None;
+        self.inline_room = None;
+        self.held_ha.clear();
+    }
+    fn ha_settings(&mut self, ctx: &egui::Context) {
+        let mut open = self.ha_settings_open;
+        egui::Window::new("Home Assistant settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!self.ha_saving, |ui| {
+                    ui.label("Server URL");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ha_draft.url)
+                            .desired_width(420.0)
+                            .hint_text("https://homeassistant.example.org"),
+                    );
+                    ui.label("Long-lived access token");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ha_draft.token)
+                            .password(true)
+                            .desired_width(420.0),
+                    );
+                    ui.label("Dashboard path (optional)");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.ha_draft.dashboard)
+                            .desired_width(420.0)
+                            .hint_text("dashboard-home/lights"),
+                    );
+                    if ui.button("Test and save connection").clicked() {
+                        match self.ha.configure(self.ha_draft.clone()) {
+                            Ok(()) => {
+                                self.ha_saving = true;
+                                self.ha_settings_result = "Checking connection…".into();
+                            }
+                            Err(error) => self.ha_settings_result = error,
+                        }
+                    }
+                });
+                if !self.ha_settings_result.is_empty() {
+                    ui.label(&self.ha_settings_result);
+                } else if self.ha_inventory.is_some() {
+                    ui.label("Connected");
+                }
+            });
+        self.ha_settings_open = open;
+    }
     fn edit(&mut self, ui: &mut egui::Ui) {
-        if self.mixer.is_some() {
-            ui.heading("Application mixer");
-            ui.label("Turn a dial to adjust volume or press it to toggle mute. On the virtual deck, click the controls to operate the mixer.");
+        if let Some(rack) = &self.rack {
+            ui.heading(rack.title());
+            ui.label(match rack {Rack::Mixer(_)=>"Turn a dial to adjust volume or press it to toggle mute. On the virtual deck, click the controls to operate the mixer.",Rack::HomeRoom(_)=>"Turn a light's dial to adjust brightness or press it to toggle the entity. Click the virtual controls to operate the room."});
             if ui.button("Return to profile").clicked() {
-                self.close_mixer();
+                self.close_rack();
             }
             return;
         }
@@ -785,55 +1271,101 @@ impl Editor {
                 format!("Dial {} · {direction:?}", index + 1)
             }
         });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text("Search actions or categories")
-                .desired_width(f32::INFINITY),
-        );
-        let filter = self.search.to_lowercase();
         let mut categories = Vec::new();
         for action in ACTIONS {
             if !categories.contains(&action.category) {
                 categories.push(action.category);
             }
         }
+        egui::ComboBox::from_id_salt("action-category")
+            .selected_text(if self.action_category.is_empty() {
+                "All categories"
+            } else {
+                &self.action_category
+            })
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.action_category, String::new(), "All categories");
+                for category in &categories {
+                    ui.selectable_value(
+                        &mut self.action_category,
+                        (*category).to_owned(),
+                        *category,
+                    );
+                }
+            });
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Search all actions")
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+            && !self.search.is_empty()
+        {
+            self.action_category.clear();
+        }
+        let filter = self.search.trim().to_lowercase();
+        let category_filter = self.action_category.clone();
+        let selected = self.selected;
+        let mut choice = None;
         egui::ScrollArea::vertical()
             .id_salt("action-choices")
             .max_height(280.0)
             .show(ui, |ui| {
                 for category in categories {
+                    if !category_filter.is_empty() && category_filter != category {
+                        continue;
+                    }
                     let choices: Vec<_> = ACTIONS
                         .iter()
-                        .filter(|a| {
-                            a.category == category
+                        .filter(|action| {
+                            action.category == category
                                 && (filter.is_empty()
-                                    || format!("{} {}", a.category, a.label)
+                                    || format!("{} {}", action.category, action.label)
                                         .to_lowercase()
                                         .contains(&filter))
+                                && (action.kind != "ha_room_channel"
+                                    || matches!(
+                                        selected,
+                                        ControlAddress::Dial {
+                                            direction: DialDirection::Press,
+                                            ..
+                                        }
+                                    ))
                         })
                         .collect();
                     if choices.is_empty() {
                         continue;
                     }
-                    egui::CollapsingHeader::new(category)
-                        .default_open(!filter.is_empty() || category == "Audio and media")
-                        .show(ui, |ui| {
-                            for action in choices {
-                                if ui
-                                    .selectable_label(
-                                        self.binding.kind == action.kind,
-                                        action.label,
-                                    )
-                                    .clicked()
-                                    && self.binding.kind != action.kind
-                                {
-                                    self.binding.kind = action.kind.into();
-                                    self.binding.value = action.default.into();
-                                }
+                    let mut show_choices = |ui: &mut egui::Ui| {
+                        for action in &choices {
+                            if ui
+                                .selectable_label(self.binding.kind == action.kind, action.label)
+                                .clicked()
+                            {
+                                choice = Some(*action);
                             }
-                        });
+                        }
+                    };
+                    if category_filter.is_empty() {
+                        egui::CollapsingHeader::new(category)
+                            .default_open(
+                                !filter.is_empty()
+                                    || actions::category(&self.binding.kind) == category,
+                            )
+                            .show(ui, show_choices);
+                    } else {
+                        show_choices(ui);
+                    }
                 }
             });
+        if let Some(action) = choice
+            && self.binding.kind != action.kind
+        {
+            self.binding.kind = action.kind.into();
+            self.binding.value = action.default.into();
+        }
         if !ACTIONS.iter().any(|a| a.kind == self.binding.kind) {
             ui.label(
                 RichText::new(format!("Imported action: {}", self.binding.kind))
@@ -864,10 +1396,22 @@ impl Editor {
                 | "previous"
                 | "page_home"
         ) {
-            ui.label("Value");
+            ui.label(
+                if matches!(
+                    self.binding.kind.as_str(),
+                    "ha_room" | "ha_room_channel" | "ha_room_toggle"
+                ) {
+                    "Room ID or name"
+                } else if actions::is_ha(&self.binding.kind) {
+                    "Entity ID"
+                } else {
+                    "Value"
+                },
+            );
             ui.text_edit_singleline(&mut self.binding.value);
         }
         self.edit_audio(ui);
+        self.edit_ha(ui);
         if actions::is_media(&self.binding.kind) {
             ui.label("Media player");
             let mut preference = self
@@ -917,7 +1461,7 @@ impl Editor {
         ui.checkbox(&mut self.binding.show_title, "Show title");
     }
     fn edit_buttons(&mut self, ui: &mut egui::Ui) {
-        if self.mixer.is_some() {
+        if self.rack.is_some() {
             return;
         }
         ui.horizontal(|ui| {
@@ -925,6 +1469,7 @@ impl Editor {
                 match self.workspace.assign(self.selected, &self.binding) {
                     Ok(()) => {
                         self.status = "Binding applied".into();
+                        self.sync_inline_room();
                         self.send_frame();
                     }
                     Err(error) => self.status = error.to_string(),
@@ -952,12 +1497,14 @@ impl eframe::App for Editor {
                 runtime::Event::Ready => {
                     self.ready = true;
                     self.status = "USB connected".into();
+                    self.sync_inline_room();
                     self.send_frame();
                 }
                 runtime::Event::Input(event) => self.process_input(event),
                 runtime::Event::Failed(error) => {
                     self.ready = false;
                     self.runtime = None;
+                    self.held_ha.clear();
                     self.status = error;
                 }
             }
@@ -986,6 +1533,66 @@ impl eframe::App for Editor {
                 audio_worker::Event::Inventory(_) => {}
                 audio_worker::Event::Status(status) => self.status = status,
             }
+        }
+        let mut ha_changed = false;
+        let events: Vec<_> = self.ha.events().collect();
+        for event in events {
+            match event {
+                ha_worker::Event::Inventory(inventory) if self.ha_inventory != inventory => {
+                    self.ha_inventory = inventory;
+                    ha_changed = true;
+                }
+                ha_worker::Event::Inventory(_) => {}
+                ha_worker::Event::Status(status) => self.status = status,
+                ha_worker::Event::Configured(result) => {
+                    self.ha_saving = false;
+                    self.ha_settings_result = match result {
+                        Ok(()) => {
+                            self.ha_draft = self.ha_draft.validate().unwrap_or_default();
+                            self.pending_room = None;
+                            self.inline_room = None;
+                            self.held_ha.clear();
+                            self.sync_inline_room();
+                            if matches!(self.rack, Some(Rack::HomeRoom(_))) {
+                                self.rack = None;
+                                ha_changed = true;
+                            }
+                            "Home Assistant settings saved".into()
+                        }
+                        Err(error) => error,
+                    };
+                }
+                ha_worker::Event::RoomOpened(id, result)
+                    if self
+                        .pending_room
+                        .as_ref()
+                        .is_some_and(|(pending, _, context)| {
+                            *pending == id && *context == self.deck_context()
+                        }) =>
+                {
+                    let (_, inline, _) = self.pending_room.take().unwrap();
+                    match result {
+                        Ok(room) => {
+                            self.status = format!("Opened {}", room.name);
+                            self.held_ha.clear();
+                            if inline {
+                                if let Some(group) = &mut self.inline_room {
+                                    group.show(room);
+                                    ha_changed = true;
+                                }
+                            } else {
+                                self.rack = Some(Rack::HomeRoom(RoomRack::new(room)));
+                                ha_changed = true;
+                            }
+                        }
+                        Err(error) => self.status = error,
+                    }
+                }
+                ha_worker::Event::RoomOpened(_, _) => {}
+            }
+        }
+        if ha_changed {
+            self.send_frame();
         }
         if audio_changed {
             self.send_frame();
@@ -1031,6 +1638,9 @@ impl eframe::App for Editor {
                     if ui.button("Import original layout").clicked() {
                         self.import_open = true;
                     }
+                    if ui.button("Home Assistant").clicked() {
+                        self.ha_settings_open = true;
+                    }
                     if ui
                         .add(
                             egui::Button::new("Save workspace").fill(Color32::from_rgb(37, 84, 76)),
@@ -1053,7 +1663,9 @@ impl eframe::App for Editor {
                         match Workspace::open(PathBuf::from(&self.path_edit)) {
                             Ok(workspace) => {
                                 self.workspace = workspace;
-                                self.mixer = None;
+                                self.rack = None;
+                                self.set_ha_workspace();
+                                self.sync_inline_room();
                                 self.select(ControlAddress::Key { column: 0, row: 0 });
                                 self.status = "Workspace loaded".into();
                                 self.send_frame();
@@ -1063,6 +1675,7 @@ impl eframe::App for Editor {
                     }
                 });
             });
+        self.ha_settings(ui.ctx());
         let mut import_open = self.import_open;
         let mut imported = false;
         egui::Window::new("Import Stream Deck 1.0 layout")
@@ -1148,7 +1761,7 @@ impl eframe::App for Editor {
                                 .selectable_label(self.workspace.active_profile() == index, name)
                                 .clicked()
                             {
-                                self.mixer = None;
+                                self.rack = None;
                                 self.workspace.select_profile(index);
                                 self.refresh_selection();
                             }
@@ -1167,7 +1780,7 @@ impl eframe::App for Editor {
                                 .selectable_label(self.workspace.active_page() == index, name)
                                 .clicked()
                             {
-                                self.mixer = None;
+                                self.rack = None;
                                 self.workspace.select_page(index);
                                 self.refresh_selection();
                             }

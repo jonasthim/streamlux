@@ -170,13 +170,13 @@ impl Mixer {
             ControlAddress::Key { column, row } if column < layout.columns && row < layout.rows => {
                 let key = usize::from(row) * usize::from(layout.columns) + usize::from(column);
                 if key == keys - 3 {
-                    return BindingEditor::new("mixer_previous", "‹ Previous", "");
+                    return BindingEditor::new("rack_previous", "‹ Previous", "");
                 }
                 if key == keys - 2 {
-                    return BindingEditor::new("mixer_close", "Close mixer", "");
+                    return BindingEditor::new("rack_close", "Close mixer", "");
                 }
                 if key == keys - 1 {
-                    return BindingEditor::new("mixer_next", "Next ›", "");
+                    return BindingEditor::new("rack_next", "Next ›", "");
                 }
                 if layout.dials > 0 {
                     (key, "toggle", String::new())
@@ -289,7 +289,7 @@ mod tests {
                     Some(&inventory)
                 )
                 .kind,
-            "mixer_close"
+            "rack_close"
         );
     }
 }

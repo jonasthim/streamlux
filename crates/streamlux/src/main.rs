@@ -1,8 +1,10 @@
 mod actions;
 mod audio_worker;
 mod gui;
+mod ha_worker;
 mod media_worker;
 mod mixer;
+mod rack;
 mod render;
 mod runtime;
 

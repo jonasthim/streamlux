@@ -427,6 +427,16 @@ impl Workspace {
         BindingEditor::from_data(value.cloned().unwrap_or_else(|| json!({"kind":"empty"})))
     }
 
+    pub fn dial_has_stack(&self, index: u8) -> bool {
+        let page = self.current_page();
+        let source = if has_dial(page, index) {
+            page
+        } else {
+            &self.current_profile()["pinned"]
+        };
+        source["dial_stacks"].get(index.to_string()).is_some()
+    }
+
     /// Relative controls share the opposite turn when a single direction was configured.
     /// A separately configured turn always wins, and wheel stacks reserve turns for layers.
     pub fn runtime_binding(&self, address: ControlAddress) -> BindingEditor {
@@ -465,7 +475,7 @@ impl Workspace {
             direction: other_direction,
         });
         let reversible = match other.kind.as_str() {
-            "volume" | "brightness" | "media_volume" | "media_seek" => true,
+            "volume" | "brightness" | "media_volume" | "media_seek" | "ha_brightness" => true,
             "audio_device" | "audio_app" => {
                 other.setting("audio_operation").and_then(Value::as_str) == Some("adjust")
                     && other.setting("audio_reassign").and_then(Value::as_bool) != Some(true)

@@ -2,6 +2,7 @@ use std::process::Command;
 use streamlux_core::{BindingEditor, DialDirection, Workspace};
 use streamlux_platform::{
     audio::{AudioOperation, AudioRequest, AudioTarget, DeviceKind},
+    home_assistant::Action as HaAction,
     media::MediaAction,
 };
 
@@ -22,109 +23,169 @@ pub const ACTIONS: &[Action] = &[
     Action {
         kind: "volume",
         label: "Adjust volume",
-        category: "Audio and media",
+        category: "Audio mixer",
         default: "5",
     },
     Action {
         kind: "mute",
         label: "Toggle mute",
-        category: "Audio and media",
+        category: "Audio mixer",
         default: "",
     },
     Action {
         kind: "audio_device",
         label: "Control audio device",
-        category: "Audio and media",
+        category: "Audio mixer",
         default: "5",
     },
     Action {
         kind: "audio_app",
         label: "Control application audio",
-        category: "Audio and media",
+        category: "Audio mixer",
         default: "5",
     },
     Action {
         kind: "audio_output_cycle",
         label: "Cycle audio output",
-        category: "Audio and media",
+        category: "Audio mixer",
         default: "",
     },
     Action {
         kind: "audio_mixer",
         label: "Open application mixer",
-        category: "Audio and media",
+        category: "Audio mixer",
         default: "",
     },
     Action {
         kind: "play",
         label: "Play / pause",
-        category: "Audio and media",
+        category: "Media controls",
         default: "",
     },
     Action {
         kind: "next_track",
         label: "Next track",
-        category: "Audio and media",
+        category: "Media controls",
         default: "",
     },
     Action {
         kind: "prev_track",
         label: "Previous track",
-        category: "Audio and media",
+        category: "Media controls",
         default: "",
     },
     Action {
         kind: "media_stop",
         label: "Stop playback",
-        category: "Audio and media",
+        category: "Media controls",
         default: "",
     },
     Action {
         kind: "media_seek",
         label: "Seek in track",
-        category: "Audio and media",
+        category: "Media controls",
         default: "5",
     },
     Action {
         kind: "media_restart",
         label: "Restart track",
-        category: "Audio and media",
+        category: "Media controls",
         default: "",
     },
     Action {
         kind: "media_volume",
         label: "Adjust player volume",
-        category: "Audio and media",
+        category: "Media controls",
         default: "5",
     },
     Action {
         kind: "media_mute",
         label: "Toggle player mute",
-        category: "Audio and media",
+        category: "Media controls",
         default: "",
     },
     Action {
         kind: "media_shuffle",
         label: "Toggle shuffle",
-        category: "Audio and media",
+        category: "Media controls",
         default: "",
     },
     Action {
         kind: "media_repeat",
         label: "Cycle repeat mode",
-        category: "Audio and media",
+        category: "Media controls",
         default: "",
     },
     Action {
         kind: "media_now_playing",
         label: "Now playing",
-        category: "Audio and media",
+        category: "Media controls",
         default: "",
     },
     Action {
         kind: "media_cover",
         label: "Album artwork",
-        category: "Audio and media",
+        category: "Media controls",
+        default: "",
+    },
+    Action {
+        kind: "ha_toggle",
+        label: "Toggle entity",
+        category: "Home Assistant",
+        default: "",
+    },
+    Action {
+        kind: "ha_on",
+        label: "Turn on entity",
+        category: "Home Assistant",
+        default: "",
+    },
+    Action {
+        kind: "ha_off",
+        label: "Turn off entity",
+        category: "Home Assistant",
+        default: "",
+    },
+    Action {
+        kind: "ha_brightness",
+        label: "Adjust light brightness",
+        category: "Home Assistant",
+        default: "",
+    },
+    Action {
+        kind: "ha_cycle",
+        label: "Cycle light brightness",
+        category: "Home Assistant",
+        default: "",
+    },
+    Action {
+        kind: "ha_scene",
+        label: "Activate scene",
+        category: "Home Assistant",
+        default: "",
+    },
+    Action {
+        kind: "ha_sensor",
+        label: "Read entity state",
+        category: "Home Assistant",
+        default: "",
+    },
+    Action {
+        kind: "ha_room",
+        label: "Open room controls",
+        category: "Home Assistant",
+        default: "",
+    },
+    Action {
+        kind: "ha_room_channel",
+        label: "Home Assistant room channel",
+        category: "Home Assistant",
+        default: "",
+    },
+    Action {
+        kind: "ha_room_toggle",
+        label: "Toggle room",
+        category: "Home Assistant",
         default: "",
     },
     Action {
@@ -183,6 +244,14 @@ pub const ACTIONS: &[Action] = &[
     },
 ];
 
+pub fn category(kind: &str) -> &'static str {
+    ACTIONS
+        .iter()
+        .find(|action| action.kind == kind && kind != "empty")
+        .map(|action| action.category)
+        .unwrap_or_default()
+}
+
 pub fn label(binding: &BindingEditor) -> &str {
     ACTIONS
         .iter()
@@ -196,6 +265,11 @@ pub enum Outcome {
     Desktop(Command),
     Audio(AudioRequest),
     ShowMixer,
+    HomeAssistant {
+        action: HaAction,
+        target: String,
+    },
+    HomeRoom(String),
     Media {
         preference: String,
         action: MediaAction,
@@ -311,6 +385,59 @@ fn audio_request(
     Ok(AudioRequest { target, operation })
 }
 
+pub fn is_ha(kind: &str) -> bool {
+    matches!(
+        kind,
+        "ha_toggle"
+            | "ha_on"
+            | "ha_off"
+            | "ha_brightness"
+            | "ha_cycle"
+            | "ha_scene"
+            | "ha_sensor"
+            | "ha_room"
+            | "ha_room_channel"
+            | "ha_room_toggle"
+    )
+}
+
+pub fn ha_action(binding: &BindingEditor, direction: i32, ticks: i32) -> Result<HaAction, String> {
+    let action = match binding.kind.as_str() {
+        "ha_toggle" => HaAction::Toggle,
+        "ha_on" => HaAction::On,
+        "ha_off" => HaAction::Off,
+        "ha_scene" => HaAction::Scene,
+        "ha_cycle" => HaAction::Cycle,
+        "ha_sensor" => HaAction::Sensor,
+        "ha_room_toggle" => HaAction::RoomToggle,
+        "ha_brightness"
+            if binding
+                .setting("ha_brightness_pct")
+                .and_then(serde_json::Value::as_u64)
+                == Some(100) =>
+        {
+            HaAction::BrightnessFull
+        }
+        "ha_brightness" => {
+            let step = binding
+                .setting("ha_step")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(10);
+            if !(1..=100).contains(&step) {
+                return Err("Set a brightness step from 1 to 100 percent".into());
+            }
+            HaAction::BrightnessStep(
+                (step as i32)
+                    .saturating_mul(direction)
+                    .saturating_mul(ticks)
+                    .clamp(-100, 100),
+            )
+        }
+        _ => return Err("Choose a Home Assistant action".into()),
+    };
+    Ok(action)
+}
+
 pub fn execute(
     workspace: &mut Workspace,
     binding: &BindingEditor,
@@ -389,6 +516,32 @@ pub fn execute(
         }
         kind if is_audio(kind) => {
             return Ok(Outcome::Audio(audio_request(binding, direction, ticks)?));
+        }
+        "ha_room_channel" => {
+            return Err(
+                "Assign the room channel to a dial's press action and choose a room".into(),
+            );
+        }
+        "ha_room" => {
+            if binding.value.trim().is_empty() {
+                return Err("Choose a Home Assistant room".into());
+            }
+            return Ok(Outcome::HomeRoom(binding.value.trim().into()));
+        }
+        kind if is_ha(kind) => {
+            let action = ha_action(binding, direction, ticks)?;
+            let target = binding.value.trim();
+            if action == HaAction::RoomToggle {
+                if target.is_empty() {
+                    return Err("Choose a Home Assistant room".into());
+                }
+            } else if !action.accepts(target) {
+                return Err("Choose a supported Home Assistant entity".into());
+            }
+            return Ok(Outcome::HomeAssistant {
+                action,
+                target: target.into(),
+            });
         }
         "audio_mixer" => return Ok(Outcome::ShowMixer),
         kind if is_media(kind) => {
