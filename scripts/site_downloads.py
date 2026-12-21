@@ -6,12 +6,12 @@ import sys
 from pathlib import Path
 
 RELEASES = "https://github.com/jonasthim/streamlux/releases"
-TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?\Z")
+TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?\Z")
 FORMATS = {
-    "arch": ("Arch Linux / CachyOS package", "streamlux-{arch}-1-any.pkg.tar.zst"),
-    "debian": ("Debian / Ubuntu package", "streamlux_{version}_all.deb"),
-    "rpm": ("Fedora package", "streamlux-{version}-1.noarch.rpm"),
-    "appimage": ("AppImage", "Streamlux-{version}-x86_64.AppImage"),
+    "arch": ("Arch Linux / CachyOS package", ("streamlux-{arch}-1-x86_64.pkg.tar.zst", "streamlux-{arch}-1-any.pkg.tar.zst")),
+    "debian": ("Debian / Ubuntu package", ("streamlux_{version}_amd64.deb", "streamlux_{version}_all.deb")),
+    "rpm": ("Fedora package", ("streamlux-{version}-1.x86_64.rpm", "streamlux-{version}-1.noarch.rpm")),
+    "appimage": ("AppImage", ("Streamlux-{version}-x86_64.AppImage",)),
 }
 
 
@@ -19,10 +19,11 @@ def release_version(release):
     match = TAG.fullmatch(release["tag_name"])
     if match is None or release["draft"]:
         return None
-    major, minor, patch, rc = match.groups()
-    if release["prerelease"] != (rc is not None):
+    major, minor, patch, channel, sequence = match.groups()
+    if release["prerelease"] != (channel is not None):
         return None
-    return int(major), int(minor), int(patch), int(rc) if rc is not None else -1
+    rank = {"alpha": 0, "beta": 1, "rc": 2, None: 3}[channel]
+    return int(major), int(minor), int(patch), rank, int(sequence or 0)
 
 
 def render_downloads(index, stable, releases):
@@ -44,11 +45,13 @@ def render_downloads(index, stable, releases):
         label = f"{channel} {version_label}"
         links["releases"].append(f'<a href="{RELEASES}/tag/{tag}">{label} release notes</a>')
         assets = {asset["name"] for asset in release["assets"]}
-        for kind, (description, filename) in FORMATS.items():
-            name = filename.format(version=version_label, arch=version_label.replace("-", ""))
-            if name in assets:
-                links[kind].append(f'<a href="{RELEASES}/download/{tag}/{name}" '
-                                   f'aria-label="Download {description} for {label.lower()}">{label}</a>')
+        for kind, (description, filenames) in FORMATS.items():
+            for filename in filenames:
+                name = filename.format(version=version_label, arch=version_label.replace("-", ""))
+                if name in assets:
+                    links[kind].append(f'<a href="{RELEASES}/download/{tag}/{name}" '
+                                       f'aria-label="Download {description} for {label.lower()}">{label}</a>')
+                    break
 
     for kind, anchors in links.items():
         marker = f"<!-- download-links:{kind} -->"

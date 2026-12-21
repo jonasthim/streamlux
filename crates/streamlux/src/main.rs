@@ -4,6 +4,7 @@ mod artwork;
 mod audio_worker;
 mod claude_worker;
 mod clock_editor;
+mod desktop_install;
 mod gui;
 mod ha_worker;
 mod keyboard_editor;
@@ -21,6 +22,7 @@ mod sdk_feedback;
 mod sdk_host;
 mod system_worker;
 mod title_editor;
+mod windows_dial_check;
 
 use std::{env, error::Error, path::PathBuf};
 use streamlux_platform::{
@@ -105,6 +107,53 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut path = default_workspace();
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--source-commit") => {
+                println!("{}", windows_dial_check::source());
+                return Ok(());
+            }
+            Some("--create-windows-dial-check") => {
+                let model = args.next().ok_or("Deck model required")?;
+                let variant = args.next().ok_or("Check variant required")?;
+                let path = args.next().ok_or("Output path required")?;
+                return windows_dial_check::create(
+                    model.to_str().ok_or("Invalid model")?,
+                    windows_dial_check::Variant::parse(variant.to_str().ok_or("Invalid variant")?)?,
+                    std::path::Path::new(&path),
+                );
+            }
+            Some("--verify-windows-dial-check") => {
+                let model = args.next().ok_or("Deck model required")?;
+                let standard = args.next().ok_or("Standard profile required")?;
+                let fitted = args.next().ok_or("Fitted profile required")?;
+                let model = model.to_str().ok_or("Invalid model")?;
+                windows_dial_check::verify(
+                    model,
+                    windows_dial_check::Variant::Standard,
+                    std::path::Path::new(&standard),
+                )?;
+                return windows_dial_check::verify(
+                    model,
+                    windows_dial_check::Variant::Fitted,
+                    std::path::Path::new(&fitted),
+                );
+            }
+            Some("--verify-windows-volume-check") => {
+                let model = args.next().ok_or("Deck model required")?;
+                let profile = args.next().ok_or("Volume profile required")?;
+                return windows_dial_check::verify(
+                    model.to_str().ok_or("Invalid model")?,
+                    windows_dial_check::Variant::Volume,
+                    std::path::Path::new(&profile),
+                );
+            }
+            Some("--install-desktop") => {
+                let result = desktop_install::install()?;
+                println!("Registered {}", result.entry.display());
+                if let Some(backup) = result.backup {
+                    println!("Previous launcher archived at {}", backup.display());
+                }
+                return Ok(());
+            }
             Some("--version") => {
                 println!("Streamlux {} (Rust)", env!("CARGO_PKG_VERSION"));
                 return Ok(());
@@ -164,6 +213,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some("--doctor") => {
                 println!("Streamlux {} (Rust)", env!("CARGO_PKG_VERSION"));
                 println!("Device protocol · Streamlux native HID");
+                println!("Source commit · {}", windows_dial_check::source());
+                if let Some(appimage) = env::var_os("APPIMAGE") {
+                    println!("AppImage · {}", PathBuf::from(appimage).display());
+                }
+                println!("Executable · {}", env::current_exe()?.display());
                 return list_devices();
             }
             Some("--inspect-workspace") => {
@@ -183,6 +237,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                 return Ok(());
             }
             Some("--preview") => preview = true,
+            Some(option @ ("--panel" | "--toggle-panel" | "--mixer" | "--background")) => {
+                if launch.is_some() {
+                    return Err("Choose one launch action".into());
+                }
+                launch = Some(Request::parse(option)?);
+            }
             Some("--import-classic" | "--import-profile" | "--import-streamcontroller") => {
                 profile_import = Some(
                     args.next()
@@ -221,7 +281,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n[FILE | streamdeck://plugins/message/PLUGIN/MESSAGE]  Open a local file or route a plugin callback\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-elgato PATH   Export current profile for Windows Stream Deck\n--export-elgato-compatible PATH  Export supported controls and report omissions\n--export-action PATH   Share a key or complete dial (use --control key:0,0 or dial:0)\n--export-elgato-action PATH   Export selected control for Windows\n--import-action PATH   Import an action into the selected --control\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
+                    "Streamlux {} (Rust)\n\n[FILE | streamdeck://plugins/message/PLUGIN/MESSAGE]  Open a local file or route a plugin callback\n--install-desktop      Register this copy in the application menu\n--preview              Virtual deck without USB access\n--panel                Open on-screen controls\n--mixer                Open application mixer\n--background           Start without opening an editor window\n--toggle-panel         Show or hide on-screen controls\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--source-commit        Report the build's source identity\n--verify-windows-dial-check MODEL STANDARD FITTED  Check Windows dial exports\n--verify-windows-volume-check MODEL PROFILE       Check Windows volume preset export\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-elgato PATH   Export current profile for Windows Stream Deck\n--export-elgato-compatible PATH  Export supported controls and report omissions\n--export-action PATH   Share a key or complete dial (use --control key:0,0 or dial:0)\n--export-elgato-action PATH   Export selected control for Windows\n--import-action PATH   Import an action into the selected --control\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -305,6 +365,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         workspace.save()?;
         println!("Imported {}", workspace.profile_name());
         return Ok(());
+    }
+    if !preview && let Err(error) = desktop_install::repair_on_launch() {
+        eprintln!("Desktop registration: {error}");
     }
     let request = launch.unwrap_or(Request::Activate);
     let visible = !request.passive();

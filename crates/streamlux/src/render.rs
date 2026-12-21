@@ -11,10 +11,8 @@ use streamlux_protocol::PixelSize;
 pub(crate) fn font() -> &'static FontArc {
     static FONT: OnceLock<FontArc> = OnceLock::new();
     FONT.get_or_init(|| {
-        FontArc::try_from_slice(include_bytes!(
-            "../../../streamlux/fonts/Inter-Variable.ttf"
-        ))
-        .expect("bundled Inter font")
+        FontArc::try_from_slice(include_bytes!("../assets/fonts/Inter-Variable.ttf"))
+            .expect("bundled Inter font")
     })
 }
 

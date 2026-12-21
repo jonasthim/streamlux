@@ -6,12 +6,12 @@ import json
 import re
 from pathlib import Path
 
-from package_release import ARCH_PACKAGE, RELEASE, TAG, WINDOWS_DIAL_CHECK, sha
+from package_release import ARCH_PACKAGE, DEB_PACKAGE, RPM_PACKAGE, RELEASE, TAG, WINDOWS_DIAL_CHECK, sha
 
 FILES = {
     ARCH_PACKAGE,
-    f"streamlux_{RELEASE}_all.deb",
-    f"streamlux-{RELEASE}-1.noarch.rpm",
+    DEB_PACKAGE,
+    RPM_PACKAGE,
     f"streamlux-{RELEASE}-linux.tar.gz",
     f"Streamlux-{RELEASE}-x86_64.AppImage",
     f"streamlux-bin-{RELEASE}-aur.tar.gz",
@@ -21,7 +21,7 @@ FILES = {
 }
 PAYLOADS = {"portable", "deb", "arch", "rpm", "appimage"}
 VERSION_TAG = r"v[0-9]+\.[0-9]+\.[0-9]+"
-CHANNEL_TAGS = {"prerelease": VERSION_TAG + r"-rc\.[0-9]+", "stable": VERSION_TAG}
+CHANNEL_TAGS = {"prerelease": VERSION_TAG + r"-(?:alpha|beta|rc)\.[0-9]+", "stable": VERSION_TAG}
 
 
 def write_checksums(directory, manifest):
@@ -34,8 +34,11 @@ def write_checksums(directory, manifest):
 def verify(directory, source, accepted=None, *, seal=False, channel=None, expected_tag=None):
     manifest_path = directory / "release.json"
     manifest = json.loads(manifest_path.read_text())
-    if manifest["source"] != source or manifest["tag"] != TAG:
+    if manifest["source"] != source or manifest["tag"] != TAG or manifest.get("runtime") != "rust" or manifest.get("architecture") != "x86_64":
         raise ValueError(f"Candidate must be {TAG} from {source}")
+    glibc = manifest.get("glibc_max", "")
+    if not re.fullmatch(r"\d+(?:\.\d+)+", glibc) or tuple(map(int, glibc.split("."))) > (2, 39):
+        raise ValueError("Candidate exceeds the supported glibc baseline")
     if expected_tag is not None and expected_tag != TAG:
         raise ValueError(f"Requested tag {expected_tag} differs from the candidate tag {TAG}.")
     if channel is not None:
@@ -46,7 +49,10 @@ def verify(directory, source, accepted=None, *, seal=False, channel=None, expect
     receipt = json.loads(document.read_text())
     if (receipt["source"] != source or receipt["tag"] != TAG
             or set(receipt["packages"]) != PAYLOADS
-            or set(receipt["desktops"]) != {"x11", "wayland"}):
+            or set(receipt["desktops"]) != {"x11", "wayland"}
+            or receipt.get("native_payload") is not True
+            or receipt.get("arch_upgrade") != "1.1.0"
+            or receipt.get("appimage_registration_upgrade") != "1.1.0"):
         raise ValueError("Candidate is missing its exact source, package, or desktop acceptance")
     expected = FILES if seal else FILES | {document.name}
     if set(manifest["assets"]) != expected:

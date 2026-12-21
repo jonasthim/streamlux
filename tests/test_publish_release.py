@@ -43,7 +43,7 @@ class ReleasePublicationTests(unittest.TestCase):
     def prepare_candidate(self, tag):
         self.tag = tag
         release = tag.removeprefix("v")
-        arch_package = f"streamlux-{release.replace('-', '')}-1-any.pkg.tar.zst"
+        arch_package = f"streamlux-{release.replace('-', '')}-1-x86_64.pkg.tar.zst"
         files = {arch_package if name == ARCH_PACKAGE else name.replace(RELEASE, release) for name in FILES}
         self.enterContext(patch.multiple(check_candidate, TAG=tag, FILES=files))
         self.candidate = self.work / tag
@@ -52,8 +52,9 @@ class ReleasePublicationTests(unittest.TestCase):
             (self.candidate / name).write_text(f"Test asset {name}\n")
         (self.candidate / "ACCEPTANCE.json").write_text(json.dumps({
             "source": self.source, "tag": tag, "packages": sorted(PAYLOADS), "desktops": ["x11", "wayland"],
+            "native_payload": True, "arch_upgrade": "1.1.0", "appimage_registration_upgrade": "1.1.0",
         }))
-        manifest = {"source": self.source, "tag": tag,
+        manifest = {"source": self.source, "tag": tag, "runtime":"rust", "architecture":"x86_64", "glibc_max":"2.39",
                     "assets": {path.name: sha(path) for path in self.candidate.iterdir()}}
         (self.candidate / "release.json").write_text(json.dumps(manifest))
         self.accepted = write_checksums(self.candidate, manifest)

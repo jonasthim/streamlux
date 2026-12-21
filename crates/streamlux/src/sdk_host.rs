@@ -2119,7 +2119,7 @@ fn decode_pixmap(bytes: &[u8], width: u32, height: u32) -> Option<image::RgbaIma
         options.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
         options
             .fontdb_mut()
-            .load_font_data(include_bytes!("../../../streamlux/fonts/Inter-Variable.ttf").to_vec());
+            .load_font_data(include_bytes!("../assets/fonts/Inter-Variable.ttf").to_vec());
         let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
         let size = tree.size();
         let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;

@@ -1,4 +1,4 @@
-"""Obtain the digest-pinned USB wheel and Razinux-compatible AppImage runtime."""
+"""Obtain the digest-pinned Razinux-compatible AppImage runtime and tool."""
 
 import argparse
 import json
@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from package_release import USB_SHA, USB_WHEEL, sha
+from package_release import sha
 
 TOOL_SHA = "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03"
 RAZINUX_IMAGE = "Razinux-0.1.0-alpha.24-x86_64.AppImage"
@@ -43,9 +43,6 @@ def main():
     args = parser.parse_args()
     directory = args.directory
     directory.mkdir(parents=True, exist_ok=True)
-    usb_url = ("https://files.pythonhosted.org/packages/14/9b/"
-               "47794f27a0c49f79587af38799a449ede21c18524d1c6922b0161f6d775f/" + USB_WHEEL)
-    fetch(directory / USB_WHEEL, usb_url, USB_SHA)
     tool = directory / "appimagetool"
     fetch(tool, "https://github.com/AppImage/appimagetool/releases/download/continuous/"
           "appimagetool-x86_64.AppImage", TOOL_SHA)

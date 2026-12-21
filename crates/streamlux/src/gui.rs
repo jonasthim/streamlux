@@ -93,15 +93,14 @@ pub fn run(
 ) -> eframe::Result {
     let mut editor = Editor::new(path, preview).map_err(eframe::Error::AppCreation)?;
     editor.desktop_instance = Some(instance);
-    if !visible {
-        // A passive browser callback must not create or map a desktop window.
-        // Keep the same SDK sessions alive until the user explicitly opens the editor.
+    editor.window_visible = visible;
+    editor.poll_desktop_launches();
+    if !editor.window_visible {
+        // Passive browser callbacks and background launches keep the real workers
+        // running without mapping a window until an explicit activation.
         let ctx = egui::Context::default();
-        while !editor.poll_desktop_launches() {
-            editor.sync_sdk();
-            editor.poll_sdk(&ctx);
-            editor.poll_applications();
-            editor.applications.watch(editor.sdk.watches_applications());
+        while !editor.window_visible {
+            editor.tick(&ctx);
             std::thread::sleep(Duration::from_millis(50));
         }
         editor.plugin_preview_images.clear();
@@ -109,8 +108,16 @@ pub fn run(
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("dev.streamlux.Streamlux")
-            .with_inner_size([1240.0, 790.0])
-            .with_min_inner_size([900.0, 620.0]),
+            .with_inner_size(if editor.controls_only {
+                [720.0, 600.0]
+            } else {
+                [1240.0, 790.0]
+            })
+            .with_min_inner_size(if editor.controls_only {
+                [400.0, 350.0]
+            } else {
+                [900.0, 620.0]
+            }),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -126,7 +133,7 @@ pub fn run(
             fonts.font_data.insert(
                 "Inter".into(),
                 std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-                    "../../../streamlux/fonts/Inter-Variable.ttf"
+                    "../assets/fonts/Inter-Variable.ttf"
                 ))),
             );
             fonts
@@ -246,6 +253,8 @@ struct Editor {
     runtime: Option<Runtime>,
     ready: bool,
     preview: bool,
+    controls_only: bool,
+    window_visible: bool,
     status_tx: mpsc::Sender<String>,
     status_rx: mpsc::Receiver<String>,
     media: media_worker::Worker,
@@ -353,6 +362,8 @@ impl Editor {
             runtime: None,
             ready: false,
             preview,
+            controls_only: false,
+            window_visible: false,
             status_tx,
             status_rx,
             media: media_worker::Worker::start(),
@@ -960,7 +971,7 @@ impl Editor {
         }
     }
     fn click_control(&mut self, address: ControlAddress) {
-        if self.rack.is_some() {
+        if self.rack.is_some() || self.controls_only {
             self.run_control(address, 1);
         } else {
             self.select(address);
@@ -1856,7 +1867,7 @@ impl Editor {
         self.audio.set_mixer_owner(self.mixer_owner());
     }
     fn sync_sdk(&mut self) {
-        let active = self.ready || self.preview;
+        let active = self.ready || self.preview || self.controls_only;
         let layout = self.active_layout();
         let device = if active {
             let id = if self.ready {
@@ -2166,25 +2177,59 @@ impl Editor {
             self.send_frame();
         }
     }
-    fn poll_desktop_launches(&mut self) -> bool {
-        let mut activate = false;
+    fn poll_desktop_launches(&mut self) -> Option<bool> {
+        let mut visibility = None;
         let requests: Vec<_> = self
             .desktop_instance
             .as_ref()
             .map(|instance| instance.requests().collect())
             .unwrap_or_default();
         for request in requests {
-            let mut visible = !request.passive();
-            match request {
-                DesktopRequest::Activate => {}
-                DesktopRequest::PluginLink(link) => match self.sdk.receive_deep_link(link) {
-                    Ok(()) => self.status = "Plugin browser callback queued".into(),
-                    Err(error) => {
-                        self.status = error;
-                        visible = true;
+            let requested = match request {
+                DesktopRequest::Activate => {
+                    self.controls_only = false;
+                    self.rack = None;
+                    Some(true)
+                }
+                DesktopRequest::Panel | DesktopRequest::TogglePanel => {
+                    let hide = matches!(request, DesktopRequest::TogglePanel)
+                        && self.controls_only
+                        && self.window_visible;
+                    self.controls_only = true;
+                    self.rack = None;
+                    Some(!hide)
+                }
+                DesktopRequest::Mixer => {
+                    self.controls_only = true;
+                    self.run_binding(
+                        BindingEditor::new("audio_mixer", "", ""),
+                        DialDirection::Press,
+                        1,
+                    );
+                    Some(true)
+                }
+                DesktopRequest::Background => {
+                    if !self.preview && self.runtime.is_none() && !self.devices.is_empty() {
+                        self.connect();
                     }
-                },
+                    Some(false)
+                }
+                DesktopRequest::PluginLink(link) => {
+                    let passive = link.passive;
+                    match self.sdk.receive_deep_link(link) {
+                        Ok(()) => {
+                            self.status = "Plugin browser callback queued".into();
+                            if passive { None } else { Some(true) }
+                        }
+                        Err(error) => {
+                            self.status = error;
+                            self.controls_only = false;
+                            Some(true)
+                        }
+                    }
+                }
                 DesktopRequest::File(path) => {
+                    self.controls_only = false;
                     if let Some(path) = path.to_str() {
                         if path.to_ascii_lowercase().ends_with(".streamdeckplugin") {
                             self.plugin_archive = path.into();
@@ -2196,11 +2241,15 @@ impl Editor {
                     } else {
                         self.status = "The selected file path cannot be displayed".into();
                     }
+                    Some(true)
                 }
+            };
+            if let Some(visible) = requested {
+                self.window_visible = visible;
+                visibility = Some(visible);
             }
-            activate |= visible;
         }
-        activate
+        visibility
     }
     fn poll_sdk(&mut self, ctx: &egui::Context) {
         let mut changed = false;
@@ -5814,8 +5863,8 @@ impl Drop for Editor {
         self.flush_dial_selection();
     }
 }
-impl eframe::App for Editor {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl Editor {
+    fn tick(&mut self, ctx: &egui::Context) {
         if let Some(deadline) = self.dial_save_at {
             if Instant::now() >= deadline {
                 self.flush_dial_selection();
@@ -5823,9 +5872,15 @@ impl eframe::App for Editor {
                 ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
             }
         }
-        if self.poll_desktop_launches() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        let previous_mode = self.controls_only;
+        if let Some(visible) = self.poll_desktop_launches() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+            if visible {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+        if previous_mode != self.controls_only {
+            self.resize_view(ctx);
         }
         let events = self
             .runtime
@@ -6046,7 +6101,68 @@ impl eframe::App for Editor {
             ctx.request_repaint_after(Duration::from_millis(40));
         }
     }
+    fn resize_view(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(if self.controls_only {
+            egui::vec2(400., 350.)
+        } else {
+            egui::vec2(900., 620.)
+        }));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(if self.controls_only {
+            egui::vec2(720., 600.)
+        } else {
+            egui::vec2(1240., 790.)
+        }));
+    }
+    fn panel_ui(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("panel-toolbar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(self.workspace.profile_name());
+                ui.label(self.workspace.page_name());
+                if ui.button("‹").clicked()
+                    && self
+                        .workspace
+                        .navigate("previous", "")
+                        .is_ok_and(|changed| changed)
+                {
+                    self.refresh_selection();
+                }
+                if ui.button("›").clicked()
+                    && self
+                        .workspace
+                        .navigate("next", "")
+                        .is_ok_and(|changed| changed)
+                {
+                    self.refresh_selection();
+                }
+                if ui.button("Edit profile").clicked() {
+                    self.controls_only = false;
+                    self.close_rack();
+                    self.resize_view(ui.ctx());
+                }
+                if ui.button("Hide").clicked() {
+                    self.window_visible = false;
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
+            });
+        });
+        egui::Panel::bottom("panel-status").show(ui, |ui| {
+            ui.label(&self.status);
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui));
+        });
+    }
+}
+impl eframe::App for Editor {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick(ctx);
+    }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.controls_only {
+            self.panel_ui(ui);
+            return;
+        }
         let surface = egui::Frame::new()
             .fill(Color32::from_rgb(28, 30, 31))
             .inner_margin(12);

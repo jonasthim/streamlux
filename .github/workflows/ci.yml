@@ -12,52 +12,64 @@ permissions:
 jobs:
   packages:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install build and desktop acceptance dependencies
+        with:
+          persist-credentials: false
+      - name: Install native build and package acceptance dependencies
         run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup override set stable
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-venv python3-gi python3-pil \
-            gir1.2-gtk-4.0 gir1.2-soup-3.0 libhidapi-libusb0 xdg-utils adwaita-icon-theme \
-            gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-pipewire \
-            pipewire-bin wireplumber \
-            xvfb xauth libxtst6 openbox xdg-desktop-portal weston dbus-x11 desktop-file-utils shared-mime-info rpm \
-            binutils libarchive-tools zstd libfuse2t64 fuse3 librsvg2-bin librsvg2-common curl makepkg fakeroot pacman-package-manager
-      - name: Fetch and verify packaging tools
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libusb-1.0-0-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libgl1-mesa-dri \
+            xvfb xauth x11-utils weston dbus-x11 desktop-file-utils shared-mime-info rpm binutils libarchive-tools zstd libfuse2t64 fuse3 librsvg2-bin curl unzip makepkg fakeroot pacman-package-manager \
+            pipewire-bin wireplumber python3-gi python3-pil
+      - name: Verify native Rust source and SDK fixtures
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          python3 -m unittest discover -s tests -p test_publish_release.py
+          python3 -m unittest discover -s tests -p test_site_downloads.py
+          node -e 'if (typeof WebSocket !== "function") process.exit(1)'
+          cargo test -p streamlux-platform --locked private_sdk_process_registration_input_and_retirement -- --ignored
+          cargo test -p streamlux --locked private_sdk_update_registration_restores_working_package -- --ignored
+          dbus-run-session -- xvfb-run -a cargo test -p streamlux --locked private_virtual_editor_nested_sdk_contexts -- --ignored
+          dbus-run-session -- xvfb-run -a cargo test -p streamlux --locked private_virtual_editor_sdk_profiles_and_monitoring -- --ignored
+          dbus-run-session -- xvfb-run -a cargo test -p streamlux --locked private_sdk_stacked_dials_route_explicit_turns_and_wheel_keypads -- --ignored
+      - name: Fetch and verify AppImage runtime and tool
         run: python3 scripts/fetch_release_tools.py "$RUNNER_TEMP/streamlux-tools"
-      - name: Run source and plugin tests
-        run: |
-          python3 -m venv --system-site-packages "$RUNNER_TEMP/streamlux-test"
-          "$RUNNER_TEMP/streamlux-test/bin/pip" install --no-deps "$RUNNER_TEMP/streamlux-tools/"*.whl
-          "$RUNNER_TEMP/streamlux-test/bin/python" -m unittest discover -s tests -v
-      - name: Build candidate from this commit
+      - name: Build native candidate from this commit
         run: python3 scripts/package_release.py --tools "$RUNNER_TEMP/streamlux-tools" --out "$RUNNER_TEMP/streamlux-candidate"
-      - name: Upgrade an installed Debian workspace from RC 12
+      - name: Upgrade a Debian installation from stable 1.1.0
         run: |
+          set -euo pipefail
           export XDG_CONFIG_HOME="$RUNNER_TEMP/upgrade-config" XDG_DATA_HOME="$RUNNER_TEMP/upgrade-data"
-          previous="$RUNNER_TEMP/streamlux-rc12.deb"
+          previous="$RUNNER_TEMP/streamlux-1.1.0.deb"
           curl --fail --location --silent --show-error --retry 2 -o "$previous" \
-            https://github.com/jonasthim/streamlux/releases/download/v1.0.0-rc.12/streamlux_1.0.0-rc.12_all.deb
-          printf '4cc8d607622e077b5345d2629272468eec5b0e51c0a520c7746c3211fdfaf8a1  %s\n' "$previous" | sha256sum --check
+            https://github.com/jonasthim/streamlux/releases/download/v1.1.0/streamlux_1.1.0_all.deb
+          printf 'f64bd2cf76d8ffc90c9d27d0c4123ba81b26e8fc1fd7c09562d2de6ca376019c  %s\n' "$previous" | sha256sum --check
           sudo apt-get install -y --no-install-recommends "$previous"
-          test "$(streamlux --version)" = "Streamlux 1.0.0rc12"
+          test "$(streamlux --version)" = 'Streamlux 1.1.0'
           python3 -I tests/upgrade_acceptance.py before "$RUNNER_TEMP/upgrade.json"
-          streamlux --install-desktop
+          mkdir -p "$XDG_DATA_HOME/applications"
           previous_entry="$XDG_DATA_HOME/applications/dev.streamlux.Streamlux.desktop"
+          printf '[Desktop Entry]\nName=Streamlux\nX-Streamlux-Managed=true\nExec=streamlux\n' > "$previous_entry"
           cp "$previous_entry" "$RUNNER_TEMP/old-desktop-entry"
           sudo apt-get install -y --no-install-recommends "$RUNNER_TEMP/streamlux-candidate/"*.deb
-          streamlux --version
-          python3 -I tests/upgrade_acceptance.py after "$RUNNER_TEMP/upgrade.json"
+          test "$(streamlux --source-commit)" = "$(git rev-parse HEAD)"
+          test ! -e /usr/lib/streamlux/entrypoint.py
+          python3 scripts/validate_native_upgrade.py "$RUNNER_TEMP/upgrade.json" --binary /usr/bin/streamlux
           streamlux --install-desktop
           test ! -e "$previous_entry"
           cmp "$RUNNER_TEMP/old-desktop-entry" "$XDG_DATA_HOME/streamlux/launcher-backups"/previous-*/dev.streamlux.Streamlux.desktop
           desktop-file-validate /usr/share/applications/dev.streamlux.Streamlux.desktop
-          grep -F 'application/x-elgato-streamdeck-profile:*.streamdeckprofile' /usr/share/mime/globs2
           test -f /usr/lib/udev/rules.d/70-streamlux.rules
           sudo dpkg --remove streamlux
           test ! -e /usr/bin/streamlux
-      - name: Verify native packages and desktop workflows on X11 and Wayland
+      - name: Verify native payloads, Arch and AppImage upgrades, and desktop sessions
         run: bash scripts/validate_packages.sh "$RUNNER_TEMP/streamlux-candidate"
       - name: Install the RPM and open the editor on Fedora
         run: |

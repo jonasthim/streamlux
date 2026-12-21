@@ -66,13 +66,22 @@ impl DeepLink {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Activate,
+    Panel,
+    TogglePanel,
+    Mixer,
+    Background,
     PluginLink(DeepLink),
     File(PathBuf),
 }
 impl Request {
     pub fn parse(argument: &str) -> Result<Self> {
-        if argument.is_empty() {
-            return Ok(Self::Activate);
+        match argument {
+            "" => return Ok(Self::Activate),
+            "--panel" => return Ok(Self::Panel),
+            "--toggle-panel" => return Ok(Self::TogglePanel),
+            "--mixer" => return Ok(Self::Mixer),
+            "--background" => return Ok(Self::Background),
+            _ => {}
         }
         if argument
             .get(..13)
@@ -114,6 +123,10 @@ impl Request {
     fn argument(&self) -> Result<String> {
         match self {
             Self::Activate => Ok(String::new()),
+            Self::Panel => Ok("--panel".into()),
+            Self::TogglePanel => Ok("--toggle-panel".into()),
+            Self::Mixer => Ok("--mixer".into()),
+            Self::Background => Ok("--background".into()),
             Self::PluginLink(link) => Ok(format!(
                 "streamdeck://plugins/message/{}{}",
                 link.plugin, link.relative
@@ -124,7 +137,7 @@ impl Request {
         }
     }
     pub fn passive(&self) -> bool {
-        matches!(self, Self::PluginLink(link) if link.passive)
+        matches!(self, Self::Background) || matches!(self, Self::PluginLink(link) if link.passive)
     }
 }
 
