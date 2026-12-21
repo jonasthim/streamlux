@@ -1,5 +1,6 @@
 //! Native desktop keyboard delivery. The worker exclusively owns the input session.
 mod portal;
+mod portal_clipboard;
 mod x11;
 mod x11_clipboard;
 use std::{collections::BTreeSet, env, time::Duration};
@@ -167,14 +168,24 @@ fn local_display(display: &str) -> bool {
 #[derive(Default)]
 pub struct Controller {
     portal: Option<portal::Session>,
+    clipboard_portal: Option<portal::Session>,
     clipboard: Option<x11_clipboard::X11TextClipboard>,
 }
 impl Controller {
     pub fn enabled(&self) -> bool {
         self.portal.is_some()
+            || self.clipboard_portal.is_some()
             || (!wayland() && env::var("DISPLAY").is_ok_and(|display| local_display(&display)))
     }
     pub fn poll(&mut self) {
+        for session in [&mut self.portal, &mut self.clipboard_portal] {
+            if session
+                .as_mut()
+                .is_some_and(|session| session.poll().is_err())
+            {
+                *session = None;
+            }
+        }
         if let Some(clipboard) = self.clipboard.as_mut()
             && clipboard.dispatch_pending().is_err()
         {
@@ -187,12 +198,32 @@ impl Controller {
         }
         if matches!(request, Request::Disable) {
             self.portal = None;
+            self.clipboard_portal = None;
             return Ok("Desktop input session closed".into());
         }
         if wayland() {
-            // Validate before prompting for access, and do not route Wayland input through Xwayland.
-            if matches!(request, Request::Paste { .. }) {
-                return Err("Wayland clipboard paste requires clipboard portal integration; use Type text for now".into());
+            // Validate the request before prompting for access.
+            if let Request::Paste { text, keys, enter } = request {
+                if text.is_empty() || text.contains('\0') || text.len() > 256 * 1024 {
+                    return Err("Paste requires nonempty UTF-8 within 256 KiB".into());
+                }
+                let keys = chord(&keys)?;
+                if self.clipboard_portal.is_none() {
+                    let session =
+                        futures_lite::future::block_on(portal::Session::open(1, true, canceled))?;
+                    // Keep an existing pointer grant only when the clipboard session lacks it.
+                    if session.supports(2)
+                        || self.portal.as_ref().is_some_and(|old| !old.supports(2))
+                    {
+                        self.portal = None;
+                    }
+                    self.clipboard_portal = Some(session);
+                }
+                return self
+                    .clipboard_portal
+                    .as_mut()
+                    .expect("granted clipboard portal")
+                    .paste(&text, &keys, enter, canceled);
             }
             let events = if matches!(request, Request::Enable) {
                 Vec::new()
@@ -204,25 +235,32 @@ impl Controller {
             } else {
                 1
             };
-            if self
-                .portal
+            if let Some(session) = self
+                .clipboard_portal
                 .as_ref()
-                .is_none_or(|session| !session.supports(devices))
+                .filter(|session| session.supports(devices))
             {
-                self.portal = None;
-                self.portal = Some(futures_lite::future::block_on(portal::Session::open(
-                    devices, canceled,
-                ))?);
+                session.deliver(&events, canceled)?;
+            } else {
+                if self
+                    .portal
+                    .as_ref()
+                    .is_none_or(|session| !session.supports(devices))
+                {
+                    self.portal = Some(futures_lite::future::block_on(portal::Session::open(
+                        devices, false, canceled,
+                    ))?);
+                }
+                let result = self
+                    .portal
+                    .as_ref()
+                    .expect("granted input portal")
+                    .deliver(&events, canceled);
+                if result.is_err() {
+                    self.portal = None;
+                }
+                result?;
             }
-            let result = self
-                .portal
-                .as_ref()
-                .expect("granted portal")
-                .deliver(&events, canceled);
-            if result.is_err() {
-                self.portal = None;
-            }
-            result?;
             return Ok(if matches!(request, Request::Enable) {
                 "Desktop input session enabled"
             } else {

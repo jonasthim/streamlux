@@ -48,7 +48,14 @@ impl Worker {
                         enabled: input.enabled(),
                     });
                 }
+                let was_enabled = input.enabled();
                 input.poll();
+                if was_enabled && !input.enabled() {
+                    let _ = events.send(Event {
+                        status: "Desktop input session closed".into(),
+                        enabled: false,
+                    });
+                }
                 match commands.recv_timeout(Duration::from_millis(20)) {
                     Ok((request, reply, epoch)) => {
                         let interrupted = || {
