@@ -256,6 +256,69 @@ impl BindingEditor {
             self.data["dial_keypad"] = json!(keypad);
         }
     }
+    pub fn appearance(&self) -> crate::Appearance {
+        crate::Appearance {
+            title: self.title.clone(),
+            image: self.image.clone(),
+            show_title: self.show_title,
+            style: self.title_style(),
+        }
+    }
+    pub fn title_style(&self) -> crate::TitleStyle {
+        crate::TitleStyle::from_saved(&self.data["title_style"])
+    }
+    pub fn set_title_style(&mut self, style: &crate::TitleStyle) {
+        if self.data["kind"] != self.kind {
+            self.data = self.to_data();
+        }
+        self.data["title_style"] = style.data();
+    }
+    pub fn set_appearance(&mut self, appearance: crate::Appearance) {
+        self.title = appearance.title;
+        self.image = appearance.image;
+        self.show_title = appearance.show_title;
+        self.set_title_style(&appearance.style);
+    }
+    pub fn plugin_alternate(&self) -> Option<crate::Appearance> {
+        (self.kind == "plugin"
+            && self.data["kind"] == self.kind
+            && self.data["plugin_alternate"].is_object())
+        .then(|| crate::Appearance::from_data(&self.data["plugin_alternate"]))
+    }
+    pub fn plugin_appearance(&self, state: usize) -> crate::Appearance {
+        if state != self.plugin_state()
+            && let Some(alternate) = self.plugin_alternate()
+        {
+            return alternate;
+        }
+        self.appearance()
+    }
+    pub fn set_plugin_alternate(&mut self, appearance: Option<crate::Appearance>) {
+        if self.kind != "plugin" {
+            return;
+        }
+        if self.data["kind"] != self.kind {
+            self.data = self.to_data();
+        }
+        self.data["plugin_alternate"] = appearance.map(|face| face.data()).unwrap_or(Value::Null);
+    }
+    pub fn set_plugin_state(&mut self, state: usize) {
+        if self.kind != "plugin" {
+            return;
+        }
+        let state = state.min(1);
+        if state != self.plugin_state()
+            && let Some(alternate) = self.plugin_alternate()
+        {
+            let previous = self.appearance();
+            self.set_appearance(alternate);
+            self.set_plugin_alternate(Some(previous));
+        }
+        if self.data["kind"] != self.kind {
+            self.data = self.to_data();
+        }
+        self.data["plugin_initial_state"] = json!(state);
+    }
     pub fn plugin_multi_state(&self) -> usize {
         self.data["multi_state"].as_u64().unwrap_or(0).min(1) as usize
     }

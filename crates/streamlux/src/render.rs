@@ -1,7 +1,11 @@
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
-use image::{Rgb, RgbImage, imageops};
-use std::{path::Path, sync::OnceLock};
-use streamlux_core::BindingEditor;
+use image::{GrayImage, Luma, Rgb, RgbImage, imageops};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
+use streamlux_core::{BindingEditor, TitleStyle};
 use streamlux_protocol::PixelSize;
 
 pub(crate) fn font() -> &'static FontArc {
@@ -12,6 +16,159 @@ pub(crate) fn font() -> &'static FontArc {
         ))
         .expect("bundled Inter font")
     })
+}
+
+fn title_font(style: &TitleStyle) -> FontArc {
+    if style.family.is_none() && style.font_style.is_none() {
+        return font().clone();
+    }
+    static FONTS: OnceLock<Mutex<BTreeMap<(String, String), FontArc>>> = OnceLock::new();
+    let family = style.family.as_deref().unwrap_or("Inter");
+    let typography = style.font_style.as_deref().unwrap_or("Regular");
+    let key = (family.to_owned(), typography.to_owned());
+    let mut fonts = FONTS
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(font) = fonts.get(&key) {
+        return font.clone();
+    }
+    let resolved = std::process::Command::new("fc-match")
+        .args(["--format=%{file}", &format!("{family}:style={typography}")])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|path| {
+            let path = Path::new(path.trim());
+            path.metadata()
+                .ok()
+                .filter(|metadata| metadata.is_file() && metadata.len() <= 32 * 1024 * 1024)?;
+            std::fs::read(path).ok()
+        })
+        .and_then(|bytes| FontArc::try_from_vec(bytes).ok())
+        .unwrap_or_else(|| font().clone());
+    if fonts.len() >= 32 {
+        fonts.clear();
+    }
+    fonts.insert(key, resolved.clone());
+    resolved
+}
+
+fn paint_key_title(frame: &mut RgbImage, title: &str, style: &TitleStyle) {
+    let (width, height) = frame.dimensions();
+    let scale = style
+        .size
+        .map(|size| {
+            (size as f32 * width.min(height) as f32 / 72.0)
+                .clamp(4.0, (height as f32 * 0.28).max(4.0))
+        })
+        .unwrap_or_else(|| (height as f32 * 0.17).clamp(10.0, 28.0));
+    let font = title_font(style);
+    let scaled = font.as_scaled(PxScale::from(scale));
+    let stroke = style
+        .outline
+        .map(|size| {
+            ((size as f32 * width.min(height) as f32 / 72.0).round() as i32)
+                .min((scale / 3.0).ceil() as i32)
+        })
+        .unwrap_or(0);
+    let max_width = (width as f32 - 8.0 - 2.0 * stroke as f32).max(1.0);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut used = 0.0;
+    for character in title.chars().take(120) {
+        let advance = scaled.h_advance(scaled.glyph_id(character));
+        if character == '\n' || used + advance > max_width && !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+            used = 0.0;
+        }
+        if lines.len() >= 3 {
+            break;
+        }
+        if character != '\n' {
+            line.push(character);
+            used += advance;
+        }
+    }
+    if !line.is_empty() && lines.len() < 3 {
+        lines.push(line);
+    }
+    let line_height = scale * 1.12;
+    let block = lines.len() as f32 * line_height;
+    let top = match style.position.as_deref() {
+        Some("top") => 3.0 + stroke as f32,
+        Some("bottom") => (height as f32 - block - 3.0 - stroke as f32).max(0.0),
+        _ => ((height as f32 - block) * 0.5).max(0.0),
+    };
+    let mut mask = GrayImage::new(width, height);
+    for (index, line) in lines.iter().enumerate() {
+        let text_width: f32 = line
+            .chars()
+            .map(|ch| scaled.h_advance(scaled.glyph_id(ch)))
+            .sum();
+        let baseline = top + scaled.ascent() + index as f32 * line_height;
+        let left = (width as f32 - text_width) * 0.5;
+        let mut caret = point(left, baseline);
+        for ch in line.chars() {
+            let id = scaled.glyph_id(ch);
+            let glyph = id.with_scale_and_position(scale, caret);
+            caret.x += scaled.h_advance(id);
+            if let Some(outline) = font.outline_glyph(glyph) {
+                let bounds = outline.px_bounds();
+                outline.draw(|x, y, coverage| {
+                    let px = bounds.min.x as i32 + x as i32;
+                    let py = bounds.min.y as i32 + y as i32;
+                    if px >= 0 && py >= 0 && px < width as i32 && py < height as i32 {
+                        let pixel = mask.get_pixel_mut(px as u32, py as u32);
+                        pixel.0[0] = pixel.0[0].max((coverage * 255.0).round() as u8);
+                    }
+                });
+            }
+        }
+        if style.underline == Some(true) && !line.trim().is_empty() {
+            let y = (baseline + scale * 0.12).round() as i32;
+            for dy in 0..(scale / 12.0).round().max(1.0) as i32 {
+                for x in (left.floor() as i32).max(0)
+                    ..((left + text_width).ceil() as i32).min(width as i32)
+                {
+                    if y + dy >= 0 && y + dy < height as i32 {
+                        mask.put_pixel(x as u32, (y + dy) as u32, Luma([255]));
+                    }
+                }
+            }
+        }
+    }
+    let mut border = GrayImage::new(width, height);
+    if stroke > 0 {
+        for (x, y, alpha) in mask
+            .enumerate_pixels()
+            .filter(|(_, _, alpha)| alpha.0[0] > 0)
+        {
+            for dy in -stroke..=stroke {
+                for dx in -stroke..=stroke {
+                    if dx * dx + dy * dy > stroke * stroke {
+                        continue;
+                    }
+                    let (px, py) = (x as i32 + dx, y as i32 + dy);
+                    if px >= 0 && py >= 0 && px < width as i32 && py < height as i32 {
+                        let pixel = border.get_pixel_mut(px as u32, py as u32);
+                        pixel.0[0] = pixel.0[0].max(alpha.0[0]);
+                    }
+                }
+            }
+        }
+    }
+    let color = style.rgb();
+    for (x, y, pixel) in frame.enumerate_pixels_mut() {
+        let coverage = f32::from(mask.get_pixel(x, y).0[0]) / 255.0;
+        let stroke = f32::from(border.get_pixel(x, y).0[0]) / 255.0;
+        for (channel, value) in pixel.0.iter_mut().zip(color) {
+            *channel = (f32::from(*channel) * (1.0 - stroke) * (1.0 - coverage)
+                + f32::from(value) * coverage)
+                .round() as u8;
+        }
+    }
 }
 
 pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage {
@@ -84,61 +241,7 @@ pub fn plugin_key(
         } else {
             &binding.title
         };
-        let scale = (height as f32 * 0.17).clamp(10.0, 28.0);
-        let scaled = font().as_scaled(PxScale::from(scale));
-        let max_width = width as f32 - 8.0;
-        let mut lines: Vec<String> = Vec::new();
-        let mut line = String::new();
-        let mut used = 0.0;
-        for character in title.chars().take(80) {
-            let advance = scaled.h_advance(scaled.glyph_id(character));
-            if character == '\n' || used + advance > max_width && !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-                used = 0.0;
-            }
-            if lines.len() >= 3 {
-                break;
-            }
-            if character != '\n' {
-                line.push(character);
-                used += advance;
-            }
-        }
-        if !line.is_empty() && lines.len() < 3 {
-            lines.push(line);
-        }
-        let line_height = scale * 1.12;
-        let y = (height as f32 - lines.len() as f32 * line_height) * 0.5 + scaled.ascent();
-        for (index, line) in lines.iter().enumerate() {
-            let text_width: f32 = line
-                .chars()
-                .map(|ch| scaled.h_advance(scaled.glyph_id(ch)))
-                .sum();
-            let mut caret = point(
-                (width as f32 - text_width) * 0.5,
-                y + index as f32 * line_height,
-            );
-            for ch in line.chars() {
-                let id = scaled.glyph_id(ch);
-                let glyph = id.with_scale_and_position(scale, caret);
-                caret.x += scaled.h_advance(id);
-                if let Some(outline) = font().outline_glyph(glyph) {
-                    let bounds = outline.px_bounds();
-                    outline.draw(|x, y, coverage| {
-                        let px = bounds.min.x as i32 + x as i32;
-                        let py = bounds.min.y as i32 + y as i32;
-                        if px >= 0 && py >= 0 && (px as u32) < width && (py as u32) < height {
-                            let pixel = frame.get_pixel_mut(px as u32, py as u32);
-                            for channel in &mut pixel.0 {
-                                *channel = (f32::from(*channel) * (1.0 - coverage)
-                                    + 245.0 * coverage)
-                                    as u8;
-                            }
-                        }
-                    });
-                }
-            }
-        }
+        paint_key_title(&mut frame, title, &binding.title_style());
     }
     if binding
         .setting("launcher_running")

@@ -1,8 +1,10 @@
 mod classic;
 pub use classic::import_classic;
 mod profile_import;
+mod title_style;
 mod workspace;
 pub use profile_import::{import_bundled_profile, import_profile};
+pub use title_style::{Appearance, TitleStyle};
 
 pub use workspace::{
     BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, PluginProfileSource,

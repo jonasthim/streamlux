@@ -19,9 +19,13 @@ mod runtime;
 mod sdk_feedback;
 mod sdk_host;
 mod system_worker;
+mod title_editor;
 
 use std::{env, error::Error, path::PathBuf};
-use streamlux_platform::DeviceManager;
+use streamlux_platform::{
+    DeviceManager,
+    desktop_instance::{Instance, Request},
+};
 
 fn export_plugin_catalog(
     catalog: &streamlux_platform::sdk_package::Catalog,
@@ -78,6 +82,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut preview = false;
     let mut profile_import = None;
     let mut transfer = None;
+    let mut launch = None;
     let mut path = default_workspace();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -188,13 +193,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-elgato PATH   Export current profile for Windows Stream Deck\n--export-elgato-compatible PATH  Export supported controls and report omissions\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
+                    "Streamlux {} (Rust)\n\n[FILE | streamdeck://plugins/message/PLUGIN/MESSAGE]  Open a local file or route a plugin callback\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-elgato PATH   Export current profile for Windows Stream Deck\n--export-elgato-compatible PATH  Export supported controls and report omissions\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
             }
+            Some(argument) if !argument.starts_with('-') => {
+                if launch.is_some() {
+                    return Err("Choose one file or plugin callback".into());
+                }
+                launch = Some(Request::parse(argument)?);
+            }
             _ => return Err("unknown option; use --help".into()),
         }
+    }
+    if launch.is_some() && (transfer.is_some() || profile_import.is_some()) {
+        return Err("Choose a desktop launch or an explicit command-line operation".into());
     }
     if let Some((option, archive)) = transfer {
         if profile_import.is_some() {
@@ -245,5 +259,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("Imported {}", workspace.profile_name());
         return Ok(());
     }
-    gui::run(path, preview).map_err(|error| error.to_string().into())
+    let request = launch.unwrap_or(Request::Activate);
+    let visible = !request.passive();
+    let Some(instance) = Instance::acquire(&path, request)? else {
+        return Ok(());
+    };
+    gui::run(path, preview, instance, visible).map_err(|error| error.to_string().into())
 }

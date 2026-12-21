@@ -5,6 +5,7 @@ pub mod artwork;
 pub mod audio;
 pub mod claude;
 pub mod claude_focus;
+pub mod desktop_instance;
 pub mod home_assistant;
 mod host_mode;
 pub mod media;

@@ -371,3 +371,42 @@ fn nested_sdk_updates_keep_the_original_page_and_dial_layer() {
         json!({"attachment":"file.png"})
     );
 }
+
+#[test]
+fn plugin_appearance_survives_initial_state_changes_and_workspace_save() {
+    use streamlux_core::{Appearance, BindingEditor, TitleStyle};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.json");
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    let key = ControlAddress::Key { column: 0, row: 0 };
+    let mut binding = BindingEditor::new("plugin", "First", "dev.test.key");
+    let primary = TitleStyle::from_elgato(
+        &json!({"FontFamily":"DejaVu Sans","TitleColor":"FF0000","FontSize":15,"TitleAlignment":"top","FontUnderline":true}),
+    );
+    binding.set_title_style(&primary);
+    let secondary = Appearance {
+        title: "Second".into(),
+        image: "saved.png".into(),
+        show_title: false,
+        style: TitleStyle::from_saved(
+            &json!({"size":18,"position":"bottom","outline":2,"color":"#0000ff"}),
+        ),
+    };
+    binding.set_plugin_alternate(Some(secondary.clone()));
+    let first = binding.plugin_appearance(0);
+    binding.set_plugin_state(1);
+    assert_eq!(binding.plugin_appearance(0), first);
+    assert_eq!(binding.plugin_appearance(1), secondary);
+    workspace.assign(key, &binding).unwrap();
+    workspace.save().unwrap();
+    let actual = Workspace::open(path).unwrap().binding(key);
+    assert_eq!(actual.plugin_state(), 1);
+    assert_eq!(actual.plugin_appearance(0).style.rgb(), [255, 0, 0]);
+    assert_eq!(actual.plugin_appearance(1), secondary);
+    assert_eq!(
+        TitleStyle::from_saved(
+            &json!({"position":"invalid","size":1000,"color":"#zzzzzz","font_style":"unknown","outline":9})
+        ),
+        TitleStyle::default()
+    );
+}

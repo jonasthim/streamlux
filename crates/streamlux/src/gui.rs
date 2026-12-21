@@ -36,6 +36,7 @@ use streamlux_platform::{
     applications::Catalog,
     audio::{AudioSnapshot, DeviceKind},
     claude::{Inventory as ClaudeInventory, usage as claude_usage},
+    desktop_instance::{Instance as DesktopInstance, Request as DesktopRequest},
     home_assistant::{ConnectionConfig, matching_room},
     media::{MediaPlayer, select_player},
     sdk_package::{BundledProfile, Package},
@@ -83,9 +84,30 @@ fn preview_caption(text: &str, width: f32) -> String {
     lines.join("\n")
 }
 
-pub fn run(path: PathBuf, preview: bool) -> eframe::Result {
+pub fn run(
+    path: PathBuf,
+    preview: bool,
+    instance: DesktopInstance,
+    visible: bool,
+) -> eframe::Result {
+    let mut editor = Editor::new(path, preview).map_err(eframe::Error::AppCreation)?;
+    editor.desktop_instance = Some(instance);
+    if !visible {
+        // A passive browser callback must not create or map a desktop window.
+        // Keep the same SDK sessions alive until the user explicitly opens the editor.
+        let ctx = egui::Context::default();
+        while !editor.poll_desktop_launches() {
+            editor.sync_sdk();
+            editor.poll_sdk(&ctx);
+            editor.poll_applications();
+            editor.applications.watch(editor.sdk.watches_applications());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        editor.plugin_preview_images.clear();
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id("dev.streamlux.Streamlux")
             .with_inner_size([1240.0, 790.0])
             .with_min_inner_size([900.0, 620.0]),
         renderer: eframe::Renderer::Glow,
@@ -125,7 +147,7 @@ pub fn run(path: PathBuf, preview: bool) -> eframe::Result {
                 style.spacing.item_spacing = egui::vec2(8.0, 7.0);
                 style.spacing.button_padding = egui::vec2(10.0, 5.0);
             });
-            Ok(Box::new(Editor::new(path, preview)?))
+            Ok(Box::new(editor))
         }),
     )
 }
@@ -143,8 +165,43 @@ struct CreateDialog {
     selected: ControlAddress,
 }
 
+#[derive(Clone, PartialEq)]
+enum SdkPreviewSource {
+    Key {
+        appearance: streamlux_core::Appearance,
+        image: Option<std::sync::Arc<RgbImage>>,
+        status: Option<bool>,
+    },
+    Dial(std::sync::Arc<RgbImage>),
+}
+impl SdkPreviewSource {
+    fn render(&self, images: &std::path::Path) -> std::sync::Arc<RgbImage> {
+        match self {
+            Self::Key {
+                appearance,
+                image,
+                status,
+            } => {
+                let mut binding = BindingEditor::new("plugin", "", "");
+                binding.set_appearance(appearance.clone());
+                std::sync::Arc::new(render::plugin_key(
+                    &binding,
+                    images,
+                    streamlux_protocol::PixelSize {
+                        width: 96,
+                        height: 96,
+                    },
+                    image.as_deref(),
+                    *status,
+                ))
+            }
+            Self::Dial(image) => image.clone(),
+        }
+    }
+}
 struct Editor {
     workspace: Workspace,
+    desktop_instance: Option<DesktopInstance>,
     path_edit: String,
     import_path: String,
     import_open: bool,
@@ -161,7 +218,7 @@ struct Editor {
     plugin_archive: String,
     plugin_search: String,
     plugin_settings_text: String,
-    plugin_preview_images: BTreeMap<String, (std::sync::Arc<RgbImage>, egui::TextureHandle)>,
+    plugin_preview_images: BTreeMap<String, (SdkPreviewSource, egui::TextureHandle)>,
     search: String,
     action_category: String,
     status: String,
@@ -243,6 +300,7 @@ impl Editor {
             serde_json::to_string_pretty(&binding.settings()).unwrap_or_default();
         let mut editor = Self {
             workspace,
+            desktop_instance: None,
             path_edit: path.to_string_lossy().into(),
             import_path: String::new(),
             import_open: false,
@@ -1561,28 +1619,32 @@ impl Editor {
             return binding;
         }
         if let Some(face) = self.sdk.face(address, hardware) {
-            if let Some(title) = face.title {
-                if title.is_empty() {
-                    binding.show_title = false;
+            let mut appearance = face.appearance;
+            if appearance.title.is_empty() && appearance.show_title {
+                if face.image.is_none() && appearance.image.is_empty() {
+                    appearance.title = self
+                        .sdk
+                        .catalog
+                        .find(&binding.value)
+                        .map(|(_, action)| action.name.clone())
+                        .unwrap_or_else(|| "Plugin unavailable".into());
+                } else {
+                    appearance.show_title = false;
                 }
-                binding.title = title;
-            } else if binding.title.is_empty() && face.image.is_none() {
-                binding.title = self
-                    .sdk
-                    .catalog
-                    .find(&binding.value)
-                    .map(|(_, action)| action.name.clone())
-                    .unwrap_or_else(|| "Plugin unavailable".into());
+            }
+            binding.set_appearance(appearance);
+        } else if let Some((_, action)) = self.sdk.catalog.find(&binding.value) {
+            if action.definition["UserTitleEnabled"].as_bool() == Some(false) {
+                let state =
+                    &action.definition["States"][binding.plugin_state().min(action.states() - 1)];
+                binding.title = state["Title"].as_str().unwrap_or(&action.name).into();
+                binding.show_title = state["ShowTitle"].as_bool() != Some(false);
+                binding.set_title_style(&streamlux_core::TitleStyle::from_elgato(state));
             } else if binding.title.is_empty() {
-                binding.show_title = false;
+                binding.title = action.name.clone();
             }
         } else if binding.title.is_empty() {
-            binding.title = self
-                .sdk
-                .catalog
-                .find(&binding.value)
-                .map(|(_, action)| action.name.clone())
-                .unwrap_or_else(|| "Plugin unavailable".into());
+            binding.title = "Plugin unavailable".into();
         }
         binding
     }
@@ -1712,6 +1774,78 @@ impl Editor {
             self.refresh_selection();
         }
     }
+    fn bind_desktop_workspace(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if self
+            .desktop_instance
+            .as_ref()
+            .is_some_and(|instance| !instance.matches(path))
+        {
+            let Some(instance) = DesktopInstance::acquire(path, DesktopRequest::Activate)? else {
+                return Err("Workspace is open in another Streamlux window".into());
+            };
+            self.desktop_instance = Some(instance);
+        }
+        Ok(())
+    }
+    fn poll_applications(&mut self) {
+        let mut apps_changed = false;
+        for event in self.applications.events() {
+            match event {
+                application_worker::Event::Catalog(catalog) => {
+                    self.app_catalog = catalog;
+                    apps_changed = true;
+                }
+                application_worker::Event::Snapshot(snapshot) => {
+                    let running = self.app_catalog.running(&snapshot);
+                    apps_changed |= self.running_apps != running;
+                    self.running_apps = running;
+                    if let Err(error) = self.sdk.monitor_applications(&snapshot) {
+                        self.status = error;
+                    }
+                }
+                application_worker::Event::Status(status) => self.status = status,
+            }
+        }
+        if apps_changed {
+            self.send_frame();
+        }
+    }
+    fn poll_desktop_launches(&mut self) -> bool {
+        let mut activate = false;
+        let requests: Vec<_> = self
+            .desktop_instance
+            .as_ref()
+            .map(|instance| instance.requests().collect())
+            .unwrap_or_default();
+        for request in requests {
+            let mut visible = !request.passive();
+            match request {
+                DesktopRequest::Activate => {}
+                DesktopRequest::PluginLink(link) => match self.sdk.receive_deep_link(link) {
+                    Ok(()) => self.status = "Plugin browser callback queued".into(),
+                    Err(error) => {
+                        self.status = error;
+                        visible = true;
+                    }
+                },
+                DesktopRequest::File(path) => {
+                    if let Some(path) = path.to_str() {
+                        if path.to_ascii_lowercase().ends_with(".streamdeckplugin") {
+                            self.plugin_archive = path.into();
+                            self.plugins_open = true;
+                        } else {
+                            self.import_path = path.into();
+                            self.import_open = true;
+                        }
+                    } else {
+                        self.status = "The selected file path cannot be displayed".into();
+                    }
+                }
+            }
+            activate |= visible;
+        }
+        activate
+    }
     fn poll_sdk(&mut self, ctx: &egui::Context) {
         let mut changed = false;
         let updates = self.sdk.poll();
@@ -1822,48 +1956,55 @@ impl Editor {
             self.send_frame();
         }
         let layout = self.active_layout();
-        let mut textures = BTreeMap::new();
+        let mut sources = BTreeMap::new();
         for row in 0..layout.rows {
             for column in 0..layout.columns {
                 let address = ControlAddress::Key { column, row };
-                if let Some(image) = self.sdk.face(address, false).and_then(|face| face.image) {
-                    let key = format!("{column},{row}");
-                    let img = egui::ColorImage::from_rgb(
-                        [image.width() as usize, image.height() as usize],
-                        image.as_raw(),
+                let binding = self.sdk_display(address, self.displayed_binding(address), false);
+                if binding.kind == "plugin" {
+                    sources.insert(
+                        format!("{column},{row}"),
+                        SdkPreviewSource::Key {
+                            appearance: binding.appearance(),
+                            image: self.sdk.face(address, false).and_then(|face| face.image),
+                            status: self.sdk.feedback_status(address),
+                        },
                     );
-                    let texture = if let Some((old, mut texture)) =
-                        self.plugin_preview_images.remove(&key)
-                    {
-                        if !std::sync::Arc::ptr_eq(&old, &image) {
-                            texture.set(img, egui::TextureOptions::LINEAR);
-                        }
-                        texture
-                    } else {
-                        ctx.load_texture(format!("sdk-{key}"), img, egui::TextureOptions::LINEAR)
-                    };
-                    textures.insert(key, (image, texture));
                 }
             }
         }
         for index in 0..layout.dials {
             if let Some(image) = self.sdk.feedback(index, false).cloned() {
-                let key = format!("dial:{index}");
-                let img = egui::ColorImage::from_rgb(
-                    [image.width() as usize, image.height() as usize],
-                    image.as_raw(),
-                );
-                let texture =
-                    if let Some((old, mut texture)) = self.plugin_preview_images.remove(&key) {
-                        if old.as_ref() != image.as_ref() {
-                            texture.set(img, egui::TextureOptions::LINEAR);
-                        }
-                        texture
-                    } else {
-                        ctx.load_texture(format!("sdk-{key}"), img, egui::TextureOptions::LINEAR)
-                    };
-                textures.insert(key, (image, texture));
+                sources.insert(format!("dial:{index}"), SdkPreviewSource::Dial(image));
             }
+        }
+        let images = self
+            .workspace
+            .path()
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join("images");
+        let mut textures = BTreeMap::new();
+        for (key, source) in sources {
+            let previous = self.plugin_preview_images.remove(&key);
+            if let Some((old, texture)) = previous.as_ref()
+                && old == &source
+            {
+                textures.insert(key, (source, texture.clone()));
+                continue;
+            }
+            let image = source.render(&images);
+            let image = egui::ColorImage::from_rgb(
+                [image.width() as usize, image.height() as usize],
+                image.as_raw(),
+            );
+            let texture = if let Some((_, mut texture)) = previous {
+                texture.set(image, egui::TextureOptions::LINEAR);
+                texture
+            } else {
+                ctx.load_texture(format!("sdk-{key}"), image, egui::TextureOptions::LINEAR)
+            };
+            textures.insert(key, (source, texture));
         }
         self.plugin_preview_images = textures;
     }
@@ -2752,20 +2893,10 @@ impl Editor {
                         .get(&format!("{column},{row}"))
                         .map(|(_, texture)| texture);
                     let button = if let Some(texture) = sdk_texture {
-                        if binding.show_title && !binding.title.is_empty() {
-                            egui::Button::image_and_text(
-                                egui::Image::new((
-                                    texture.id(),
-                                    egui::vec2(key_size * 0.45, key_size * 0.45),
-                                )),
-                                preview_caption(&caption, key_size),
-                            )
-                        } else {
-                            egui::Button::image(egui::Image::new((
-                                texture.id(),
-                                egui::vec2(key_size - 10.0, key_size - 10.0),
-                            )))
-                        }
+                        egui::Button::image(egui::Image::new((
+                            texture.id(),
+                            egui::vec2(key_size - 10.0, key_size - 10.0),
+                        )))
                     } else if let Some(texture) = &cover_texture {
                         egui::Button::image(egui::Image::new((
                             texture.id(),
@@ -2908,19 +3039,43 @@ impl Editor {
                         {
                             self.select(press);
                         }
-                        for (direction, label) in [
-                            (DialDirection::Counterclockwise, "−"),
-                            (DialDirection::Press, "Press"),
-                            (DialDirection::Clockwise, "+"),
+                        let descriptions = self
+                            .sdk
+                            .encoder_triggers(index)
+                            .cloned()
+                            .unwrap_or_default();
+                        let hint = |key: &str, fallback: &str| {
+                            descriptions
+                                .get(key)
+                                .cloned()
+                                .unwrap_or_else(|| fallback.into())
+                        };
+                        for (direction, label, description) in [
+                            (
+                                DialDirection::Counterclockwise,
+                                "−",
+                                hint("rotate", "Turn counterclockwise"),
+                            ),
+                            (DialDirection::Press, "Press", hint("push", "Press dial")),
+                            (
+                                DialDirection::Clockwise,
+                                "+",
+                                hint("rotate", "Turn clockwise"),
+                            ),
                         ] {
-                            if ui.button(label).clicked() {
+                            if ui.button(label).on_hover_text(description).clicked() {
                                 self.run_control(ControlAddress::Dial { index, direction }, 1);
                             }
                         }
-                        if ui.button("Touch").clicked()
-                            && let Err(error) = self.sdk.touch(index, 100, 50, false)
-                        {
-                            self.status = error;
+                        for (label, hold, description) in [
+                            ("Touch", false, hint("touch", "Tap strip")),
+                            ("Hold", true, hint("longTouch", "Hold strip")),
+                        ] {
+                            if ui.button(label).on_hover_text(description).clicked()
+                                && let Err(error) = self.sdk.touch(index, 100, 50, hold)
+                            {
+                                self.status = error;
+                            }
                         }
                         return;
                     }
@@ -3890,7 +4045,19 @@ impl Editor {
         }
         ui.separator();
         ui.label("Title");
-        ui.text_edit_singleline(&mut self.binding.title);
+        let user_title_enabled = self.binding.kind != "plugin"
+            || self
+                .sdk
+                .catalog
+                .find(&self.binding.value)
+                .is_none_or(|(_, action)| {
+                    action.definition["UserTitleEnabled"].as_bool() != Some(false)
+                });
+        ui.add_enabled(
+            user_title_enabled,
+            egui::TextEdit::singleline(&mut self.binding.title),
+        );
+
         if crate::keyboard_editor::supported(&self.binding.kind) {
             ui.push_id(
                 (self.deck_context(), format!("{:?}", self.selected)),
@@ -4194,7 +4361,71 @@ impl Editor {
                 }
             }
         }
-        ui.checkbox(&mut self.binding.show_title, "Show title");
+        let user_title_enabled = self.binding.kind != "plugin"
+            || self
+                .sdk
+                .catalog
+                .find(&self.binding.value)
+                .is_none_or(|(_, action)| {
+                    action.definition["UserTitleEnabled"].as_bool() != Some(false)
+                });
+        if user_title_enabled && self.binding.kind != "empty" {
+            ui.checkbox(&mut self.binding.show_title, "Show title");
+            egui::CollapsingHeader::new("Title appearance").show(ui, |ui| {
+                let mut style = self.binding.title_style();
+                let previous = style.clone();
+                crate::title_editor::edit(ui, &mut style);
+                if style != previous {
+                    self.binding.set_title_style(&style);
+                }
+            });
+        } else if !user_title_enabled {
+            ui.label("The plugin controls its title");
+        }
+        if self.binding.kind == "plugin"
+            && self
+                .sdk
+                .catalog
+                .find(&self.binding.value)
+                .is_some_and(|(_, action)| action.states() == 2)
+        {
+            let mut initial = self.binding.plugin_state();
+            egui::ComboBox::from_id_salt("plugin-initial-state")
+                .selected_text(format!("Initial state {}", initial + 1))
+                .show_ui(ui, |ui| {
+                    for state in 0..2 {
+                        ui.selectable_value(&mut initial, state, format!("State {}", state + 1));
+                    }
+                });
+            if initial != self.binding.plugin_state() {
+                self.binding.set_plugin_state(initial);
+            }
+            if user_title_enabled {
+                let mut alternate = self.binding.plugin_alternate();
+                let mut enabled = alternate.is_some();
+                if ui
+                    .checkbox(&mut enabled, format!("Customize state {}", 2 - initial))
+                    .changed()
+                {
+                    alternate = enabled.then(streamlux_core::Appearance::default);
+                    self.binding.set_plugin_alternate(alternate.clone());
+                }
+                if let Some(mut appearance) = alternate {
+                    let before = appearance.clone();
+                    ui.push_id("alternate-face", |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut appearance.title)
+                                .hint_text("Alternate title"),
+                        );
+                        ui.checkbox(&mut appearance.show_title, "Show alternate title");
+                        crate::title_editor::edit(ui, &mut appearance.style);
+                    });
+                    if appearance != before {
+                        self.binding.set_plugin_alternate(Some(appearance));
+                    }
+                }
+            }
+        }
     }
     fn edit_buttons(&mut self, ui: &mut egui::Ui) {
         if self.rack.is_some() {
@@ -4271,6 +4502,10 @@ impl Editor {
 }
 impl eframe::App for Editor {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.poll_desktop_launches() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         let events = self
             .runtime
             .as_ref()
@@ -4313,27 +4548,7 @@ impl eframe::App for Editor {
                 self.status = event.status;
             }
         }
-        let mut apps_changed = false;
-        for event in self.applications.events() {
-            match event {
-                application_worker::Event::Catalog(catalog) => {
-                    self.app_catalog = catalog;
-                    apps_changed = true;
-                }
-                application_worker::Event::Snapshot(snapshot) => {
-                    let running = self.app_catalog.running(&snapshot);
-                    apps_changed |= self.running_apps != running;
-                    self.running_apps = running;
-                    if let Err(error) = self.sdk.monitor_applications(&snapshot) {
-                        self.status = error;
-                    }
-                }
-                application_worker::Event::Status(status) => self.status = status,
-            }
-        }
-        if apps_changed {
-            self.send_frame();
-        }
+        self.poll_applications();
         let layout = self.active_layout();
         let watch_apps = matches!(self.binding.kind.as_str(), "app" | "close_app")
             || (0..layout.rows).any(|row| {
@@ -4579,6 +4794,10 @@ impl eframe::App for Editor {
                     if ui.button("Open").clicked() {
                         match Workspace::open(PathBuf::from(&self.path_edit)) {
                             Ok(workspace) => {
+                                if let Err(error) = self.bind_desktop_workspace(workspace.path()) {
+                                    self.status = error;
+                                    return;
+                                }
                                 self.cancel_macros();
                                 self.workspace = workspace;
                                 self.sdk = SdkHost::new(

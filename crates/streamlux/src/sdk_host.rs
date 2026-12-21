@@ -9,9 +9,13 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
-use streamlux_core::{BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection};
+use streamlux_core::{
+    Appearance, BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection,
+    TitleStyle,
+};
 use streamlux_platform::{
     applications::RunningApps,
+    desktop_instance::DeepLink,
     sdk_inspector::{self, Inspector},
     sdk_package::{BundledProfile, Catalog, Package, StagedPackage},
     sdk_resources,
@@ -80,6 +84,35 @@ pub struct Face {
     pub title: Option<String>,
     pub image: Option<Arc<RgbImage>>,
 }
+struct DefaultFace {
+    face: Face,
+    style: TitleStyle,
+    show_title: bool,
+}
+pub struct DisplayFace {
+    pub appearance: Appearance,
+    pub image: Option<Arc<RgbImage>>,
+}
+fn trigger_descriptions(value: &Value, manifest: bool) -> BTreeMap<String, String> {
+    [
+        ("rotate", "Rotate"),
+        ("push", "Push"),
+        ("touch", "Touch"),
+        ("longTouch", "LongTouch"),
+    ]
+    .into_iter()
+    .filter_map(|(key, manifest_key)| {
+        let text = value[if manifest { manifest_key } else { key }].as_str()?;
+        let text: String = text
+            .chars()
+            .take(256)
+            .filter(|ch| !ch.is_control() || ch.is_whitespace())
+            .collect();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!text.is_empty()).then(|| (key.to_owned(), text))
+    })
+    .collect()
+}
 struct Slot {
     device: String,
     desired: Desired,
@@ -87,7 +120,11 @@ struct Slot {
     context: String,
     state: usize,
     resource_paths: Value,
-    defaults: Vec<Face>,
+    defaults: Vec<DefaultFace>,
+    user_title_enabled: bool,
+    pending_titles: BTreeSet<usize>,
+    default_triggers: BTreeMap<String, String>,
+    live_triggers: Option<BTreeMap<String, String>>,
     faces: BTreeMap<(usize, bool), Face>,
     layout: Option<Layout>,
     frames: Option<(Arc<RgbImage>, Arc<RgbImage>)>,
@@ -129,25 +166,31 @@ impl Slot {
             self.frames = None;
             return;
         };
-        let default = &self.defaults[self.state.min(self.defaults.len() - 1)];
-        let default_title = if self.desired.binding.title.is_empty() {
-            default.title.as_deref().unwrap_or(&self.action_name)
+        let default_title = self.default_title(self.state);
+        let default_title = if default_title.is_empty() {
+            &self.action_name
         } else {
-            &self.desired.binding.title
+            &default_title
         };
+        let show_title = self.show_title(self.state);
+        let custom_title = self.custom_title(self.state);
         let draw = |hardware| {
             let face = self.faces.get(&(self.state, hardware));
-            Arc::new(layout.render(
-                self.background.as_deref(),
-                face.and_then(|face| face.title.as_deref()),
-                default_title,
-                self.desired.binding.show_title,
-                face.and_then(|face| face.image.as_deref()),
-                |reference, width, height| {
-                    let bytes = image_bytes(package, reference, &self.resource_paths)?;
-                    decode_pixmap(&bytes, width, height)
-                },
-            ))
+            Arc::new(
+                layout.render(
+                    self.background.as_deref(),
+                    custom_title
+                        .as_deref()
+                        .or_else(|| face.and_then(|face| face.title.as_deref())),
+                    default_title,
+                    show_title,
+                    face.and_then(|face| face.image.as_deref()),
+                    |reference, width, height| {
+                        let bytes = image_bytes(package, reference, &self.resource_paths)?;
+                        decode_pixmap(&bytes, width, height)
+                    },
+                ),
+            )
         };
         self.frames = Some((draw(false), draw(true)));
     }
@@ -158,26 +201,157 @@ impl Slot {
         self.render_layout(package);
         Ok(())
     }
-    fn face(&self, hardware: bool) -> Face {
-        let default = &self.defaults[self.state.min(self.defaults.len() - 1)];
-        let live = self.faces.get(&(self.state, hardware));
-        Face {
-            title: live.and_then(|face| face.title.clone()).or_else(|| {
-                if self.desired.binding.title.is_empty() {
-                    default.title.clone()
-                } else {
-                    Some(self.desired.binding.title.clone())
-                }
-            }),
-            image: live.and_then(|face| face.image.clone()).or_else(|| {
-                self.desired
-                    .binding
+    fn saved_face(&self, state: usize) -> Appearance {
+        self.desired
+            .binding
+            .plugin_appearance(if self.defaults.len() == 1 {
+                self.desired.binding.plugin_state()
+            } else {
+                state
+            })
+    }
+    fn prefers_saved(&self) -> bool {
+        self.desired.controller == Controller::Keypad
+            && self.desired.binding.plugin_alternate().is_some()
+    }
+    fn default_title(&self, state: usize) -> String {
+        let saved = self.saved_face(state);
+        if self.user_title_enabled && !saved.title.is_empty() {
+            saved.title
+        } else {
+            self.defaults[state].face.title.clone().unwrap_or_default()
+        }
+    }
+    fn show_title(&self, state: usize) -> bool {
+        if self.user_title_enabled {
+            self.saved_face(state).show_title
+        } else {
+            self.defaults[state].show_title
+        }
+    }
+    fn title_style(&self, state: usize) -> TitleStyle {
+        let default = &self.defaults[state].style;
+        let mut style = if self.user_title_enabled {
+            self.saved_face(state).style.over(default)
+        } else {
+            default.clone()
+        };
+        style.position.get_or_insert_with(|| "bottom".into());
+        style.family.get_or_insert_with(|| "DejaVu Sans".into());
+        style.size.get_or_insert(12);
+        style
+    }
+    fn custom_title(&self, state: usize) -> Option<String> {
+        let saved = self.saved_face(state);
+        let default = self.defaults[state]
+            .face
+            .title
+            .as_deref()
+            .unwrap_or(&self.action_name);
+        // An imported manifest title or action name is a default; an edited or
+        // alternate title is a user override and takes precedence over feedback.
+        (self.user_title_enabled
+            && !saved.title.is_empty()
+            && (self.prefers_saved() || default != saved.title))
+            .then_some(saved.title)
+    }
+    fn title(&self, state: usize, hardware: bool) -> String {
+        self.custom_title(state)
+            .or_else(|| {
+                self.faces
+                    .get(&(state, hardware))
+                    .and_then(|face| face.title.clone())
+            })
+            .unwrap_or_else(|| self.default_title(state))
+    }
+    fn face(&self, hardware: bool) -> DisplayFace {
+        let state = self.state;
+        let saved = self.saved_face(state);
+        let default = &self.defaults[state].face;
+        let live = self
+            .faces
+            .get(&(state, hardware))
+            .and_then(|face| face.image.clone());
+        let image = if self.prefers_saved() && !saved.image.is_empty() {
+            None
+        } else {
+            live.or_else(|| {
+                saved
                     .image
                     .is_empty()
                     .then(|| default.image.clone())
                     .flatten()
-            }),
+            })
+        };
+        let title = self.title(state, hardware);
+        let explicitly_empty = self
+            .faces
+            .get(&(state, hardware))
+            .and_then(|face| face.title.as_deref())
+            == Some("")
+            && self.custom_title(state).is_none();
+        DisplayFace {
+            appearance: Appearance {
+                title,
+                image: if image.is_some() {
+                    String::new()
+                } else {
+                    saved.image
+                },
+                show_title: self.show_title(state) && !explicitly_empty,
+                style: self.title_style(state),
+            },
+            image,
         }
+    }
+    fn title_packet(&self, state: usize) -> Value {
+        let style = self.title_style(state);
+        let mut packet = self.packet("titleParametersDidChange",json!({
+            "title":self.title(state,false),"state":state,
+            "titleParameters":{"fontFamily":style.family.as_deref().unwrap_or("DejaVu Sans"),
+            "fontSize":style.size.unwrap_or(12),"fontStyle":style.font_style.as_deref().unwrap_or("Regular"),
+            "fontUnderline":style.underline.unwrap_or(false),"showTitle":self.show_title(state),
+            "titleAlignment":style.position.as_deref().unwrap_or("bottom"),"titleColor":style.color.as_deref().unwrap_or("#ffffff")}
+        }));
+        let payload = packet["payload"].as_object_mut().expect("title payload");
+        payload.remove("isInMultiAction");
+        if self.defaults.len() == 1 {
+            payload.remove("state");
+        }
+        packet
+    }
+    fn update_appearance(&mut self, choice: &Desired) -> bool {
+        let mut changed = false;
+        for state in 0..self.defaults.len() {
+            let before = self.saved_face(state);
+            let after = choice
+                .binding
+                .plugin_appearance(if self.defaults.len() == 1 {
+                    choice.binding.plugin_state()
+                } else {
+                    state
+                });
+            changed |= before != after;
+            if self.user_title_enabled
+                && !self.desired.multi
+                && (before.title != after.title
+                    || before.show_title != after.show_title
+                    || before.style != after.style)
+            {
+                if before.title != after.title
+                    && !self.prefers_saved()
+                    && choice.binding.plugin_alternate().is_none()
+                {
+                    for ((face_state, _), face) in &mut self.faces {
+                        if *face_state == state {
+                            face.title = None;
+                        }
+                    }
+                }
+                self.pending_titles.insert(state);
+            }
+        }
+        changed
     }
 }
 pub enum Update {
@@ -210,7 +384,22 @@ struct Session {
     view: View,
     connected: bool,
     monitored: BTreeSet<String>,
+    pending_links: VecDeque<(String, Instant)>,
     receiver: mpsc::Receiver<Event>,
+}
+impl Session {
+    fn start(package: &Package, view: View) -> Self {
+        let (events, receiver) = mpsc::sync_channel(256);
+        let runtime = Runtime::start(package.clone(), view.clone(), events);
+        Self {
+            runtime,
+            view,
+            connected: false,
+            monitored: BTreeSet::new(),
+            pending_links: VecDeque::new(),
+            receiver,
+        }
+    }
 }
 struct InspectorSession {
     transport: Inspector,
@@ -227,12 +416,43 @@ struct Retired {
     binding: BindingEditor,
     expires: Instant,
 }
+struct RememberedState {
+    location: BindingLocation,
+    device: String,
+    plugin: String,
+    action: String,
+    controller: Controller,
+    initial: usize,
+    state: usize,
+}
+impl RememberedState {
+    fn matches(&self, choice: &Desired, device: &str, plugin: &str) -> bool {
+        self.location.same_slot(&choice.location)
+            && self.device == device
+            && self.plugin == plugin
+            && self.action == choice.binding.value
+            && self.controller == choice.controller
+            && self.initial == choice.binding.plugin_state()
+    }
+    fn from_slot(slot: &Slot) -> Self {
+        Self {
+            location: slot.desired.location.clone(),
+            device: slot.device.clone(),
+            plugin: slot.plugin.clone(),
+            action: slot.desired.binding.value.clone(),
+            controller: slot.desired.controller,
+            initial: slot.desired.binding.plugin_state(),
+            state: slot.state,
+        }
+    }
+}
 pub struct Host {
     directory: PathBuf,
     inspector: Option<InspectorSession>,
     pub catalog: Catalog,
     slots: Vec<Slot>,
     retired: VecDeque<Retired>,
+    states: VecDeque<RememberedState>,
     sessions: BTreeMap<String, Session>,
     failures: BTreeMap<String, String>,
     logs: BTreeMap<String, VecDeque<String>>,
@@ -286,6 +506,7 @@ impl Host {
             catalog,
             slots: Vec::new(),
             retired: VecDeque::new(),
+            states: VecDeque::new(),
             sessions: BTreeMap::new(),
             failures: BTreeMap::new(),
             logs: BTreeMap::new(),
@@ -435,6 +656,7 @@ impl Host {
         self.restart(&id);
         self.slots.retain(|slot| slot.plugin != id);
         self.retired.retain(|slot| slot.plugin != id);
+        self.states.retain(|slot| slot.plugin != id);
         let package = staged.install(previous.as_ref())?;
         self.catalog = Catalog::scan(&self.directory);
         Ok((package, previous.is_none()))
@@ -450,6 +672,7 @@ impl Host {
         self.restart(id);
         self.slots.retain(|slot| slot.plugin != id);
         self.retired.retain(|slot| slot.plugin != id);
+        self.states.retain(|slot| slot.plugin != id);
         let path = streamlux_platform::sdk_package::archive_installed(&self.directory, &package)?;
         self.catalog = Catalog::scan(&self.directory);
         Ok(format!("{} archived at {}", package.name, path.display()))
@@ -467,6 +690,7 @@ impl Host {
             self.restart(&id);
             self.slots.retain(|slot| slot.plugin != id);
             self.retired.retain(|slot| slot.plugin != id);
+            self.states.retain(|slot| slot.plugin != id);
         }
         self.catalog = updated;
     }
@@ -509,9 +733,19 @@ impl Host {
                         slot.desired.binding.settings() != choice.binding.settings();
                     let paths = sdk_resources::paths(&resources_dir, &choice.binding.resources());
                     let resources_changed = slot.resource_paths != paths;
-                    let visual_changed = resources_changed
-                        || slot.desired.binding.title != choice.binding.title
-                        || slot.desired.binding.show_title != choice.binding.show_title;
+                    let appearance_changed = slot.update_appearance(&choice);
+                    let state_changed =
+                        slot.desired.binding.plugin_state() != choice.binding.plugin_state();
+                    let visual_changed = resources_changed || appearance_changed || state_changed;
+                    if state_changed {
+                        self.states.retain(|state| {
+                            !state.location.same_slot(&choice.location)
+                                || state.device != id
+                                || state.plugin != package.id
+                                || state.action != choice.binding.value
+                        });
+                        slot.state = choice.binding.plugin_state().min(slot.defaults.len() - 1);
+                    }
                     slot.desired = choice;
                     slot.resource_paths = paths;
                     for event in [
@@ -540,15 +774,37 @@ impl Host {
                             let state = definitions
                                 .and_then(|states| states.get(index))
                                 .unwrap_or(&Value::Null);
-                            Face {
-                                title: text(state, "Title").map(str::to_owned),
-                                image: text(state, "Image")
-                                    .and_then(|reference| load_image(package, reference))
-                                    .map(Arc::new),
+                            DefaultFace {
+                                face: Face {
+                                    title: text(state, "Title").map(str::to_owned),
+                                    image: text(state, "Image")
+                                        .and_then(|reference| load_image(package, reference))
+                                        .map(Arc::new),
+                                },
+                                style: TitleStyle::from_elgato(state),
+                                show_title: state["ShowTitle"].as_bool() != Some(false),
                             }
                         })
                         .collect::<Vec<_>>();
-                    let state = choice.binding.plugin_state().min(defaults.len() - 1);
+                    let state = if !choice.multi && defaults.len() > 1 {
+                        self.slots
+                            .iter()
+                            .filter(|slot| !slot.desired.multi)
+                            .map(RememberedState::from_slot)
+                            .find(|state| state.matches(&choice, &id, &package.id))
+                            .map(|state| state.state)
+                            .or_else(|| {
+                                self.states
+                                    .iter()
+                                    .rev()
+                                    .find(|state| state.matches(&choice, &id, &package.id))
+                                    .map(|state| state.state)
+                            })
+                            .unwrap_or_else(|| choice.binding.plugin_state())
+                    } else {
+                        choice.binding.plugin_state()
+                    }
+                    .min(defaults.len() - 1);
                     let encoder = &action.definition["Encoder"];
                     let resource_paths =
                         sdk_resources::paths(&resources_dir, &choice.binding.resources());
@@ -561,6 +817,14 @@ impl Host {
                         context: uuid::Uuid::new_v4().simple().to_string(),
                         state,
                         defaults,
+                        user_title_enabled: action.definition["UserTitleEnabled"].as_bool()
+                            != Some(false),
+                        pending_titles: BTreeSet::new(),
+                        default_triggers: trigger_descriptions(
+                            &encoder["TriggerDescription"],
+                            true,
+                        ),
+                        live_triggers: None,
                         faces: BTreeMap::new(),
                         layout: None,
                         frames: None,
@@ -590,6 +854,11 @@ impl Host {
         }
         let expires = Instant::now() + Duration::from_secs(5);
         for slot in self.slots.drain(..) {
+            if !slot.desired.multi && slot.defaults.len() > 1 {
+                self.states
+                    .retain(|state| !state.matches(&slot.desired, &slot.device, &slot.plugin));
+                self.states.push_back(RememberedState::from_slot(&slot));
+            }
             if !slot.desired.location.path.is_empty() {
                 self.retired.push_back(Retired {
                     location: slot.desired.location,
@@ -606,6 +875,9 @@ impl Host {
                 .iter()
                 .any(|slot| slot.desired.location.same_slot(&retired.location))
         });
+        while self.states.len() > 256 {
+            self.states.pop_front();
+        }
         while self.retired.len() > 256 {
             self.retired.pop_front();
         }
@@ -646,18 +918,7 @@ impl Host {
                     .iter()
                     .find(|package| package.id == plugin)
             {
-                let (events, receiver) = mpsc::sync_channel(256);
-                let runtime = Runtime::start(package.clone(), view.clone(), events);
-                self.sessions.insert(
-                    plugin,
-                    Session {
-                        runtime,
-                        view,
-                        connected: false,
-                        monitored: BTreeSet::new(),
-                        receiver,
-                    },
-                );
+                self.sessions.insert(plugin, Session::start(package, view));
             }
         }
         failure.map_or(Ok(()), Err)
@@ -775,13 +1036,31 @@ impl Host {
             json!({"tapPos":[x,y],"hold":hold}),
         )
     }
-    pub fn face(&self, address: ControlAddress, hardware: bool) -> Option<Face> {
+    pub fn face(&self, address: ControlAddress, hardware: bool) -> Option<DisplayFace> {
         self.slots
             .iter()
             .find(|slot| {
                 slot.desired.location.path.is_empty() && slot.desired.location.address == address
             })
             .map(|slot| slot.face(hardware))
+    }
+    pub fn encoder_triggers(&self, index: u8) -> Option<&BTreeMap<String, String>> {
+        self.slots
+            .iter()
+            .find(|slot| {
+                slot.desired.location.path.is_empty()
+                    && slot.desired.location.address
+                        == ControlAddress::Dial {
+                            index,
+                            direction: DialDirection::Press,
+                        }
+                    && slot.desired.controller == Controller::Encoder
+            })
+            .map(|slot| {
+                slot.live_triggers
+                    .as_ref()
+                    .unwrap_or(&slot.default_triggers)
+            })
     }
     pub fn feedback(&self, index: u8, hardware: bool) -> Option<&Arc<RgbImage>> {
         let slot = self.slots.iter().find(|slot| {
@@ -812,6 +1091,38 @@ impl Host {
         if lines.len() > 64 {
             lines.pop_front();
         }
+    }
+    pub fn receive_deep_link(&mut self, link: DeepLink) -> Result<()> {
+        let package = self
+            .catalog
+            .packages
+            .iter()
+            .find(|package| package.id == link.plugin)
+            .ok_or("No installed plugin matches this Stream Deck link")?;
+        if self
+            .sessions
+            .get(&link.plugin)
+            .is_some_and(|session| !session.runtime.running())
+        {
+            self.sessions.remove(&link.plugin);
+        }
+        let session = self.sessions.entry(link.plugin.clone()).or_insert_with(|| {
+            self.failures.remove(&link.plugin);
+            Session::start(
+                package,
+                View {
+                    slots: BTreeMap::new(),
+                    devices: self.devices.clone(),
+                },
+            )
+        });
+        if session.pending_links.len() >= 16 {
+            return Err("Plugin is waiting for too many browser callbacks".into());
+        }
+        session
+            .pending_links
+            .push_back((link.relative, Instant::now() + Duration::from_secs(8)));
+        Ok(())
     }
     pub fn watches_applications(&self) -> bool {
         self.catalog.packages.iter().any(|package| {
@@ -885,7 +1196,17 @@ impl Host {
                         .get(&id)
                         .is_some_and(|session| !session.runtime.running())
                     {
-                        self.sessions.remove(&id);
+                        let pending = self
+                            .sessions
+                            .remove(&id)
+                            .map_or(0, |session| session.pending_links.len());
+                        let error = if pending > 0 {
+                            format!(
+                                "{error} · {pending} browser callback(s) could not be delivered"
+                            )
+                        } else {
+                            error
+                        };
                         self.failures.insert(id.clone(), error.clone());
                         changes.push(Update::Status(format!("{id}: {error}")));
                     }
@@ -894,6 +1215,41 @@ impl Host {
                     if let Err(error) = self.message(&id, body, &mut changes) {
                         changes.push(Update::Status(error));
                     }
+                }
+            }
+        }
+        let now = Instant::now();
+        for (id, session) in &mut self.sessions {
+            while let Some((relative, deadline)) = session.pending_links.front() {
+                if now >= *deadline {
+                    session.pending_links.pop_front();
+                    changes.push(Update::Status(format!("{id}: browser callback timed out")));
+                } else if session.connected
+                    && session
+                        .runtime
+                        .send(json!({"event":"didReceiveDeepLink","payload":{"url":relative}}))
+                        .is_ok()
+                {
+                    session.pending_links.pop_front();
+                } else {
+                    break;
+                }
+            }
+        }
+        for slot in &mut self.slots {
+            if let Some(session) = self
+                .sessions
+                .get(&slot.plugin)
+                .filter(|session| session.connected)
+            {
+                let sent: Vec<_> = slot
+                    .pending_titles
+                    .iter()
+                    .copied()
+                    .filter(|state| session.runtime.send(slot.title_packet(*state)).is_ok())
+                    .collect();
+                for state in sent {
+                    slot.pending_titles.remove(&state);
                 }
             }
         }
@@ -1395,6 +1751,17 @@ impl Host {
                     changes.push(Update::Feedback);
                 }
             }
+            "setTriggerDescription" if slot.desired.controller == Controller::Encoder => {
+                slot.live_triggers = if payload
+                    .as_object()
+                    .is_some_and(|payload| payload.is_empty())
+                {
+                    None
+                } else {
+                    Some(trigger_descriptions(&payload, false))
+                };
+                changes.push(Update::Feedback);
+            }
             "setFeedbackLayout" if slot.desired.controller == Controller::Encoder => {
                 let reference = text(&payload, "layout")
                     .filter(|layout| !layout.is_empty() && layout.len() < 1024)
@@ -1594,5 +1961,220 @@ mod tests {
         assert_eq!(output.dimensions(), (192, 192));
         assert_eq!(*output.get_pixel(96, 96), image::Rgb([255, 0, 0]));
         assert!(decode_image(&vec![0; MAX_IMAGE + 1]).is_none());
+    }
+    #[test]
+    #[ignore = "requires Node.js 22+ for a disposable SDK plugin"]
+    fn private_sdk_title_states_and_encoder_triggers() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("plugins");
+        let root = directory.join("dev.streamlux.appearance.sdPlugin");
+        std::fs::create_dir_all(&root).unwrap();
+        let key_id = "dev.streamlux.appearance.key";
+        let dial_id = "dev.streamlux.appearance.dial";
+        let locked_id = "dev.streamlux.appearance.locked";
+        std::fs::write(root.join("manifest.json"),json!({
+            "UUID":"dev.streamlux.appearance","Name":"Appearance fixture","Version":"1.0.0","SDKVersion":3,
+            "Software":{"MinimumVersion":"7.1"},"CodePath":"plugin.mjs","Nodejs":{"Version":"22"},
+            "Actions":[{"UUID":key_id,"Name":"Two states","Controllers":["Keypad"],"States":[{"Title":"A","FontSize":14},{"Title":"B","TitleColor":"#0000ff"}]},
+                {"UUID":dial_id,"Name":"Dial","Controllers":["Encoder"],"Encoder":{"layout":"$X1","TriggerDescription":{"Rotate":"Default rotate","Push":"Default push","Touch":"Default touch","LongTouch":"Default hold"}}},
+                {"UUID":locked_id,"Name":"Locked","UserTitleEnabled":false,"States":[{"Title":"Manifest","TitleColor":"#abcdef","ShowTitle":true}]}]
+        }).to_string()).unwrap();
+        std::fs::write(root.join("plugin.mjs"),r#"
+import {appendFileSync} from 'node:fs';
+const arg=key=>process.argv[process.argv.indexOf(key)+1];
+const socket=new WebSocket('ws://127.0.0.1:'+arg('-port'));
+const send=body=>socket.send(JSON.stringify(body));
+socket.addEventListener('open',()=>send({event:arg('-registerEvent'),uuid:arg('-pluginUUID')}));
+socket.addEventListener('message',ev=>{
+ const body=JSON.parse(ev.data);
+ if(body.event==='titleParametersDidChange')appendFileSync(new URL('title.jsonl',import.meta.url),JSON.stringify(body)+'\n');
+ if(body.event==='keyDown'&&body.action==='dev.streamlux.appearance.key'){
+  send({event:'setState',context:body.context,payload:{state:1}});
+  send({event:'setTitle',context:body.context,payload:{title:'Plugin generated',state:1}});
+ }
+ if(body.event==='dialRotate'){
+  send({event:'setTriggerDescription',context:body.context,payload:body.payload.ticks>0?{rotate:'  Live  turn ',longTouch:'Hold for details'}:{}});
+ }
+});
+"#).unwrap();
+        if let Some(modules) = std::env::var_os("STREAMLUX_TEST_NODE_MODULES") {
+            std::os::unix::fs::symlink(modules, root.join("node_modules")).unwrap();
+            std::fs::write(root.join("plugin.mjs"),r#"
+import streamDeck,{SingletonAction} from '@elgato/streamdeck';
+import {appendFileSync} from 'node:fs';
+class Key extends SingletonAction {
+ manifestId='dev.streamlux.appearance.key';
+ async onKeyDown(ev){await ev.action.setState(1); await ev.action.setTitle('Plugin generated',{state:1});}
+ onTitleParametersDidChange(ev){appendFileSync(new URL('title.jsonl',import.meta.url),JSON.stringify({event:'titleParametersDidChange',context:ev.action.id,payload:ev.payload})+'\n');}
+}
+class Dial extends SingletonAction {
+ manifestId='dev.streamlux.appearance.dial';
+ onDialRotate(ev){return ev.action.setTriggerDescription(ev.payload.ticks>0?{rotate:'  Live  turn ',longTouch:'Hold for details'}:undefined);}
+}
+streamDeck.actions.registerAction(new Key());
+streamDeck.actions.registerAction(new Dial());
+await streamDeck.connect();
+"#).unwrap();
+        }
+        let mut host = Host::new(directory);
+        let location = |address| BindingLocation {
+            context: ("p".into(), "page".into()),
+            address,
+            pinned: false,
+            layer: None,
+            path: Vec::new(),
+        };
+        let key = ControlAddress::Key { column: 0, row: 0 };
+        let locked = ControlAddress::Key { column: 1, row: 0 };
+        let dial = ControlAddress::Dial {
+            index: 0,
+            direction: DialDirection::Press,
+        };
+        let mut binding = BindingEditor::new("plugin", "Saved A", key_id);
+        binding.set_plugin_alternate(Some(Appearance {
+            title: "Saved B".into(),
+            style: TitleStyle {
+                position: Some("bottom".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        let mut locked_binding = BindingEditor::new("plugin", "Ignored user title", locked_id);
+        locked_binding.show_title = false;
+        let mut desired = vec![
+            Desired {
+                location: location(key),
+                multi: false,
+                binding: binding.clone(),
+                controller: Controller::Keypad,
+            },
+            Desired {
+                location: location(locked),
+                multi: false,
+                binding: locked_binding,
+                controller: Controller::Keypad,
+            },
+            Desired {
+                location: location(dial),
+                multi: false,
+                binding: BindingEditor::new("plugin", "", dial_id),
+                controller: Controller::Encoder,
+            },
+        ];
+        let layout = DeckLayout {
+            name: "Stream Deck +".into(),
+            columns: 4,
+            rows: 2,
+            dials: 4,
+        };
+        let device = device("fixture", &layout);
+        host.sync(Some(device.clone()), desired.clone()).unwrap();
+        let pump = |host: &mut Host, condition: &dyn Fn(&Host) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                host.poll();
+                if condition(host) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!(
+                "SDK appearance fixture timed out: {} {}",
+                host.status("dev.streamlux.appearance"),
+                host.log("dev.streamlux.appearance")
+            );
+        };
+        pump(&mut host, &|host| {
+            host.sessions.values().any(|session| session.connected)
+        });
+        let first = host.face(key, false).unwrap();
+        assert_eq!(first.appearance.title, "Saved A");
+        assert_eq!(first.appearance.style.size, Some(14));
+        assert_eq!(
+            host.face(locked, false).unwrap().appearance.title,
+            "Manifest"
+        );
+        assert!(host.face(locked, false).unwrap().appearance.show_title);
+        assert_eq!(
+            host.encoder_triggers(0).unwrap()["longTouch"],
+            "Default hold"
+        );
+        host.tap(key).unwrap();
+        pump(&mut host, &|host| {
+            host.face(key, false).unwrap().appearance.title == "Saved B"
+        });
+        assert_eq!(
+            host.face(key, false).unwrap().appearance.style.rgb(),
+            [0, 0, 255]
+        );
+        let mut alternate = binding.plugin_alternate().unwrap();
+        alternate.title = "Top red".into();
+        alternate.style = TitleStyle {
+            position: Some("top".into()),
+            size: Some(16),
+            color: Some("#ff2020".into()),
+            family: Some("DejaVu Sans".into()),
+            font_style: Some("Bold".into()),
+            underline: Some(true),
+            outline: Some(1),
+        };
+        binding.set_plugin_alternate(Some(alternate.clone()));
+        desired[0].binding = binding;
+        host.sync(Some(device.clone()), desired.clone()).unwrap();
+        let read = || std::fs::read_to_string(root.join("title.jsonl")).unwrap_or_default();
+        pump(&mut host, &|_| read().contains("Top red"));
+        let events = read()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let payload = &events
+            .iter()
+            .find(|event| event["payload"]["title"] == "Top red")
+            .unwrap()["payload"];
+        assert_eq!(payload["state"], 1);
+        assert_eq!(payload["titleParameters"]["fontStyle"], "Bold");
+        assert_eq!(payload["titleParameters"]["fontUnderline"], true);
+        assert_eq!(payload["titleParameters"]["titleColor"], "#ff2020");
+        assert_eq!(payload["titleParameters"]["titleAlignment"], "top");
+        assert!(payload.get("isInMultiAction").is_none());
+        let mut display = BindingEditor::new("plugin", "", key_id);
+        display.set_appearance(host.face(key, true).unwrap().appearance);
+        let image = crate::render::plugin_key(
+            &display,
+            temp.path(),
+            streamlux_protocol::PixelSize {
+                width: 96,
+                height: 96,
+            },
+            None,
+            None,
+        );
+        let red_pixels: Vec<_> = image
+            .enumerate_pixels()
+            .filter(|(_, _, pixel)| pixel.0[0] > 180 && pixel.0[1] < 70)
+            .collect();
+        assert!(!red_pixels.is_empty());
+        assert!(red_pixels.iter().all(|(_, y, _)| *y < 48));
+        host.rotate(0, 1, false).unwrap();
+        pump(&mut host, &|host| {
+            host.encoder_triggers(0)
+                .unwrap()
+                .get("rotate")
+                .is_some_and(|value| value == "Live turn")
+        });
+        assert_eq!(
+            host.encoder_triggers(0).unwrap()["longTouch"],
+            "Hold for details"
+        );
+        host.rotate(0, -1, false).unwrap();
+        pump(&mut host, &|host| {
+            host.encoder_triggers(0)
+                .unwrap()
+                .get("rotate")
+                .is_some_and(|value| value == "Default rotate")
+        });
+        host.sync(Some(device.clone()), Vec::new()).unwrap();
+        host.sync(Some(device), desired).unwrap();
+        assert_eq!(host.face(key, false).unwrap().appearance.title, "Top red");
     }
 }
