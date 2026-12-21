@@ -19,8 +19,8 @@ const WORKSPACE: &str = "streamlux-workspace";
 const PROFILES: &str = "streamlux-profiles";
 const MANIFEST_LIMIT: u64 = 8 * 1024 * 1024;
 const HISTORY_LIMIT: u64 = 24 * 1024 * 1024;
-const ARCHIVE_LIMIT: u64 = 128 * 1024 * 1024;
-const ASSET_COUNT: usize = 2048;
+pub(crate) const ARCHIVE_LIMIT: u64 = 128 * 1024 * 1024;
+pub(crate) const ASSET_COUNT: usize = 2048;
 fn invalid(message: &'static str) -> WorkspaceError {
     WorkspaceError::Invalid(message)
 }
@@ -263,12 +263,13 @@ pub(crate) fn destination(path: &Path, workspace: &Workspace) -> Result<()> {
     }
     Ok(())
 }
-fn write_backup(
+pub(crate) fn write_backup(
     workspace: &Workspace,
     path: &Path,
     data: Value,
     format: &str,
     history: bool,
+    staged: &BTreeMap<String, Vec<u8>>,
 ) -> Result<()> {
     destination(path, workspace)?;
     let refs = References::workspace(&data, history)?;
@@ -293,7 +294,12 @@ fn write_backup(
             .map_err(|_| invalid("Cannot create backup archive"))?;
         zip.write_all(&manifest)?;
         for (reference, kind) in refs.0 {
-            let bytes = local_asset(path_parent(workspace.path()), &reference, kind)?;
+            let bytes = if let Some(bytes) = staged.get(&reference) {
+                kind.verify(reference.split_once('/').expect("asset folder").1, bytes)?;
+                bytes.clone()
+            } else {
+                local_asset(path_parent(workspace.path()), &reference, kind)?
+            };
             total = total.saturating_add(bytes.len() as u64);
             if total > ARCHIVE_LIMIT {
                 return Err(invalid("Backup exceeds 128 MB"));
@@ -321,52 +327,23 @@ pub fn export_backup(workspace: &Workspace, path: &Path, include_history: bool) 
             }
         }
     }
-    write_backup(workspace, path, data, WORKSPACE, include_history)
+    write_backup(
+        workspace,
+        path,
+        data,
+        WORKSPACE,
+        include_history,
+        &BTreeMap::new(),
+    )
 }
 fn walk_bindings(profile: &mut Value, mut edit: impl FnMut(&mut Value)) {
-    fn walk(binding: &mut Value, edit: &mut impl FnMut(&mut Value)) {
-        if !binding.is_object() {
-            return;
-        }
-        edit(binding);
-        if let Some(steps) = binding["steps"].as_array_mut() {
-            for step in steps {
-                walk(step, edit);
-            }
-        }
-    }
-    fn page(page: &mut Value, edit: &mut impl FnMut(&mut Value)) {
-        for group in ["keys", "dials"] {
-            if let Some(bindings) = page[group].as_object_mut() {
-                for binding in bindings.values_mut() {
-                    walk(binding, edit);
-                }
-            }
-        }
-        if let Some(stacks) = page["dial_stacks"].as_object_mut() {
-            for stack in stacks.values_mut() {
-                if let Some(layers) = stack["layers"].as_array_mut() {
-                    for layer in layers {
-                        if let Some(bindings) = layer.as_object_mut() {
-                            for binding in bindings.values_mut() {
-                                walk(binding, edit);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(infobar) = page.get_mut("infobar") {
-            walk(infobar, edit);
-        }
-    }
     if let Some(pages) = profile["pages"].as_array_mut() {
-        for p in pages {
-            page(p, &mut edit);
+        for page in pages {
+            crate::workspace::walk_page_bindings(page, &mut edit);
         }
     }
     if let Some(pinned) = profile.get_mut("pinned") {
-        page(pinned, &mut edit);
+        crate::workspace::walk_page_bindings(pinned, &mut edit);
     }
 }
 fn profile_target(binding: &Value, all: &[Value]) -> Option<usize> {
@@ -427,9 +404,10 @@ pub fn export_profile_bundle(workspace: &Workspace, path: &Path) -> Result<()> {
         json!({"version":1,"brightness":workspace.brightness(),"profile_id":active,"profiles":profiles,"plugin_settings":{},"undo":[],"redo":[]}),
         PROFILES,
         false,
+        &BTreeMap::new(),
     )
 }
-fn read_backup(mut archive: Archive, format: &str) -> Result<(Value, Assets)> {
+pub(crate) fn read_backup(mut archive: Archive, format: &str) -> Result<(Value, Assets)> {
     if archive.total > ARCHIVE_LIMIT || archive.names.len() > ASSET_COUNT + 1 {
         return Err(invalid("Backup archive exceeds limits"));
     }

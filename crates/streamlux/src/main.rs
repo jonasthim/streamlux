@@ -78,11 +78,29 @@ fn default_workspace() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("streamlux/workspace.json")
 }
+fn parse_control(value: &str) -> Result<streamlux_core::ControlAddress, Box<dyn Error>> {
+    use streamlux_core::{ControlAddress, DialDirection};
+    if let Some(key) = value.strip_prefix("key:") {
+        let (column, row) = key.split_once(',').ok_or("Expected key:COLUMN,ROW")?;
+        Ok(ControlAddress::Key {
+            column: column.parse()?,
+            row: row.parse()?,
+        })
+    } else if let Some(index) = value.strip_prefix("dial:") {
+        Ok(ControlAddress::Dial {
+            index: index.parse()?,
+            direction: DialDirection::Press,
+        })
+    } else {
+        Err("Expected key:COLUMN,ROW or dial:INDEX (zero-based)".into())
+    }
+}
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let mut preview = false;
     let mut profile_import = None;
     let mut transfer = None;
+    let mut control = None;
     let mut launch = None;
     let mut path = default_workspace();
     while let Some(arg) = args.next() {
@@ -177,7 +195,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 | "--export-profile"
                 | "--restore-backup"
                 | "--export-elgato"
-                | "--export-elgato-compatible"),
+                | "--export-elgato-compatible"
+                | "--export-action"
+                | "--export-elgato-action"
+                | "--import-action"),
             ) => {
                 transfer = Some((
                     option.to_owned(),
@@ -185,6 +206,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                         .map(PathBuf::from)
                         .ok_or("archive path required")?,
                 ));
+            }
+            Some("--control") => {
+                let value = args.next().ok_or("Control address required")?;
+                control = Some(parse_control(
+                    value.to_str().ok_or("Invalid control address")?,
+                )?);
             }
             Some("--config") => {
                 path = args
@@ -194,7 +221,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n[FILE | streamdeck://plugins/message/PLUGIN/MESSAGE]  Open a local file or route a plugin callback\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-elgato PATH   Export current profile for Windows Stream Deck\n--export-elgato-compatible PATH  Export supported controls and report omissions\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
+                    "Streamlux {} (Rust)\n\n[FILE | streamdeck://plugins/message/PLUGIN/MESSAGE]  Open a local file or route a plugin callback\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-elgato PATH   Export current profile for Windows Stream Deck\n--export-elgato-compatible PATH  Export supported controls and report omissions\n--export-action PATH   Share a key or complete dial (use --control key:0,0 or dial:0)\n--export-elgato-action PATH   Export selected control for Windows\n--import-action PATH   Import an action into the selected --control\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -219,17 +246,36 @@ fn main() -> Result<(), Box<dyn Error>> {
         match option.as_str() {
             "--export-backup" => streamlux_core::export_backup(&workspace, &archive, true)?,
             "--export-profile" => streamlux_core::export_profile_bundle(&workspace, &archive)?,
-            "--export-elgato" | "--export-elgato-compatible" => {
+            "--export-action" => streamlux_core::export_action(
+                &workspace,
+                control.ok_or("Specify --control key:COLUMN,ROW or dial:INDEX")?,
+                &archive,
+            )?,
+            "--import-action" => {
+                streamlux_core::import_action(
+                    &mut workspace,
+                    control.ok_or("Specify --control key:COLUMN,ROW or dial:INDEX")?,
+                    &archive,
+                )?;
+                workspace.save()?;
+            }
+            "--export-elgato" | "--export-elgato-compatible" | "--export-elgato-action" => {
                 let root = workspace
                     .path()
                     .parent()
                     .unwrap_or(std::path::Path::new("."))
                     .join("plugins");
                 let catalog = streamlux_platform::sdk_package::Catalog::scan(&root);
-                let export = streamlux_core::prepare_elgato_export(
-                    &workspace,
-                    &export_plugin_catalog(&catalog),
-                )?;
+                let plugins = export_plugin_catalog(&catalog);
+                let export = if option == "--export-elgato-action" {
+                    streamlux_core::prepare_elgato_action(
+                        &workspace,
+                        control.ok_or("Specify --control key:COLUMN,ROW or dial:INDEX")?,
+                        &plugins,
+                    )?
+                } else {
+                    streamlux_core::prepare_elgato_export(&workspace, &plugins)?
+                };
                 for omission in &export.omissions {
                     eprintln!("{omission}");
                 }

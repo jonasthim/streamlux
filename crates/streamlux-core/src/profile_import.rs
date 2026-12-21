@@ -13,7 +13,7 @@ use uuid::Uuid;
 use zip::ZipArchive;
 
 type Result<T> = std::result::Result<T, WorkspaceError>;
-const MANIFEST_LIMIT: u64 = 4 * 1024 * 1024;
+pub(crate) const MANIFEST_LIMIT: u64 = 4 * 1024 * 1024;
 const ARCHIVE_LIMIT: u64 = 256 * 1024 * 1024;
 const ASSET_LIMIT: u64 = 32 * 1024 * 1024;
 const MAX_PAGES: usize = 512;
@@ -806,7 +806,11 @@ impl Elgato<'_> {
     }
 }
 
-fn import_elgato(archive: &mut Archive, assets: &mut Assets, name: &str) -> Result<Vec<Value>> {
+pub(crate) fn import_elgato(
+    archive: &mut Archive,
+    assets: &mut Assets,
+    name: &str,
+) -> Result<Vec<Value>> {
     let manifests: Vec<_> = archive
         .names
         .iter()

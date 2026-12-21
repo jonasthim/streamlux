@@ -29,8 +29,8 @@ use std::{
     time::{Duration, Instant},
 };
 use streamlux_core::{
-    BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, DialStackKind,
-    Workspace,
+    ActionClip, BindingEditor, BindingLocation, ControlAddress, ControlScope, DeckLayout,
+    DialDirection, DialStackKind, ScopeChange, Workspace,
 };
 use streamlux_platform::{
     DeckInfo, DeviceManager,
@@ -164,6 +164,7 @@ struct CreateDialog {
     name: String,
     context: (String, String),
     selected: ControlAddress,
+    layer: Option<usize>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -200,6 +201,17 @@ impl SdkPreviewSource {
         }
     }
 }
+enum ShareOperation {
+    NativeExport,
+    WindowsExport(streamlux_core::ElgatoExport),
+    Import,
+}
+struct ShareDialog {
+    operation: ShareOperation,
+    context: (String, String),
+    address: ControlAddress,
+    path: String,
+}
 struct Editor {
     workspace: Workspace,
     desktop_instance: Option<DesktopInstance>,
@@ -212,6 +224,8 @@ struct Editor {
     elgato_export: Option<streamlux_core::ElgatoExport>,
     restore_pending: bool,
     create_dialog: Option<CreateDialog>,
+    action_clip: Option<ActionClip>,
+    share_dialog: Option<ShareDialog>,
     selected: ControlAddress,
     infobar_pinned: bool,
     dial_edit_layer: Option<usize>,
@@ -317,6 +331,8 @@ impl Editor {
             elgato_export: None,
             restore_pending: false,
             create_dialog: None,
+            action_clip: None,
+            share_dialog: None,
             selected,
             infobar_pinned: false,
             dial_edit_layer: None,
@@ -589,6 +605,7 @@ impl Editor {
             name: String::new(),
             context: self.deck_context(),
             selected: self.selected,
+            layer: self.dial_edit_layer,
         });
     }
     fn create_dialog(&mut self, ctx: &egui::Context) {
@@ -617,10 +634,12 @@ impl Editor {
                         }
                         CreateKind::LinkedPage
                             if dialog.context == self.deck_context()
-                                && dialog.selected == self.selected =>
+                                && dialog.selected == self.selected
+                                && dialog.layer == self.dial_edit_layer =>
                         {
-                            self.workspace.create_linked_page(
+                            self.workspace.create_linked_page_at(
                                 self.selected,
+                                dialog.layer,
                                 &dialog.name,
                                 &mut self.binding,
                             )
@@ -3935,6 +3954,288 @@ impl Editor {
         }
     }
 
+    fn whole_control(&self) -> ControlAddress {
+        match self.selected {
+            ControlAddress::Dial { index, .. } => ControlAddress::Dial {
+                index,
+                direction: DialDirection::Press,
+            },
+            address => address,
+        }
+    }
+    fn finish_control_edit(&mut self, address: ControlAddress, message: String) {
+        match address {
+            ControlAddress::Dial { index, .. } => self.cancel_dial_inputs(index),
+            _ => {
+                self.macros.cancel_key(address);
+                self.gestures.cancel_key(address);
+                self.sdk.release_gestures(Some(address));
+            }
+        }
+        self.sdk.invalidate_control(address);
+        self.dial_edit_layer = None;
+        self.selected = address;
+        self.refresh_selection();
+        self.status = self
+            .workspace
+            .save()
+            .map(|_| message)
+            .unwrap_or_else(|error| error.to_string());
+    }
+    fn scope_editor(&mut self, ui: &mut egui::Ui) {
+        let address = self.whole_control();
+        let scope = self.workspace.control_scope(address);
+        let root = self.workspace.is_root_page();
+        let editable = self.workspace.can_edit_control();
+        let mut change = None;
+        match scope {
+            ControlScope::Empty => return,
+            ControlScope::Page => {
+                if root
+                    && ui
+                        .add_enabled(
+                            editable
+                                && streamlux_core::has_shareable_control(&self.workspace, address),
+                            egui::Button::new("Pin to profile"),
+                        )
+                        .clicked()
+                {
+                    change = Some(ScopeChange::Pin);
+                }
+            }
+            ControlScope::Inherited => {
+                ui.label(RichText::new("Inherited from profile").color(Color32::LIGHT_GREEN));
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(editable, egui::Button::new("Customize on this page"))
+                        .clicked()
+                    {
+                        change = Some(ScopeChange::Customize);
+                    }
+                    if root
+                        && ui
+                            .add_enabled(editable, egui::Button::new("Unpin"))
+                            .on_hover_text("Keep this control on the current page")
+                            .clicked()
+                    {
+                        change = Some(ScopeChange::Unpin);
+                    }
+                });
+            }
+            ControlScope::Override => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Page override");
+                    if ui
+                        .add_enabled(editable, egui::Button::new("Restore pin"))
+                        .clicked()
+                    {
+                        change = Some(ScopeChange::Restore);
+                    }
+                });
+            }
+        }
+        if let Some(change) = change {
+            match self.workspace.change_control_scope(address, change) {
+                Ok(()) => self.finish_control_edit(
+                    address,
+                    match change {
+                        ScopeChange::Pin => "Pinned across profile",
+                        ScopeChange::Unpin => "Unpinned on this page",
+                        ScopeChange::Customize => "Page override created",
+                        ScopeChange::Restore => "Pinned control restored",
+                    }
+                    .into(),
+                ),
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+    }
+    fn share_menu(&mut self, ui: &mut egui::Ui) {
+        let address = self.whole_control();
+        if address == ControlAddress::Infobar {
+            return;
+        }
+        let dial = matches!(address, ControlAddress::Dial { .. });
+        let shareable = streamlux_core::has_shareable_control(&self.workspace, address);
+        let editable = self.workspace.can_edit_control();
+        ui.menu_button("Share action", |ui| {
+            if ui
+                .add_enabled(
+                    shareable,
+                    egui::Button::new(if dial { "Copy dial" } else { "Copy key" }),
+                )
+                .clicked()
+            {
+                match ActionClip::capture(&self.workspace, address) {
+                    Ok(clip) => {
+                        self.action_clip = Some(clip);
+                        self.status = "Control copied".into();
+                    }
+                    Err(error) => self.status = error.to_string(),
+                }
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    editable
+                        && self
+                            .action_clip
+                            .as_ref()
+                            .is_some_and(|clip| clip.accepts(address)),
+                    egui::Button::new(if dial { "Paste dial" } else { "Paste key" }),
+                )
+                .clicked()
+            {
+                if let Some(clip) = &self.action_clip {
+                    match clip.paste(&mut self.workspace, address) {
+                        Ok(count) => self.finish_control_edit(
+                            address,
+                            format!("Control pasted · {count} linked folder(s)"),
+                        ),
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+                ui.close();
+            }
+            ui.separator();
+            let mut operation = None;
+            if ui
+                .add_enabled(editable, egui::Button::new("Import action…"))
+                .clicked()
+            {
+                operation = Some(ShareOperation::Import);
+            }
+            if ui
+                .add_enabled(shareable, egui::Button::new("Export action…"))
+                .clicked()
+            {
+                operation = Some(ShareOperation::NativeExport);
+            }
+            if ui
+                .add_enabled(
+                    shareable,
+                    egui::Button::new("Export for Elgato on Windows…"),
+                )
+                .clicked()
+            {
+                match streamlux_core::prepare_elgato_action(
+                    &self.workspace,
+                    address,
+                    &crate::export_plugin_catalog(&self.sdk.catalog),
+                ) {
+                    Ok(export) => operation = Some(ShareOperation::WindowsExport(export)),
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
+            if let Some(operation) = operation {
+                self.share_dialog = Some(ShareDialog {
+                    operation,
+                    context: self.deck_context(),
+                    address,
+                    path: String::new(),
+                });
+                ui.close();
+            }
+        });
+    }
+    fn share_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.share_dialog.take() else {
+            return;
+        };
+        let (title, hint) = match &dialog.operation {
+            ShareOperation::NativeExport => ("Export action", "/path/to/shared.streamlux-action"),
+            ShareOperation::WindowsExport(_) => (
+                "Export action for Elgato",
+                "/path/to/shared.streamDeckAction",
+            ),
+            ShareOperation::Import => (
+                "Import action",
+                "/path/to/shared.streamlux-action or .streamDeckAction",
+            ),
+        };
+        let mut open = true;
+        let mut completed = false;
+        let valid_context = dialog.context == self.deck_context()
+            && dialog.address == self.whole_control()
+            && self.rack.is_none();
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                if !valid_context {
+                    ui.colored_label(
+                        Color32::LIGHT_RED,
+                        "Return to the selected page and control to continue.",
+                    );
+                }
+                let compatible = if let ShareOperation::WindowsExport(export) = &dialog.operation {
+                    for omission in &export.omissions {
+                        ui.colored_label(Color32::LIGHT_RED, omission);
+                    }
+                    if !export.required_plugins.is_empty() {
+                        ui.label("Required plugins on Windows");
+                        for plugin in &export.required_plugins {
+                            ui.label(plugin);
+                        }
+                    }
+                    export.omissions.is_empty()
+                } else {
+                    true
+                };
+                ui.add(
+                    egui::TextEdit::singleline(&mut dialog.path)
+                        .hint_text(hint)
+                        .desired_width(460.0),
+                );
+                let importing = matches!(dialog.operation, ShareOperation::Import);
+                let label = if importing {
+                    "Import into selected control"
+                } else {
+                    "Save action archive"
+                };
+                if ui
+                    .add_enabled(
+                        valid_context
+                            && compatible
+                            && !dialog.path.trim().is_empty()
+                            && (!importing || self.workspace.can_edit_control()),
+                        egui::Button::new(label),
+                    )
+                    .clicked()
+                {
+                    let path = std::path::Path::new(dialog.path.trim());
+                    let result = match &dialog.operation {
+                        ShareOperation::NativeExport => {
+                            streamlux_core::export_action(&self.workspace, dialog.address, path)
+                                .map(|_| 0)
+                        }
+                        ShareOperation::WindowsExport(export) => {
+                            export.save(&self.workspace, path, false).map(|_| 0)
+                        }
+                        ShareOperation::Import => {
+                            streamlux_core::import_action(&mut self.workspace, dialog.address, path)
+                        }
+                    };
+                    match result {
+                        Ok(count) => {
+                            if importing {
+                                self.finish_control_edit(
+                                    dialog.address,
+                                    format!("Action imported · {count} linked folder(s)"),
+                                );
+                            } else {
+                                self.status = format!("Action exported to {}", path.display());
+                            }
+                            completed = true;
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+            });
+        if open && !completed {
+            self.share_dialog = Some(dialog);
+        }
+    }
     fn dial_stack_editor(&mut self, ui: &mut egui::Ui) {
         let ControlAddress::Dial { index, direction } = self.selected else {
             return;
@@ -4891,6 +5192,7 @@ impl Editor {
             return;
         }
         ui.heading("Action");
+        self.scope_editor(ui);
         self.dial_stack_editor(ui);
         ui.label(match self.selected {
             ControlAddress::Key { column, row } => format!("Key {}, {}", column + 1, row + 1),
@@ -5424,6 +5726,7 @@ impl Editor {
         if self.rack.is_some() {
             return;
         }
+        self.share_menu(ui);
         ui.horizontal(|ui| {
             if ui.button("Apply binding").clicked() {
                 if self.binding.kind == "plugin" {
@@ -5821,6 +6124,8 @@ impl eframe::App for Editor {
                                 self.cancel_macros();
                                 self.sdk.cancel_updates();
                                 self.workspace = workspace;
+                                self.action_clip = None;
+                                self.share_dialog = None;
                                 self.sdk = SdkHost::new(
                                     self.workspace
                                         .path()
@@ -5944,6 +6249,7 @@ impl eframe::App for Editor {
                     });
                 }
             });
+        self.share_window(ui.ctx());
         self.transfer_open = transfer_open && !transfer_done;
         if !self.transfer_open {
             self.elgato_export = None;

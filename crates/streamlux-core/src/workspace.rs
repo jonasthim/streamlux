@@ -69,7 +69,7 @@ pub struct DialStackInfo {
     pub inverted: bool,
 }
 impl DialStackInfo {
-    fn from_data(stack: &Value) -> Option<Self> {
+    pub(crate) fn from_data(stack: &Value) -> Option<Self> {
         let count = stack["layers"].as_array()?.len();
         let kind = if stack["wheel"].as_bool() == Some(true) {
             DialStackKind::Wheel
@@ -105,7 +105,7 @@ impl DialStackInfo {
 }
 
 impl ControlAddress {
-    fn location(self) -> (&'static str, String) {
+    pub(crate) fn location(self) -> (&'static str, String) {
         match self {
             Self::Key { column, row } => ("keys", format!("{column},{row}")),
             Self::Infobar => ("infobar", String::new()),
@@ -122,6 +122,21 @@ impl ControlAddress {
             ),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlScope {
+    Empty,
+    Page,
+    Inherited,
+    Override,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeChange {
+    Pin,
+    Unpin,
+    Customize,
+    Restore,
 }
 
 /// Identifies a persisted action independently of page navigation and dial selection.
@@ -426,7 +441,44 @@ impl BindingEditor {
     }
 }
 
-fn has_dial(page: &Value, index: u8) -> bool {
+pub(crate) fn walk_page_bindings(page: &mut Value, edit: &mut impl FnMut(&mut Value)) {
+    fn walk(binding: &mut Value, edit: &mut impl FnMut(&mut Value)) {
+        if !binding.is_object() {
+            return;
+        }
+        edit(binding);
+        if let Some(steps) = binding.get_mut("steps").and_then(Value::as_array_mut) {
+            for step in steps {
+                walk(step, edit);
+            }
+        }
+    }
+    for group in ["keys", "dials"] {
+        if let Some(bindings) = page.get_mut(group).and_then(Value::as_object_mut) {
+            for binding in bindings.values_mut() {
+                walk(binding, edit);
+            }
+        }
+    }
+    if let Some(stacks) = page.get_mut("dial_stacks").and_then(Value::as_object_mut) {
+        for stack in stacks.values_mut() {
+            if let Some(layers) = stack.get_mut("layers").and_then(Value::as_array_mut) {
+                for layer in layers {
+                    if let Some(bindings) = layer.as_object_mut() {
+                        for binding in bindings.values_mut() {
+                            walk(binding, edit);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(infobar) = page.get_mut("infobar") {
+        walk(infobar, edit);
+    }
+}
+
+pub(crate) fn has_dial(page: &Value, index: u8) -> bool {
     page["dial_stacks"].get(index.to_string()).is_some()
         || ["press", "cw", "ccw"]
             .iter()
@@ -635,10 +687,10 @@ impl Workspace {
             .as_array()
             .expect("validated pages")
     }
-    fn current_profile(&self) -> &Value {
+    pub(crate) fn current_profile(&self) -> &Value {
         &self.profiles()[self.profile]
     }
-    fn current_page(&self) -> &Value {
+    pub(crate) fn current_page(&self) -> &Value {
         &self.pages()[self.page]
     }
     pub fn active_profile(&self) -> usize {
@@ -1031,6 +1083,15 @@ impl Workspace {
         name: &str,
         binding: &mut BindingEditor,
     ) -> Result<(), WorkspaceError> {
+        self.create_linked_page_at(address, None, name, binding)
+    }
+    pub fn create_linked_page_at(
+        &mut self,
+        address: ControlAddress,
+        layer: Option<usize>,
+        name: &str,
+        binding: &mut BindingEditor,
+    ) -> Result<(), WorkspaceError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(WorkspaceError::Invalid("Enter a destination page name"));
@@ -1044,7 +1105,7 @@ impl Workspace {
         if linked.title.is_empty() {
             linked.title = name.into();
         }
-        self.assign_with_label(address, &linked, None, "Create linked page")?;
+        self.assign_with_label(address, &linked, layer, "Create linked page")?;
         self.data["profiles"][self.profile]["pages"].as_array_mut().expect("validated pages").push(json!({"id":id,"name":name,"parent":"","keys":{"0,0":{"kind":"page_history","title":"Back","value":""}},"dials":{},"dial_stacks":{}}));
         *binding = linked;
         Ok(())
@@ -1176,6 +1237,143 @@ impl Workspace {
             infobar: name == "Stream Deck Neo",
         }
     }
+    pub fn control_scope(&self, address: ControlAddress) -> ControlScope {
+        use crate::action_share::Control;
+        let local = Control::read(self.current_page(), address).is_some();
+        let pinned = Control::read(&self.current_profile()["pinned"], address).is_some();
+        match (local, pinned) {
+            (true, true) => ControlScope::Override,
+            (true, false) => ControlScope::Page,
+            (false, true) => ControlScope::Inherited,
+            (false, false) => ControlScope::Empty,
+        }
+    }
+    pub fn can_edit_control(&self) -> bool {
+        self.current_profile()["plugin_source"]["readonly"].as_bool() != Some(true)
+    }
+    pub fn is_root_page(&self) -> bool {
+        text(self.current_page(), "parent").is_empty()
+    }
+    pub(crate) fn validate_control_target(
+        &self,
+        address: ControlAddress,
+    ) -> Result<(), WorkspaceError> {
+        if !self.can_edit_control() {
+            return Err(WorkspaceError::Invalid("This plugin profile is read-only"));
+        }
+        if address == ControlAddress::Infobar {
+            return Err(WorkspaceError::Invalid("Select a key or a dial"));
+        }
+        Ok(())
+    }
+    pub(crate) fn place_shared_control(
+        &mut self,
+        address: ControlAddress,
+        control: &crate::action_share::Control,
+        folders: Vec<Value>,
+    ) -> Result<usize, WorkspaceError> {
+        self.validate_control_target(address)?;
+        if !control.accepts(address) {
+            return Err(WorkspaceError::Invalid(
+                "Shared control does not match the destination",
+            ));
+        }
+        let mut ids: std::collections::BTreeSet<_> =
+            self.pages().iter().map(|page| text(page, "id")).collect();
+        for folder in &folders {
+            if text(folder, "id").is_empty() || !ids.insert(text(folder, "id")) {
+                return Err(WorkspaceError::Invalid(
+                    "Shared folder identity conflicts with an existing page",
+                ));
+            }
+        }
+        let count = folders.len();
+        self.record("Import shared action");
+        let pages = self.data["profiles"][self.profile]["pages"]
+            .as_array_mut()
+            .expect("validated pages");
+        control.write(&mut pages[self.page], address);
+        pages.extend(folders);
+        Ok(count)
+    }
+    /// A pin moves the entire dial (including its stack) or a single key. Folder
+    /// links shared across the profile retain the reserved pinned-page parent.
+    pub fn change_control_scope(
+        &mut self,
+        address: ControlAddress,
+        change: ScopeChange,
+    ) -> Result<(), WorkspaceError> {
+        use crate::action_share::Control;
+        self.validate_control_target(address)?;
+        let scope = self.control_scope(address);
+        let expected = match change {
+            ScopeChange::Pin => ControlScope::Page,
+            ScopeChange::Unpin | ScopeChange::Customize => ControlScope::Inherited,
+            ScopeChange::Restore => ControlScope::Override,
+        };
+        if scope != expected
+            || matches!(change, ScopeChange::Pin | ScopeChange::Unpin) && !self.is_root_page()
+        {
+            return Err(WorkspaceError::Invalid(
+                "Control scope has changed or is unavailable on this page",
+            ));
+        }
+        let source = if change == ScopeChange::Pin {
+            self.current_page()
+        } else {
+            &self.current_profile()["pinned"]
+        };
+        let control = Control::read(source, address)
+            .ok_or(WorkspaceError::Invalid("Control is unavailable"))?;
+        if change == ScopeChange::Pin && !control.occupied() {
+            return Err(WorkspaceError::Invalid(
+                "Assign an action before pinning this control",
+            ));
+        }
+        let links = control.links();
+        let page_id = text(self.current_page(), "id");
+        self.record(match change {
+            ScopeChange::Pin => "Pin control",
+            ScopeChange::Unpin => "Unpin control",
+            ScopeChange::Customize => "Customize pinned control",
+            ScopeChange::Restore => "Restore pinned control",
+        });
+        let profile = &mut self.data["profiles"][self.profile];
+        match change {
+            ScopeChange::Pin => {
+                Control::clear(&mut profile["pages"][self.page], address);
+                control.write(&mut profile["pinned"], address);
+            }
+            ScopeChange::Unpin => {
+                Control::clear(&mut profile["pinned"], address);
+                control.write(&mut profile["pages"][self.page], address);
+            }
+            ScopeChange::Customize => control.write(&mut profile["pages"][self.page], address),
+            ScopeChange::Restore => Control::clear(&mut profile["pages"][self.page], address),
+        }
+        if matches!(change, ScopeChange::Pin | ScopeChange::Unpin) {
+            let mut still_pinned = std::collections::BTreeSet::new();
+            walk_page_bindings(&mut profile["pinned"], &mut |binding| {
+                if binding["kind"] == "page" {
+                    still_pinned.insert(text(binding, "value"));
+                }
+            });
+            for page in profile["pages"].as_array_mut().expect("validated pages") {
+                if !links.contains(&text(page, "id")) || text(page, "parent").is_empty() {
+                    continue;
+                }
+                if change == ScopeChange::Pin {
+                    page["parent"] = json!("streamlux-pinned-keys");
+                } else if page["parent"] == "streamlux-pinned-keys"
+                    && !still_pinned.contains(&text(page, "id"))
+                {
+                    page["parent"] = json!(page_id);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn binding(&self, address: ControlAddress) -> BindingEditor {
         let (group, key) = address.location();
         let page = self.current_page();

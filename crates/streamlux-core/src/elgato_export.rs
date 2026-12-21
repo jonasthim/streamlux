@@ -87,20 +87,31 @@ pub struct ElgatoExport {
     files: BTreeMap<String, Vec<u8>>,
     pub omissions: Vec<String>,
     pub model: String,
+    pub required_plugins: BTreeSet<String>,
+    action: bool,
 }
 impl ElgatoExport {
     /// A caller must explicitly allow a partial compatible export when omissions exist.
     pub fn save(&self, workspace: &Workspace, path: &Path, allow_omissions: bool) -> Result<()> {
-        if !self.omissions.is_empty() && !allow_omissions {
+        if !self.omissions.is_empty() && (!allow_omissions || self.action) {
             return Err(invalid("Review incompatible controls before exporting"));
         }
         destination(path, workspace)?;
+        let extension = if self.action {
+            "streamDeckAction"
+        } else {
+            "streamDeckProfile"
+        };
         if !path
             .extension()
             .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("streamDeckProfile"))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
         {
-            return Err(invalid("Choose a .streamDeckProfile export filename"));
+            return Err(invalid(if self.action {
+                "Choose a .streamDeckAction export filename"
+            } else {
+                "Choose a .streamDeckProfile export filename"
+            }));
         }
         let mut temporary = tempfile::NamedTempFile::new_in(path_parent(path))?;
         {
@@ -124,6 +135,7 @@ struct Exporter<'a> {
     workspace: &'a Workspace,
     plugins: &'a BTreeMap<String, PluginExportInfo>,
     profile_id: String,
+    source_profile_id: String,
     root: String,
     page_path: String,
     page_ids: BTreeMap<String, String>,
@@ -591,10 +603,7 @@ impl Exporter<'_> {
                 "Go To Page",
             ),
             "page_home" => (GOTO.into(), json!({"PageIndex":1}), "Go To Page"),
-            "switch_profile"
-                if value
-                    == text(&self.workspace.profiles()[self.workspace.active_profile()]["id"]) =>
-            {
+            "switch_profile" if value == self.source_profile_id => {
                 let page = text(&settings["target_page"]);
                 let index = if page.is_empty() {
                     0
@@ -1117,6 +1126,40 @@ pub fn prepare_elgato_export(
     let model = map_model(&layout.name)
         .ok_or_else(|| invalid("Choose a supported Stream Deck preview model for Windows export"))?
         .to_owned();
+    prepare_collection(workspace, plugins, profile, &layout, model, false)
+}
+
+/// Produce Elgato's device-independent action package without fitting it to a deck.
+pub fn prepare_elgato_action(
+    workspace: &Workspace,
+    address: crate::ControlAddress,
+    plugins: &BTreeMap<String, PluginExportInfo>,
+) -> Result<ElgatoExport> {
+    let clip = crate::ActionClip::capture(workspace, address)?;
+    let layout = crate::DeckLayout {
+        name: "Shared action".into(),
+        columns: u8::MAX,
+        rows: u8::MAX,
+        dials: u8::MAX,
+        infobar: true,
+    };
+    prepare_collection(
+        workspace,
+        plugins,
+        &clip.profile,
+        &layout,
+        "Fake/Storage".into(),
+        true,
+    )
+}
+fn prepare_collection(
+    workspace: &Workspace,
+    plugins: &BTreeMap<String, PluginExportInfo>,
+    profile: &Value,
+    layout: &crate::DeckLayout,
+    model: String,
+    action: bool,
+) -> Result<ElgatoExport> {
     let pages = profile["pages"].as_array().expect("validated pages");
     if pages.len() > 509 {
         return Err(invalid("Elgato profile exceeds 509 pages"));
@@ -1151,6 +1194,7 @@ pub fn prepare_elgato_export(
         workspace,
         plugins,
         profile_id: profile_id.clone(),
+        source_profile_id: text(&profile["id"]).into(),
         root: root.clone(),
         page_path: String::new(),
         page_ids,
@@ -1172,7 +1216,7 @@ pub fn prepare_elgato_export(
     pinned["id"] = json!(pinned_id);
     pinned["name"] = json!("Pinned keys");
     for page in pages {
-        exporter.page(page, &layout)?;
+        exporter.page(page, layout)?;
     }
     for (group, address) in std::mem::take(&mut exporter.blocked_pins) {
         if group == "keys" {
@@ -1213,12 +1257,16 @@ pub fn prepare_elgato_export(
             }
         }
     }
-    exporter.page(&pinned, &layout)?;
-    let current = exporter
-        .page_ids
-        .get(text(&profile["page_id"]))
-        .cloned()
-        .unwrap_or_else(|| order[0].clone());
+    exporter.page(&pinned, layout)?;
+    let current = if action {
+        "00000000-0000-0000-0000-000000000000".into()
+    } else {
+        exporter
+            .page_ids
+            .get(text(&profile["page_id"]))
+            .cloned()
+            .unwrap_or_else(|| order[0].clone())
+    };
     let mut manifest = json!({"Name":text(&profile["name"]),"Version":"3.0","Device":{"Model":model,"UUID":uid()},"Pages":{"Current":current,"Default":default,"Pages":order}});
     let app = text(&profile["windows_application"]);
     let original = text(&profile["elgato_manifest"]["AppIdentifier"]);
@@ -1247,5 +1295,7 @@ pub fn prepare_elgato_export(
         files: exporter.files,
         omissions: exporter.omissions,
         model,
+        required_plugins: exporter.required,
+        action,
     })
 }

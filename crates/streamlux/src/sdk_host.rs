@@ -709,8 +709,17 @@ impl Host {
         }
     }
     pub fn invalidate_dial(&mut self, index: u8) {
-        let matches =
-            |address| matches!(address, ControlAddress::Dial { index: slot, .. } if slot == index);
+        self.invalidate(
+            |address| matches!(address, ControlAddress::Dial {index: slot,..} if slot == index),
+        );
+    }
+    pub fn invalidate_control(&mut self, address: ControlAddress) {
+        match address {
+            ControlAddress::Dial { index, .. } => self.invalidate_dial(index),
+            _ => self.invalidate(|slot| slot == address),
+        }
+    }
+    fn invalidate(&mut self, matches: impl Fn(ControlAddress) -> bool) {
         if self.inspector.as_ref().is_some_and(|inspector| {
             self.slots.iter().any(|slot| {
                 slot.context == inspector.context && matches(slot.desired.location.address)
