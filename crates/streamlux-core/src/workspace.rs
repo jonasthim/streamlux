@@ -846,6 +846,35 @@ impl Workspace {
         page[group][key] = next;
         Ok(())
     }
+    pub fn page_mixer_settings(&self) -> Value {
+        self.current_page()
+            .get("mixer_settings")
+            .filter(|value| value.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    }
+
+    pub fn assign_mixer_channel(
+        &mut self,
+        address: ControlAddress,
+        binding: &BindingEditor,
+        settings: Value,
+    ) -> Result<(), WorkspaceError> {
+        if binding.kind != "audio_mixer_channel" || !settings.is_object() {
+            return Err(WorkspaceError::Invalid("Invalid mixer channel settings"));
+        }
+        let changed = self.binding(address).to_data() != binding.to_data();
+        let settings_changed = self.page_mixer_settings() != settings;
+        self.assign(address, binding)?;
+        if settings_changed {
+            if !changed {
+                self.record("Edit page mixer settings");
+            }
+            self.data["profiles"][self.profile]["pages"][self.page]["mixer_settings"] = settings;
+        }
+        Ok(())
+    }
+
     pub fn set_brightness(&mut self, percent: u8) {
         self.data["brightness"] = json!(percent.min(100));
     }

@@ -209,3 +209,33 @@ fn linked_page_creation_is_one_undoable_edit_and_back_uses_history() {
     workspace.switch_profile(&switch).unwrap();
     assert_eq!(workspace.page_name(), "Extra");
 }
+
+#[test]
+fn page_mixer_binding_and_shared_settings_are_one_undoable_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    fs::write(&path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    let address = ControlAddress::Dial {
+        index: 3,
+        direction: DialDirection::Press,
+    };
+    let binding = streamlux_core::BindingEditor::new("audio_mixer_channel", "", "");
+    let settings =
+        json!({"mixer_step":9,"mixer_include_system":false,"future_setting":{"keep":true}});
+    workspace
+        .assign_mixer_channel(address, &binding, settings.clone())
+        .unwrap();
+    assert_eq!(workspace.page_mixer_settings(), settings);
+    assert_eq!(workspace.binding(address).kind, "audio_mixer_channel");
+    assert!(workspace.move_history(true).unwrap());
+    assert_eq!(workspace.page_mixer_settings(), json!({}));
+    assert_eq!(workspace.binding(address).kind, "empty");
+    assert!(workspace.move_history(false).unwrap());
+    assert_eq!(workspace.page_mixer_settings(), settings);
+    workspace.save().unwrap();
+    assert_eq!(
+        Workspace::open(path).unwrap().page_mixer_settings(),
+        settings
+    );
+}

@@ -3,7 +3,7 @@ use crate::{
     application_worker, artwork, audio_worker, claude_worker, ha_worker,
     media_controls::{self, Group as MediaGroup, MediaRack, Role as MediaRole, Scrub},
     media_worker,
-    mixer::Mixer,
+    mixer::{InlineMixer, Mixer},
     power_hold::Hold as PowerHold,
     rack::{
         ClaudeRack, InlineClaude, InlineClaudeConfig, InlineRoom, InlineRoomConfig, Rack, RackData,
@@ -161,6 +161,8 @@ struct Editor {
     media_animation_at: Instant,
     audio: audio_worker::Worker,
     audio_inventory: Option<AudioSnapshot>,
+    inline_mixer: Option<InlineMixer>,
+    mixer_draft: serde_json::Value,
     solo_target: Option<String>,
     rack: Option<Rack>,
     ha: ha_worker::Worker,
@@ -199,6 +201,7 @@ impl Editor {
             Ok(config) => (config, String::new()),
             Err(error) => (ConnectionConfig::default(), error),
         };
+        let mixer_draft = workspace.page_mixer_settings();
         let mut editor = Self {
             workspace,
             path_edit: path.to_string_lossy().into(),
@@ -227,6 +230,8 @@ impl Editor {
             media_animation_at: Instant::now(),
             audio: audio_worker::Worker::start(),
             audio_inventory: None,
+            inline_mixer: None,
+            mixer_draft,
             solo_target: None,
             rack: None,
             ha: ha_worker::Worker::start(ha_path, ha_config.clone()),
@@ -273,6 +278,7 @@ impl Editor {
     fn select(&mut self, address: ControlAddress) {
         self.selected = address;
         self.binding = self.workspace.runtime_binding(address);
+        self.mixer_draft = self.workspace.page_mixer_settings();
         self.search.clear();
         self.action_category = actions::category(&self.binding.kind).into();
     }
@@ -289,6 +295,7 @@ impl Editor {
         self.held_gesture.clear();
         self.held_power.clear();
         self.binding = self.workspace.runtime_binding(self.selected);
+        self.mixer_draft = self.workspace.page_mixer_settings();
         self.search.clear();
         self.action_category = actions::category(&self.binding.kind).into();
         self.sync_inline_controls();
@@ -415,8 +422,50 @@ impl Editor {
         };
     }
     fn sync_inline_controls(&mut self) {
+        self.sync_inline_mixer();
         self.sync_inline_room();
         self.sync_inline_claude();
+    }
+    fn sync_inline_mixer(&mut self) {
+        let slots: Vec<_> = (0..self.active_layout().dials)
+            .filter(|index| {
+                !self.workspace.dial_has_stack(*index)
+                    && self
+                        .workspace
+                        .binding(ControlAddress::Dial {
+                            index: *index,
+                            direction: DialDirection::Press,
+                        })
+                        .kind
+                        == "audio_mixer_channel"
+            })
+            .collect();
+        if slots.is_empty() {
+            self.inline_mixer = None;
+            self.sync_mixer_owner();
+            return;
+        }
+        let context = self.deck_context();
+        let settings = self.workspace.page_mixer_settings();
+        if self.inline_mixer.as_ref().is_none_or(|group| {
+            group.context != context || group.slots != slots || group.settings != settings
+        }) {
+            self.inline_mixer = Some(InlineMixer::new(
+                context,
+                slots,
+                settings,
+                self.audio_inventory.as_ref(),
+            ));
+        }
+        self.sync_mixer_owner();
+    }
+    fn move_inline_mixer(&mut self, direction: i32) {
+        if let Some(group) = &mut self.inline_mixer {
+            group.move_page(self.audio_inventory.as_ref(), direction);
+            self.held_gesture.clear();
+            self.held_power.clear();
+            self.send_frame();
+        }
     }
     fn sync_inline_claude(&mut self) {
         let layout = self.active_layout();
@@ -544,6 +593,16 @@ impl Editor {
         if let Some(mixer) = &self.rack {
             mixer.binding(&self.active_layout(), address, self.rack_data())
         } else {
+            if let ControlAddress::Dial { index, direction } = address
+                && let Some(group) = &self.inline_mixer
+                && group.slots.contains(&index)
+                && (direction == DialDirection::Press
+                    || self.workspace.binding(address).kind == "empty")
+                && let Some(binding) =
+                    group.binding(index, direction, self.audio_inventory.as_ref())
+            {
+                return binding;
+            }
             if let ControlAddress::Dial { index, direction } = address
                 && let Some(room) = &self.inline_room
                 && room.config.slots.contains(&index)
@@ -1214,7 +1273,22 @@ impl Editor {
                         binding.title =
                             format!("{}\n{}/{}", binding.title, room.page() + 1, room.pages());
                     }
-                    render::key(&binding, image_dir, size)
+                    let mut cell = render::key(&binding, image_dir, size);
+                    if self.rack.is_none()
+                        && let Some(group) = &self.inline_mixer
+                        && group.slots.contains(&index)
+                        && group.pages(self.audio_inventory.as_ref()) > 1
+                    {
+                        let pages = group.pages(self.audio_inventory.as_ref());
+                        let page = group.mixer.page.min(pages - 1);
+                        let offset = group
+                            .slots
+                            .iter()
+                            .position(|slot| *slot == index)
+                            .unwrap_or(0);
+                        render::mixer_pager(&mut cell, offset, group.slots.len(), page, pages);
+                    }
+                    cell
                 };
                 image::imageops::replace(&mut strip, &cell, i64::from(u16::from(index) * width), 0);
             }
@@ -1259,6 +1333,11 @@ impl Editor {
     fn mixer_owner(&self) -> u64 {
         match &self.rack {
             Some(Rack::Mixer(mixer)) => mixer.owner,
+            None if self.ready || self.preview => self
+                .inline_mixer
+                .as_ref()
+                .map(|group| group.mixer.owner)
+                .unwrap_or(0),
             _ => 0,
         }
     }
@@ -1394,7 +1473,9 @@ impl Editor {
                     self.media_scrubs.clear();
                     self.held_gesture.clear();
                     self.held_power.clear();
-                    self.rack = Some(Rack::Mixer(Mixer::new(binding)));
+                    let mut mixer = Mixer::new(binding);
+                    mixer.update(self.audio_inventory.as_ref());
+                    self.rack = Some(Rack::Mixer(mixer));
                     self.status = "Application mixer opened".into();
                     self.send_frame();
                 }
@@ -1622,6 +1703,24 @@ impl Editor {
                     if index >= spec.encoders {
                         return;
                     }
+                    if self.rack.is_none()
+                        && matches!(event, InputEvent::Touch(TouchGesture::Tap(_)))
+                        && u32::from(point.y) * 100 >= u32::from(size.height) * 88
+                        && let Some(group) = &mut self.inline_mixer
+                        && let Some(slot) = group.slots.iter().position(|slot| *slot == index)
+                    {
+                        let pages = group.pages(self.audio_inventory.as_ref());
+                        if pages > 1 {
+                            let cell_width = u32::from(size.width) / u32::from(spec.encoders);
+                            let offset = slot * cell_width as usize
+                                + (u32::from(point.x) % cell_width) as usize;
+                            let page = offset * pages / (cell_width as usize * group.slots.len());
+                            group.select_page(self.audio_inventory.as_ref(), page);
+                            self.held_gesture.clear();
+                            self.send_frame();
+                            return;
+                        }
+                    }
                     let address = ControlAddress::Dial {
                         index,
                         direction: DialDirection::Press,
@@ -1646,7 +1745,13 @@ impl Editor {
                     {
                         let index = (u32::from(start.x) * u32::from(spec.encoders)
                             / u32::from(size.width)) as u8;
-                        if let Some(room) = &mut self.inline_room
+                        if self
+                            .inline_mixer
+                            .as_ref()
+                            .is_some_and(|group| group.slots.contains(&index))
+                        {
+                            self.move_inline_mixer(direction);
+                        } else if let Some(room) = &mut self.inline_room
                             && room.config.slots.contains(&index)
                         {
                             self.media_scrubs.clear();
@@ -1799,9 +1904,70 @@ impl Editor {
                     inline.pages()
                 ));
             }
+            if self.rack.is_none()
+                && let Some(group) = &self.inline_mixer
+            {
+                let pages = group.pages(self.audio_inventory.as_ref());
+                let page = group.mixer.page.min(pages - 1);
+                ui.horizontal(|ui| {
+                    ui.label(format!("Application mixer · page {}/{}", page + 1, pages));
+                    if ui.button("‹").clicked() {
+                        self.move_inline_mixer(-1);
+                    }
+                    if ui.button("›").clicked() {
+                        self.move_inline_mixer(1);
+                    }
+                });
+            }
             for index in 0..layout.dials {
                 ui.horizontal(|ui| {
                     ui.label(format!("{}", index + 1));
+                    if self.rack.is_none()
+                        && self
+                            .inline_mixer
+                            .as_ref()
+                            .is_some_and(|group| group.slots.contains(&index))
+                    {
+                        let address = ControlAddress::Dial {
+                            index,
+                            direction: DialDirection::Press,
+                        };
+                        let binding = self.displayed_binding(address);
+                        if ui
+                            .add_sized(
+                                [(ui.available_width() - 150.0).clamp(60.0, 240.0), 24.0],
+                                egui::Button::new(if binding.title.is_empty() {
+                                    "Empty channel".into()
+                                } else {
+                                    binding.title.replace('\n', " · ")
+                                }),
+                            )
+                            .clicked()
+                        {
+                            self.select(address);
+                        }
+                        for (direction, label) in [
+                            (DialDirection::Counterclockwise, "−"),
+                            (DialDirection::Press, "Mute"),
+                            (DialDirection::Clockwise, "+"),
+                        ] {
+                            let address = ControlAddress::Dial { index, direction };
+                            let response = ui.add_enabled(
+                                self.effective_binding(address).kind != "empty",
+                                egui::Button::new(label),
+                            );
+                            if response.clicked() {
+                                self.run_control(address, 1);
+                            } else if response.secondary_clicked() {
+                                if direction == DialDirection::Press {
+                                    self.click_solo(address);
+                                } else {
+                                    self.select(address);
+                                }
+                            }
+                        }
+                        return;
+                    }
                     if let Some(rack) = &self.rack {
                         let press_label = rack.press_label().to_owned();
                         let press = ControlAddress::Dial {
@@ -1932,32 +2098,106 @@ impl Editor {
 
     fn edit_audio(&mut self, ui: &mut egui::Ui) {
         let kind = self.binding.kind.clone();
-        if kind == "audio_mixer" {
-            let mut step = self
-                .binding
-                .setting("mixer_step")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(5)
-                .clamp(1, 25);
+        if matches!(kind.as_str(), "audio_mixer" | "audio_mixer_channel") {
+            let inline = kind == "audio_mixer_channel";
+            if inline {
+                ui.label("Mixer settings for this page");
+            }
+            let mut options = if inline {
+                self.mixer_draft.clone()
+            } else {
+                let mut options = serde_json::json!({});
+                for key in [
+                    "mixer_step",
+                    "mixer_include_system",
+                    "mixer_include_microphone",
+                    "mixer_active_only",
+                    "mixer_channels",
+                ] {
+                    if let Some(value) = self.binding.setting(key) {
+                        options[key] = value.clone();
+                    }
+                }
+                options
+            };
+            let mut step = options["mixer_step"].as_u64().unwrap_or(5).clamp(1, 25);
             if ui
                 .add(egui::Slider::new(&mut step, 1..=25).text("Volume step"))
                 .changed()
             {
-                self.binding
-                    .set_setting("mixer_step", serde_json::json!(step));
+                options["mixer_step"] = serde_json::json!(step);
             }
             for (key, label, default) in [
                 ("mixer_include_system", "System volume", true),
                 ("mixer_include_microphone", "Microphone", true),
                 ("mixer_active_only", "Playing applications only", false),
             ] {
-                let mut value = self
-                    .binding
-                    .setting(key)
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(default);
+                let mut value = options[key].as_bool().unwrap_or(default);
                 if ui.checkbox(&mut value, label).changed() {
-                    self.binding.set_setting(key, serde_json::json!(value));
+                    options[key] = serde_json::json!(value);
+                }
+            }
+            let mut applications: BTreeMap<String, String> = self
+                .audio_inventory
+                .iter()
+                .flat_map(|graph| graph.applications.iter())
+                .map(|app| (app.identity.clone(), app.label.clone()))
+                .collect();
+            if let Some(saved) = options["mixer_channels"].as_object() {
+                for (id, choice) in saved {
+                    applications
+                        .entry(id.clone())
+                        .or_insert_with(|| choice["label"].as_str().unwrap_or(id).to_owned());
+                }
+            }
+            egui::CollapsingHeader::new("Channel placement").show(ui, |ui| {
+                for (identity, label) in applications {
+                    let before = options["mixer_channels"][&identity]["mode"]
+                        .as_str()
+                        .unwrap_or("flow")
+                        .to_owned();
+                    let mut selected = before.clone();
+                    ui.horizontal(|ui| {
+                        ui.label(&label);
+                        egui::ComboBox::from_id_salt(("mixer-channel", &identity))
+                            .selected_text(match selected.as_str() {
+                                "first" => "Pin at start",
+                                "last" => "Pin at end",
+                                "hidden" => "Hidden",
+                                _ => "Automatic",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (mode, title) in [
+                                    ("flow", "Automatic"),
+                                    ("first", "Pin at start"),
+                                    ("last", "Pin at end"),
+                                    ("hidden", "Hide"),
+                                ] {
+                                    ui.selectable_value(&mut selected, mode.to_string(), title);
+                                }
+                            });
+                    });
+                    if selected != before {
+                        if !options["mixer_channels"].is_object() {
+                            options["mixer_channels"] = serde_json::json!({});
+                        }
+                        if selected == "flow" {
+                            options["mixer_channels"]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove(&identity);
+                        } else {
+                            options["mixer_channels"][identity] =
+                                serde_json::json!({"mode":selected,"label":label});
+                        }
+                    }
+                }
+            });
+            if inline {
+                self.mixer_draft = options;
+            } else if let Some(options) = options.as_object() {
+                for (key, value) in options {
+                    self.binding.set_setting(key, value.clone());
                 }
             }
             return;
@@ -2422,7 +2662,10 @@ impl Editor {
                                         .contains(&filter))
                                 && (!matches!(
                                     action.kind,
-                                    "ha_room_channel" | "claude_session_channel" | "media_dial"
+                                    "ha_room_channel"
+                                        | "claude_session_channel"
+                                        | "media_dial"
+                                        | "audio_mixer_channel"
                                 ) || matches!(
                                     selected,
                                     ControlAddress::Dial {
@@ -2481,6 +2724,7 @@ impl Editor {
             && !matches!(
                 self.binding.kind.as_str(),
                 "audio_mixer"
+                    | "audio_mixer_channel"
                     | "claude_rack"
                     | "claude_session_channel"
                     | "mute"
@@ -2703,7 +2947,16 @@ impl Editor {
         }
         ui.horizontal(|ui| {
             if ui.button("Apply binding").clicked() {
-                match self.workspace.assign(self.selected, &self.binding) {
+                let result = if self.binding.kind == "audio_mixer_channel" {
+                    self.workspace.assign_mixer_channel(
+                        self.selected,
+                        &self.binding,
+                        self.mixer_draft.clone(),
+                    )
+                } else {
+                    self.workspace.assign(self.selected, &self.binding)
+                };
+                match result {
                     Ok(()) => {
                         self.status = "Binding applied".into();
                         self.sync_inline_controls();
@@ -2715,7 +2968,10 @@ impl Editor {
             let hold_required = SystemAction::from_kind(&self.binding.kind)
                 .is_some_and(SystemAction::requires_hold);
             if ui
-                .add_enabled(!hold_required, egui::Button::new("Try action"))
+                .add_enabled(
+                    !hold_required && self.binding.kind != "audio_mixer_channel",
+                    egui::Button::new("Try action"),
+                )
                 .clicked()
             {
                 let direction = match self.selected {
@@ -2843,6 +3099,12 @@ impl eframe::App for Editor {
             match event {
                 audio_worker::Event::Inventory(inventory) if self.audio_inventory != inventory => {
                     self.audio_inventory = inventory;
+                    if let Some(Rack::Mixer(mixer)) = &mut self.rack {
+                        mixer.update(self.audio_inventory.as_ref());
+                    }
+                    if let Some(group) = &mut self.inline_mixer {
+                        group.mixer.update(self.audio_inventory.as_ref());
+                    }
                     audio_changed = true;
                 }
                 audio_worker::Event::Inventory(_) => {}

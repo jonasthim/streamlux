@@ -60,6 +60,12 @@ pub const ACTIONS: &[Action] = &[
         default: "",
     },
     Action {
+        kind: "audio_mixer_channel",
+        label: "Application mixer channel",
+        category: "Audio mixer",
+        default: "",
+    },
+    Action {
         kind: "play",
         label: "Play / pause",
         category: "Media controls",
@@ -728,6 +734,7 @@ pub fn execute(
             return Ok(Outcome::System(action));
         }
         "audio_mixer" => return Ok(Outcome::ShowMixer),
+        "audio_mixer_channel" => return Err("Assign the mixer channel to a dial press".into()),
         "media_rack" => return Ok(Outcome::ShowMedia),
         "media_dial" => return Err("Assign the media encoder to a dial press".into()),
         kind if is_media(kind) => {

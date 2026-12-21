@@ -168,6 +168,29 @@ pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage 
     frame
 }
 
+pub fn mixer_pager(cell: &mut RgbImage, slot: usize, slots: usize, active: usize, pages: usize) {
+    let width = cell.width() as usize;
+    let height = cell.height();
+    if width == 0 || slots == 0 || pages == 0 {
+        return;
+    }
+    for y in height.saturating_sub(10)..height {
+        for x in 0..width {
+            let global = slot * width + x;
+            let page = global * pages / (slots * width);
+            let edge = (global * pages) % (slots * width);
+            let color = if edge < pages * 2 {
+                [24, 25, 29]
+            } else if page == active {
+                [167, 229, 151]
+            } else {
+                [63, 67, 73]
+            };
+            cell.put_pixel(x as u32, y, Rgb(color));
+        }
+    }
+}
+
 pub fn media_cover(
     binding: &BindingEditor,
     images: &Path,
