@@ -1,0 +1,16 @@
+[package]
+name = "streamlux-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = "1"
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+streamlux-protocol = { path = "../streamlux-protocol" }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+sha2 = "0.10"
+zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

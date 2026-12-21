@@ -30,6 +30,20 @@ class SiteDownloadsTests(unittest.TestCase):
         self.assertNotIn("v1.2.0-rc.1", html)
         self.assertNotIn("v1.1.0-rc.2", html)
 
+    def test_native_architecture_assets_and_alpha_channel_preserve_stable_links(self):
+        stable = self.release("v1.1.0")
+        preview = {"tag_name":"v2.0.0-alpha.1","draft":False,"prerelease":True,"assets":[
+            {"name":"streamlux-2.0.0alpha.1-1-x86_64.pkg.tar.zst"},
+            {"name":"streamlux_2.0.0-alpha.1_amd64.deb"},
+            {"name":"streamlux-2.0.0-alpha.1-1.x86_64.rpm"},
+            {"name":"Streamlux-2.0.0-alpha.1-x86_64.AppImage"},
+        ]}
+        html = render_downloads(self.index, stable, [stable,preview])
+        self.assertIn("/download/v1.1.0/streamlux_1.1.0_all.deb",html)
+        self.assertIn("/download/v2.0.0-alpha.1/streamlux-2.0.0alpha.1-1-x86_64.pkg.tar.zst",html)
+        self.assertIn("/download/v2.0.0-alpha.1/streamlux_2.0.0-alpha.1_amd64.deb",html)
+        self.assertIn("/download/v2.0.0-alpha.1/streamlux-2.0.0-alpha.1-1.x86_64.rpm",html)
+
     def test_hides_superseded_prereleases_and_omits_missing_assets(self):
         stable = self.release("v1.1.0")
         stable["assets"].pop()

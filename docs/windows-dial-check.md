@@ -6,6 +6,8 @@ Download the Windows dial check ZIP from the Streamlux release under review and 
 
 Use the newly imported profile if Elgato adds a copy suffix to its name. The verifier identifies the export by its device model, source marker, pages, and assignments.
 
+The Rust migration candidate supplies the same six release-bound profiles and native verification commands. Its fitted check uses the established destination layout directly while the general profile fitter remains in migration. Historical results below record earlier releases.
+
 ## Standard profile
 
 1. Connect the matching deck and select it in Elgato Stream Deck. Open `plus.streamDeckProfile` for a Plus or `plus-xl.streamDeckProfile` for a Plus XL and complete installation on that deck. Select **Dial check** in the imported profile.
@@ -93,12 +95,15 @@ The RC 248 exporter generated a new Plus XL profile with a nine-point volume ste
 
 Hands-on checks of the current build with physical hardware remain open.
 
-## Generate profiles from source
+## Generate profiles from the Rust source
 
-For development builds, run the source script with the model and a new output path for each profile. The script also accepts `verify` in place of `create` to check a single exported profile. To work with source-marked profiles, point `--payload` at the packaged directory that contains the `streamlux` Python package.
+Build with the current source identity so the verification markers match the candidate. A release package generates all six profiles alongside its checksums.
 
 ```sh
-python3 scripts/windows_dial_check.py create plus plus.streamDeckProfile
-python3 scripts/windows_dial_check.py --fitted create plus plus-fitted.streamDeckProfile
-python3 scripts/windows_dial_check.py --volume-preset create plus plus-volume-preset.streamDeckProfile
+STREAMLUX_SOURCE_COMMIT=$(git rev-parse HEAD) cargo build --release --locked -p streamlux
+target/release/streamlux --create-windows-dial-check plus standard plus.streamDeckProfile
+target/release/streamlux --create-windows-dial-check plus fitted plus-fitted.streamDeckProfile
+target/release/streamlux --create-windows-dial-check plus volume plus-volume-preset.streamDeckProfile
 ```
+
+Substitute `plus-xl` for the six-encoder deck. The native generator imports and verifies each archive after export.
