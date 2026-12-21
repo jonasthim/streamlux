@@ -53,7 +53,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-The release workflow builds the native binary on Ubuntu 24.04, verifies the package payloads, and retains an exact candidate for the existing reviewed release process. The [migration documentation](docs/rust-migration.md) contains private hardware, compositor and SDK test instructions. The original implementation and its tests remain migration reference material in this branch and are excluded from the native release payload.
+The release workflow builds the native binary on Ubuntu 24.04, verifies the package payloads, and retains an exact candidate for the existing reviewed release process. The [migration documentation](docs/rust-migration.md) contains private hardware, compositor and SDK test instructions. The legacy application and its dependencies are available at the `v1.1.0` tag for compatibility research. Current application code and tests use the Rust workspace. The packaging tools use Python’s standard library, and the upgrade fixture uses the previously released package to generate authentic 1.1.0 data.
 
 ## License
 
