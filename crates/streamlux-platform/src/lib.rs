@@ -8,6 +8,8 @@ pub mod claude_focus;
 pub mod home_assistant;
 mod host_mode;
 pub mod media;
+pub mod sdk_package;
+pub mod sdk_transport;
 pub mod system;
 use hidapi::{BusType, HidApi, HidDevice, HidError};
 pub use host_mode::{HostMode, HostStep};

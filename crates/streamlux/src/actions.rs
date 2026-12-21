@@ -18,6 +18,12 @@ pub struct Action {
 
 pub const ACTIONS: &[Action] = &[
     Action {
+        kind: "plugin",
+        label: "SDK plugin action",
+        category: "Plugins",
+        default: "",
+    },
+    Action {
         kind: "empty",
         label: "Unassigned",
         category: "General",

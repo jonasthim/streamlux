@@ -15,6 +15,15 @@ fn font() -> &'static FontArc {
 }
 
 pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage {
+    plugin_key(binding, images, size, None, None)
+}
+pub fn plugin_key(
+    binding: &BindingEditor,
+    images: &Path,
+    size: PixelSize,
+    live: Option<&RgbImage>,
+    status: Option<bool>,
+) -> RgbImage {
     let (width, height) = (u32::from(size.width), u32::from(size.height));
     let power = streamlux_platform::system::Action::from_kind(&binding.kind);
     let progress = binding
@@ -65,6 +74,9 @@ pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage 
             height,
             imageops::FilterType::Lanczos3,
         );
+    }
+    if let Some(live) = live {
+        frame = imageops::resize(live, width, height, imageops::FilterType::Lanczos3);
     }
     if binding.show_title && binding.kind != "empty" {
         let title = if binding.title.is_empty() {
@@ -165,7 +177,94 @@ pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage 
             }
         }
     }
+    if let Some(ok) = status {
+        let color = if ok { [72, 215, 132] } else { [240, 90, 84] };
+        let side = width.min(height).min(18);
+        for y in 0..side {
+            for x in 0..side {
+                if x + y < side {
+                    frame.put_pixel(width - 1 - x, y, Rgb(color));
+                }
+            }
+        }
+    }
     frame
+}
+
+pub fn sdk_feedback(size: PixelSize, layout: &str, values: &serde_json::Value) -> RgbImage {
+    let width = u32::from(size.width);
+    let height = u32::from(size.height);
+    let mut image = RgbImage::from_pixel(width, height, Rgb([21, 23, 26]));
+    let ratio = height as f32 / 100.0;
+    let margin = (10.0 * ratio).max(2.0);
+    let label = |key: &str| {
+        let value = &values[key];
+        let value = value.get("value").unwrap_or(value);
+        value
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| value.as_f64().map(|number| format!("{number:.0}")))
+            .unwrap_or_default()
+    };
+    let title = fit_line(&label("title"), 17.0 * ratio, width as f32 - 2.0 * margin);
+    draw_line(
+        &mut image,
+        &title,
+        17.0 * ratio,
+        margin,
+        25.0 * ratio,
+        [240, 242, 245],
+    );
+    let value = fit_line(&label("value"), 23.0 * ratio, width as f32 - 2.0 * margin);
+    draw_line(
+        &mut image,
+        &value,
+        23.0 * ratio,
+        margin,
+        62.0 * ratio,
+        [240, 242, 245],
+    );
+    let bars: &[&str] = if layout == "$C1" {
+        &["indicator1", "indicator2"]
+    } else {
+        &["indicator"]
+    };
+    for (index, key) in bars.iter().enumerate() {
+        let data = &values[*key];
+        if data.is_null() {
+            continue;
+        }
+        let numeric = data.get("value").unwrap_or(data).as_f64().unwrap_or(0.0);
+        let min = data["min"].as_f64().unwrap_or(0.0);
+        let max = data["max"].as_f64().unwrap_or(100.0);
+        let fraction = if max > min {
+            ((numeric - min) / (max - min)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let left = margin as u32;
+        let right = width.saturating_sub(left);
+        let end = left + ((right.saturating_sub(left)) as f64 * fraction) as u32;
+        let y = if bars.len() == 2 {
+            42 + index as u32 * 30
+        } else {
+            76
+        };
+        for y in (y as f32 * ratio) as u32..(((y + 12) as f32 * ratio) as u32).min(height) {
+            for x in left..right {
+                image.put_pixel(
+                    x,
+                    y,
+                    Rgb(if x < end {
+                        [112, 211, 175]
+                    } else {
+                        [61, 65, 69]
+                    }),
+                );
+            }
+        }
+    }
+    image
 }
 
 pub fn mixer_pager(cell: &mut RgbImage, slot: usize, slots: usize, active: usize, pages: usize) {

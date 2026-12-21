@@ -12,6 +12,7 @@ mod power_hold;
 mod rack;
 mod render;
 mod runtime;
+mod sdk_host;
 mod system_worker;
 
 use std::{env, error::Error, path::PathBuf};

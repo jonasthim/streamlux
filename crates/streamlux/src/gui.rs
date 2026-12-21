@@ -11,6 +11,10 @@ use crate::{
     },
     render,
     runtime::{self, Runtime},
+    sdk_host::{
+        self, Controller as SdkController, Desired as SdkDesired, Host as SdkHost,
+        Update as SdkUpdate,
+    },
     system_worker,
 };
 use eframe::egui::{self, Color32, RichText};
@@ -141,6 +145,12 @@ struct Editor {
     create_dialog: Option<CreateDialog>,
     selected: ControlAddress,
     binding: BindingEditor,
+    sdk: SdkHost,
+    plugins_open: bool,
+    plugin_archive: String,
+    plugin_search: String,
+    plugin_settings_text: String,
+    plugin_preview_images: BTreeMap<String, (std::sync::Arc<RgbImage>, egui::TextureHandle)>,
     search: String,
     action_category: String,
     status: String,
@@ -202,6 +212,13 @@ impl Editor {
             Err(error) => (ConnectionConfig::default(), error),
         };
         let mixer_draft = workspace.page_mixer_settings();
+        let sdk = SdkHost::new(
+            path.parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("plugins"),
+        );
+        let plugin_settings_text =
+            serde_json::to_string_pretty(&binding.settings()).unwrap_or_default();
         let mut editor = Self {
             workspace,
             path_edit: path.to_string_lossy().into(),
@@ -211,6 +228,12 @@ impl Editor {
             selected,
             action_category: actions::category(&binding.kind).into(),
             binding,
+            sdk,
+            plugins_open: false,
+            plugin_archive: String::new(),
+            plugin_search: String::new(),
+            plugin_settings_text,
+            plugin_preview_images: BTreeMap::new(),
             search: String::new(),
             status: "Ready".into(),
             devices: Vec::new(),
@@ -279,6 +302,8 @@ impl Editor {
         self.selected = address;
         self.binding = self.workspace.runtime_binding(address);
         self.mixer_draft = self.workspace.page_mixer_settings();
+        self.plugin_settings_text =
+            serde_json::to_string_pretty(&self.binding.settings()).unwrap_or_default();
         self.search.clear();
         self.action_category = actions::category(&self.binding.kind).into();
     }
@@ -296,6 +321,8 @@ impl Editor {
         self.held_power.clear();
         self.binding = self.workspace.runtime_binding(self.selected);
         self.mixer_draft = self.workspace.page_mixer_settings();
+        self.plugin_settings_text =
+            serde_json::to_string_pretty(&self.binding.settings()).unwrap_or_default();
         self.search.clear();
         self.action_category = actions::category(&self.binding.kind).into();
         self.sync_inline_controls();
@@ -1253,7 +1280,9 @@ impl Editor {
                 } else {
                     None
                 };
-                let cell = if let Some(session) = self.claude_dial_session(index) {
+                let cell = if let Some((layout, values)) = self.sdk.feedback(index) {
+                    render::sdk_feedback(size, layout, values)
+                } else if let Some(session) = self.claude_dial_session(index) {
                     render::claude_strip(
                         session,
                         size,
@@ -1273,7 +1302,19 @@ impl Editor {
                         binding.title =
                             format!("{}\n{}/{}", binding.title, room.page() + 1, room.pages());
                     }
-                    let mut cell = render::key(&binding, image_dir, size);
+                    let address = ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    };
+                    let binding = self.sdk_display(address, binding, true);
+                    let face = self.sdk.face(address, true);
+                    let mut cell = render::plugin_key(
+                        &binding,
+                        image_dir,
+                        size,
+                        face.as_ref().and_then(|face| face.image.as_deref()),
+                        self.sdk.feedback_status(address),
+                    );
                     if self.rack.is_none()
                         && let Some(group) = &self.inline_mixer
                         && group.slots.contains(&index)
@@ -1344,7 +1385,216 @@ impl Editor {
     fn sync_mixer_owner(&self) {
         self.audio.set_mixer_owner(self.mixer_owner());
     }
+    fn sync_sdk(&mut self) {
+        let active = self.ready || self.preview;
+        let layout = self.active_layout();
+        let device = if active {
+            let id = self
+                .devices
+                .get(self.device_index)
+                .and_then(|deck| deck.serial.clone())
+                .unwrap_or_else(|| "streamlux-virtual".into());
+            Some(sdk_host::device(&id, &layout))
+        } else {
+            None
+        };
+        let mut desired = Vec::new();
+        if active && self.rack.is_none() {
+            for row in 0..layout.rows {
+                for column in 0..layout.columns {
+                    let address = ControlAddress::Key { column, row };
+                    let binding = self.effective_binding(address);
+                    if binding.kind == "plugin" {
+                        desired.push(SdkDesired {
+                            address,
+                            binding,
+                            controller: SdkController::Keypad,
+                        });
+                    }
+                }
+            }
+            for index in 0..layout.dials {
+                for direction in [
+                    DialDirection::Press,
+                    DialDirection::Counterclockwise,
+                    DialDirection::Clockwise,
+                ] {
+                    let address = ControlAddress::Dial { index, direction };
+                    let binding = self.effective_binding(address);
+                    if binding.kind != "plugin" {
+                        continue;
+                    }
+                    let keypad = binding.plugin_keypad()
+                        || direction != DialDirection::Press
+                        || self
+                            .sdk
+                            .catalog
+                            .find(&binding.value)
+                            .is_some_and(|(_, action)| {
+                                !action.supports("Encoder") && action.supports("Keypad")
+                            });
+                    desired.push(SdkDesired {
+                        address,
+                        binding,
+                        controller: if keypad {
+                            SdkController::Keypad
+                        } else {
+                            SdkController::Encoder
+                        },
+                    });
+                }
+            }
+        }
+        let globals = self
+            .sdk
+            .catalog
+            .packages
+            .iter()
+            .map(|package| {
+                (
+                    package.id.clone(),
+                    self.workspace.plugin_globals(&package.id),
+                )
+            })
+            .collect();
+        self.sdk.set_globals(globals);
+        if let Err(error) = self.sdk.sync(self.deck_context(), device, desired) {
+            self.status = error;
+        }
+    }
+    fn sdk_display(
+        &self,
+        address: ControlAddress,
+        mut binding: BindingEditor,
+        hardware: bool,
+    ) -> BindingEditor {
+        if binding.kind != "plugin" {
+            return binding;
+        }
+        if let Some(face) = self.sdk.face(address, hardware) {
+            if let Some(title) = face.title {
+                if title.is_empty() {
+                    binding.show_title = false;
+                }
+                binding.title = title;
+            } else if binding.title.is_empty() && face.image.is_none() {
+                binding.title = self
+                    .sdk
+                    .catalog
+                    .find(&binding.value)
+                    .map(|(_, action)| action.name.clone())
+                    .unwrap_or_else(|| "Plugin unavailable".into());
+            } else if binding.title.is_empty() {
+                binding.show_title = false;
+            }
+        } else if binding.title.is_empty() {
+            binding.title = self
+                .sdk
+                .catalog
+                .find(&binding.value)
+                .map(|(_, action)| action.name.clone())
+                .unwrap_or_else(|| "Plugin unavailable".into());
+        }
+        binding
+    }
+    fn poll_sdk(&mut self, ctx: &egui::Context) {
+        let mut changed = false;
+        let updates = self.sdk.poll();
+        let mut save = false;
+        for update in updates {
+            match update {
+                SdkUpdate::Settings {
+                    scope,
+                    address,
+                    action,
+                    settings,
+                } if scope == self.deck_context() && self.rack.is_none() => {
+                    if self
+                        .workspace
+                        .set_plugin_settings(address, &action, settings.clone())
+                    {
+                        if address == self.selected
+                            && self.binding.kind == "plugin"
+                            && self.binding.value == action
+                        {
+                            self.binding.replace_settings(settings);
+                            self.plugin_settings_text =
+                                serde_json::to_string_pretty(&self.binding.settings())
+                                    .unwrap_or_default();
+                        }
+                        save = true;
+                    }
+                }
+                SdkUpdate::Settings { .. } => {}
+                SdkUpdate::Globals { plugin, settings } => {
+                    save |= self.workspace.set_plugin_globals(&plugin, settings)
+                }
+                SdkUpdate::Status(message) => self.status = message,
+                SdkUpdate::Feedback => changed = true,
+            }
+        }
+        if save {
+            if let Err(error) = self.workspace.save() {
+                self.status = error.to_string();
+            }
+            self.sync_sdk();
+        }
+        if changed {
+            self.send_frame();
+        }
+        let layout = self.active_layout();
+        let mut textures = BTreeMap::new();
+        for row in 0..layout.rows {
+            for column in 0..layout.columns {
+                let address = ControlAddress::Key { column, row };
+                if let Some(image) = self.sdk.face(address, false).and_then(|face| face.image) {
+                    let key = format!("{column},{row}");
+                    let img = egui::ColorImage::from_rgb(
+                        [image.width() as usize, image.height() as usize],
+                        image.as_raw(),
+                    );
+                    let texture = if let Some((old, mut texture)) =
+                        self.plugin_preview_images.remove(&key)
+                    {
+                        if !std::sync::Arc::ptr_eq(&old, &image) {
+                            texture.set(img, egui::TextureOptions::LINEAR);
+                        }
+                        texture
+                    } else {
+                        ctx.load_texture(format!("sdk-{key}"), img, egui::TextureOptions::LINEAR)
+                    };
+                    textures.insert(key, (image, texture));
+                }
+            }
+        }
+        for index in 0..layout.dials {
+            if let Some((layout, values)) = self.sdk.feedback(index) {
+                let image = std::sync::Arc::new(render::sdk_feedback(
+                    streamlux_protocol::PixelSize::new(200, 100),
+                    layout,
+                    values,
+                ));
+                let key = format!("dial:{index}");
+                let img = egui::ColorImage::from_rgb(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                );
+                let texture =
+                    if let Some((old, mut texture)) = self.plugin_preview_images.remove(&key) {
+                        if old.as_ref() != image.as_ref() {
+                            texture.set(img, egui::TextureOptions::LINEAR);
+                        }
+                        texture
+                    } else {
+                        ctx.load_texture(format!("sdk-{key}"), img, egui::TextureOptions::LINEAR)
+                    };
+                textures.insert(key, (image, texture));
+            }
+        }
+        self.plugin_preview_images = textures;
+    }
     fn send_frame(&mut self) {
+        self.sync_sdk();
         self.sync_mixer_owner();
         if !self.ready {
             return;
@@ -1366,11 +1616,23 @@ impl Editor {
         if let Some(size) = spec.key_image {
             for row in 0..spec.rows {
                 for column in 0..spec.columns {
-                    let binding = self.displayed_binding(ControlAddress::Key { column, row });
+                    let address = ControlAddress::Key { column, row };
+                    let binding = self.sdk_display(address, self.displayed_binding(address), true);
                     let cover = self
                         .cover_source(&binding)
                         .and_then(|source| self.artwork.image(source));
-                    let frame = render::media_cover(&binding, &image_dir, size, cover);
+                    let face = self.sdk.face(address, true);
+                    let frame = if binding.kind == "plugin" {
+                        render::plugin_key(
+                            &binding,
+                            &image_dir,
+                            size,
+                            face.as_ref().and_then(|face| face.image.as_deref()),
+                            self.sdk.feedback_status(address),
+                        )
+                    } else {
+                        render::media_cover(&binding, &image_dir, size, cover)
+                    };
                     match encode_key_image(spec, &frame) {
                         Ok(data) => keys.push((row * spec.columns + column, data)),
                         Err(error) => {
@@ -1394,7 +1656,28 @@ impl Editor {
         }
     }
     fn run_control(&mut self, address: ControlAddress, ticks: i32) {
+        self.sync_sdk();
+        if let ControlAddress::Dial { index, direction } = address
+            && direction != DialDirection::Press
+            && self.sdk.encoder(index)
+        {
+            let sign = if direction == DialDirection::Counterclockwise {
+                -1
+            } else {
+                1
+            };
+            if let Err(error) = self.sdk.rotate(index, ticks * sign, false) {
+                self.status = error;
+            }
+            return;
+        }
         let binding = self.effective_binding(address);
+        if binding.kind == "plugin" {
+            if let Err(error) = self.sdk.tap(address) {
+                self.status = error;
+            }
+            return;
+        }
         match binding.kind.as_str() {
             "rack_close" => {
                 self.close_rack();
@@ -1579,6 +1862,13 @@ impl Editor {
         None
     }
     fn press_event(&mut self, address: ControlAddress, pressed: bool) {
+        self.sync_sdk();
+        if self.effective_binding(address).kind == "plugin" {
+            if let Err(error) = self.sdk.press(address, pressed) {
+                self.status = error;
+            }
+            return;
+        }
         if pressed {
             let binding = self.effective_binding(address);
             if let Some(hold) = PowerHold::begin(
@@ -1666,6 +1956,13 @@ impl Editor {
                 pressed,
             ),
             InputEvent::EncoderTurn { index, ticks, held } => {
+                self.sync_sdk();
+                if self.sdk.encoder(index) {
+                    if let Err(error) = self.sdk.rotate(index, i32::from(ticks), held) {
+                        self.status = error;
+                    }
+                    return;
+                }
                 if held {
                     self.held_power.retain(|hold| {
                         hold.address
@@ -1701,6 +1998,21 @@ impl Editor {
                     let index = (u32::from(point.x) * u32::from(spec.encoders)
                         / u32::from(size.width)) as u8;
                     if index >= spec.encoders {
+                        return;
+                    }
+                    self.sync_sdk();
+                    if self.sdk.encoder(index) {
+                        let width = u32::from(size.width) / u32::from(spec.encoders);
+                        let x = (u32::from(point.x) % width) * 200 / width;
+                        let y = u32::from(point.y) * 100 / u32::from(size.height);
+                        if let Err(error) = self.sdk.touch(
+                            index,
+                            x as u16,
+                            y.min(99) as u16,
+                            matches!(event, InputEvent::Touch(TouchGesture::Hold(_))),
+                        ) {
+                            self.status = error;
+                        }
                         return;
                     }
                     if self.rack.is_none()
@@ -1827,7 +2139,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 for column in 0..layout.columns {
                     let address = ControlAddress::Key { column, row };
-                    let binding = self.displayed_binding(address);
+                    let binding = self.sdk_display(address, self.displayed_binding(address), false);
                     let cover_texture = self
                         .cover_source(&binding)
                         .and_then(|source| self.artwork.texture(source))
@@ -1844,7 +2156,7 @@ impl Editor {
                     } else if binding.title.is_empty() {
                         actions::label(&binding).into()
                     } else {
-                        binding.title
+                        binding.title.clone()
                     };
                     if running {
                         caption.push_str("\n● Running");
@@ -1854,7 +2166,26 @@ impl Editor {
                     } else {
                         Color32::from_rgb(39, 44, 46)
                     };
-                    let button = if let Some(texture) = &cover_texture {
+                    let sdk_texture = self
+                        .plugin_preview_images
+                        .get(&format!("{column},{row}"))
+                        .map(|(_, texture)| texture);
+                    let button = if let Some(texture) = sdk_texture {
+                        if binding.show_title && !binding.title.is_empty() {
+                            egui::Button::image_and_text(
+                                egui::Image::new((
+                                    texture.id(),
+                                    egui::vec2(key_size * 0.45, key_size * 0.45),
+                                )),
+                                preview_caption(&caption, key_size),
+                            )
+                        } else {
+                            egui::Button::image(egui::Image::new((
+                                texture.id(),
+                                egui::vec2(key_size - 10.0, key_size - 10.0),
+                            )))
+                        }
+                    } else if let Some(texture) = &cover_texture {
                         egui::Button::image(egui::Image::new((
                             texture.id(),
                             egui::vec2(key_size - 10.0, key_size - 10.0),
@@ -1965,6 +2296,50 @@ impl Editor {
                                     self.select(address);
                                 }
                             }
+                        }
+                        return;
+                    }
+                    if self.sdk.encoder(index) {
+                        let press = ControlAddress::Dial {
+                            index,
+                            direction: DialDirection::Press,
+                        };
+                        let binding = self.sdk_display(press, self.displayed_binding(press), false);
+                        if let Some((_, texture)) =
+                            self.plugin_preview_images.get(&format!("dial:{index}"))
+                        {
+                            if ui
+                                .add(egui::Button::image(egui::Image::new((
+                                    texture.id(),
+                                    egui::vec2(180.0, 90.0),
+                                ))))
+                                .clicked()
+                            {
+                                self.select(press);
+                            }
+                        } else if ui
+                            .button(if binding.title.is_empty() {
+                                "SDK encoder".into()
+                            } else {
+                                binding.title
+                            })
+                            .clicked()
+                        {
+                            self.select(press);
+                        }
+                        for (direction, label) in [
+                            (DialDirection::Counterclockwise, "−"),
+                            (DialDirection::Press, "Press"),
+                            (DialDirection::Clockwise, "+"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                self.run_control(ControlAddress::Dial { index, direction }, 1);
+                            }
+                        }
+                        if ui.button("Touch").clicked()
+                            && let Err(error) = self.sdk.touch(index, 100, 50, false)
+                        {
+                            self.status = error;
                         }
                         return;
                     }
@@ -2096,6 +2471,182 @@ impl Editor {
         }
     }
 
+    fn plugin_editor(&mut self, ui: &mut egui::Ui) {
+        if self.binding.kind != "plugin" {
+            return;
+        }
+        ui.label("Installed SDK actions");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.plugin_search).hint_text("Search plugin actions"),
+        );
+        let filter = self.plugin_search.to_lowercase();
+        let mut choice = None;
+        let mut selected_name = self.binding.value.clone();
+        let encoder = matches!(
+            self.selected,
+            ControlAddress::Dial {
+                direction: DialDirection::Press,
+                ..
+            }
+        );
+        let dial = matches!(self.selected, ControlAddress::Dial { .. });
+        for package in &self.sdk.catalog.packages {
+            let available: Vec<_> = package
+                .actions
+                .iter()
+                .filter(|action| {
+                    (action.supports("Keypad") || encoder && action.supports("Encoder"))
+                        && format!("{} {} {}", package.name, action.name, action.id)
+                            .to_lowercase()
+                            .contains(&filter)
+                })
+                .collect();
+            if available.is_empty() {
+                continue;
+            }
+            if let Some(action) = available
+                .iter()
+                .find(|action| action.id == self.binding.value)
+            {
+                selected_name = action.name.clone();
+            }
+            egui::CollapsingHeader::new(&package.name)
+                .default_open(
+                    !filter.is_empty()
+                        || available
+                            .iter()
+                            .any(|action| action.id == self.binding.value),
+                )
+                .show(ui, |ui| {
+                    for action in available {
+                        if ui
+                            .selectable_label(self.binding.value == action.id, &action.name)
+                            .on_hover_text(&action.id)
+                            .clicked()
+                        {
+                            choice = Some(action.id.clone());
+                        }
+                    }
+                });
+        }
+        if let Some(choice) = choice
+            && self.binding.value != choice
+        {
+            self.binding = BindingEditor::new("plugin", "", &choice);
+            self.plugin_settings_text = "{}".into();
+        }
+        if !selected_name.is_empty() {
+            ui.label(selected_name);
+        }
+        if let Some((_, action)) = self.sdk.catalog.find(&self.binding.value)
+            && dial
+            && action.supports("Keypad")
+            && action.supports("Encoder")
+        {
+            let mut keypad = self.binding.plugin_keypad();
+            if ui
+                .checkbox(&mut keypad, "Use keypad action on this dial")
+                .changed()
+            {
+                self.binding.set_plugin_keypad(keypad);
+            }
+        }
+        ui.label("Action settings (JSON)");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.plugin_settings_text)
+                .desired_rows(5)
+                .code_editor(),
+        );
+        if ui.button("Manage plugins").clicked() {
+            self.plugins_open = true;
+        }
+    }
+    fn plugin_manager(&mut self, ctx: &egui::Context) {
+        let mut open = self.plugins_open;
+        egui::Window::new("SDK plugins")
+            .open(&mut open)
+            .default_width(620.0)
+            .show(ctx, |ui| {
+                ui.label(self.sdk.directory().display().to_string());
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.plugin_archive)
+                            .hint_text("/path/to/plugin.streamDeckPlugin")
+                            .desired_width(420.0),
+                    );
+                    if ui.button("Install or update").clicked() {
+                        self.status = match self
+                            .sdk
+                            .install(std::path::Path::new(self.plugin_archive.trim()))
+                        {
+                            Ok(status) => status,
+                            Err(error) => error,
+                        };
+                        self.sync_sdk();
+                        self.send_frame();
+                    }
+                });
+                if ui.button("Refresh installed plugins").clicked() {
+                    self.sdk.rescan();
+                    self.sync_sdk();
+                    self.send_frame();
+                }
+                for error in &self.sdk.catalog.problems {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                let packages: Vec<_> = self
+                    .sdk
+                    .catalog
+                    .packages
+                    .iter()
+                    .map(|package| {
+                        (
+                            package.id.clone(),
+                            package.name.clone(),
+                            package.version.clone(),
+                            package.actions.len(),
+                        )
+                    })
+                    .collect();
+                if packages.is_empty() {
+                    ui.label("No compatible SDK plugins installed.");
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(380.0)
+                    .show(ui, |ui| {
+                        for (id, name, version, count) in packages {
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.strong(&name);
+                                ui.label(format!("{version} · {count} actions"));
+                                if ui.button("Restart").clicked() {
+                                    self.sdk.restart(&id);
+                                    self.sync_sdk();
+                                }
+                                if ui
+                                    .button("Remove")
+                                    .on_hover_text(
+                                        "Archive the plugin files and preserve profile settings",
+                                    )
+                                    .clicked()
+                                {
+                                    self.status = match self.sdk.uninstall(&id) {
+                                        Ok(status) => status,
+                                        Err(error) => error,
+                                    };
+                                    self.sync_sdk();
+                                    self.send_frame();
+                                }
+                            });
+                            ui.label(self.sdk.status(&id));
+                            egui::CollapsingHeader::new(format!("{name} log")).show(ui, |ui| {
+                                ui.monospace(self.sdk.log(&id));
+                            });
+                        }
+                    });
+            });
+        self.plugins_open = open;
+    }
     fn edit_audio(&mut self, ui: &mut egui::Ui) {
         let kind = self.binding.kind.clone();
         if matches!(kind.as_str(), "audio_mixer" | "audio_mixer_channel") {
@@ -2666,6 +3217,7 @@ impl Editor {
                                         | "claude_session_channel"
                                         | "media_dial"
                                         | "audio_mixer_channel"
+                                        | "plugin"
                                 ) || matches!(
                                     selected,
                                     ControlAddress::Dial {
@@ -2704,6 +3256,9 @@ impl Editor {
             && self.binding.kind != action.kind
         {
             self.binding.kind = action.kind.into();
+            if action.kind == "plugin" {
+                self.plugin_settings_text = "{}".into();
+            }
             self.binding.value = action.default.into();
         }
         if !ACTIONS.iter().any(|a| a.kind == self.binding.kind) {
@@ -2723,7 +3278,8 @@ impl Editor {
         if SystemAction::from_kind(&self.binding.kind).is_none()
             && !matches!(
                 self.binding.kind.as_str(),
-                "audio_mixer"
+                "plugin"
+                    | "audio_mixer"
                     | "audio_mixer_channel"
                     | "claude_rack"
                     | "claude_session_channel"
@@ -2767,6 +3323,7 @@ impl Editor {
             ui.text_edit_singleline(&mut self.binding.value);
         }
         self.edit_application(ui);
+        self.plugin_editor(ui);
         self.edit_audio(ui);
         self.edit_ha(ui);
         self.edit_claude(ui);
@@ -2947,6 +3504,19 @@ impl Editor {
         }
         ui.horizontal(|ui| {
             if ui.button("Apply binding").clicked() {
+                if self.binding.kind == "plugin" {
+                    let settings =
+                        serde_json::from_str::<serde_json::Value>(&self.plugin_settings_text);
+                    match settings {
+                        Ok(settings) if settings.is_object() => {
+                            self.binding.replace_settings(settings)
+                        }
+                        _ => {
+                            self.status = "Plugin settings must be a JSON object".into();
+                            return;
+                        }
+                    }
+                }
                 let result = if self.binding.kind == "audio_mixer_channel" {
                     self.workspace.assign_mixer_channel(
                         self.selected,
@@ -2978,6 +3548,14 @@ impl Editor {
                     ControlAddress::Dial { direction, .. } => direction,
                     _ => DialDirection::Press,
                 };
+                if self.binding.kind == "plugin" {
+                    if self.workspace.binding(self.selected).value != self.binding.value {
+                        self.status = "Apply the plugin binding before trying it".into();
+                    } else {
+                        self.run_control(self.selected, 1);
+                    }
+                    return;
+                }
                 let binding = if self.binding.kind == "media_dial" {
                     MediaRole::from_binding(&self.binding)
                         .unwrap_or(MediaRole::Track)
@@ -3018,6 +3596,8 @@ impl eframe::App for Editor {
                 }
             }
         }
+        self.sync_sdk();
+        self.poll_sdk(ctx);
         self.sync_mixer_owner();
         while let Ok(message) = self.status_rx.try_recv() {
             self.status = message;
@@ -3245,6 +3825,9 @@ impl eframe::App for Editor {
                     if ui.button("Import original layout").clicked() {
                         self.import_open = true;
                     }
+                    if ui.button("Plugins").clicked() {
+                        self.plugins_open = true;
+                    }
                     if ui.button("Home Assistant").clicked() {
                         self.ha_settings_open = true;
                     }
@@ -3270,6 +3853,14 @@ impl eframe::App for Editor {
                         match Workspace::open(PathBuf::from(&self.path_edit)) {
                             Ok(workspace) => {
                                 self.workspace = workspace;
+                                self.sdk = SdkHost::new(
+                                    self.workspace
+                                        .path()
+                                        .parent()
+                                        .unwrap_or(std::path::Path::new("."))
+                                        .join("plugins"),
+                                );
+                                self.plugin_preview_images.clear();
                                 self.rack = None;
                                 self.set_ha_workspace();
                                 self.inline_claude = None;
@@ -3284,6 +3875,7 @@ impl eframe::App for Editor {
                 });
             });
         self.ha_settings(ui.ctx());
+        self.plugin_manager(ui.ctx());
         self.create_dialog(ui.ctx());
         let mut import_open = self.import_open;
         let mut imported = false;

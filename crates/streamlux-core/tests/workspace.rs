@@ -239,3 +239,39 @@ fn page_mixer_binding_and_shared_settings_are_one_undoable_change() {
         settings
     );
 }
+
+#[test]
+fn sdk_settings_update_pinned_and_stacked_slots_without_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    let mut value = fixture();
+    value["profiles"][0]["pages"][0]["dial_stacks"]["0"]["layers"][1]["press"] =
+        json!({"kind":"plugin","value":"dev.test.encoder","settings":{"old":true},"future":9});
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    let key = ControlAddress::Key { column: 0, row: 0 };
+    let dial = ControlAddress::Dial {
+        index: 0,
+        direction: DialDirection::Press,
+    };
+    assert!(workspace.set_plugin_settings(key, "vendor.action", json!({"count":1})));
+    assert!(workspace.set_plugin_settings(dial, "dev.test.encoder", json!({"ticks":-2})));
+    assert!(!workspace.set_plugin_settings(dial, "wrong.action", json!({"ticks":1})));
+    assert!(workspace.set_plugin_globals("dev.test", json!({"global":7})));
+    assert!(!workspace.move_history(true).unwrap());
+    workspace.save().unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        saved["profiles"][0]["pinned"]["keys"]["0,0"]["settings"],
+        json!({"count":1})
+    );
+    assert!(
+        saved["profiles"][0]["pages"][0]["keys"]
+            .get("0,0")
+            .is_none()
+    );
+    let saved_dial = &saved["profiles"][0]["pages"][0]["dial_stacks"]["0"]["layers"][1]["press"];
+    assert_eq!(saved_dial["settings"], json!({"ticks":-2}));
+    assert_eq!(saved_dial["future"], 9);
+    assert_eq!(saved["plugin_settings"]["dev.test"], json!({"global":7}));
+}

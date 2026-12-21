@@ -139,6 +139,39 @@ impl BindingEditor {
         self.data["settings"][key] = value;
     }
 
+    pub fn settings(&self) -> Value {
+        self.data
+            .get("settings")
+            .filter(|value| self.data["kind"] == self.kind && value.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    }
+    pub fn plugin_keypad(&self) -> bool {
+        self.kind == "plugin" && self.data["dial_keypad"].as_bool() == Some(true)
+    }
+    pub fn set_plugin_keypad(&mut self, keypad: bool) {
+        if self.kind == "plugin" {
+            if self.data["kind"] != self.kind {
+                self.data = self.to_data();
+            }
+            self.data["dial_keypad"] = json!(keypad);
+        }
+    }
+    pub fn plugin_state(&self) -> usize {
+        self.data["plugin_initial_state"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(1) as usize
+    }
+    pub fn replace_settings(&mut self, settings: Value) {
+        if settings.is_object() {
+            if self.data["kind"] != self.kind {
+                self.data = self.to_data();
+            }
+            self.data["settings"] = settings;
+        }
+    }
+
     fn to_data(&self) -> Value {
         let same_kind = self.data.get("kind").and_then(Value::as_str) == Some(self.kind.as_str());
         let mut data = if same_kind {
@@ -846,6 +879,66 @@ impl Workspace {
         page[group][key] = next;
         Ok(())
     }
+    pub fn plugin_globals(&self, plugin: &str) -> Value {
+        self.data["plugin_settings"]
+            .get(plugin)
+            .filter(|value| value.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    }
+    pub fn set_plugin_globals(&mut self, plugin: &str, settings: Value) -> bool {
+        if !settings.is_object() || self.plugin_globals(plugin) == settings {
+            return false;
+        }
+        if !self.data["plugin_settings"].is_object() {
+            self.data["plugin_settings"] = json!({});
+        }
+        self.data["plugin_settings"][plugin] = settings;
+        true
+    }
+    /// SDK settings are plugin-owned runtime data. Update the original slot, including
+    /// a pinned or stacked binding, without creating an editor undo entry.
+    pub fn set_plugin_settings(
+        &mut self,
+        address: ControlAddress,
+        action: &str,
+        settings: Value,
+    ) -> bool {
+        let binding = self.binding(address);
+        if binding.kind != "plugin"
+            || binding.value != action
+            || !settings.is_object()
+            || binding.settings() == settings
+        {
+            return false;
+        }
+        let (group, key) = address.location();
+        let pinned = match address {
+            ControlAddress::Key { .. } => self.current_page()[group].get(&key).is_none(),
+            ControlAddress::Dial { index, .. } => !has_dial(self.current_page(), index),
+        };
+        let profile = &mut self.data["profiles"][self.profile];
+        let source = if pinned {
+            &mut profile["pinned"]
+        } else {
+            &mut profile["pages"][self.page]
+        };
+        if let ControlAddress::Dial { index, direction } = address
+            && let Some(stack) = source["dial_stacks"].get_mut(index.to_string())
+        {
+            let selected = stack["selected"].as_u64().unwrap_or(0) as usize;
+            let mode = match direction {
+                DialDirection::Press => "press",
+                DialDirection::Clockwise => "cw",
+                DialDirection::Counterclockwise => "ccw",
+            };
+            stack["layers"][selected][mode]["settings"] = settings;
+        } else {
+            source[group][key]["settings"] = settings;
+        }
+        true
+    }
+
     pub fn page_mixer_settings(&self) -> Value {
         self.current_page()
             .get("mixer_settings")
