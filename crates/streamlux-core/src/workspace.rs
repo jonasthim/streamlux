@@ -328,6 +328,24 @@ fn dial_binding<'a>(page: &'a Value, index: u8, address: &str) -> Option<&'a Val
     page["dials"].get(address)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginProfileSource {
+    pub plugin: String,
+    pub name: String,
+    pub device_type: u32,
+    pub readonly: bool,
+}
+impl PluginProfileSource {
+    fn matches(&self, value: &Value) -> bool {
+        value["plugin"] == self.plugin
+            && value["name"] == self.name
+            && value["device_type"] == self.device_type
+    }
+    pub(crate) fn data(&self) -> Value {
+        json!({"plugin":self.plugin,"name":self.name,"device_type":self.device_type,"readonly":self.readonly})
+    }
+}
+
 pub struct Workspace {
     path: PathBuf,
     original: Option<Vec<u8>>,
@@ -336,6 +354,8 @@ pub struct Workspace {
     page: usize,
     page_history: BTreeMap<String, Vec<String>>,
     pinned_origins: BTreeMap<(String, String), String>,
+    plugin_views: Vec<String>,
+    plugin_pages: BTreeMap<String, String>,
 }
 
 fn uuid() -> String {
@@ -367,6 +387,8 @@ impl Workspace {
             page: 0,
             page_history: BTreeMap::new(),
             pinned_origins: BTreeMap::new(),
+            plugin_views: Vec::new(),
+            plugin_pages: BTreeMap::new(),
         };
         workspace.validate()?;
         workspace.restore_selection();
@@ -415,10 +437,12 @@ impl Workspace {
         self.data = data;
         self.page_history.clear();
         self.pinned_origins.clear();
+        self.plugin_pages.clear();
         self.restore_selection();
         Ok(())
     }
     fn restore_selection(&mut self) {
+        self.plugin_views.clear();
         let id = self.data["profile_id"].as_str().unwrap_or_default();
         self.profile = self
             .profiles()
@@ -441,11 +465,20 @@ impl Workspace {
         &mut self,
         profiles: Vec<Value>,
     ) -> Result<(), WorkspaceError> {
+        let index = self.append_imported_profiles(profiles, "Import profiles")?;
+        self.select_profile(index);
+        Ok(())
+    }
+    pub(crate) fn append_imported_profiles(
+        &mut self,
+        profiles: Vec<Value>,
+        label: &str,
+    ) -> Result<usize, WorkspaceError> {
         if profiles.is_empty() {
             return Err(WorkspaceError::Invalid("No profiles to import"));
         }
         let index = self.profiles().len();
-        self.record("Import profiles");
+        self.record(label);
         for mut profile in profiles {
             let original = profile["name"]
                 .as_str()
@@ -467,8 +500,7 @@ impl Workspace {
                 .expect("validated profiles")
                 .push(profile);
         }
-        self.select_profile(index);
-        Ok(())
+        Ok(index)
     }
     pub fn path(&self) -> &Path {
         &self.path
@@ -518,8 +550,98 @@ impl Workspace {
             return;
         }
         self.page = index;
-        let id = self.current_page()["id"].clone();
-        self.data["profiles"][self.profile]["page_id"] = id;
+        if let Some(profile) = self.plugin_views.last() {
+            self.plugin_pages
+                .insert(profile.clone(), text(self.current_page(), "id"));
+        } else {
+            let id = self.current_page()["id"].clone();
+            self.data["profiles"][self.profile]["page_id"] = id;
+        }
+    }
+
+    pub fn bundled_profile_index(&self, source: &PluginProfileSource) -> Option<usize> {
+        self.profiles()
+            .iter()
+            .position(|profile| source.matches(&profile["plugin_source"]))
+    }
+    pub(crate) fn bundled_root_page(profile: &Value, page: usize) -> Option<usize> {
+        profile["pages"]
+            .as_array()?
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page["parent"].as_str().unwrap_or_default().is_empty())
+            .nth(page)
+            .map(|(index, _)| index)
+    }
+    pub fn activate_bundled_profile(
+        &mut self,
+        index: usize,
+        page: Option<usize>,
+    ) -> Result<(), WorkspaceError> {
+        let profile = self
+            .profiles()
+            .get(index)
+            .filter(|profile| {
+                profile["plugin_source"]["plugin"]
+                    .as_str()
+                    .is_some_and(|plugin| !plugin.is_empty())
+            })
+            .ok_or(WorkspaceError::Invalid("Bundled profile unavailable"))?;
+        let id = text(profile, "id");
+        let page_index = if let Some(page) = page {
+            Self::bundled_root_page(profile, page).ok_or(WorkspaceError::Invalid(
+                "Requested bundled profile page does not exist",
+            ))?
+        } else {
+            let previous = self
+                .plugin_pages
+                .get(&id)
+                .map(String::as_str)
+                .unwrap_or_else(|| profile["page_id"].as_str().unwrap_or_default());
+            profile["pages"]
+                .as_array()
+                .and_then(|pages| pages.iter().position(|page| page["id"] == previous))
+                .unwrap_or(0)
+        };
+        if let Some(position) = self.plugin_views.iter().position(|profile| profile == &id) {
+            self.plugin_views.truncate(position + 1);
+        } else {
+            self.plugin_views.push(id);
+        }
+        self.profile = index;
+        self.select_page(page_index);
+        Ok(())
+    }
+    pub fn active_bundled_plugin(&self) -> Option<&str> {
+        self.plugin_views.last()?;
+        self.current_profile()["plugin_source"]["plugin"].as_str()
+    }
+    pub fn return_from_bundled_profile(&mut self, plugin: &str) -> bool {
+        if self.active_bundled_plugin() != Some(plugin) {
+            return false;
+        }
+        self.plugin_views.pop();
+        while let Some(previous) = self.plugin_views.last() {
+            let index = self
+                .profiles()
+                .iter()
+                .position(|profile| profile["id"] == *previous);
+            if let Some(index) = index
+                && self.activate_bundled_profile(index, None).is_ok()
+            {
+                return true;
+            }
+            self.plugin_views.pop();
+        }
+        self.restore_selection();
+        true
+    }
+    pub fn clear_bundled_profiles(&mut self) -> bool {
+        if self.plugin_views.is_empty() {
+            return false;
+        }
+        self.restore_selection();
+        true
     }
     pub fn navigate(&mut self, kind: &str, value: &str) -> Result<bool, WorkspaceError> {
         const PINNED_PARENT: &str = "streamlux-pinned-keys";
@@ -791,7 +913,17 @@ impl Workspace {
     }
 
     pub fn layout(&self) -> DeckLayout {
-        let profile = self.current_profile();
+        Self::profile_layout(self.current_profile())
+    }
+    pub fn device_layout(&self) -> DeckLayout {
+        let base = self
+            .profiles()
+            .iter()
+            .find(|profile| profile["id"] == self.data["profile_id"])
+            .unwrap_or(self.current_profile());
+        Self::profile_layout(base)
+    }
+    fn profile_layout(profile: &Value) -> DeckLayout {
         let name = profile["preview_model"]
             .as_str()
             .filter(|v| !v.is_empty())

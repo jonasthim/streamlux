@@ -4,15 +4,16 @@ use base64::Engine as _;
 use image::{ImageReader, RgbImage};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 use streamlux_core::{BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection};
 use streamlux_platform::{
+    applications::RunningApps,
     sdk_inspector::{self, Inspector},
-    sdk_package::{Catalog, Package, StagedPackage},
+    sdk_package::{BundledProfile, Catalog, Package, StagedPackage},
     sdk_resources,
     sdk_transport::{Event, Runtime, View, registration_info},
 };
@@ -196,6 +197,11 @@ pub enum Update {
         plugin: String,
         settings: Value,
     },
+    SwitchProfile {
+        plugin: String,
+        profile: Option<BundledProfile>,
+        page: Option<usize>,
+    },
     Status(String),
     Feedback,
 }
@@ -203,6 +209,7 @@ struct Session {
     runtime: Runtime,
     view: View,
     connected: bool,
+    monitored: BTreeSet<String>,
     receiver: mpsc::Receiver<Event>,
 }
 struct InspectorSession {
@@ -235,9 +242,9 @@ pub struct Host {
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
-pub fn device(id: &str, layout: &DeckLayout) -> Value {
+pub fn device_type(layout: &DeckLayout) -> u32 {
     let name = layout.name.to_lowercase();
-    let kind = if name.contains("+ xl") || name.contains("plus xl") {
+    if name.contains("+ xl") || name.contains("plus xl") {
         13
     } else if name.contains("studio") {
         10
@@ -247,6 +254,16 @@ pub fn device(id: &str, layout: &DeckLayout) -> Value {
         9
     } else if name.contains("pedal") {
         5
+    } else if name.contains("mobile") {
+        3
+    } else if name.contains("scuf") {
+        8
+    } else if name.contains("gkeys") {
+        4
+    } else if name.contains("voyager") {
+        6
+    } else if name.contains("virtual stream deck") {
+        11
     } else if name.contains("mini") {
         1
     } else if name.contains("xl") {
@@ -255,8 +272,10 @@ pub fn device(id: &str, layout: &DeckLayout) -> Value {
         7
     } else {
         0
-    };
-    json!({"id":id,"name":layout.name,"type":kind,"size":{"columns":layout.columns,"rows":layout.rows}})
+    }
+}
+pub fn device(id: &str, layout: &DeckLayout) -> Value {
+    json!({"id":id,"name":layout.name,"type":device_type(layout),"size":{"columns":layout.columns,"rows":layout.rows}})
 }
 impl Host {
     pub fn new(directory: PathBuf) -> Self {
@@ -389,7 +408,7 @@ impl Host {
         self.sessions.remove(id);
         self.failures.remove(id);
     }
-    pub fn install(&mut self, path: &Path) -> Result<String> {
+    pub fn install(&mut self, path: &Path) -> Result<(Package, bool)> {
         let staged = StagedPackage::extract(path, &self.directory)?;
         let previous = self
             .catalog
@@ -413,13 +432,12 @@ impl Host {
             return Err("Another plugin already owns one of these action UUIDs".into());
         }
         let id = staged.package.id.clone();
-        let name = staged.package.name.clone();
         self.restart(&id);
         self.slots.retain(|slot| slot.plugin != id);
         self.retired.retain(|slot| slot.plugin != id);
-        staged.install(previous.as_ref())?;
+        let package = staged.install(previous.as_ref())?;
         self.catalog = Catalog::scan(&self.directory);
-        Ok(format!("{name} installed"))
+        Ok((package, previous.is_none()))
     }
     pub fn uninstall(&mut self, id: &str) -> Result<String> {
         let package = self
@@ -636,6 +654,7 @@ impl Host {
                         runtime,
                         view,
                         connected: false,
+                        monitored: BTreeSet::new(),
                         receiver,
                     },
                 );
@@ -793,6 +812,56 @@ impl Host {
         if lines.len() > 64 {
             lines.pop_front();
         }
+    }
+    pub fn watches_applications(&self) -> bool {
+        self.catalog.packages.iter().any(|package| {
+            !package.monitored_applications.is_empty()
+                && self
+                    .sessions
+                    .get(&package.id)
+                    .is_some_and(|session| session.connected)
+        })
+    }
+    pub fn monitor_applications(&mut self, snapshot: &RunningApps) -> Result<()> {
+        let mut failure = None;
+        for package in &self.catalog.packages {
+            if package.monitored_applications.is_empty() {
+                continue;
+            }
+            let Some(session) = self
+                .sessions
+                .get_mut(&package.id)
+                .filter(|session| session.connected)
+            else {
+                continue;
+            };
+            let active = package.monitored_applications.running(snapshot);
+            let terminated: Vec<_> = session.monitored.difference(&active).cloned().collect();
+            let launched: Vec<_> = active.difference(&session.monitored).cloned().collect();
+            for name in terminated {
+                match session
+                    .runtime
+                    .send(json!({"event":"applicationDidTerminate","payload":{"application":name}}))
+                {
+                    Ok(()) => {
+                        session.monitored.remove(&name);
+                    }
+                    Err(error) => failure = Some(error),
+                }
+            }
+            for name in launched {
+                match session
+                    .runtime
+                    .send(json!({"event":"applicationDidLaunch","payload":{"application":name}}))
+                {
+                    Ok(()) => {
+                        session.monitored.insert(name);
+                    }
+                    Err(error) => failure = Some(error),
+                }
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
     pub fn poll(&mut self) -> Vec<Update> {
         self.retired.retain(|slot| Instant::now() < slot.expires);
@@ -1072,6 +1141,69 @@ impl Host {
                 });
                 self.inspector_send(id, None, self.global_packet(id, None));
             }
+            return Ok(());
+        }
+        if event == "switchToProfile" {
+            let device = text(&body, "device").ok_or("Missing SDK profile destination device")?;
+            let session = self.sessions.get(id).ok_or("Plugin session unavailable")?;
+            let current = self
+                .devices
+                .iter()
+                .find(|entry| entry["id"] == device)
+                .filter(|_| {
+                    session
+                        .view
+                        .devices
+                        .iter()
+                        .any(|entry| entry["id"] == device)
+                })
+                .ok_or("SDK profile destination device is unavailable")?;
+            let device_type = current["type"]
+                .as_u64()
+                .ok_or("Invalid SDK destination device")?;
+            let page = payload
+                .get("page")
+                .filter(|value| !value.is_null())
+                .map(|page| {
+                    page.as_u64()
+                        .and_then(|page| usize::try_from(page).ok())
+                        .ok_or("Expected a zero-based bundled profile page")
+                })
+                .transpose()?;
+            let profile = if let Some(name) =
+                payload.get("profile").filter(|value| !value.is_null())
+            {
+                let name = name
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .ok_or("Expected a bundled profile name")?;
+                let package = self
+                    .catalog
+                    .packages
+                    .iter()
+                    .find(|package| package.id == id)
+                    .ok_or("Plugin package unavailable")?;
+                Some(
+                    package
+                        .profiles
+                        .iter()
+                        .find(|profile| {
+                            profile.name == name && u64::from(profile.device_type) == device_type
+                        })
+                        .cloned()
+                        .ok_or("This plugin has no matching bundled profile for the active deck")?,
+                )
+            } else {
+                if page.is_some() {
+                    return Err("A page requires a bundled profile name".into());
+                }
+                None
+            };
+            changes.push(Update::SwitchProfile {
+                plugin: id.into(),
+                profile,
+                page,
+            });
             return Ok(());
         }
         let resource_directory = self.resource_directory();

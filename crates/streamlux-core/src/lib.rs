@@ -2,11 +2,11 @@ mod classic;
 pub use classic::import_classic;
 mod profile_import;
 mod workspace;
-pub use profile_import::import_profile;
+pub use profile_import::{import_bundled_profile, import_profile};
 
 pub use workspace::{
-    BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, Workspace,
-    WorkspaceError,
+    BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, PluginProfileSource,
+    Workspace, WorkspaceError,
 };
 
 mod backup;

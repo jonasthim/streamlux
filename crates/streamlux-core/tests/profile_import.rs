@@ -140,3 +140,91 @@ fn streamcontroller_combined_and_hold_actions_become_native_trees() {
     assert_eq!(key["steps"][2]["value"], pages[1]["id"]);
     assert_eq!(pages[0]["keys"]["1,0"]["kind"], "unavailable");
 }
+
+#[test]
+fn bundled_profiles_preserve_base_selection_and_remember_transient_pages() {
+    use streamlux_core::{
+        BindingEditor, ControlAddress, PluginProfileSource, import_bundled_profile,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("bundled.streamDeckProfile");
+    let root = "Profiles/11111111-1111-1111-1111-111111111111.sdProfile";
+    let first = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    let second = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    archive(
+        &path,
+        &[
+            (
+                &format!("{root}/manifest.json"),
+                bytes(json!({"Name":"Bundled","Device":{"Model":"20GBD9901"},
+            "Pages":{"Pages":[first,second],"Current":first,"Default":first}})),
+            ),
+            (
+                &format!("{root}/Profiles/{first}/manifest.json"),
+                bytes(json!({"Name":"One","Controllers":[{"Type":"Keypad","Actions":{}}]})),
+            ),
+            (
+                &format!("{root}/Profiles/{second}/manifest.json"),
+                bytes(
+                    json!({"Name":"Two","Controllers":[{"Type":"Keypad","Actions":{"0,0":{"UUID":"dev.test.action","Settings":{"n":2}}}}]}),
+                ),
+            ),
+        ],
+    );
+    let workspace_path = temp.path().join("workspace.json");
+    let mut workspace = Workspace::open(workspace_path.clone()).unwrap();
+    workspace.create_page("Base page").unwrap();
+    let base_id = workspace.profiles()[0]["id"].clone();
+    let base_page = workspace.pages()[workspace.active_page()]["id"].clone();
+    let source = PluginProfileSource {
+        plugin: "dev.test".into(),
+        name: "bundled".into(),
+        device_type: 7,
+        readonly: true,
+    };
+    assert!(import_bundled_profile(&mut workspace, &path, &source, Some(2)).is_err());
+    assert_eq!(workspace.profiles().len(), 1);
+    let (index, imported) =
+        import_bundled_profile(&mut workspace, &path, &source, Some(1)).unwrap();
+    assert!(imported);
+    assert_eq!(workspace.profile_name(), "Default");
+    assert_eq!(workspace.page_name(), "Base page");
+    assert_eq!(
+        import_bundled_profile(&mut workspace, &path, &source, None).unwrap(),
+        (index, false)
+    );
+    workspace.activate_bundled_profile(index, Some(1)).unwrap();
+    let key = ControlAddress::Key { column: 0, row: 0 };
+    assert_eq!(workspace.binding(key).value, "dev.test.action");
+    assert!(
+        workspace
+            .assign(key, &BindingEditor::new("mute", "", ""))
+            .is_err()
+    );
+    assert!(!workspace.return_from_bundled_profile("dev.other"));
+    workspace.save().unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&workspace_path).unwrap()).unwrap();
+    assert_eq!(saved["profile_id"], base_id);
+    assert_eq!(saved["profiles"][0]["page_id"], base_page);
+    let source_two = PluginProfileSource {
+        plugin: "dev.other".into(),
+        name: "second bundle".into(),
+        ..source.clone()
+    };
+    let (second_index, _) =
+        import_bundled_profile(&mut workspace, &path, &source_two, None).unwrap();
+    workspace
+        .activate_bundled_profile(second_index, Some(0))
+        .unwrap();
+    assert!(workspace.return_from_bundled_profile("dev.other"));
+    assert_eq!(workspace.binding(key).value, "dev.test.action");
+    assert!(workspace.return_from_bundled_profile("dev.test"));
+    assert_eq!(workspace.page_name(), "Base page");
+    workspace.activate_bundled_profile(index, None).unwrap();
+    assert_eq!(workspace.binding(key).value, "dev.test.action");
+    workspace.clear_bundled_profiles();
+    assert_eq!(workspace.page_name(), "Base page");
+    let reopened = Workspace::open(workspace_path).unwrap();
+    assert_eq!(reopened.page_name(), "Base page");
+    assert_eq!(reopened.bundled_profile_index(&source), Some(index));
+}

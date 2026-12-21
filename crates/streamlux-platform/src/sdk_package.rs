@@ -42,6 +42,145 @@ impl Action {
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitoredApplications {
+    pub linux: BTreeSet<String>,
+    pub windows: BTreeSet<String>,
+}
+impl MonitoredApplications {
+    fn from_manifest(manifest: &Value) -> Self {
+        let names = |platform: &str| {
+            manifest["ApplicationsToMonitor"][platform]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|name| {
+                    !name.trim().is_empty()
+                        && name.len() <= 255
+                        && !name.contains(['/', '\\', '\0'])
+                })
+                .map(str::to_owned)
+                .collect()
+        };
+        Self {
+            linux: names("linux"),
+            windows: names("windows"),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.linux.is_empty() && self.windows.is_empty()
+    }
+    pub fn running(&self, snapshot: &applications::RunningApps) -> BTreeSet<String> {
+        let mut active: BTreeSet<_> = self.linux.intersection(&snapshot.native).cloned().collect();
+        if !self.windows.is_empty() {
+            let native: BTreeSet<_> = snapshot
+                .native
+                .iter()
+                .map(|name| name.to_lowercase())
+                .collect();
+            for name in &self.windows {
+                let executable = name.to_lowercase();
+                let stem = executable.strip_suffix(".exe").unwrap_or(&executable);
+                if snapshot.wine.contains(&executable)
+                    || native.contains(&executable)
+                    || native.contains(stem)
+                    || (executable == "obs64.exe" && native.contains("obs"))
+                {
+                    active.insert(name.clone());
+                }
+            }
+        }
+        active
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundledProfile {
+    pub name: String,
+    pub device_type: u32,
+    pub readonly: bool,
+    pub auto_install: bool,
+    pub auto_switch: bool,
+}
+impl BundledProfile {
+    fn from_manifest(manifest: &Value) -> Result<Vec<Self>> {
+        let Some(entries) = manifest.get("Profiles").filter(|value| !value.is_null()) else {
+            return Ok(Vec::new());
+        };
+        let entries = entries
+            .as_array()
+            .ok_or("Plugin Profiles must be an array")?;
+        if entries.len() > MAX_ENTRIES {
+            return Err("Too many bundled profiles".into());
+        }
+        let mut profiles = Vec::new();
+        let mut seen = BTreeSet::new();
+        for entry in entries {
+            let name = entry["Name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .ok_or("Bundle profile name is missing")?;
+            relative_path(&name.replace('\\', "/"))?;
+            let device_type = entry["DeviceType"]
+                .as_u64()
+                .and_then(|kind| u32::try_from(kind).ok())
+                .ok_or("Bundled profile device type is invalid")?;
+            if !seen.insert((name, device_type)) {
+                return Err("Duplicate bundled profile declaration".into());
+            }
+            profiles.push(Self {
+                name: name.into(),
+                device_type,
+                readonly: entry["Readonly"].as_bool() == Some(true)
+                    || entry["ReadOnly"].as_bool() == Some(true),
+                auto_install: entry["AutoInstall"].as_bool() != Some(false),
+                auto_switch: entry["DontAutoSwitchWhenInstalled"].as_bool() != Some(true),
+            });
+        }
+        Ok(profiles)
+    }
+    /// Resolve the declared archive within the package, accepting extension case differences.
+    pub fn path(&self, package: &Package) -> Result<PathBuf> {
+        let reference = format!("{}.streamDeckProfile", self.name.replace('\\', "/"));
+        let path = relative_path(&reference)?;
+        let target = contained_path(&package.root, &reference).or_else(|_| {
+            let parent = path.parent().ok_or("Bundled profile path is missing")?;
+            let directory = if parent.as_os_str().is_empty() {
+                package.root.clone()
+            } else {
+                contained_path(&package.root, parent.to_str().ok_or("Invalid bundle path")?)?
+            };
+            let mut candidates = fs::read_dir(directory)
+                .map_err(report)?
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| {
+                    entry.path().file_stem() == path.file_stem()
+                        && entry
+                            .path()
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("streamDeckProfile"))
+                });
+            let candidate = candidates
+                .next()
+                .ok_or("Bundled profile archive is missing")?;
+            if candidates.next().is_some() {
+                return Err("Ambiguous bundled profile archive".into());
+            }
+            let relative = parent.join(candidate.file_name());
+            contained_path(
+                &package.root,
+                relative.to_str().ok_or("Invalid bundle path")?,
+            )
+        })?;
+        let info = target.metadata().map_err(report)?;
+        if !info.is_file() || info.len() > MAX_ARCHIVE {
+            return Err("Bundled profile archive is invalid or too large".into());
+        }
+        Ok(target)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
     pub root: PathBuf,
     pub entry: PathBuf,
@@ -50,6 +189,8 @@ pub struct Package {
     pub version: String,
     pub category: String,
     pub actions: Vec<Action>,
+    pub profiles: Vec<BundledProfile>,
+    pub monitored_applications: MonitoredApplications,
     pub manifest: Value,
     pub node_major: Option<u32>,
 }
@@ -200,6 +341,8 @@ impl Package {
             root,
             entry,
             actions,
+            profiles: BundledProfile::from_manifest(&manifest)?,
+            monitored_applications: MonitoredApplications::from_manifest(&manifest),
             manifest,
             node_major,
         })
@@ -623,5 +766,51 @@ mod tests {
         let removed = archive_installed(&directory, &updated).unwrap();
         assert_eq!(Package::load(&removed).unwrap().version, "2.0");
         assert!(Catalog::scan(&directory).packages.is_empty());
+    }
+    #[test]
+    fn bundled_profiles_and_monitored_names_are_confined_and_compatible() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("dev.streamlux.fixture.sdPlugin");
+        fs::create_dir_all(root.join("bundles")).unwrap();
+        fs::write(root.join("plugin.mjs"), "").unwrap();
+        fs::write(root.join("bundles/Panel.STREAMDECKPROFILE"), b"fixture").unwrap();
+        let mut data = manifest("1.0");
+        data["Profiles"] = json!([{"Name":"bundles\\Panel","DeviceType":7,"ReadOnly":true,"AutoInstall":false,"DontAutoSwitchWhenInstalled":true}]);
+        data["ApplicationsToMonitor"] = json!({"linux":["obs","valid","bad/name","valid"],"windows":["OBS64.exe","Example.exe","WineApp.exe","bad\\name"]});
+        fs::write(root.join("manifest.json"), data.to_string()).unwrap();
+        let package = Package::load(&root).unwrap();
+        let profile = &package.profiles[0];
+        assert_eq!(
+            profile.path(&package).unwrap(),
+            root.join("bundles/Panel.STREAMDECKPROFILE")
+                .canonicalize()
+                .unwrap()
+        );
+        assert!(profile.readonly && !profile.auto_install && !profile.auto_switch);
+        let snapshot = applications::RunningApps {
+            native: BTreeSet::from(["obs".into(), "example".into(), "valid".into()]),
+            wine: BTreeSet::from(["wineapp.exe".into()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            package.monitored_applications.running(&snapshot),
+            BTreeSet::from([
+                "obs".into(),
+                "valid".into(),
+                "OBS64.exe".into(),
+                "Example.exe".into(),
+                "WineApp.exe".into()
+            ])
+        );
+        let outside = temp.path().join("outside.streamDeckProfile");
+        fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("bundles/Outside.streamDeckProfile"))
+            .unwrap();
+        let mut escaped = profile.clone();
+        escaped.name = "bundles/Outside".into();
+        assert!(escaped.path(&package).is_err());
+        data["Profiles"][0]["Name"] = json!("../outside");
+        fs::write(root.join("manifest.json"), data.to_string()).unwrap();
+        assert!(Package::load(&root).is_err());
     }
 }

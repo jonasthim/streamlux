@@ -38,6 +38,7 @@ use streamlux_platform::{
     claude::{Inventory as ClaudeInventory, usage as claude_usage},
     home_assistant::{ConnectionConfig, matching_room},
     media::{MediaPlayer, select_player},
+    sdk_package::{BundledProfile, Package},
     system::Action as SystemAction,
 };
 use streamlux_protocol::{
@@ -365,16 +366,20 @@ impl Editor {
             self.runtime = None;
             self.ready = false;
             self.rack = None;
+            self.workspace.clear_bundled_profiles();
             self.sync_mixer_owner();
             self.media_scrubs.clear();
             self.held_gesture.clear();
             self.held_power.clear();
-            self.sync_inline_controls();
+            self.refresh_selection();
             self.status = "Disconnected".into();
             return;
         }
         if let Some(deck) = self.devices.get(self.device_index) {
             self.runtime = Some(Runtime::connect(deck.clone()));
+            if self.workspace.clear_bundled_profiles() {
+                self.refresh_selection();
+            }
             self.status = "Opening USB device…".into();
         }
     }
@@ -390,7 +395,7 @@ impl Editor {
                 dials: spec.encoders,
             };
         }
-        self.workspace.layout()
+        self.workspace.device_layout()
     }
     fn begin_create(&mut self, kind: CreateKind) {
         self.create_dialog = Some(CreateDialog {
@@ -1454,11 +1459,14 @@ impl Editor {
         let active = self.ready || self.preview;
         let layout = self.active_layout();
         let device = if active {
-            let id = self
-                .devices
-                .get(self.device_index)
-                .and_then(|deck| deck.serial.clone())
-                .unwrap_or_else(|| "streamlux-virtual".into());
+            let id = if self.ready {
+                self.devices
+                    .get(self.device_index)
+                    .and_then(|deck| deck.serial.clone())
+                    .unwrap_or_else(|| "streamlux-usb".into())
+            } else {
+                "streamlux-virtual".into()
+            };
             Some(sdk_host::device(&id, &layout))
         } else {
             None
@@ -1578,6 +1586,132 @@ impl Editor {
         }
         binding
     }
+    fn load_sdk_profile(
+        &mut self,
+        package: &Package,
+        profile: &BundledProfile,
+        page: Option<usize>,
+    ) -> Result<(usize, bool), String> {
+        let source = streamlux_core::PluginProfileSource {
+            plugin: package.id.clone(),
+            name: profile.name.clone(),
+            device_type: profile.device_type,
+            readonly: profile.readonly,
+        };
+        if let Some(index) = self.workspace.bundled_profile_index(&source) {
+            return Ok((index, false));
+        }
+        let path = profile.path(package)?;
+        streamlux_core::import_bundled_profile(&mut self.workspace, &path, &source, page)
+            .map_err(|error| error.to_string())
+    }
+    fn switch_sdk_profile(
+        &mut self,
+        plugin: &str,
+        profile: Option<BundledProfile>,
+        page: Option<usize>,
+    ) -> Result<String, String> {
+        let Some(profile) = profile else {
+            if self.workspace.return_from_bundled_profile(plugin) {
+                self.rack = None;
+                self.refresh_selection();
+                return Ok("Returned to previous profile".into());
+            }
+            return Ok("No active bundled profile for this plugin".into());
+        };
+        if sdk_host::device_type(&self.active_layout()) != profile.device_type {
+            return Err("Bundled profile does not match the active deck".into());
+        }
+        let package = self
+            .sdk
+            .catalog
+            .packages
+            .iter()
+            .find(|package| package.id == plugin)
+            .cloned()
+            .ok_or("Plugin package unavailable")?;
+        let (index, imported) = self.load_sdk_profile(&package, &profile, page)?;
+        if imported {
+            self.workspace.save().map_err(|error| error.to_string())?;
+        }
+        self.workspace
+            .activate_bundled_profile(index, page)
+            .map_err(|error| error.to_string())?;
+        self.rack = None;
+        self.refresh_selection();
+        Ok(format!(
+            "{} · {}",
+            self.workspace.profile_name(),
+            self.workspace.page_name()
+        ))
+    }
+    fn install_sdk_profiles(
+        &mut self,
+        package: &Package,
+        first_install: bool,
+    ) -> Result<String, String> {
+        let device_type = sdk_host::device_type(&self.active_layout());
+        let mut imported = 0;
+        let mut switch = None;
+        let mut errors = Vec::new();
+        for profile in package
+            .profiles
+            .iter()
+            .filter(|profile| profile.auto_install)
+        {
+            match self.load_sdk_profile(package, profile, None) {
+                Ok((index, true)) => {
+                    imported += 1;
+                    if first_install
+                        && switch.is_none()
+                        && profile.auto_switch
+                        && profile.device_type == device_type
+                    {
+                        switch = Some(index);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => errors.push(format!("{}: {error}", profile.name)),
+            }
+        }
+        if imported > 0 {
+            self.workspace.save().map_err(|error| error.to_string())?;
+            if let Some(index) = switch {
+                self.workspace
+                    .activate_bundled_profile(index, None)
+                    .map_err(|error| error.to_string())?;
+                self.rack = None;
+                self.refresh_selection();
+            }
+        }
+        let mut message = format!(
+            "{} installed · {imported} bundled profile(s) imported",
+            package.name
+        );
+        if !errors.is_empty() {
+            message.push_str(&format!(" · {}", errors.join("; ")));
+        }
+        Ok(message)
+    }
+    fn reconcile_sdk_profile(&mut self) {
+        let mut changed = false;
+        while let Some(plugin) = self.workspace.active_bundled_plugin().map(str::to_owned) {
+            if self
+                .sdk
+                .catalog
+                .packages
+                .iter()
+                .any(|package| package.id == plugin)
+            {
+                break;
+            }
+            changed |= self.workspace.return_from_bundled_profile(&plugin);
+        }
+        if changed {
+            self.rack = None;
+            self.refresh_selection();
+        }
+    }
     fn poll_sdk(&mut self, ctx: &egui::Context) {
         let mut changed = false;
         let updates = self.sdk.poll();
@@ -1664,6 +1798,15 @@ impl Editor {
                 }
                 SdkUpdate::Globals { plugin, settings } => {
                     save |= self.workspace.set_plugin_globals(&plugin, settings)
+                }
+                SdkUpdate::SwitchProfile {
+                    plugin,
+                    profile,
+                    page,
+                } => {
+                    self.status = self
+                        .switch_sdk_profile(&plugin, profile, page)
+                        .unwrap_or_else(|error| error)
                 }
                 SdkUpdate::Status(message) => self.status = message,
                 SdkUpdate::Feedback => changed = true,
@@ -3040,7 +3183,9 @@ impl Editor {
                             .sdk
                             .install(std::path::Path::new(self.plugin_archive.trim()))
                         {
-                            Ok(status) => status,
+                            Ok((package, first_install)) => self
+                                .install_sdk_profiles(&package, first_install)
+                                .unwrap_or_else(|error| error),
                             Err(error) => error,
                         };
                         self.sync_sdk();
@@ -3052,6 +3197,7 @@ impl Editor {
                 }
                 if ui.button("Refresh installed plugins").clicked() {
                     self.sdk.rescan();
+                    self.reconcile_sdk_profile();
                     self.sync_sdk();
                     self.send_frame();
                 }
@@ -3098,6 +3244,7 @@ impl Editor {
                                         Ok(status) => status,
                                         Err(error) => error,
                                     };
+                                    self.reconcile_sdk_profile();
                                     self.sync_sdk();
                                     self.send_frame();
                                 }
@@ -4143,6 +4290,9 @@ impl eframe::App for Editor {
                     self.ready = false;
                     self.runtime = None;
                     self.rack = None;
+                    if self.workspace.clear_bundled_profiles() {
+                        self.refresh_selection();
+                    }
                     self.sync_mixer_owner();
                     self.media_scrubs.clear();
                     self.held_gesture.clear();
@@ -4170,9 +4320,13 @@ impl eframe::App for Editor {
                     self.app_catalog = catalog;
                     apps_changed = true;
                 }
-                application_worker::Event::Running(running) => {
+                application_worker::Event::Snapshot(snapshot) => {
+                    let running = self.app_catalog.running(&snapshot);
+                    apps_changed |= self.running_apps != running;
                     self.running_apps = running;
-                    apps_changed = true;
+                    if let Err(error) = self.sdk.monitor_applications(&snapshot) {
+                        self.status = error;
+                    }
                 }
                 application_worker::Event::Status(status) => self.status = status,
             }
@@ -4203,7 +4357,8 @@ impl eframe::App for Editor {
                     "app" | "close_app"
                 )
             });
-        self.applications.watch(watch_apps);
+        self.applications
+            .watch(watch_apps || self.sdk.watches_applications());
         let mut system_changed = false;
         for event in self.system.events() {
             system_changed |= self.awake != event.awake;
@@ -4604,6 +4759,17 @@ impl eframe::App for Editor {
                         ui.separator();
                         ui.horizontal(|ui| {
                             ui.heading("Profiles");
+                            if let Some(plugin) =
+                                self.workspace.active_bundled_plugin().map(str::to_owned)
+                            {
+                                ui.label("Bundled plugin profile");
+                                if ui.button("Return to previous profile").clicked() {
+                                    self.workspace.return_from_bundled_profile(&plugin);
+                                    self.rack = None;
+                                    self.refresh_selection();
+                                }
+                            }
+
                             if ui.small_button("+").on_hover_text("New profile").clicked() {
                                 self.begin_create(CreateKind::Profile);
                             }
@@ -4933,6 +5099,228 @@ socket.addEventListener('message',ev=>{
                 .unwrap()
                 .setting("pressed"),
             Some(&json!(true))
+        );
+    }
+    #[test]
+    #[ignore = "requires Node.js 22+ and an isolated desktop session"]
+    fn private_virtual_editor_sdk_profiles_and_monitoring() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.json");
+        let plugin = temp.path().join("plugins/dev.streamlux.profiles.sdPlugin");
+        let bundles = plugin.join("bundles");
+        fs::create_dir_all(&bundles).unwrap();
+        let action = "dev.streamlux.profiles.key";
+        let watch = format!("streamlux-sdk-watch-{}", uuid::Uuid::new_v4().simple());
+        fs::write(
+            plugin.join("manifest.json"),
+            json!({
+                "UUID":"dev.streamlux.profiles","Name":"Profile fixture","Version":"1.0.0","CodePath":"plugin.mjs","Nodejs":{"Version":"22"},"SDKVersion":3,"Software":{"MinimumVersion":"7.1"},
+                "Actions":[{"UUID":action,"Name":"Profile switch"}],
+                "ApplicationsToMonitor":{"linux":[watch.clone()],"windows":["obs64.exe"]},
+                "Profiles":[
+                    {"Name":"bundles/Auto","DeviceType":7,"Readonly":true},
+                    {"Name":"bundles/Lazy","DeviceType":7,"AutoInstall":false,"Readonly":true},
+                    {"Name":"bundles/Mismatch","DeviceType":0,"AutoInstall":false}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(plugin.join("plugin.mjs"),r#"
+import {appendFileSync} from 'node:fs';
+const arg=key=>process.argv[process.argv.indexOf(key)+1];
+const socket=new WebSocket('ws://127.0.0.1:'+arg('-port'));
+const send=body=>socket.send(JSON.stringify(body));
+socket.addEventListener('open',()=>send({event:arg('-registerEvent'),uuid:arg('-pluginUUID')}));
+socket.addEventListener('message',ev=>{
+ const body=JSON.parse(ev.data);
+ appendFileSync(new URL('events.jsonl',import.meta.url),JSON.stringify(body)+'\n');
+ if(body.event!=='keyDown')return;
+ const mode=body.payload.settings.mode;
+ const payload=mode==='return'?{}:mode==='switch'?{profile:'bundles/Lazy',page:1}:
+ mode==='reenter'?{profile:'bundles/Lazy'}:mode==='bad-page'?{profile:'bundles/Lazy',page:99}:
+ mode==='mismatch'?{profile:'bundles/Mismatch'}:mode==='bad-target'?{profile:'bundles/Lazy'}:{profile:'Base'};
+ send({event:'switchToProfile',context:body.context,device:mode==='bad-target'?'unknown-device':body.device,payload});
+});
+"#).unwrap();
+        // Optional installed official npm SDK exercises the same fixture without a
+        // dependency on the SDK in the Rust application or its normal tests.
+        if let Some(modules) = std::env::var_os("STREAMLUX_TEST_NODE_MODULES") {
+            std::os::unix::fs::symlink(modules, plugin.join("node_modules")).unwrap();
+            fs::write(plugin.join("plugin.mjs"), r#"
+import streamDeck, {SingletonAction} from '@elgato/streamdeck';
+import {appendFileSync} from 'node:fs';
+const log = (event, ev) => appendFileSync(new URL('events.jsonl',import.meta.url),
+ JSON.stringify({event,payload:{application:ev.application}})+'\n');
+class Key extends SingletonAction {
+ manifestId='dev.streamlux.profiles.key';
+ onKeyDown(ev) {
+  const mode=ev.payload.settings.mode;
+  const device=mode==='bad-target'?'unknown-device':ev.action.device.id;
+  const profile=mode==='return'?undefined:mode==='switch'||mode==='reenter'||mode==='bad-page'||mode==='bad-target'?'bundles/Lazy':mode==='mismatch'?'bundles/Mismatch':'Base';
+  const page=mode==='switch'?1:mode==='bad-page'?99:undefined;
+  return streamDeck.profiles.switchToProfile(device,profile,page);
+ }
+}
+streamDeck.actions.registerAction(new Key());
+streamDeck.system.onApplicationDidLaunch(ev=>log('applicationDidLaunch',ev));
+streamDeck.system.onApplicationDidTerminate(ev=>log('applicationDidTerminate',ev));
+await streamDeck.connect();
+"#).unwrap();
+        }
+        let binding = |mode: &str| {
+            json!({"kind":"plugin","value":action,
+            "settings":{"mode":mode},"plugin_source":{"UUID":"dev.streamlux.profiles","Name":"Fixture","Version":"1.0"}})
+        };
+        let bundle_path = temp.path().join("bundle-workspace.json");
+        fs::write(&bundle_path,json!({"version":1,"profile_id":"bundle","profiles":[{"id":"bundle","name":"Panel",
+            "preview_model":"Stream Deck +","page_id":"first","pages":[
+                {"id":"first","name":"First","parent":"","keys":{"0,0":binding("return")},"dials":{}},
+                {"id":"second","name":"Second","parent":"","keys":{"0,0":binding("return"),"1,0":{"kind":"mute"}},"dials":{}}
+            ]}]}).to_string()).unwrap();
+        let bundle_workspace = Workspace::open(bundle_path).unwrap();
+        let plan =
+            streamlux_core::prepare_elgato_export(&bundle_workspace, &BTreeMap::new()).unwrap();
+        assert!(plan.omissions.is_empty(), "{:?}", plan.omissions);
+        let auto = bundles.join("Auto.STREAMDECKPROFILE");
+        plan.save(&bundle_workspace, &auto, false).unwrap();
+        fs::copy(&auto, bundles.join("Lazy.streamDeckProfile")).unwrap();
+        fs::write(&path,json!({"version":1,"profile_id":"base","undo":[],"redo":[],"profiles":[{"id":"base","name":"Base",
+            "preview_model":"Stream Deck +","page_id":"home","pages":[{"id":"home","name":"Home","parent":"","keys":{
+                "0,0":binding("switch"),"1,0":binding("reenter"),"2,0":binding("bad-page"),"3,0":binding("undeclared"),
+                "0,1":binding("bad-target"),"1,1":binding("mismatch")},"dials":{}}]}]}).to_string()).unwrap();
+        let mut editor = Editor::new(path.clone(), true).unwrap();
+        let package = editor.sdk.catalog.packages.first().unwrap().clone();
+        assert_eq!(package.profiles.len(), 3);
+        editor.install_sdk_profiles(&package, true).unwrap();
+        assert_eq!(editor.workspace.profiles().len(), 2);
+        assert_eq!(
+            editor.workspace.active_bundled_plugin(),
+            Some(package.id.as_str())
+        );
+        assert_eq!(
+            editor.workspace.profiles()[editor.workspace.active_profile()]["plugin_source"]["name"],
+            "bundles/Auto"
+        );
+        assert_eq!(
+            Workspace::open(path.clone()).unwrap().profile_name(),
+            "Base"
+        );
+        let ctx = egui::Context::default();
+        let key = |column, row| ControlAddress::Key { column, row };
+        let read = || {
+            fs::read_to_string(plugin.join("events.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let pump = |editor: &mut Editor, condition: &dyn Fn(&Editor) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                editor.poll_sdk(&ctx);
+                if condition(editor) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!(
+                "fixture timed out: {} {:?} {}",
+                editor.status,
+                read(),
+                editor.sdk.log("dev.streamlux.profiles")
+            );
+        };
+        editor.sync_sdk();
+        pump(&mut editor, &|editor| editor.sdk.watches_applications());
+        editor.run_control(key(0, 0), 1);
+        pump(&mut editor, &|editor| {
+            editor.workspace.profile_name() == "Base"
+        });
+        for (address, message) in [
+            (key(2, 0), "page does not exist"),
+            (key(3, 0), "no matching bundled profile"),
+            (key(0, 1), "destination device is unavailable"),
+            (key(1, 1), "no matching bundled profile"),
+        ] {
+            editor.status.clear();
+            editor.run_control(address, 1);
+            pump(&mut editor, &|editor| editor.status.contains(message));
+            assert_eq!(editor.workspace.profile_name(), "Base");
+            assert_eq!(editor.workspace.profiles().len(), 2);
+        }
+        editor.run_control(key(0, 0), 1);
+        pump(&mut editor, &|editor| {
+            editor.workspace.binding(key(1, 0)).kind == "mute"
+        });
+        assert_eq!(editor.workspace.profiles().len(), 3);
+        assert_eq!(
+            editor.workspace.active_bundled_plugin(),
+            Some(package.id.as_str())
+        );
+        assert_eq!(
+            editor.workspace.profiles()[editor.workspace.active_profile()]["plugin_source"]["name"],
+            "bundles/Lazy"
+        );
+        assert!(
+            editor
+                .workspace
+                .assign(key(1, 0), &BindingEditor::new("empty", "", ""))
+                .is_err()
+        );
+        editor.run_control(key(0, 0), 1);
+        pump(&mut editor, &|editor| {
+            editor.workspace.profile_name() == "Base"
+        });
+        editor.run_control(key(1, 0), 1);
+        pump(&mut editor, &|editor| {
+            editor.workspace.binding(key(1, 0)).kind == "mute"
+        });
+        assert_eq!(editor.workspace.profiles().len(), 3);
+        editor.run_control(key(0, 0), 1);
+        pump(&mut editor, &|editor| {
+            editor.workspace.profile_name() == "Base"
+        });
+        assert_eq!(Workspace::open(path).unwrap().profile_name(), "Base");
+
+        // Observe an actual short-lived process through the same /proc worker used by launcher badges.
+        let executable = temp.path().join(&watch);
+        fs::copy("/usr/bin/sleep", &executable).unwrap();
+        let mut child = std::process::Command::new(&executable)
+            .arg("8")
+            .spawn()
+            .unwrap();
+        editor.applications.watch(true);
+        let wait_process = |editor: &mut Editor, event: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                for update in editor.applications.events() {
+                    if let application_worker::Event::Snapshot(snapshot) = update {
+                        editor.sdk.monitor_applications(&snapshot).unwrap();
+                    }
+                }
+                editor.poll_sdk(&ctx);
+                if read()
+                    .iter()
+                    .any(|e| e["event"] == event && e["payload"]["application"] == watch)
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            panic!("missing {event}");
+        };
+        wait_process(&mut editor, "applicationDidLaunch");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        wait_process(&mut editor, "applicationDidTerminate");
+        assert_eq!(
+            read()
+                .iter()
+                .filter(|e| e["event"] == "applicationDidLaunch"
+                    && e["payload"]["application"] == watch)
+                .count(),
+            1
         );
     }
 }

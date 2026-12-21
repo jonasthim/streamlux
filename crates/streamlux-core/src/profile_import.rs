@@ -1430,3 +1430,34 @@ pub fn import_profile(workspace: &mut Workspace, source: &Path) -> Result<()> {
     assets.persist(workspace)?;
     workspace.add_imported_profiles(profiles)
 }
+
+/// Import exactly one manifest-declared plugin profile and retain its stable source identity.
+/// The existing user selection is retained until the SDK explicitly activates the profile.
+pub fn import_bundled_profile(
+    workspace: &mut Workspace,
+    archive_path: &Path,
+    source: &crate::PluginProfileSource,
+    page: Option<usize>,
+) -> Result<(usize, bool)> {
+    if let Some(index) = workspace.bundled_profile_index(source) {
+        if page.is_some_and(|page| {
+            Workspace::bundled_root_page(&workspace.profiles()[index], page).is_none()
+        }) {
+            return Err(invalid("Requested bundled profile page does not exist"));
+        }
+        return Ok((index, false));
+    }
+    let mut archive = Archive::open(archive_path)?;
+    let mut assets = Assets::default();
+    let mut profiles = import_elgato(&mut archive, &mut assets, &source.name)?;
+    if profiles.len() != 1 {
+        return Err(invalid("A plugin bundle must contain exactly one profile"));
+    }
+    if page.is_some_and(|page| Workspace::bundled_root_page(&profiles[0], page).is_none()) {
+        return Err(invalid("Requested bundled profile page does not exist"));
+    }
+    profiles[0]["plugin_source"] = source.data();
+    assets.persist(workspace)?;
+    let index = workspace.append_imported_profiles(profiles, "Install bundled profile")?;
+    Ok((index, true))
+}

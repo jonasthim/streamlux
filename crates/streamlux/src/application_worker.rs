@@ -1,6 +1,5 @@
 use crate::macro_runner::{Reply, canceled, complete};
 use std::{
-    collections::BTreeSet,
     path::Path,
     sync::{
         Arc,
@@ -21,7 +20,7 @@ pub struct Request {
 }
 pub enum Event {
     Catalog(Catalog),
-    Running(BTreeSet<String>),
+    Snapshot(applications::RunningApps),
     Status(String),
 }
 pub struct Worker {
@@ -42,7 +41,6 @@ impl Worker {
             let mut catalog = Catalog::default();
             let mut refresh = Instant::now();
             let mut poll = Instant::now();
-            let mut running = BTreeSet::new();
             while !cancel.load(Ordering::Acquire) {
                 let now = Instant::now();
                 if now >= refresh {
@@ -56,14 +54,10 @@ impl Worker {
                     refresh = now + Duration::from_secs(30);
                 }
                 if watch.load(Ordering::Acquire) && now >= poll {
-                    if let Some(snapshot) = applications::process_snapshot(Path::new("/proc")) {
-                        let updated = catalog.running(&snapshot);
-                        if updated != running {
-                            running = updated;
-                            if events.send(Event::Running(running.clone())).is_err() {
-                                break;
-                            }
-                        }
+                    if let Some(snapshot) = applications::process_snapshot(Path::new("/proc"))
+                        && events.send(Event::Snapshot(snapshot)).is_err()
+                    {
+                        break;
                     }
                     poll = now + Duration::from_secs(1);
                 }
