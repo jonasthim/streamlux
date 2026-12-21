@@ -3268,10 +3268,13 @@ dependencies = [
 name = "streamlux-platform"
 version = "2.0.0-alpha.1"
 dependencies = [
+ "async-io",
  "chrono",
+ "futures-lite",
  "hidapi",
  "httparse",
  "libc",
+ "libloading",
  "percent-encoding",
  "rustls",
  "serde",
@@ -3285,6 +3288,8 @@ dependencies = [
  "url",
  "uuid",
  "x11rb",
+ "xkbcommon-dl",
+ "xkeysym",
  "zbus",
  "zip",
 ]

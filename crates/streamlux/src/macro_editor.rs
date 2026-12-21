@@ -24,7 +24,7 @@ fn can_select(kind: &str, gesture: bool) -> bool {
     if !gesture
         && matches!(
             kind,
-            "sequence" | "sequence_switch" | "random_action" | "empty"
+            "sequence" | "sequence_switch" | "random_action" | "hotkey_switch" | "empty"
         )
     {
         return false;
@@ -113,6 +113,10 @@ fn step(
 ) {
     pick_kind(ui, binding, gesture);
     if binding.kind == "empty" {
+        return;
+    }
+    if crate::keyboard_editor::supported(&binding.kind) {
+        crate::keyboard_editor::edit(ui, binding);
         return;
     }
     ui.add(

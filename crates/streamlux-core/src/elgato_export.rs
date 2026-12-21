@@ -365,6 +365,33 @@ impl Exporter<'_> {
             },
         )
     }
+    fn hotkeys(&mut self, binding: &Value, values: &[&str], switch: bool) -> Result<Value> {
+        let mut slots = Vec::new();
+        for value in values {
+            slots.push(
+                crate::keyboard::windows_hotkey(value)
+                    .ok_or_else(|| invalid("Shortcut uses keys that Windows cannot represent"))?,
+            );
+        }
+        while slots.len() < 4 {
+            slots.push(crate::keyboard::windows_hotkey("").expect("unassigned key"));
+        }
+        let mut record=self.record(if switch{"com.elgato.streamdeck.system.hotkeyswitch"}else{"com.elgato.streamdeck.system.hotkey"},binding,json!({"Hotkeys":slots,"Coalesce":binding["settings"]["Coalesce"].as_bool().unwrap_or(false)}),None,if switch{"Hotkey Switch"}else{"Hotkey"})?;
+        if switch {
+            let faces = binding["steps"]
+                .as_array()
+                .filter(|items| items.len() == 2)
+                .ok_or_else(|| invalid("Shortcut switch requires two faces"))?;
+            record["States"] = json!([self.state(&faces[0])?, self.state(&faces[1])?]);
+            record["State"] = json!(
+                binding["settings"]["shortcut_next"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .min(1)
+            );
+        }
+        Ok(record)
+    }
     fn action(&mut self, binding: &Value, current: &str, controller: &str) -> Result<Value> {
         if !occupied(binding) {
             return Ok(Value::Null);
@@ -372,6 +399,20 @@ impl Exporter<'_> {
         let kind = text(&binding["kind"]);
         let value = text(&binding["value"]);
         let source = &binding["elgato_source"];
+        if kind == "hotkey" {
+            return self.hotkeys(binding, &[value], false);
+        }
+        if kind == "hotkey_switch" {
+            let faces = binding["steps"]
+                .as_array()
+                .filter(|items| items.len() == 2)
+                .ok_or_else(|| invalid("Shortcut switch requires two actions"))?;
+            return self.hotkeys(
+                binding,
+                &[text(&faces[0]["value"]), text(&faces[1]["value"])],
+                true,
+            );
+        }
         let settings = &binding["settings"];
         if matches!(
             kind,
@@ -693,6 +734,44 @@ impl Exporter<'_> {
                 .iter()
                 .all(|key| a[*key] == b[*key])
         };
+        let assigned: Vec<_> = [press, cw, ccw]
+            .into_iter()
+            .filter(|binding| occupied(binding))
+            .collect();
+        if assigned.iter().all(|binding| {
+            binding["kind"] == "hotkey"
+                && same_face(binding, assigned[0])
+                && binding["settings"]["Coalesce"] == assigned[0]["settings"]["Coalesce"]
+        }) {
+            return self.hotkeys(
+                assigned[0],
+                &[
+                    text(&ccw["value"]),
+                    text(&cw["value"]),
+                    text(&press["value"]),
+                ],
+                false,
+            );
+        }
+        if !occupied(press)
+            && cw["kind"] == "scroll"
+            && ccw["kind"] == "scroll"
+            && cw["value"] == "up"
+            && ccw["value"] == "down"
+            && cw["settings"]["wheel_held_direction"] == "right"
+            && ccw["settings"]["wheel_held_direction"] == "left"
+            && cw["settings"]["wheel_steps"].as_u64().unwrap_or(1) == 1
+            && ccw["settings"]["wheel_steps"].as_u64().unwrap_or(1) == 1
+            && same_face(cw, ccw)
+        {
+            return self.record(
+                "com.elgato.streamdeck.system.mouse-wheel",
+                cw,
+                json!({}),
+                None,
+                "Mouse Wheel",
+            );
+        }
         if press["kind"] == "mute"
             && cw["kind"] == "volume"
             && ccw["kind"] == "volume"

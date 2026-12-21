@@ -336,6 +336,33 @@ fn page(
                     "file"
                 }
             }
+            "KAT_HOTKEY" => {
+                if let Some(shortcut) = crate::keyboard::classic_shortcut(config)
+                    .filter(|shortcut| !shortcut.is_empty())
+                {
+                    value = shortcut;
+                    "hotkey"
+                } else {
+                    "unavailable"
+                }
+            }
+            "KAT_HOTKEY_TOGGLE" => {
+                settings["shortcut_next"] = json!(slot);
+                "hotkey_switch"
+            }
+            "KAT_MACROKEY" => {
+                if let Some(events) = crate::keyboard::classic_macro(config) {
+                    settings["macro_events"] = events;
+                    let other = &record[format!("keyActionMap_{}", 1 - slot)];
+                    if let Some(alternate) = crate::keyboard::classic_macro(other) {
+                        settings["macro_alternate_events"] = alternate;
+                        settings["macro_original_slot"] = json!(slot);
+                    }
+                    "key_macro"
+                } else {
+                    "unavailable"
+                }
+            }
             "KAT_PAST_STRING"
                 if config["msg"]
                     .as_str()
@@ -384,7 +411,18 @@ fn page(
                 style.insert("position".into(), json!(position));
             }
         }
-        keys.insert(format!("{},{}", index % 5, index / 5), json!({"kind":kind,"title":title,"value":value,"image":text(&face["userImg"]),"show_title":true,"settings":settings,"title_style":style}));
+        let mut binding = json!({"kind":kind,"title":title,"value":value,"image":text(&face["userImg"]),"show_title":true,"settings":settings,"title_style":style});
+        if kind == "hotkey_switch" {
+            let mut steps = Vec::new();
+            for index in 0..2 {
+                let face = &record[format!("keyRenderMap_{index}")];
+                let config = &record[format!("keyActionMap_{index}")];
+                let shortcut = crate::keyboard::classic_shortcut(config).unwrap_or_default();
+                steps.push(json!({"kind":"hotkey","value":shortcut,"title":text(&face["text"]),"image":text(&face["userImg"]),"show_title":true}));
+            }
+            binding["steps"] = json!(steps);
+        }
+        keys.insert(format!("{},{}", index % 5, index / 5), binding);
     }
     pages[page_index]["keys"] = json!(keys);
     Ok(id)

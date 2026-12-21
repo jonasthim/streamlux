@@ -131,3 +131,29 @@ fn sequence_switch_and_key_logic_roundtrip_their_native_action_trees() {
     assert_eq!(gesture["steps"][1]["kind"], "empty");
     assert_eq!(gesture["steps"][2]["value"], home["id"]);
 }
+
+#[test]
+fn shortcut_switch_and_encoder_slots_roundtrip() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("workspace.json");
+    let mut data = fixture();
+    let page = &mut data["profiles"][0]["pages"][0];
+    page["keys"]["0,1"] = json!({"kind":"hotkey_switch","settings":{"shortcut_next":1},"steps":[{"kind":"hotkey","value":"Ctrl+a","title":"First"},{"kind":"hotkey","value":"RightCtrl+F2","title":"Second"}]});
+    page["dials"]["1:ccw"] = json!({"kind":"hotkey","value":"Ctrl+Left"});
+    page["dials"]["1:cw"] = json!({"kind":"hotkey","value":"Ctrl+Right"});
+    page["dials"]["1:press"] = json!({"kind":"hotkey","value":"Return"});
+    fs::write(&source, serde_json::to_vec(&data).unwrap()).unwrap();
+    let workspace = Workspace::open(source).unwrap();
+    let plan = prepare_elgato_export(&workspace, &BTreeMap::new()).unwrap();
+    assert!(plan.omissions.is_empty(), "{:?}", plan.omissions);
+    let output = temp.path().join("shortcuts.streamDeckProfile");
+    plan.save(&workspace, &output, false).unwrap();
+    let mut imported = Workspace::open(temp.path().join("imported.json")).unwrap();
+    import_profile(&mut imported, &output).unwrap();
+    let page = &imported.profiles()[1]["pages"][0];
+    assert_eq!(page["keys"]["0,1"]["settings"]["shortcut_next"], 1);
+    assert_eq!(page["keys"]["0,1"]["steps"][1]["value"], "RightCtrl+F2");
+    assert_eq!(page["dials"]["1:ccw"]["value"], "Ctrl+Left");
+    assert_eq!(page["dials"]["1:cw"]["value"], "Ctrl+Right");
+    assert_eq!(page["dials"]["1:press"]["value"], "Return");
+}

@@ -384,6 +384,42 @@ pub const ACTIONS: &[Action] = &[
         default: "500",
     },
     Action {
+        kind: "hotkey",
+        label: "Keyboard shortcut",
+        category: "Keyboard & mouse",
+        default: "Ctrl+S",
+    },
+    Action {
+        kind: "hotkey_switch",
+        label: "Keyboard shortcut switch",
+        category: "Keyboard & mouse",
+        default: "",
+    },
+    Action {
+        kind: "key_macro",
+        label: "Keyboard macro",
+        category: "Keyboard & mouse",
+        default: "",
+    },
+    Action {
+        kind: "paste_text",
+        label: "Paste text",
+        category: "Keyboard & mouse",
+        default: "",
+    },
+    Action {
+        kind: "type_text",
+        label: "Type text",
+        category: "Keyboard & mouse",
+        default: "",
+    },
+    Action {
+        kind: "scroll",
+        label: "Mouse wheel",
+        category: "Keyboard & mouse",
+        default: "up",
+    },
+    Action {
         kind: "command",
         label: "Run program",
         category: "Desktop",
@@ -422,6 +458,7 @@ pub fn label(binding: &BindingEditor) -> &str {
 pub enum Outcome {
     Done(String),
     Desktop(Command),
+    Keyboard(streamlux_platform::keyboard::Request),
     Application(ApplicationRequest),
     Audio(AudioRequest),
     ShowMixer,
@@ -661,6 +698,80 @@ pub fn app_hold_close(binding: &BindingEditor) -> bool {
                     == Some("quit")
         })
 }
+pub fn keyboard_request(
+    binding: &BindingEditor,
+    ticks: i32,
+) -> Result<streamlux_platform::keyboard::Request, String> {
+    use streamlux_core::keyboard::shortcut_keys;
+    use streamlux_platform::keyboard::Request;
+    let enter = binding
+        .setting("send_enter")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    Ok(match binding.kind.as_str() {
+        "hotkey" => Request::Shortcut {
+            keys: shortcut_keys(&binding.value)?,
+            repeat: ticks.unsigned_abs().clamp(1, 64),
+        },
+        "type_text" => Request::Type {
+            text: binding.value.clone(),
+            enter,
+        },
+        "paste_text" => Request::Paste {
+            text: binding.value.clone(),
+            keys: shortcut_keys(
+                binding
+                    .setting("paste_shortcut")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Ctrl+V"),
+            )?,
+            enter,
+        },
+        "key_macro" => {
+            let events = binding
+                .setting("macro_events")
+                .and_then(serde_json::Value::as_array)
+                .filter(|events| !events.is_empty() && events.len() <= 1023)
+                .ok_or("Record between 1 and 1023 keyboard events")?;
+            let events = events
+                .iter()
+                .map(|event| {
+                    let pair = event
+                        .as_array()
+                        .filter(|pair| pair.len() == 2)
+                        .ok_or("Invalid recorded key event")?;
+                    Ok((
+                        pair[0].as_str().ok_or("Invalid key name")?.to_owned(),
+                        pair[1].as_bool().ok_or("Invalid key state")?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Request::Macro { events }
+        }
+        "scroll" => {
+            let (axis, sign) = match binding.value.as_str() {
+                "up" => (0, -1),
+                "down" => (0, 1),
+                "left" => (1, -1),
+                "right" => (1, 1),
+                _ => return Err("Choose a scroll direction".into()),
+            };
+            let steps = binding
+                .setting("wheel_steps")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1)
+                .clamp(1, 20) as i32;
+            Request::Scroll {
+                axis,
+                steps: sign
+                    * steps
+                        .saturating_mul(ticks.unsigned_abs().min(128) as i32)
+                        .clamp(1, 128),
+            }
+        }
+        _ => return Err("Unsupported keyboard action".into()),
+    })
+}
 pub fn execute(
     workspace: &mut Workspace,
     binding: &BindingEditor,
@@ -680,6 +791,9 @@ pub fn execute(
     };
     let command = match binding.kind.as_str() {
         "empty" => return Ok(Outcome::Done("Unassigned control".into())),
+        "hotkey" | "type_text" | "paste_text" | "key_macro" | "scroll" => {
+            return Ok(Outcome::Keyboard(keyboard_request(binding, ticks)?));
+        }
         "page" | "page_home" | "next" | "previous" | "back" | "page_history" => {
             let changed = workspace
                 .navigate(&binding.kind, &binding.value)

@@ -42,7 +42,10 @@ pub fn complete(reply: Option<Reply>, result: Result<String, String>) -> String 
     result.unwrap_or_else(|error| error)
 }
 pub fn is_container(kind: &str) -> bool {
-    matches!(kind, "sequence" | "sequence_switch" | "random_action")
+    matches!(
+        kind,
+        "sequence" | "sequence_switch" | "random_action" | "hotkey_switch"
+    )
 }
 
 pub struct Origin {
@@ -125,6 +128,16 @@ impl Runner {
         }
         let mut state = None;
         match binding.kind.as_str() {
+            "hotkey_switch" => {
+                if steps.len() != 2 {
+                    return Err("A shortcut switch needs two shortcuts".into());
+                }
+                let index = usize::from(
+                    binding.setting("shortcut_next").and_then(Value::as_u64) == Some(1),
+                );
+                steps = vec![steps.remove(index)];
+                state = Some(("shortcut_next", json!(1 - index)));
+            }
             "sequence_switch" => {
                 if steps.len() != 2 {
                     return Err("A sequence switch needs two branches".into());
@@ -164,6 +177,7 @@ impl Runner {
             match binding.kind.as_str() {
                 "random_action" => "Random action",
                 "sequence_switch" => "Multi-action switch",
+                "hotkey_switch" => "Shortcut switch",
                 _ => "Multi-action",
             }
             .into()

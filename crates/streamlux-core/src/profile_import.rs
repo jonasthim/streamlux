@@ -314,6 +314,16 @@ impl Elgato<'_> {
                     .and_then(|index| self.roots.get(index as usize));
                 ("page", target.cloned().unwrap_or_default())
             }
+            "com.elgato.streamdeck.system.hotkey" => {
+                if let Some(shortcut) = crate::keyboard::elgato_shortcut(&settings, "press", false)
+                    .filter(|shortcut| !shortcut.is_empty())
+                {
+                    ("hotkey", shortcut)
+                } else {
+                    ("unavailable", uuid.into())
+                }
+            }
+            "com.elgato.streamdeck.system.hotkeyswitch" => ("hotkey_switch", String::new()),
             "com.elgato.streamdeck.system.text" if settings["pastedText"].is_string() => {
                 let value = string(&settings["pastedText"]).to_owned();
                 let kind = if settings["isTypingMode"].as_bool() == Some(true) {
@@ -410,6 +420,17 @@ impl Elgato<'_> {
                 result["plugin_source"] = json!(object(&raw["Plugin"]));
                 result["resources"] = self.resources(raw)?;
             }
+        }
+        if kind == "hotkey_switch" {
+            let mut steps = Vec::new();
+            for (i, mode) in ["state1", "state2"].into_iter().enumerate() {
+                let shortcut = crate::keyboard::elgato_shortcut(&result["settings"], mode, false)
+                    .unwrap_or_default();
+                let face = raw["States"].get(i).unwrap_or(&Value::Null);
+                steps.push(json!({"kind":"hotkey","value":shortcut,"title":string(&face["Title"]),"image":self.image(parent,string(&face["Image"]))?,"show_title":face["ShowTitle"].as_bool()!=Some(false),"title_style":title_style(face)}));
+            }
+            result["steps"] = json!(steps);
+            result["settings"]["shortcut_next"] = json!(usize::from(index == 1));
         }
         if uuid == "com.elgato.streamdeck.keys.logic" {
             if let Some(children) = raw["Actions"]
@@ -537,6 +558,37 @@ impl Elgato<'_> {
             return Ok(layer);
         }
         let mut action = self.action(raw, parent)?;
+        if uuid == "com.elgato.streamdeck.system.hotkey" {
+            let mut layer = json!({});
+            for (mode, name) in [
+                ("ccw", "rotate_left"),
+                ("cw", "rotate_right"),
+                ("press", "press"),
+            ] {
+                if let Some(shortcut) =
+                    crate::keyboard::elgato_shortcut(&raw["Settings"], name, true)
+                        .filter(|shortcut| !shortcut.is_empty())
+                {
+                    let mut binding = action.clone();
+                    binding["kind"] = json!("hotkey");
+                    binding["value"] = json!(shortcut);
+                    layer[mode] = binding;
+                }
+            }
+            if layer.as_object().is_some_and(|items| !items.is_empty()) {
+                return Ok(layer);
+            }
+        }
+        if uuid == "com.elgato.streamdeck.system.mouse-wheel" {
+            let mut cw = action.clone();
+            cw["kind"] = json!("scroll");
+            cw["value"] = json!("up");
+            cw["settings"] = json!({"wheel_held_direction":"right","wheel_steps":1});
+            let mut ccw = cw.clone();
+            ccw["value"] = json!("down");
+            ccw["settings"]["wheel_held_direction"] = json!("left");
+            return Ok(json!({"cw":cw,"ccw":ccw}));
+        }
         if uuid == "com.elgato.streamdeck.system.multimedia"
             && raw["Settings"]["actionIdx"].as_i64() == Some(18)
         {

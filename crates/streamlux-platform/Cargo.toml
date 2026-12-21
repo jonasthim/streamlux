@@ -16,7 +16,12 @@ url = "2.5"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["xtest", "xfixes", "res"] }
+libloading = "0.8"
+xkbcommon-dl = "0.4"
+xkeysym = "0.2"
+async-io = "2.7"
+futures-lite = "2.7"
 uuid = { version = "1", features = ["v4"] }
 shlex = "2"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

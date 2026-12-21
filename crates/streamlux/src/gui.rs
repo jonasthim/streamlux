@@ -1,6 +1,6 @@
 use crate::{
     actions::{self, ACTIONS, Outcome},
-    application_worker, artwork, audio_worker, claude_worker, ha_worker,
+    application_worker, artwork, audio_worker, claude_worker, ha_worker, keyboard_worker,
     macro_runner::{
         self, Gestures, Origin as MacroOrigin, Reply as MacroReply, Runner as MacroRunner,
     },
@@ -198,6 +198,8 @@ struct Editor {
     claude_watch_at: Instant,
     claude_ticker: render::ClaudeTicker,
     claude_animation_at: Instant,
+    keyboard: keyboard_worker::Worker,
+    keyboard_enabled: bool,
     macros: MacroRunner,
     gestures: Gestures,
     held_gesture: Vec<(ControlAddress, Instant, BindingEditor)>,
@@ -287,6 +289,8 @@ impl Editor {
             claude_watch_at: Instant::now(),
             claude_ticker: render::ClaudeTicker::new(),
             claude_animation_at: Instant::now(),
+            keyboard: keyboard_worker::Worker::start(),
+            keyboard_enabled: false,
             macros: MacroRunner::default(),
             gestures: Gestures::default(),
             held_gesture: Vec::new(),
@@ -1055,13 +1059,14 @@ impl Editor {
     }
     fn displayed_binding(&self, address: ControlAddress) -> BindingEditor {
         let mut binding = self.effective_binding(address);
-        if binding.kind == "sequence_switch" {
-            let index = usize::from(
-                binding
-                    .setting("sequence_next")
-                    .and_then(serde_json::Value::as_u64)
-                    == Some(1),
-            );
+        if matches!(binding.kind.as_str(), "sequence_switch" | "hotkey_switch") {
+            let field = if binding.kind == "hotkey_switch" {
+                "shortcut_next"
+            } else {
+                "sequence_next"
+            };
+            let index =
+                usize::from(binding.setting(field).and_then(serde_json::Value::as_u64) == Some(1));
             if let Some(face) = binding.steps().get(index) {
                 if !face.title.is_empty() {
                     binding.title = face.title.clone();
@@ -1807,6 +1812,13 @@ impl Editor {
                 self.status = message;
                 self.refresh_selection();
             }
+            Ok(Outcome::Keyboard(request)) => {
+                self.status = self
+                    .keyboard
+                    .submit(request, None)
+                    .map(|_| "Sending desktop input…".into())
+                    .unwrap_or_else(|error| error);
+            }
             Ok(Outcome::Application(request)) => {
                 self.status = match self.applications.submit(request) {
                     Ok(()) => "Sending application action…".into(),
@@ -1964,6 +1976,7 @@ impl Editor {
                 reply.finish(Ok(message));
                 return;
             }
+            Ok(Outcome::Keyboard(request)) => self.keyboard.submit(request, Some(reply.clone())),
             Ok(Outcome::Application(request)) => self
                 .applications
                 .submit_with_reply(request, Some(reply.clone())),
@@ -2261,6 +2274,25 @@ impl Editor {
                                 direction: DialDirection::Press,
                             }
                     });
+                }
+                if held {
+                    let direction = if ticks < 0 {
+                        DialDirection::Counterclockwise
+                    } else {
+                        DialDirection::Clockwise
+                    };
+                    let address = ControlAddress::Dial { index, direction };
+                    let mut binding = self.effective_binding(address);
+                    if binding.kind == "scroll"
+                        && let Some(target) = binding
+                            .setting("wheel_held_direction")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    {
+                        binding.value = target;
+                        self.run_binding_at(address, binding, direction, i32::from(ticks).abs());
+                        return;
+                    }
                 }
                 self.run_control(
                     ControlAddress::Dial {
@@ -3592,7 +3624,35 @@ impl Editor {
         ui.separator();
         ui.label("Title");
         ui.text_edit_singleline(&mut self.binding.title);
-        if macro_runner::is_container(&self.binding.kind) || self.binding.kind == "key_gestures" {
+        if crate::keyboard_editor::supported(&self.binding.kind) {
+            ui.push_id(
+                (self.deck_context(), format!("{:?}", self.selected)),
+                |ui| crate::keyboard_editor::edit(ui, &mut self.binding),
+            );
+            if (std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
+                || std::env::var_os("WAYLAND_DISPLAY").is_some())
+                && ui
+                    .button(if self.keyboard_enabled {
+                        "Disconnect desktop input"
+                    } else {
+                        "Enable desktop input"
+                    })
+                    .clicked()
+            {
+                let request = if self.keyboard_enabled {
+                    streamlux_platform::keyboard::Request::Disable
+                } else {
+                    streamlux_platform::keyboard::Request::Enable
+                };
+                self.status = self
+                    .keyboard
+                    .submit(request, None)
+                    .map(|_| "Desktop input request…".into())
+                    .unwrap_or_else(|error| error);
+            }
+        } else if macro_runner::is_container(&self.binding.kind)
+            || self.binding.kind == "key_gestures"
+        {
             crate::macro_editor::edit(ui, &mut self.binding, &self.app_catalog, &self.workspace);
             if self.binding.kind == "key_gestures" {
                 ui.horizontal(|ui| {
@@ -3613,6 +3673,7 @@ impl Editor {
             );
         }
         if SystemAction::from_kind(&self.binding.kind).is_none()
+            && !crate::keyboard_editor::supported(&self.binding.kind)
             && !matches!(
                 self.binding.kind.as_str(),
                 "plugin"
@@ -3945,6 +4006,12 @@ impl eframe::App for Editor {
         self.sync_mixer_owner();
         while let Ok(message) = self.status_rx.try_recv() {
             self.status = message;
+        }
+        for event in self.keyboard.events() {
+            self.keyboard_enabled = event.enabled;
+            if !event.status.is_empty() {
+                self.status = event.status;
+            }
         }
         let mut apps_changed = false;
         for event in self.applications.events() {

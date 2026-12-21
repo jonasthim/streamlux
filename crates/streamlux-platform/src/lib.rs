@@ -301,3 +301,5 @@ impl<T: HidTransport> DeckSession<T> {
         Ok(())
     }
 }
+
+pub mod keyboard;
