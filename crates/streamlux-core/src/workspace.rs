@@ -270,11 +270,13 @@ impl Workspace {
         Ok(workspace)
     }
     fn validate(&self) -> Result<(), WorkspaceError> {
-        if self.data.get("version").and_then(Value::as_u64) != Some(1) {
+        Self::validate_data(&self.data)
+    }
+    pub(crate) fn validate_data(data: &Value) -> Result<(), WorkspaceError> {
+        if data.get("version").and_then(Value::as_u64) != Some(1) {
             return Err(WorkspaceError::Invalid("Unsupported workspace version"));
         }
-        let profiles = self
-            .data
+        let profiles = data
             .get("profiles")
             .and_then(Value::as_array)
             .filter(|items| !items.is_empty())
@@ -300,6 +302,17 @@ impl Workspace {
                 }
             }
         }
+        Ok(())
+    }
+    pub(crate) fn data(&self) -> &Value {
+        &self.data
+    }
+    pub(crate) fn restore_data(&mut self, data: Value) -> Result<(), WorkspaceError> {
+        Self::validate_data(&data)?;
+        self.data = data;
+        self.page_history.clear();
+        self.pinned_origins.clear();
+        self.restore_selection();
         Ok(())
     }
     fn restore_selection(&mut self) {

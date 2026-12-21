@@ -36,18 +36,19 @@ fn read_json(path: &Path) -> Result<Value> {
     }
     Ok(serde_json::from_slice(&bytes)?)
 }
-fn safe_path(path: &str) -> bool {
+pub(crate) fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 1024
         && !path.contains(['\\', ':', '\0'])
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
-struct Archive {
+pub(crate) struct Archive {
     zip: ZipArchive<File>,
-    names: BTreeSet<String>,
+    pub(crate) names: BTreeSet<String>,
+    pub(crate) total: u64,
 }
 impl Archive {
-    fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
         if file.metadata()?.len() > ARCHIVE_LIMIT {
             return Err(invalid("Profile archive exceeds 256 MB"));
@@ -73,9 +74,9 @@ impl Archive {
                 return Err(invalid("Duplicate file in profile archive"));
             }
         }
-        Ok(Self { zip, names })
+        Ok(Self { zip, names, total })
     }
-    fn read(&mut self, name: &str, limit: u64) -> Result<Vec<u8>> {
+    pub(crate) fn read(&mut self, name: &str, limit: u64) -> Result<Vec<u8>> {
         let item = self
             .zip
             .by_name(name)
@@ -95,12 +96,12 @@ impl Archive {
     }
 }
 #[derive(Default)]
-struct Assets {
+pub(crate) struct Assets {
     files: BTreeMap<PathBuf, Vec<u8>>,
     bytes: u64,
 }
 impl Assets {
-    fn add(&mut self, path: PathBuf, data: Vec<u8>) -> Result<()> {
+    pub(crate) fn add(&mut self, path: PathBuf, data: Vec<u8>) -> Result<()> {
         if !self.files.contains_key(&path) {
             self.bytes = self.bytes.saturating_add(data.len() as u64);
             if self.bytes > ARCHIVE_LIMIT {
@@ -130,8 +131,12 @@ impl Assets {
         self.add(Path::new("images").join(&name), bytes)?;
         Ok(name)
     }
-    fn persist(self, workspace: &Workspace) -> Result<()> {
-        let root = workspace.path().parent().unwrap_or(Path::new("."));
+    pub(crate) fn persist(self, workspace: &Workspace) -> Result<()> {
+        let root = workspace
+            .path()
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         fs::create_dir_all(root)?;
         for (relative, bytes) in self.files {
             let path = root.join(relative);
@@ -1031,6 +1036,9 @@ pub fn import_profile(workspace: &mut Workspace, source: &Path) -> Result<()> {
         }
     } else {
         let mut archive = Archive::open(source)?;
+        if archive.names.contains("workspace.json") {
+            return crate::backup::import_bundle(workspace, archive);
+        }
         if archive.names.iter().any(|name| {
             name.to_ascii_lowercase()
                 .ends_with(".sdprofile/manifest.json")

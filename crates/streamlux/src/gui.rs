@@ -142,6 +142,10 @@ struct Editor {
     path_edit: String,
     import_path: String,
     import_open: bool,
+    transfer_open: bool,
+    transfer_path: String,
+    transfer_history: bool,
+    restore_pending: bool,
     create_dialog: Option<CreateDialog>,
     selected: ControlAddress,
     binding: BindingEditor,
@@ -224,6 +228,10 @@ impl Editor {
             path_edit: path.to_string_lossy().into(),
             import_path: String::new(),
             import_open: false,
+            transfer_open: false,
+            transfer_path: String::new(),
+            transfer_history: true,
+            restore_pending: false,
             create_dialog: None,
             selected,
             action_category: actions::category(&binding.kind).into(),
@@ -3871,6 +3879,9 @@ impl eframe::App for Editor {
                     if ui.button("Import profile").clicked() {
                         self.import_open = true;
                     }
+                    if ui.button("Backups & sharing").clicked() {
+                        self.transfer_open = true;
+                    }
                     if ui.button("Plugins").clicked() {
                         self.plugins_open = true;
                     }
@@ -3930,7 +3941,7 @@ impl eframe::App for Editor {
             .collapsible(false)
             .resizable(false)
             .show(ui.ctx(), |ui| {
-                ui.label("Stream Deck archive, original .iic layout, or StreamController pages");
+                ui.label("Stream Deck archive, original .iic layout, StreamController pages, or Streamlux profile bundle");
                 ui.add(egui::TextEdit::singleline(&mut self.import_path).desired_width(420.0));
                 if ui.button("Import profile").clicked() {
                     match streamlux_core::import_profile(
@@ -3949,6 +3960,57 @@ impl eframe::App for Editor {
                 }
             });
         self.import_open = import_open && !imported;
+        let mut transfer_open = self.transfer_open;
+        let mut transfer_done = false;
+        egui::Window::new("Backups & sharing")
+            .open(&mut transfer_open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(),|ui| {
+                ui.label("Backup or profile archive path");
+                ui.add(egui::TextEdit::singleline(&mut self.transfer_path).desired_width(420.0));
+                ui.checkbox(&mut self.transfer_history,"Include workspace edit history");
+                ui.horizontal(|ui| {
+                    if ui.button("Back up workspace").clicked(){
+                        match streamlux_core::export_backup(&self.workspace,std::path::Path::new(&self.transfer_path),self.transfer_history){
+                            Ok(())=>{self.status="Workspace backup saved".into();transfer_done=true;}
+                            Err(error)=>self.status=error.to_string(),
+                        }
+                    }
+                    if ui.button("Share active profile").clicked(){
+                        match streamlux_core::export_profile_bundle(&self.workspace,std::path::Path::new(&self.transfer_path)){
+                            Ok(())=>{self.status="Profile bundle saved".into();transfer_done=true;}
+                            Err(error)=>self.status=error.to_string(),
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button("Restore workspace backup…").clicked(){self.restore_pending=true;}
+                if self.restore_pending {
+                    ui.label("Replace the current workspace with this archive? A recovery archive will be saved first.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked(){self.restore_pending=false;}
+                        if ui.button("Restore workspace").clicked(){
+                            match streamlux_core::restore_backup(&mut self.workspace,std::path::Path::new(&self.transfer_path)){
+                                Ok(report)=>{
+                                    self.rack=None;
+                                    self.select(ControlAddress::Key{column:0,row:0});
+                                    self.refresh_selection();
+                                    self.status=format!("Workspace restored. Save to apply. Recovery: {}{}",report.recovery.display(),if report.history_included {""}else{" (edit history omitted)"});
+                                    transfer_done=true;
+                                    self.restore_pending=false;
+                                }
+                                Err(error)=>self.status=error.to_string(),
+                            }
+                        }
+                    });
+                }
+            });
+        self.transfer_open = transfer_open && !transfer_done;
+        if !self.transfer_open {
+            self.restore_pending = false;
+        }
+
         egui::Panel::bottom("status")
             .resizable(false)
             .frame(surface)

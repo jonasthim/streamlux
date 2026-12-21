@@ -7,3 +7,6 @@ pub use profile_import::import_profile;
 pub use workspace::{
     BindingEditor, ControlAddress, DeckLayout, DialDirection, Workspace, WorkspaceError,
 };
+
+mod backup;
+pub use backup::{RestoreReport, export_backup, export_profile_bundle, restore_backup};

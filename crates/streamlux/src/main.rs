@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let mut preview = false;
     let mut profile_import = None;
+    let mut transfer = None;
     let mut path = default_workspace();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -153,6 +154,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                         .ok_or("profile import path required")?,
                 );
             }
+            Some(option @ ("--export-backup" | "--export-profile" | "--restore-backup")) => {
+                transfer = Some((
+                    option.to_owned(),
+                    args.next()
+                        .map(PathBuf::from)
+                        .ok_or("archive path required")?,
+                ));
+            }
             Some("--config") => {
                 path = args
                     .next()
@@ -161,13 +170,39 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato and StreamController profiles\n--version",
+                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
             }
             _ => return Err("unknown option; use --help".into()),
         }
+    }
+    if let Some((option, archive)) = transfer {
+        if profile_import.is_some() {
+            return Err("Choose one import, export or restore operation".into());
+        }
+        let mut workspace = streamlux_core::Workspace::open(path)?;
+        match option.as_str() {
+            "--export-backup" => streamlux_core::export_backup(&workspace, &archive, true)?,
+            "--export-profile" => streamlux_core::export_profile_bundle(&workspace, &archive)?,
+            "--restore-backup" => {
+                let report = streamlux_core::restore_backup(&mut workspace, &archive)?;
+                workspace.save()?;
+                println!(
+                    "Recovery archive: {}{}",
+                    report.recovery.display(),
+                    if report.history_included {
+                        ""
+                    } else {
+                        " (edit history omitted)"
+                    }
+                );
+            }
+            _ => unreachable!("parsed transfer option"),
+        }
+        println!("Completed {option}: {}", archive.display());
+        return Ok(());
     }
     if let Some(source) = profile_import {
         let mut workspace = streamlux_core::Workspace::open(path)?;
