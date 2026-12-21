@@ -275,3 +275,42 @@ fn sdk_settings_update_pinned_and_stacked_slots_without_undo() {
     assert_eq!(saved_dial["future"], 9);
     assert_eq!(saved["plugin_settings"]["dev.test"], json!({"global":7}));
 }
+
+#[test]
+fn runtime_macro_state_updates_nested_pinned_binding_after_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    let mut data = fixture();
+    data["profiles"][0]["pinned"]["keys"]["0,0"] = json!({"kind":"key_gestures","steps":[{"kind":"sequence_switch","settings":{"sequence_next":0},"steps":[{"kind":"sequence","steps":[{"kind":"mute"}]},{"kind":"sequence","steps":[{"kind":"play"}]}]},{"kind":"empty"},{"kind":"empty"}]});
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    let address = ControlAddress::Key { column: 0, row: 0 };
+    let original = workspace.binding(address).steps()[0].clone();
+    workspace.create_page("Other").unwrap();
+    assert_ne!(workspace.page_name(), "Home");
+    assert!(workspace.update_macro_state(
+        &("p".into(), "home".into()),
+        address,
+        &[0],
+        &original,
+        "sequence_next",
+        json!(1)
+    ));
+    assert_eq!(
+        workspace.binding(address).steps()[0].setting("sequence_next"),
+        Some(&json!(1))
+    );
+    assert!(!workspace.update_macro_state(
+        &("p".into(), "home".into()),
+        address,
+        &[0],
+        &original,
+        "sequence_next",
+        json!(0)
+    ));
+    workspace.save().unwrap();
+    assert_eq!(
+        Workspace::open(path).unwrap().binding(address).steps()[0].setting("sequence_next"),
+        Some(&json!(1))
+    );
+}

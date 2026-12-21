@@ -1,3 +1,4 @@
+use crate::macro_runner::{Reply, canceled, complete};
 use std::{
     sync::{
         Arc,
@@ -15,7 +16,7 @@ pub enum Event {
     Status(String),
 }
 enum Request {
-    Control(AudioRequest),
+    Control(AudioRequest, Option<Reply>),
     Solo { owner: u64, identity: String },
 }
 
@@ -72,8 +73,13 @@ impl Worker {
                 match commands.recv_timeout(interval) {
                     Ok(request) if !cancel.load(Ordering::Acquire) => {
                         let status = match request {
-                            Request::Control(request) => {
-                                execute(&request).map(|_| "Audio control updated".into())
+                            Request::Control(request, reply) => {
+                                if canceled(&reply) {
+                                    continue;
+                                }
+                                let result =
+                                    execute(&request).map(|_| "Audio control updated".into());
+                                Ok(complete(reply, result))
                             }
                             Request::Solo { owner, identity }
                                 if owner != 0 && owner == current_owner.load(Ordering::Acquire) =>
@@ -130,7 +136,14 @@ impl Worker {
         })
     }
     pub fn submit(&self, request: AudioRequest) -> Result<(), String> {
-        self.request(Request::Control(request))
+        self.submit_with_reply(request, None)
+    }
+    pub fn submit_with_reply(
+        &self,
+        request: AudioRequest,
+        reply: Option<Reply>,
+    ) -> Result<(), String> {
+        self.request(Request::Control(request, reply))
     }
     pub fn solo(&self, owner: u64, identity: String) -> Result<(), String> {
         self.request(Request::Solo { owner, identity })

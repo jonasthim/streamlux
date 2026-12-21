@@ -996,6 +996,9 @@ fn sc_action(
                 "LaunchApp" => "app",
                 _ => "unavailable",
             };
+            if kind == "app" {
+                settings["focus_existing"] = json!(true);
+            }
             let app = string(&source["app"]);
             let value =
                 if kind == "app" && app.ends_with(".desktop") && !app.contains(['/', '\\', '\0']) {
@@ -1017,6 +1020,101 @@ fn sc_action(
     );
     result["streamcontroller_source"] = action.clone();
     result
+}
+fn sc_event_enabled(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::String(value) => !value.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(items) => !items.is_empty(),
+        Value::Number(number) => number.as_f64() != Some(0.0),
+    }
+}
+fn sc_group(mut steps: Vec<Value>) -> Value {
+    match steps.len() {
+        0 => binding("empty", "", "", json!({})),
+        1 => steps.remove(0),
+        _ => {
+            let mut result = binding("sequence", "", "", json!({}));
+            result["steps"] = json!(steps);
+            result
+        }
+    }
+}
+fn sc_key_actions(actions: &[&Value], ids: &BTreeMap<String, String>) -> Result<Value> {
+    if actions.len() > 32 {
+        return Err(invalid("StreamController key contains too many actions"));
+    }
+    let mut press = Vec::new();
+    let mut hold = Vec::new();
+    for action in actions {
+        let converted = sc_action(action, ids, "", 0, false);
+        let source = &action["settings"];
+        if action["id"] == "com_jonasthim_SpotifyDeck::NowPlaying" {
+            let event = string(&source["page-link-gesture"]);
+            if matches!(event, "press" | "hold") {
+                let target = string(&source["page-link"])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches(".json");
+                let link = binding(
+                    "page",
+                    ids.get(target).map(String::as_str).unwrap_or_default(),
+                    target,
+                    json!({}),
+                );
+                if event == "press" {
+                    press.push(link);
+                    continue;
+                } else {
+                    hold.push(link);
+                }
+            }
+        }
+        let remaps = object(&action["event-assignments"]);
+        if remaps.is_empty()
+            || ["Key Down", "Key Up", "Key Short Up"]
+                .iter()
+                .any(|key| remaps.get(*key).is_some_and(sc_event_enabled))
+        {
+            press.push(converted.clone());
+        }
+        if ["Key Hold Start", "Key Hold Stop"]
+            .iter()
+            .any(|key| remaps.get(*key).is_some_and(sc_event_enabled))
+        {
+            hold.push(converted);
+        }
+    }
+    let power = |action: &Value| {
+        matches!(
+            string(&action["kind"]),
+            "session_sleep" | "session_logout" | "session_restart" | "session_shutdown"
+        )
+    };
+    if press.iter().chain(&hold).any(power) {
+        if actions.len() == 1 {
+            return Ok(sc_action(actions[0], ids, "", 0, false));
+        }
+        return Ok(binding(
+            "unavailable",
+            "",
+            "Review combined power action",
+            json!({}),
+        ));
+    }
+    if hold.is_empty() {
+        return Ok(sc_group(press));
+    }
+    let mut result = binding("key_gestures", "", "", json!({}));
+    result["steps"] = json!([
+        sc_group(press),
+        binding("empty", "", "", json!({})),
+        sc_group(hold)
+    ]);
+    Ok(result)
 }
 fn import_sc(
     documents: BTreeMap<String, Value>,
@@ -1045,28 +1143,7 @@ fn import_sc(
             if actions.is_empty() {
                 continue;
             }
-            let remaps = object(&actions[0]["event-assignments"]);
-            let plain_press = remaps.is_empty()
-                || ["Key Down", "Key Up", "Key Short Up"].iter().any(|key| {
-                    !remaps
-                        .get(*key)
-                        .is_none_or(|value| value.is_null() || value == false)
-                });
-            let hold = ["Key Hold Start", "Key Hold Stop"].iter().any(|key| {
-                !remaps
-                    .get(*key)
-                    .is_none_or(|value| value.is_null() || value == false)
-            });
-            let mut item = if actions.len() == 1 && plain_press && !hold {
-                sc_action(actions[0], &ids, "", 0, false)
-            } else {
-                binding(
-                    "unavailable",
-                    "",
-                    "Review combined or gesture actions",
-                    json!({}),
-                )
-            };
+            let mut item = sc_key_actions(&actions, &ids)?;
             let labels = &state["labels"];
             let label = labels["bottom"]["text"]
                 .as_str()
@@ -1086,11 +1163,22 @@ fn import_sc(
             item["streamcontroller_control"] = control;
             current["keys"][format!("{x},{y}")] = item;
         }
-        let room = object(&current["keys"])
-            .values()
-            .find(|item| item["kind"] == "ha_room")
-            .map(|item| string(&item["value"]).to_owned())
-            .unwrap_or_default();
+        let room = {
+            let mut bindings: Vec<_> = current["keys"]
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.values().rev())
+                .collect();
+            let mut room = String::new();
+            while let Some(binding) = bindings.pop() {
+                if binding["kind"] == "ha_room" && !string(&binding["value"]).is_empty() {
+                    room = string(&binding["value"]).into();
+                    break;
+                }
+                bindings.extend(binding["steps"].as_array().into_iter().flatten().rev());
+            }
+            room
+        };
         let mut dials = Vec::new();
         for (index, control) in object(&data["dials"]) {
             let index = index

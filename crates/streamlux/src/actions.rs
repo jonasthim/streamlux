@@ -354,6 +354,36 @@ pub const ACTIONS: &[Action] = &[
         default: "",
     },
     Action {
+        kind: "sequence",
+        label: "Multi action",
+        category: "Multi actions",
+        default: "",
+    },
+    Action {
+        kind: "sequence_switch",
+        label: "Multi action switch",
+        category: "Multi actions",
+        default: "",
+    },
+    Action {
+        kind: "random_action",
+        label: "Random action",
+        category: "Multi actions",
+        default: "",
+    },
+    Action {
+        kind: "key_gestures",
+        label: "Key logic (press, double press, hold)",
+        category: "Multi actions",
+        default: "",
+    },
+    Action {
+        kind: "delay",
+        label: "Delay",
+        category: "Multi actions",
+        default: "500",
+    },
+    Action {
         kind: "command",
         label: "Run program",
         category: "Desktop",

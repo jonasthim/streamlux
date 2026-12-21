@@ -1,6 +1,9 @@
 use crate::{
     actions::{self, ACTIONS, Outcome},
     application_worker, artwork, audio_worker, claude_worker, ha_worker,
+    macro_runner::{
+        self, Gestures, Origin as MacroOrigin, Reply as MacroReply, Runner as MacroRunner,
+    },
     media_controls::{self, Group as MediaGroup, MediaRack, Role as MediaRole, Scrub},
     media_worker,
     mixer::{InlineMixer, Mixer},
@@ -195,6 +198,8 @@ struct Editor {
     claude_watch_at: Instant,
     claude_ticker: render::ClaudeTicker,
     claude_animation_at: Instant,
+    macros: MacroRunner,
+    gestures: Gestures,
     held_gesture: Vec<(ControlAddress, Instant, BindingEditor)>,
     held_power: Vec<PowerHold>,
     power_animation_at: Instant,
@@ -282,6 +287,8 @@ impl Editor {
             claude_watch_at: Instant::now(),
             claude_ticker: render::ClaudeTicker::new(),
             claude_animation_at: Instant::now(),
+            macros: MacroRunner::default(),
+            gestures: Gestures::default(),
             held_gesture: Vec::new(),
             held_power: Vec::new(),
             power_animation_at: Instant::now(),
@@ -339,6 +346,7 @@ impl Editor {
         self.send_frame();
     }
     fn connect(&mut self) {
+        self.cancel_macros();
         if self.runtime.is_some() {
             self.runtime = None;
             self.ready = false;
@@ -1047,6 +1055,33 @@ impl Editor {
     }
     fn displayed_binding(&self, address: ControlAddress) -> BindingEditor {
         let mut binding = self.effective_binding(address);
+        if binding.kind == "sequence_switch" {
+            let index = usize::from(
+                binding
+                    .setting("sequence_next")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(1),
+            );
+            if let Some(face) = binding.steps().get(index) {
+                if !face.title.is_empty() {
+                    binding.title = face.title.clone();
+                }
+                if !face.image.is_empty() {
+                    binding.image = face.image.clone();
+                }
+                binding.show_title = face.show_title;
+            }
+        }
+        if let Some((step, total)) = self.macros.progress(&self.deck_context(), address) {
+            let title = if binding.title.is_empty() {
+                actions::label(&binding).to_owned()
+            } else {
+                binding.title.clone()
+            };
+            binding.title = format!("{title}\nStep {step}/{total}");
+            binding.show_title = true;
+            return binding;
+        }
         if let Some(action) = SystemAction::from_kind(&binding.kind) {
             if let Some(hold) = self
                 .held_power
@@ -1728,10 +1763,32 @@ impl Editor {
             _ => DialDirection::Press,
         };
         if !self.media_scrub_control(address, &binding, ticks) {
-            self.run_binding(binding, direction, ticks);
+            self.run_binding_at(address, binding, direction, ticks);
         }
     }
     fn run_binding(&mut self, binding: BindingEditor, direction: DialDirection, ticks: i32) {
+        self.run_binding_at(self.selected, binding, direction, ticks);
+    }
+    fn run_binding_at(
+        &mut self,
+        address: ControlAddress,
+        binding: BindingEditor,
+        direction: DialDirection,
+        ticks: i32,
+    ) {
+        if macro_runner::is_container(&binding.kind) {
+            let origin = MacroOrigin::root(self.deck_context(), address, binding);
+            self.status = self
+                .macros
+                .start(origin, direction, ticks, Instant::now())
+                .unwrap_or_else(|error| error);
+            return;
+        }
+        if binding.kind == "key_gestures" {
+            self.run_gesture_slot(address, binding, 0);
+            return;
+        }
+
         if binding.kind == "audio_solo" {
             let owner = self.mixer_owner();
             if owner == 0 {
@@ -1852,6 +1909,186 @@ impl Editor {
             Err(error) => self.status = error,
         }
     }
+    fn run_gesture_slot(&mut self, address: ControlAddress, source: BindingEditor, index: usize) {
+        let Some(binding) = source
+            .steps()
+            .get(index)
+            .filter(|child| child.kind != "empty")
+            .cloned()
+        else {
+            return;
+        };
+        if macro_runner::is_container(&binding.kind) {
+            let origin = MacroOrigin {
+                context: self.deck_context(),
+                address,
+                path: vec![index],
+                binding,
+            };
+            self.status = self
+                .macros
+                .start(origin, DialDirection::Press, 1, Instant::now())
+                .unwrap_or_else(|error| error);
+        } else if binding.kind == "plugin" {
+            self.status = "Nested SDK gesture delivery is not available yet".into();
+        } else {
+            self.run_binding_at(address, binding, DialDirection::Press, 1);
+        }
+    }
+    fn fire_gestures(&mut self, events: Vec<macro_runner::Fired>) {
+        for event in events {
+            if event.context == self.deck_context()
+                && event.source == self.effective_binding(event.address)
+            {
+                debug_assert_eq!(event.source.steps().get(event.index), Some(&event.binding));
+                self.run_gesture_slot(event.address, event.source, event.index);
+            }
+        }
+    }
+    fn cancel_macros(&mut self) {
+        self.macros.cancel();
+        self.gestures.cancel();
+    }
+    fn macro_step(
+        &mut self,
+        binding: BindingEditor,
+        direction: DialDirection,
+        ticks: i32,
+        reply: MacroReply,
+    ) {
+        let result = actions::execute(&mut self.workspace, &binding, direction, ticks);
+        let worker = match result {
+            Ok(Outcome::Done(message)) => {
+                self.status = message.clone();
+                self.refresh_selection();
+                reply.finish(Ok(message));
+                return;
+            }
+            Ok(Outcome::Application(request)) => self
+                .applications
+                .submit_with_reply(request, Some(reply.clone())),
+            Ok(Outcome::System(action)) => {
+                self.system
+                    .submit_with_reply(action, false, Some(reply.clone()))
+            }
+            Ok(Outcome::Audio(request)) => {
+                self.audio.submit_with_reply(request, Some(reply.clone()))
+            }
+            Ok(Outcome::Media { preference, action }) => {
+                self.media
+                    .submit_with_reply(preference, action, Some(reply.clone()))
+            }
+            Ok(Outcome::HomeAssistant { action, target }) => {
+                self.ha
+                    .control_with_reply(action, target, Some(reply.clone()))
+            }
+            Ok(Outcome::Claude(request)) => {
+                self.claude.request_with_reply(request, Some(reply.clone()))
+            }
+            Ok(Outcome::Desktop(mut command)) => {
+                let caption = actions::label(&binding).to_owned();
+                let sender = self.status_tx.clone();
+                self.status = format!("Running {caption}…");
+                std::thread::spawn(move || {
+                    if !reply.active() {
+                        return;
+                    }
+                    let result = command
+                        .spawn()
+                        .map_err(|error| format!("{caption}: {error}"))
+                        .and_then(|mut child| {
+                            loop {
+                                if !reply.active() {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    break Err("Sequence canceled".into());
+                                }
+                                match child.try_wait() {
+                                    Ok(Some(status)) => {
+                                        break if status.success() {
+                                            Ok(caption)
+                                        } else {
+                                            Err(format!("{caption}: {status}"))
+                                        };
+                                    }
+                                    Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                                    Err(error) => break Err(format!("{caption}: {error}")),
+                                }
+                            }
+                        });
+                    if reply.active() {
+                        let _ = sender.send(macro_runner::complete(Some(reply), result));
+                    }
+                });
+                return;
+            }
+            Ok(_) => Err("This action opens a control rack and needs its own deck control".into()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = worker {
+            reply.finish(Err(error));
+        } else {
+            self.status = format!("Running {}…", actions::label(&binding));
+        }
+    }
+    fn poll_macros(&mut self, ctx: &egui::Context) {
+        let context = self.deck_context();
+        let now = Instant::now();
+        let gestures = self.gestures.tick(&context, now);
+        self.fire_gestures(gestures);
+        let context = self.deck_context();
+        let events = self.macros.tick(&context, now);
+        let changed = !events.is_empty();
+        for event in events {
+            match event {
+                macro_runner::Event::Dispatch {
+                    id,
+                    context,
+                    binding,
+                    direction,
+                    ticks,
+                    reply,
+                } => {
+                    if context != self.deck_context() {
+                        reply.finish(Err("Control context changed".into()));
+                        continue;
+                    }
+                    self.macro_step(binding, direction, ticks, reply);
+                    self.macros.adopt_context(id, self.deck_context());
+                }
+                macro_runner::Event::Finished {
+                    origin,
+                    state,
+                    message,
+                } => {
+                    if let Some((key, value)) = state
+                        && self.workspace.update_macro_state(
+                            &origin.context,
+                            origin.address,
+                            &origin.path,
+                            &origin.binding,
+                            key,
+                            value,
+                        )
+                    {
+                        if let Err(error) = self.workspace.save() {
+                            self.status = error.to_string();
+                            continue;
+                        }
+                        self.refresh_selection();
+                    }
+                    self.status = message;
+                }
+                macro_runner::Event::Status(message) => self.status = message,
+            }
+        }
+        if changed {
+            self.send_frame();
+        }
+        if self.macros.active() || self.gestures.active() {
+            ctx.request_repaint_after(Duration::from_millis(20));
+        }
+    }
     fn hold_binding(binding: &BindingEditor) -> Option<BindingEditor> {
         if binding.kind == "audio_app"
             && binding
@@ -1892,6 +2129,18 @@ impl Editor {
         None
     }
     fn press_event(&mut self, address: ControlAddress, pressed: bool) {
+        let binding = self.effective_binding(address);
+        if binding.kind == "key_gestures" || self.gestures.handles(address) {
+            let events = self.gestures.event(
+                address,
+                binding,
+                self.deck_context(),
+                pressed,
+                Instant::now(),
+            );
+            self.fire_gestures(events);
+            return;
+        }
         self.sync_sdk();
         if self.effective_binding(address).kind == "plugin" {
             if let Err(error) = self.sdk.press(address, pressed) {
@@ -1962,7 +2211,7 @@ impl Editor {
             } else {
                 binding
             };
-            self.run_binding(action, DialDirection::Press, 1);
+            self.run_binding_at(address, action, DialDirection::Press, 1);
         }
     }
     fn process_input(&mut self, event: InputEvent) {
@@ -1994,6 +2243,10 @@ impl Editor {
                     return;
                 }
                 if held {
+                    self.gestures.cancel_key(ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    });
                     self.held_power.retain(|hold| {
                         hold.address
                             != ControlAddress::Dial {
@@ -2068,8 +2321,11 @@ impl Editor {
                         direction: DialDirection::Press,
                     };
                     if matches!(event, InputEvent::Touch(TouchGesture::Hold(_))) {
-                        if let Some(action) = Self::hold_binding(&self.effective_binding(address)) {
-                            self.run_binding(action, DialDirection::Press, 1);
+                        let binding = self.effective_binding(address);
+                        if binding.kind == "key_gestures" {
+                            self.run_gesture_slot(address, binding, 2);
+                        } else if let Some(action) = Self::hold_binding(&binding) {
+                            self.run_binding_at(address, action, DialDirection::Press, 1);
                         }
                     } else {
                         self.run_control(address, 1);
@@ -3263,6 +3519,16 @@ impl Editor {
                         .iter()
                         .filter(|action| {
                             action.category == category
+                                && action.kind != "delay"
+                                && (action.kind != "key_gestures"
+                                    || matches!(
+                                        selected,
+                                        ControlAddress::Key { .. }
+                                            | ControlAddress::Dial {
+                                                direction: DialDirection::Press,
+                                                ..
+                                            }
+                                    ))
                                 && (filter.is_empty()
                                     || format!("{} {}", action.category, action.label)
                                         .to_lowercase()
@@ -3326,6 +3592,21 @@ impl Editor {
         ui.separator();
         ui.label("Title");
         ui.text_edit_singleline(&mut self.binding.title);
+        if macro_runner::is_container(&self.binding.kind) || self.binding.kind == "key_gestures" {
+            crate::macro_editor::edit(ui, &mut self.binding, &self.app_catalog, &self.workspace);
+            if self.binding.kind == "key_gestures" {
+                ui.horizontal(|ui| {
+                    for (index, label) in ["Try press", "Try double press", "Try hold"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if ui.small_button(label).clicked() {
+                            self.run_gesture_slot(self.selected, self.binding.clone(), index);
+                        }
+                    }
+                });
+            }
+        }
         if SystemAction::from_kind(&self.binding.kind).is_some_and(SystemAction::requires_hold) {
             ui.label(
                 "Hold the assigned physical key or dial for 1.6 seconds, then release to confirm.",
@@ -3335,6 +3616,10 @@ impl Editor {
             && !matches!(
                 self.binding.kind.as_str(),
                 "plugin"
+                    | "sequence"
+                    | "sequence_switch"
+                    | "random_action"
+                    | "key_gestures"
                     | "audio_mixer"
                     | "audio_mixer_channel"
                     | "claude_rack"
@@ -3584,6 +3869,8 @@ impl Editor {
                 };
                 match result {
                     Ok(()) => {
+                        self.macros.cancel_key(self.selected);
+                        self.gestures.cancel_key(self.selected);
                         self.status = "Binding applied".into();
                         self.sync_inline_controls();
                         self.send_frame();
@@ -3641,6 +3928,7 @@ impl eframe::App for Editor {
                 }
                 runtime::Event::Input(event) => self.process_input(event),
                 runtime::Event::Failed(error) => {
+                    self.cancel_macros();
                     self.ready = false;
                     self.runtime = None;
                     self.rack = None;
@@ -3843,6 +4131,7 @@ impl eframe::App for Editor {
         }
         self.animate_media(ctx);
         self.animate_claude_strip();
+        self.poll_macros(ctx);
         ctx.request_repaint_after(Duration::from_millis(250));
         if self.runtime.is_some() {
             ctx.request_repaint_after(Duration::from_millis(40));
@@ -3865,6 +4154,7 @@ impl eframe::App for Editor {
                     );
                     ui.separator();
                     if ui.button("Undo").clicked() {
+                        self.cancel_macros();
                         match self.workspace.move_history(true) {
                             Ok(true) => self.refresh_selection(),
                             Ok(false) => {}
@@ -3872,6 +4162,7 @@ impl eframe::App for Editor {
                         }
                     }
                     if ui.button("Redo").clicked() {
+                        self.cancel_macros();
                         match self.workspace.move_history(false) {
                             Ok(true) => self.refresh_selection(),
                             Ok(false) => {}
@@ -3880,6 +4171,11 @@ impl eframe::App for Editor {
                     }
                     if ui.button("Import profile").clicked() {
                         self.import_open = true;
+                    }
+                    if self.macros.active() && ui.button("Stop sequences").clicked() {
+                        self.cancel_macros();
+                        self.status = "Sequences canceled".into();
+                        self.send_frame();
                     }
                     if ui.button("Backups & sharing").clicked() {
                         self.transfer_open = true;
@@ -3911,6 +4207,7 @@ impl eframe::App for Editor {
                     if ui.button("Open").clicked() {
                         match Workspace::open(PathBuf::from(&self.path_edit)) {
                             Ok(workspace) => {
+                                self.cancel_macros();
                                 self.workspace = workspace;
                                 self.sdk = SdkHost::new(
                                     self.workspace
@@ -3951,6 +4248,7 @@ impl eframe::App for Editor {
                         std::path::Path::new(&self.import_path),
                     ) {
                         Ok(()) => {
+                            self.cancel_macros();
                             self.select(ControlAddress::Key { column: 0, row: 0 });
                             self.rack = None;
                             self.refresh_selection();
@@ -4020,6 +4318,7 @@ impl eframe::App for Editor {
                         if ui.button("Restore workspace").clicked(){
                             match streamlux_core::restore_backup(&mut self.workspace,std::path::Path::new(&self.transfer_path)){
                                 Ok(report)=>{
+                                    self.cancel_macros();
                                     self.rack=None;
                                     self.select(ControlAddress::Key{column:0,row:0});
                                     self.refresh_selection();
@@ -4176,5 +4475,66 @@ mod preview_caption_tests {
             preview_caption("5.3k out\n40k input\n1 waiting", 98.0),
             "5.3k out\n40k input\n1 waiting"
         );
+    }
+}
+
+#[cfg(test)]
+mod macro_integration_tests {
+    use super::*;
+    use serde_json::json;
+    use std::{fs, thread};
+
+    #[test]
+    #[ignore = "requires isolated desktop session and no connected hardware"]
+    fn private_virtual_editor_executes_sequences_and_cancels_failed_steps() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.json");
+        let data = json!({"version":1,"profile_id":"p","brightness":70,"undo":[],"redo":[],"profiles":[{"id":"p","name":"Fixture","page_id":"home","pages":[{"id":"home","name":"Home","keys":{"0,0":{"kind":"sequence_switch","settings":{"sequence_next":0},"steps":[{"kind":"sequence","steps":[{"kind":"delay","value":"50"},{"kind":"command","value":"/bin/sleep 0.05"},{"kind":"set_brightness","value":"35"}]},{"kind":"sequence","steps":[{"kind":"set_brightness","value":"85"}]}]},"1,0":{"kind":"sequence","steps":[{"kind":"ha_toggle","value":"light.fixture"},{"kind":"set_brightness","value":"10"}]},"2,0":{"kind":"key_gestures","steps":[{"kind":"set_brightness","value":"45"},{"kind":"set_brightness","value":"55"},{"kind":"set_brightness","value":"65"}]},"3,0":{"kind":"sequence","steps":[{"kind":"command","value":"/bin/false"},{"kind":"set_brightness","value":"5"}]}},"dials":{}}]}]});
+        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+        let mut editor = Editor::new(path.clone(), true).unwrap();
+        let ctx = egui::Context::default();
+        let key = |column| ControlAddress::Key { column, row: 0 };
+        let finish = |editor: &mut Editor| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while editor.macros.active() && Instant::now() < deadline {
+                editor.poll_macros(&ctx);
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!editor.macros.active(), "{}", editor.status);
+        };
+        editor.run_control(key(0), 1);
+        editor.poll_macros(&ctx);
+        assert_eq!(editor.workspace.brightness(), 70);
+        finish(&mut editor);
+        assert_eq!(editor.workspace.brightness(), 35);
+        assert_eq!(
+            Workspace::open(path.clone())
+                .unwrap()
+                .binding(key(0))
+                .setting("sequence_next"),
+            Some(&json!(1))
+        );
+        editor.run_control(key(0), 1);
+        finish(&mut editor);
+        assert_eq!(editor.workspace.brightness(), 85);
+        editor.run_control(key(1), 1);
+        finish(&mut editor);
+        assert_eq!(editor.workspace.brightness(), 85);
+        assert!(editor.status.contains("disconnected"), "{}", editor.status);
+        editor.run_control(key(3), 1);
+        finish(&mut editor);
+        assert_eq!(editor.workspace.brightness(), 85);
+        assert!(editor.status.contains("stopped at step 1"));
+        editor.press_event(key(2), true);
+        editor.press_event(key(2), false);
+        editor.press_event(key(2), true);
+        editor.press_event(key(2), false);
+        assert_eq!(editor.workspace.brightness(), 55);
+        editor.press_event(key(2), true);
+        thread::sleep(Duration::from_millis(560));
+        editor.poll_macros(&ctx);
+        assert_eq!(editor.workspace.brightness(), 65);
+        editor.press_event(key(2), false);
+        assert_eq!(editor.workspace.brightness(), 65);
     }
 }

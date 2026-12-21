@@ -5,6 +5,8 @@ mod audio_worker;
 mod claude_worker;
 mod gui;
 mod ha_worker;
+mod macro_editor;
+mod macro_runner;
 mod media_controls;
 mod media_worker;
 mod mixer;

@@ -1,3 +1,4 @@
+use crate::macro_runner::{Reply, canceled, complete};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -26,7 +27,7 @@ pub enum Event {
 }
 
 enum Request {
-    Control(Action, String),
+    Control(Action, String, Option<Reply>),
     Configure(ConnectionConfig),
     OpenRoom(u64, String),
     RefreshRooms,
@@ -115,14 +116,17 @@ impl Worker {
                             break;
                         }
                     }
-                    Some(Request::Control(action, target)) => {
+                    Some(Request::Control(action, target, reply)) => {
+                        if canceled(&reply) {
+                            continue;
+                        }
                         let result = session
                             .as_mut()
                             .ok_or_else(|| {
                                 "Home Assistant is disconnected. Connect it in Settings.".into()
                             })
                             .and_then(|client| client.execute(action, &target));
-                        let _ = events.send(Event::Status(result.unwrap_or_else(|error| error)));
+                        let _ = events.send(Event::Status(complete(reply, result)));
                     }
                     Some(Request::OpenRoom(id, target)) => {
                         let result = session
@@ -195,7 +199,15 @@ impl Worker {
         })
     }
     pub fn control(&self, action: Action, target: String) -> Result<(), String> {
-        self.send(Request::Control(action, target))
+        self.control_with_reply(action, target, None)
+    }
+    pub fn control_with_reply(
+        &self,
+        action: Action,
+        target: String,
+        reply: Option<Reply>,
+    ) -> Result<(), String> {
+        self.send(Request::Control(action, target, reply))
     }
     pub fn configure(&self, config: ConnectionConfig) -> Result<(), String> {
         self.send(Request::Configure(config))

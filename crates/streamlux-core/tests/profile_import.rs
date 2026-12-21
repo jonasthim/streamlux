@@ -123,3 +123,20 @@ fn unsafe_or_invalid_archive_leaves_workspace_unchanged() {
     assert_eq!(workspace.profiles(), before);
     assert!(!temp.path().join("images").exists());
 }
+
+#[test]
+fn streamcontroller_combined_and_hold_actions_become_native_trees() {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("gestures.json");
+    fs::write(&source,bytes(json!({"Main":{"keys":{"0x0":{"states":{"0":{"actions":[{"id":"com_jonasthim_VolumeStreamDeckPlus::MuteMaster"},{"id":"com_jonasthim_SpotifyDeck::NextTrack","event-assignments":{"Key Up":true}},{"id":"com_jonasthim_DeckNavigation::GoToPage","settings":{"page":"Music.json"},"event-assignments":{"Key Hold Start":true}}]}}},"1x0":{"states":{"0":{"actions":[{"id":"com_jonasthim_SystemDeck::ShutDown","event-assignments":{"Key Hold Start":true}},{"id":"com_jonasthim_VolumeStreamDeckPlus::MuteMaster"}]}}}}},"Music":{"keys":{}}}))).unwrap();
+    let mut workspace = Workspace::open(temp.path().join("workspace.json")).unwrap();
+    import_profile(&mut workspace, &source).unwrap();
+    let pages = workspace.profiles()[1]["pages"].as_array().unwrap();
+    let key = &pages[0]["keys"]["0,0"];
+    assert_eq!(key["kind"], "key_gestures");
+    assert_eq!(key["steps"][0]["kind"], "sequence");
+    assert_eq!(key["steps"][0]["steps"][0]["kind"], "mute");
+    assert_eq!(key["steps"][0]["steps"][1]["kind"], "next_track");
+    assert_eq!(key["steps"][2]["value"], pages[1]["id"]);
+    assert_eq!(pages[0]["keys"]["1,0"]["kind"], "unavailable");
+}

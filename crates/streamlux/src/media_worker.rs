@@ -1,3 +1,4 @@
+use crate::macro_runner::{Reply, canceled, complete};
 use std::{
     sync::{
         Arc,
@@ -14,14 +15,14 @@ pub enum Event {
 }
 
 pub struct Worker {
-    sender: mpsc::SyncSender<(String, MediaAction)>,
+    sender: mpsc::SyncSender<(String, MediaAction, Option<Reply>)>,
     receiver: mpsc::Receiver<Event>,
     stopped: Arc<AtomicBool>,
 }
 
 impl Worker {
     pub fn start() -> Self {
-        let (sender, commands) = mpsc::sync_channel::<(String, MediaAction)>(64);
+        let (sender, commands) = mpsc::sync_channel::<(String, MediaAction, Option<Reply>)>(64);
         let (events, receiver) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stopped);
@@ -51,16 +52,16 @@ impl Worker {
                     }
                 }
                 match commands.recv_timeout(Duration::from_secs(1)) {
-                    Ok((preference, action)) if !cancel.load(Ordering::Acquire) => {
-                        let status = match controller
+                    Ok((preference, action, reply)) if !cancel.load(Ordering::Acquire) => {
+                        if canceled(&reply) {
+                            continue;
+                        }
+                        let result = controller
                             .as_mut()
                             .ok_or_else(|| "Media session bus unavailable".to_owned())
                             .and_then(|media| media.execute(&preference, action))
-                        {
-                            Ok(player) => format!("{} · media action complete", player.family),
-                            Err(error) => error,
-                        };
-                        if events.send(Event::Status(status)).is_err() {
+                            .map(|player| format!("{} · media action complete", player.family));
+                        if events.send(Event::Status(complete(reply, result))).is_err() {
                             break;
                         }
                     }
@@ -77,8 +78,16 @@ impl Worker {
     }
 
     pub fn submit(&self, preference: String, action: MediaAction) -> Result<(), String> {
+        self.submit_with_reply(preference, action, None)
+    }
+    pub fn submit_with_reply(
+        &self,
+        preference: String,
+        action: MediaAction,
+        reply: Option<Reply>,
+    ) -> Result<(), String> {
         self.sender
-            .try_send((preference, action))
+            .try_send((preference, action, reply))
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => "Media action queue is full".into(),
                 mpsc::TrySendError::Disconnected(_) => "Media control is disconnected".into(),

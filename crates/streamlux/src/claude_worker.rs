@@ -1,3 +1,4 @@
+use crate::macro_runner::{Reply, canceled, complete};
 use std::{
     path::Path,
     sync::{
@@ -28,7 +29,7 @@ pub enum Event {
     Status(String),
 }
 pub struct Worker {
-    sender: mpsc::SyncSender<Request>,
+    sender: mpsc::SyncSender<(Request, Option<Reply>)>,
     receiver: mpsc::Receiver<Event>,
     stopped: Arc<AtomicBool>,
     watching: Arc<AtomicBool>,
@@ -36,7 +37,7 @@ pub struct Worker {
 
 impl Worker {
     pub fn start() -> Self {
-        let (sender, commands) = mpsc::sync_channel::<Request>(32);
+        let (sender, commands) = mpsc::sync_channel::<(Request, Option<Reply>)>(32);
         let (events, receiver) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stopped);
@@ -71,31 +72,35 @@ impl Worker {
                     }
                 }
                 was_watching = watching;
-                if let Some(request) = request {
+                if let Some((request, reply)) = request {
+                    if canceled(&reply) {
+                        continue;
+                    }
                     if cancel.load(Ordering::Acquire) {
                         break;
                     }
-                    let status = match request {
+                    let result = match request {
                         Request::Open {
                             identity,
                             waiting,
                             slot,
                             running_only,
                         } => match inventory.select(&identity, waiting, slot, running_only) {
-                            Some(session) => claude_focus::open(session, running_only, &cancel)
-                                .unwrap_or_else(|error| error),
+                            Some(session) => claude_focus::open(session, running_only, &cancel),
                             None => {
                                 if waiting {
-                                    "No waiting Claude Code session found".into()
+                                    Err("No waiting Claude Code session found".into())
                                 } else {
-                                    "No matching Claude Code session found".into()
+                                    Err("No matching Claude Code session found".into())
                                 }
                             }
                         },
-                        Request::Usage(identity) => usage(&inventory.sessions, &identity).summary,
-                        Request::Refresh => "Claude Code sessions refreshed".into(),
+                        Request::Usage(identity) => {
+                            Ok(usage(&inventory.sessions, &identity).summary)
+                        }
+                        Request::Refresh => Ok("Claude Code sessions refreshed".into()),
                     };
-                    if events.send(Event::Status(status)).is_err() {
+                    if events.send(Event::Status(complete(reply, result))).is_err() {
                         break;
                     }
                 }
@@ -112,10 +117,15 @@ impl Worker {
         self.watching.store(enabled, Ordering::Release);
     }
     pub fn request(&self, request: Request) -> Result<(), String> {
-        self.sender.try_send(request).map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => "Claude Code action queue is full".into(),
-            mpsc::TrySendError::Disconnected(_) => "Claude Code controller disconnected".into(),
-        })
+        self.request_with_reply(request, None)
+    }
+    pub fn request_with_reply(&self, request: Request, reply: Option<Reply>) -> Result<(), String> {
+        self.sender
+            .try_send((request, reply))
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => "Claude Code action queue is full".into(),
+                mpsc::TrySendError::Disconnected(_) => "Claude Code controller disconnected".into(),
+            })
     }
     pub fn events(&self) -> impl Iterator<Item = Event> + '_ {
         self.receiver.try_iter()

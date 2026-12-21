@@ -1,3 +1,4 @@
+use crate::macro_runner::{Reply, canceled, complete};
 use std::{
     sync::{
         Arc,
@@ -13,13 +14,13 @@ pub struct Event {
     pub awake: bool,
 }
 pub struct Worker {
-    sender: mpsc::SyncSender<(Action, bool)>,
+    sender: mpsc::SyncSender<(Action, bool, Option<Reply>)>,
     receiver: mpsc::Receiver<Event>,
     stopped: Arc<AtomicBool>,
 }
 impl Worker {
     pub fn start() -> Self {
-        let (sender, commands) = mpsc::sync_channel::<(Action, bool)>(16);
+        let (sender, commands) = mpsc::sync_channel::<(Action, bool, Option<Reply>)>(16);
         let (events, receiver) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stopped);
@@ -27,10 +28,11 @@ impl Worker {
             let mut controller = Controller::default();
             while !cancel.load(Ordering::Acquire) {
                 match commands.recv_timeout(Duration::from_millis(250)) {
-                    Ok((action, confirmed)) if !cancel.load(Ordering::Acquire) => {
-                        let status = controller
-                            .execute(action, confirmed)
-                            .unwrap_or_else(|error| error);
+                    Ok((action, confirmed, reply)) if !cancel.load(Ordering::Acquire) => {
+                        if canceled(&reply) {
+                            continue;
+                        }
+                        let status = complete(reply, controller.execute(action, confirmed));
                         if events
                             .send(Event {
                                 status,
@@ -53,8 +55,16 @@ impl Worker {
         }
     }
     pub fn submit(&self, action: Action, confirmed: bool) -> Result<(), String> {
+        self.submit_with_reply(action, confirmed, None)
+    }
+    pub fn submit_with_reply(
+        &self,
+        action: Action,
+        confirmed: bool,
+        reply: Option<Reply>,
+    ) -> Result<(), String> {
         self.sender
-            .try_send((action, confirmed))
+            .try_send((action, confirmed, reply))
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => "System action queue is full".into(),
                 mpsc::TrySendError::Disconnected(_) => {

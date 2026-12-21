@@ -1,3 +1,4 @@
+use crate::macro_runner::{Reply, canceled, complete};
 use std::{
     collections::BTreeSet,
     path::Path,
@@ -24,14 +25,14 @@ pub enum Event {
     Status(String),
 }
 pub struct Worker {
-    sender: mpsc::SyncSender<Request>,
+    sender: mpsc::SyncSender<(Request, Option<Reply>)>,
     receiver: mpsc::Receiver<Event>,
     stopped: Arc<AtomicBool>,
     watched: Arc<AtomicBool>,
 }
 impl Worker {
     pub fn start() -> Self {
-        let (sender, commands) = mpsc::sync_channel::<Request>(16);
+        let (sender, commands) = mpsc::sync_channel::<(Request, Option<Reply>)>(16);
         let (events, receiver) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let watched = Arc::new(AtomicBool::new(false));
@@ -67,13 +68,13 @@ impl Worker {
                     poll = now + Duration::from_secs(1);
                 }
                 match commands.recv_timeout(Duration::from_millis(250)) {
-                    Ok(request) if !cancel.load(Ordering::Acquire) => {
+                    Ok((request, reply)) if !cancel.load(Ordering::Acquire) => {
+                        if canceled(&reply) {
+                            continue;
+                        }
                         let latest = Catalog::discover();
                         let result = perform(&latest, request, &cancel);
-                        if events
-                            .send(Event::Status(result.unwrap_or_else(|error| error)))
-                            .is_err()
-                        {
+                        if events.send(Event::Status(complete(reply, result))).is_err() {
                             break;
                         }
                         refresh = Instant::now();
@@ -95,10 +96,15 @@ impl Worker {
         self.watched.store(watched, Ordering::Release);
     }
     pub fn submit(&self, request: Request) -> Result<(), String> {
-        self.sender.try_send(request).map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => "Application action queue is full".into(),
-            mpsc::TrySendError::Disconnected(_) => "Application controller disconnected".into(),
-        })
+        self.submit_with_reply(request, None)
+    }
+    pub fn submit_with_reply(&self, request: Request, reply: Option<Reply>) -> Result<(), String> {
+        self.sender
+            .try_send((request, reply))
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => "Application action queue is full".into(),
+                mpsc::TrySendError::Disconnected(_) => "Application controller disconnected".into(),
+            })
     }
     pub fn events(&self) -> impl Iterator<Item = Event> + '_ {
         self.receiver.try_iter()
