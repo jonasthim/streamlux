@@ -1,4 +1,5 @@
 //! SDK action contexts, launch management, runtime feedback and persistent settings delivery.
+use crate::sdk_feedback::Layout;
 use base64::Engine as _;
 use image::{ImageReader, RgbImage};
 use serde_json::{Value, json};
@@ -10,8 +11,10 @@ use std::{
 };
 use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection};
 use streamlux_platform::{
+    sdk_inspector::{self, Inspector},
     sdk_package::{Catalog, Package, StagedPackage},
-    sdk_transport::{Event, Runtime, View},
+    sdk_resources,
+    sdk_transport::{Event, Runtime, View, registration_info},
 };
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
 type Result<T> = std::result::Result<T, String>;
@@ -46,10 +49,14 @@ struct Slot {
     plugin: String,
     context: String,
     state: usize,
+    resource_paths: Value,
     defaults: Vec<Face>,
     faces: BTreeMap<(usize, bool), Face>,
-    feedback: Value,
-    layout: String,
+    layout: Option<Layout>,
+    frames: Option<(Arc<RgbImage>, Arc<RgbImage>)>,
+    background: Option<String>,
+    encoder_icon: Option<String>,
+    action_name: String,
     status: Option<(bool, Instant)>,
 }
 impl Slot {
@@ -58,13 +65,47 @@ impl Slot {
             ControlAddress::Key { column, row } => json!({"column":column,"row":row}),
             ControlAddress::Dial { index, .. } => json!({"column":index,"row":0}),
         };
-        let mut payload = json!({"settings":self.desired.binding.settings(),"controller":self.desired.controller.name(),"isInMultiAction":false,"resources":{},"state":self.state,"coordinates":coordinates});
+        let mut payload = json!({"settings":self.desired.binding.settings(),"controller":self.desired.controller.name(),"isInMultiAction":false,"resources":self.resource_paths,"state":self.state,"coordinates":coordinates});
         if let Some(extra) = extra.as_object() {
             for (key, value) in extra {
                 payload[key] = value.clone();
             }
         }
         json!({"event":event,"action":self.desired.binding.value,"context":self.context,"device":self.device,"payload":payload})
+    }
+    fn render_layout(&mut self, package: &Package) {
+        let Some(layout) = &self.layout else {
+            self.frames = None;
+            return;
+        };
+        let default = &self.defaults[self.state.min(self.defaults.len() - 1)];
+        let default_title = if self.desired.binding.title.is_empty() {
+            default.title.as_deref().unwrap_or(&self.action_name)
+        } else {
+            &self.desired.binding.title
+        };
+        let draw = |hardware| {
+            let face = self.faces.get(&(self.state, hardware));
+            Arc::new(layout.render(
+                self.background.as_deref(),
+                face.and_then(|face| face.title.as_deref()),
+                default_title,
+                self.desired.binding.show_title,
+                face.and_then(|face| face.image.as_deref()),
+                |reference, width, height| {
+                    let bytes = image_bytes(package, reference, &self.resource_paths)?;
+                    decode_pixmap(&bytes, width, height)
+                },
+            ))
+        };
+        self.frames = Some((draw(false), draw(true)));
+    }
+    fn set_layout(&mut self, package: &Package, reference: &str) -> Result<()> {
+        let mut layout = Layout::load(package, reference)?;
+        layout.with_icon(self.encoder_icon.as_deref());
+        self.layout = Some(layout);
+        self.render_layout(package);
+        Ok(())
     }
     fn face(&self, hardware: bool) -> Face {
         let default = &self.defaults[self.state.min(self.defaults.len() - 1)];
@@ -95,6 +136,12 @@ pub enum Update {
         action: String,
         settings: Value,
     },
+    Resources {
+        scope: (String, String),
+        address: ControlAddress,
+        action: String,
+        resources: Value,
+    },
     Globals {
         plugin: String,
         settings: Value,
@@ -108,8 +155,16 @@ struct Session {
     connected: bool,
     receiver: mpsc::Receiver<Event>,
 }
+struct InspectorSession {
+    transport: Inspector,
+    plugin: String,
+    context: String,
+    appearance: Value,
+    connected: bool,
+}
 pub struct Host {
     directory: PathBuf,
+    inspector: Option<InspectorSession>,
     pub catalog: Catalog,
     slots: Vec<Slot>,
     sessions: BTreeMap<String, Session>,
@@ -149,6 +204,7 @@ impl Host {
         let catalog = Catalog::scan(&directory);
         Self {
             directory,
+            inspector: None,
             catalog,
             slots: Vec::new(),
             sessions: BTreeMap::new(),
@@ -183,7 +239,80 @@ impl Host {
             .map(|lines| lines.iter().cloned().collect::<Vec<_>>().join("\n"))
             .unwrap_or_default()
     }
+    fn resource_directory(&self) -> PathBuf {
+        self.directory.with_file_name("plugin-resources")
+    }
+    pub fn has_inspector(&self, address: ControlAddress) -> bool {
+        self.slots
+            .iter()
+            .find(|slot| slot.desired.address == address)
+            .and_then(|slot| self.catalog.find(&slot.desired.binding.value))
+            .and_then(|(package, action)| sdk_inspector::entry(package, &action.id))
+            .is_some()
+    }
+    pub fn inspector_open(&self) -> bool {
+        self.inspector.is_some()
+    }
+    pub fn open_inspector(&mut self, address: ControlAddress) -> Result<String> {
+        self.close_inspector();
+        let slot = self
+            .slots
+            .iter()
+            .find(|slot| slot.desired.address == address)
+            .ok_or("Apply the SDK action before opening its settings")?;
+        let (package, action) = self
+            .catalog
+            .find(&slot.desired.binding.value)
+            .ok_or("SDK plugin is unavailable")?;
+        let path = sdk_inspector::entry(package, &action.id)
+            .ok_or("This plugin action has no bundled settings page")?;
+        if !self.sessions.contains_key(&slot.plugin) {
+            return Err("Start the plugin before opening its settings".into());
+        }
+        let appearance = slot.packet("willAppear", json!({}));
+        let transport = Inspector::start(
+            &package.root,
+            &path,
+            registration_info(package, &self.devices),
+            appearance.clone(),
+        )?;
+        let url = transport.url.clone();
+        self.inspector = Some(InspectorSession {
+            transport,
+            plugin: slot.plugin.clone(),
+            context: slot.context.clone(),
+            appearance,
+            connected: false,
+        });
+        Ok(url)
+    }
+    pub fn close_inspector(&mut self) {
+        if let Some(session) = self.inspector.take()
+            && session.connected
+            && let Some(runtime) = self.sessions.get(&session.plugin)
+        {
+            let mut packet = session.appearance.clone();
+            packet["event"] = json!("propertyInspectorDidDisappear");
+            let _ = runtime.runtime.send(packet);
+        }
+    }
+    fn inspector_send(&self, plugin: &str, context: Option<&str>, packet: Value) {
+        if let Some(inspector) = self.inspector.as_ref().filter(|inspector| {
+            inspector.plugin == plugin
+                && inspector.connected
+                && context.is_none_or(|context| context == inspector.context)
+        }) {
+            let _ = inspector.transport.send(packet);
+        }
+    }
     pub fn restart(&mut self, id: &str) {
+        if self
+            .inspector
+            .as_ref()
+            .is_some_and(|session| session.plugin == id)
+        {
+            self.close_inspector();
+        }
         self.sessions.remove(id);
         self.failures.remove(id);
     }
@@ -261,6 +390,7 @@ impl Host {
             .unwrap_or_default()
             .to_owned();
         let mut incoming = Vec::new();
+        let resources_dir = self.resource_directory();
         let mut failure = None;
         if !id.is_empty() {
             for choice in desired {
@@ -280,17 +410,33 @@ impl Host {
                 });
                 if let Some(position) = position {
                     let mut slot = self.slots.remove(position);
-                    if slot.desired.binding.settings() != choice.binding.settings() {
-                        slot.desired.binding = choice.binding.clone();
+                    let settings_changed =
+                        slot.desired.binding.settings() != choice.binding.settings();
+                    let paths = sdk_resources::paths(&resources_dir, &choice.binding.resources());
+                    let resources_changed = slot.resource_paths != paths;
+                    let visual_changed = resources_changed
+                        || slot.desired.binding.title != choice.binding.title
+                        || slot.desired.binding.show_title != choice.binding.show_title;
+                    slot.desired = choice;
+                    slot.resource_paths = paths;
+                    for event in [
+                        settings_changed.then_some("didReceiveSettings"),
+                        resources_changed.then_some("didReceiveResources"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        let packet = slot.packet(event, json!({}));
                         if let Some(session) = self.sessions.get(&slot.plugin)
-                            && let Err(error) = session
-                                .runtime
-                                .send(slot.packet("didReceiveSettings", json!({})))
+                            && let Err(error) = session.runtime.send(packet.clone())
                         {
                             failure = Some(error);
                         }
+                        self.inspector_send(&slot.plugin, Some(&slot.context), packet);
                     }
-                    slot.desired = choice;
+                    if visual_changed {
+                        slot.render_layout(package);
+                    }
                     incoming.push(slot);
                 } else {
                     let definitions = action.definition["States"].as_array();
@@ -308,10 +454,12 @@ impl Host {
                         })
                         .collect::<Vec<_>>();
                     let state = choice.binding.plugin_state().min(defaults.len() - 1);
-                    let layout = text(&action.definition["Encoder"], "layout")
-                        .unwrap_or("$B1")
-                        .to_owned();
-                    incoming.push(Slot {
+                    let encoder = &action.definition["Encoder"];
+                    let resource_paths =
+                        sdk_resources::paths(&resources_dir, &choice.binding.resources());
+                    let controller = choice.controller;
+                    let mut slot = Slot {
+                        resource_paths,
                         scope: scope.clone(),
                         device: id.clone(),
                         desired: choice,
@@ -320,12 +468,31 @@ impl Host {
                         state,
                         defaults,
                         faces: BTreeMap::new(),
-                        feedback: json!({}),
-                        layout,
+                        layout: None,
+                        frames: None,
+                        background: text(encoder, "background").map(str::to_owned),
+                        encoder_icon: text(encoder, "Icon")
+                            .or_else(|| text(encoder, "icon"))
+                            .map(str::to_owned),
+                        action_name: action.name.clone(),
                         status: None,
-                    });
+                    };
+                    if controller == Controller::Encoder
+                        && let Some(reference) = text(encoder, "layout")
+                        && let Err(error) = slot.set_layout(package, reference)
+                    {
+                        failure = Some(format!("Plugin layout: {error}"));
+                    }
+                    incoming.push(slot);
                 }
             }
+        }
+        if self.inspector.as_ref().is_some_and(|inspector| {
+            !incoming
+                .iter()
+                .any(|slot| slot.context == inspector.context)
+        }) {
+            self.close_inspector();
         }
         self.slots = incoming;
         let mut views = BTreeMap::<String, View>::new();
@@ -445,22 +612,17 @@ impl Host {
             .find(|slot| slot.desired.address == address)
             .map(|slot| slot.face(hardware))
     }
-    pub fn feedback(&self, index: u8) -> Option<(&str, &Value)> {
-        self.slots
-            .iter()
-            .find(|slot| {
-                slot.desired.address
-                    == ControlAddress::Dial {
-                        index,
-                        direction: DialDirection::Press,
-                    }
-                    && slot.desired.controller == Controller::Encoder
-                    && slot
-                        .feedback
-                        .as_object()
-                        .is_some_and(|values| !values.is_empty())
-            })
-            .map(|slot| (slot.layout.as_str(), &slot.feedback))
+    pub fn feedback(&self, index: u8, hardware: bool) -> Option<&Arc<RgbImage>> {
+        let slot = self.slots.iter().find(|slot| {
+            slot.desired.address
+                == ControlAddress::Dial {
+                    index,
+                    direction: DialDirection::Press,
+                }
+                && slot.desired.controller == Controller::Encoder
+        })?;
+        let frames = slot.frames.as_ref()?;
+        Some(if hardware { &frames.1 } else { &frames.0 })
     }
     pub fn feedback_status(&self, address: ControlAddress) -> Option<bool> {
         self.slots
@@ -523,6 +685,38 @@ impl Host {
                 .or_insert_with(|| "Plugin runtime stopped".into());
             changes.push(Update::Status(format!("{id}: plugin stopped")));
         }
+        let inspector_events: Vec<_> = self
+            .inspector
+            .as_ref()
+            .map(|session| session.transport.events().collect())
+            .unwrap_or_default();
+        for event in inspector_events {
+            match event {
+                sdk_inspector::Event::Connected => {
+                    if let Some(inspector) = &mut self.inspector {
+                        inspector.connected = true;
+                        if let Some(session) = self.sessions.get(&inspector.plugin) {
+                            let mut packet = inspector.appearance.clone();
+                            packet["event"] = json!("propertyInspectorDidAppear");
+                            if let Err(error) = session.runtime.send(packet) {
+                                changes.push(Update::Status(error));
+                            }
+                        }
+                    }
+                }
+                sdk_inspector::Event::Message(body) => {
+                    if let Err(error) = self.inspector_message(body, &mut changes) {
+                        changes.push(Update::Status(error));
+                    }
+                }
+                sdk_inspector::Event::Closed => self.close_inspector(),
+            }
+        }
+        if self.inspector.as_ref().is_some_and(|inspector| {
+            !inspector.transport.running() || !self.sessions.contains_key(&inspector.plugin)
+        }) {
+            self.close_inspector();
+        }
         let now = Instant::now();
         for slot in &mut self.slots {
             if slot.status.is_some_and(|(_, end)| now >= end) {
@@ -532,11 +726,163 @@ impl Host {
         }
         changes
     }
+    fn global_packet(&self, plugin: &str, request: Option<&Value>) -> Value {
+        let settings = self
+            .globals
+            .get(plugin)
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let mut packet =
+            json!({"event":"didReceiveGlobalSettings","payload":{"settings":settings}});
+        if let Some(request) = request {
+            packet["id"] = request.clone();
+        }
+        packet
+    }
+    fn inspector_message(&mut self, body: Value, changes: &mut Vec<Update>) -> Result<()> {
+        let Some(inspector) = self
+            .inspector
+            .as_ref()
+            .filter(|inspector| inspector.connected)
+        else {
+            return Ok(());
+        };
+        let id = inspector.plugin.clone();
+        let context = inspector.context.clone();
+        let Some(event) = text(&body, "event") else {
+            return Ok(());
+        };
+        let payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+        let request = body.get("id");
+        if event == "openUrl" {
+            return open_browser(&payload);
+        }
+        if event == "getGlobalSettings" {
+            return inspector.transport.send(self.global_packet(&id, request));
+        }
+        if event == "setGlobalSettings" && payload.is_object() {
+            if self.globals.get(&id) != Some(&payload) {
+                self.globals.insert(id.clone(), payload.clone());
+                changes.push(Update::Globals {
+                    plugin: id.clone(),
+                    settings: payload,
+                });
+                if let Some(runtime) = self.sessions.get(&id) {
+                    runtime.runtime.send(self.global_packet(&id, None))?;
+                }
+            }
+            return Ok(());
+        }
+        if !text(&body, "context")
+            .is_some_and(|value| value == context || value == inspector.transport.token)
+        {
+            return Ok(());
+        }
+        let resource_directory = self.resource_directory();
+        let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.context == context && slot.plugin == id)
+        else {
+            return Ok(());
+        };
+        if let Some(action) = text(&body, "action")
+            && action != slot.desired.binding.value
+        {
+            return Ok(());
+        }
+        match event {
+            "getSettings" | "getResources" => {
+                let mut packet = slot.packet(
+                    if event == "getSettings" {
+                        "didReceiveSettings"
+                    } else {
+                        "didReceiveResources"
+                    },
+                    json!({}),
+                );
+                if let Some(request) = request {
+                    packet["id"] = request.clone();
+                }
+                inspector.transport.send(packet)?;
+            }
+            "setSettings" if payload.is_object() && slot.desired.binding.settings() != payload => {
+                slot.desired.binding.replace_settings(payload.clone());
+                changes.push(Update::Settings {
+                    scope: slot.scope.clone(),
+                    address: slot.desired.address,
+                    action: slot.desired.binding.value.clone(),
+                    settings: payload,
+                });
+                if let Some(runtime) = self.sessions.get(&id) {
+                    runtime
+                        .runtime
+                        .send(slot.packet("didReceiveSettings", json!({})))?;
+                }
+            }
+            "setResources" if payload.is_object() => {
+                let package = self
+                    .catalog
+                    .packages
+                    .iter()
+                    .find(|package| package.id == id)
+                    .ok_or("Plugin package unavailable")?;
+                let resources = sdk_resources::replace(
+                    &resource_directory,
+                    &package.root,
+                    &slot.desired.binding.resources(),
+                    &payload,
+                    true,
+                )?;
+                if resources != slot.desired.binding.resources() {
+                    slot.desired.binding.replace_resources(resources.clone());
+                    slot.resource_paths = sdk_resources::paths(&resource_directory, &resources);
+                    changes.push(Update::Resources {
+                        scope: slot.scope.clone(),
+                        address: slot.desired.address,
+                        action: slot.desired.binding.value.clone(),
+                        resources,
+                    });
+                    let packet = slot.packet("didReceiveResources", json!({}));
+                    if let Some(runtime) = self.sessions.get(&id) {
+                        runtime.runtime.send(packet.clone())?;
+                    }
+                    inspector.transport.send(packet)?;
+                    if slot.layout.is_some() {
+                        slot.render_layout(package);
+                        changes.push(Update::Feedback);
+                    }
+                }
+            }
+            "sendToPlugin" => {
+                let mut packet = slot.packet("sendToPlugin", json!({}));
+                packet["payload"] = payload;
+                if let Some(runtime) = self.sessions.get(&id) {
+                    runtime.runtime.send(packet)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     fn message(&mut self, id: &str, body: Value, changes: &mut Vec<Update>) -> Result<()> {
         let Some(event) = text(&body, "event") else {
             return Ok(());
         };
         let payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+        if event == "sendToPropertyInspector" {
+            if let Some(context) = text(&body, "context")
+                && let Some(slot) = self
+                    .slots
+                    .iter()
+                    .find(|slot| slot.plugin == id && slot.context == context)
+            {
+                let mut packet = slot.packet(event, json!({}));
+                packet["payload"] = payload;
+                self.inspector_send(id, Some(context), packet);
+            }
+            return Ok(());
+        }
         if !payload.is_object() {
             return Ok(());
         }
@@ -547,21 +893,7 @@ impl Host {
             return Ok(());
         }
         if event == "openUrl" {
-            if let Some(url) = text(&payload, "url").filter(|url| {
-                url.len() <= 2048 && (url.starts_with("https://") || url.starts_with("http://"))
-            }) {
-                let mut child = std::process::Command::new("xdg-open")
-                    .arg(url)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                    .map_err(|error| error.to_string())?;
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
-            return Ok(());
+            return open_browser(&payload);
         }
         if event == "getGlobalSettings" {
             let settings = self.globals.get(id).cloned().unwrap_or_else(|| json!({}));
@@ -582,9 +914,11 @@ impl Host {
                     plugin: id.into(),
                     settings: payload,
                 });
+                self.inspector_send(id, None, self.global_packet(id, None));
             }
             return Ok(());
         }
+        let resource_directory = self.resource_directory();
         let Some(context) = text(&body, "context") else {
             return Ok(());
         };
@@ -623,6 +957,47 @@ impl Host {
                     action: slot.desired.binding.value.clone(),
                     settings: payload,
                 });
+                if let Some(inspector) = self
+                    .inspector
+                    .as_ref()
+                    .filter(|inspector| inspector.context == slot.context && inspector.connected)
+                {
+                    let _ = inspector
+                        .transport
+                        .send(slot.packet("didReceiveSettings", json!({})));
+                }
+            }
+            "setResources" => {
+                let package = self
+                    .catalog
+                    .packages
+                    .iter()
+                    .find(|package| package.id == id)
+                    .ok_or("Plugin package unavailable")?;
+                let resources = sdk_resources::replace(
+                    &resource_directory,
+                    &package.root,
+                    &slot.desired.binding.resources(),
+                    &payload,
+                    false,
+                )?;
+                if resources != slot.desired.binding.resources() {
+                    slot.desired.binding.replace_resources(resources.clone());
+                    slot.resource_paths = sdk_resources::paths(&resource_directory, &resources);
+                    changes.push(Update::Resources {
+                        scope: slot.scope.clone(),
+                        address: slot.desired.address,
+                        action: slot.desired.binding.value.clone(),
+                        resources,
+                    });
+                    if let Some(inspector) = self.inspector.as_ref().filter(|inspector| {
+                        inspector.context == slot.context && inspector.connected
+                    }) {
+                        let _ = inspector
+                            .transport
+                            .send(slot.packet("didReceiveResources", json!({})));
+                    }
+                }
             }
             "setTitle" | "setImage" => {
                 let target = payload["target"].as_u64().unwrap_or(0);
@@ -644,7 +1019,11 @@ impl Host {
                                 .packages
                                 .iter()
                                 .find(|package| package.id == id)
-                                .and_then(|package| load_image(package, reference))
+                                .and_then(|package| {
+                                    sdk_resources::attached_image(&slot.resource_paths, reference)
+                                        .and_then(|bytes| decode_image(&bytes))
+                                        .or_else(|| load_image(package, reference))
+                                })
                         })
                         .map(Arc::new)
                 } else {
@@ -679,28 +1058,41 @@ impl Host {
                 }
             }
             "setFeedbackLayout" if slot.desired.controller == Controller::Encoder => {
-                if let Some(layout) = text(&payload, "layout").filter(|layout| layout.len() < 1024)
-                {
-                    slot.layout = layout.into();
-                    slot.feedback = json!({});
-                    changes.push(Update::Feedback);
-                }
+                let reference = text(&payload, "layout")
+                    .filter(|layout| !layout.is_empty() && layout.len() < 1024)
+                    .ok_or("Expected a feedback layout reference")?;
+                let package = self
+                    .catalog
+                    .packages
+                    .iter()
+                    .find(|package| package.id == id)
+                    .ok_or("Plugin package unavailable")?;
+                slot.set_layout(package, reference)?;
+                changes.push(Update::Feedback);
             }
             "setFeedback" if slot.desired.controller == Controller::Encoder => {
-                if let Some(items) = payload.as_object() {
-                    for (key, value) in items.iter().take(64) {
-                        if key.len() <= 128
-                            && value.to_string().len() <= 256 * 1024
-                            && (slot.feedback.get(key).is_some()
-                                || slot
-                                    .feedback
-                                    .as_object()
-                                    .is_some_and(|values| values.len() < 64))
-                        {
-                            slot.feedback[key] = value.clone();
+                let package = self
+                    .catalog
+                    .packages
+                    .iter()
+                    .find(|package| package.id == id)
+                    .ok_or("Plugin package unavailable")?;
+                if slot.layout.is_none() {
+                    slot.set_layout(package, "$X1")?;
+                }
+                let layout = slot.layout.as_mut().expect("encoder layout");
+                layout.update(&payload)?;
+                for ((state, _), face) in &mut slot.faces {
+                    if *state == slot.state {
+                        if payload.get("title").is_some() {
+                            face.title = None;
+                        }
+                        if payload.get("icon").is_some() {
+                            face.image = None;
                         }
                     }
                 }
+                slot.render_layout(package);
                 changes.push(Update::Feedback);
             }
             "showAlert" | "showOk" => {
@@ -712,12 +1104,48 @@ impl Host {
             }
             _ => {}
         }
+        if matches!(event, "setTitle" | "setImage" | "setState" | "setResources")
+            && slot.layout.is_some()
+            && let Some(package) = self
+                .catalog
+                .packages
+                .iter()
+                .find(|package| package.id == id)
+        {
+            slot.render_layout(package);
+            changes.push(Update::Feedback);
+        }
         Ok(())
     }
 }
 
-fn load_image(package: &Package, reference: &str) -> Option<RgbImage> {
-    let bytes = if let Some((prefix, encoded)) = reference
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.close_inspector();
+    }
+}
+pub fn open_browser(payload: &Value) -> Result<()> {
+    if let Some(url) = text(payload, "url").filter(|url| {
+        url.len() <= 2048 && (url.starts_with("https://") || url.starts_with("http://"))
+    }) {
+        let mut child = std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    } else {
+        Err("Expected an HTTP or HTTPS browser URL".into())
+    }
+}
+
+fn image_bytes(package: &Package, reference: &str, resources: &Value) -> Option<Vec<u8>> {
+    if let Some((prefix, encoded)) = reference
         .split_once(',')
         .filter(|(prefix, _)| prefix.starts_with("data:image/") && prefix.ends_with(";base64"))
     {
@@ -726,17 +1154,26 @@ fn load_image(package: &Package, reference: &str) -> Option<RgbImage> {
         }
         base64::engine::general_purpose::STANDARD
             .decode(encoded)
-            .ok()?
+            .ok()
     } else {
-        package.image(reference).ok()?
-    };
-    decode_image(&bytes)
+        sdk_resources::attached_image(resources, reference)
+            .or_else(|| package.image(reference).ok())
+    }
+}
+fn load_image(package: &Package, reference: &str) -> Option<RgbImage> {
+    decode_image(&image_bytes(package, reference, &json!({}))?)
 }
 fn decode_image(bytes: &[u8]) -> Option<RgbImage> {
-    if bytes.len() > MAX_IMAGE {
+    let pixmap = decode_pixmap(bytes, 192, 192)?;
+    let mut background = image::RgbaImage::from_pixel(192, 192, image::Rgba([0, 0, 0, 255]));
+    image::imageops::overlay(&mut background, &pixmap, 0, 0);
+    Some(image::DynamicImage::ImageRgba8(background).to_rgb8())
+}
+fn decode_pixmap(bytes: &[u8], width: u32, height: u32) -> Option<image::RgbaImage> {
+    if bytes.len() > MAX_IMAGE || width == 0 || height == 0 || width > 4096 || height > 4096 {
         return None;
     }
-    if bytes.starts_with(b"<") || bytes.starts_with(b"\xef\xbb\xbf") {
+    if bytes.trim_ascii_start().starts_with(b"<") || bytes.starts_with(b"\xef\xbb\xbf") {
         if bytes.len() > 1024 * 1024 {
             return None;
         }
@@ -748,19 +1185,31 @@ fn decode_image(bytes: &[u8]) -> Option<RgbImage> {
             .load_font_data(include_bytes!("../../../streamlux/fonts/Inter-Variable.ttf").to_vec());
         let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
         let size = tree.size();
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(192, 192)?;
-        let scale = (192.0 / size.width()).min(192.0 / size.height());
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
+        let scale = (width as f32 / size.width()).min(height as f32 / size.height());
         let transform = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(
-            (192.0 - size.width() * scale) * 0.5,
-            (192.0 - size.height() * scale) * 0.5,
+            (width as f32 - size.width() * scale) * 0.5,
+            (height as f32 - size.height() * scale) * 0.5,
         );
         resvg::render(&tree, transform, &mut pixmap.as_mut());
-        let mut output = RgbImage::new(192, 192);
+        let mut output = image::RgbaImage::new(width, height);
         for (pixel, rgba) in output
             .pixels_mut()
             .zip(pixmap.data().as_chunks::<4>().0.iter())
         {
-            *pixel = image::Rgb([rgba[0], rgba[1], rgba[2]]);
+            let alpha = u32::from(rgba[3]);
+            let unpremultiply = |channel: u8| {
+                (u32::from(channel) * 255 + alpha / 2)
+                    .checked_div(alpha)
+                    .unwrap_or_default()
+                    .min(255) as u8
+            };
+            *pixel = image::Rgba([
+                unpremultiply(rgba[0]),
+                unpremultiply(rgba[1]),
+                unpremultiply(rgba[2]),
+                rgba[3],
+            ]);
         }
         return Some(output);
     }
@@ -769,8 +1218,11 @@ fn decode_image(bytes: &[u8]) -> Option<RgbImage> {
             .with_guessed_format()
             .ok()
     };
-    let (width, height) = reader()?.into_dimensions().ok()?;
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 4096 * 4096 {
+    let (source_width, source_height) = reader()?.into_dimensions().ok()?;
+    if source_width == 0
+        || source_height == 0
+        || u64::from(source_width) * u64::from(source_height) > 4096 * 4096
+    {
         return None;
     }
     let mut reader = reader()?;
@@ -779,19 +1231,19 @@ fn decode_image(bytes: &[u8]) -> Option<RgbImage> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader
+    let resized = reader
         .decode()
         .ok()?
-        .resize(192, 192, image::imageops::FilterType::Lanczos3)
+        .resize(width, height, image::imageops::FilterType::Lanczos3)
         .to_rgba8();
-    let mut background = image::RgbaImage::from_pixel(192, 192, image::Rgba([0, 0, 0, 255]));
+    let mut output = image::RgbaImage::new(width, height);
     image::imageops::overlay(
-        &mut background,
-        &image,
-        i64::from((192 - image.width()) / 2),
-        i64::from((192 - image.height()) / 2),
+        &mut output,
+        &resized,
+        i64::from((width - resized.width()) / 2),
+        i64::from((height - resized.height()) / 2),
     );
-    Some(image::DynamicImage::ImageRgba8(background).to_rgb8())
+    Some(output)
 }
 
 #[cfg(test)]

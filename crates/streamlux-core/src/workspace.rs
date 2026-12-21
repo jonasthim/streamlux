@@ -146,6 +146,21 @@ impl BindingEditor {
             .cloned()
             .unwrap_or_else(|| json!({}))
     }
+    pub fn resources(&self) -> Value {
+        self.data
+            .get("resources")
+            .filter(|value| self.data["kind"] == self.kind && value.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    }
+    pub fn replace_resources(&mut self, resources: Value) {
+        if resources.is_object() {
+            if self.data["kind"] != self.kind {
+                self.data = self.to_data();
+            }
+            self.data["resources"] = resources;
+        }
+    }
     pub fn plugin_keypad(&self) -> bool {
         self.kind == "plugin" && self.data["dial_keypad"].as_bool() == Some(true)
     }
@@ -904,11 +919,33 @@ impl Workspace {
         action: &str,
         settings: Value,
     ) -> bool {
+        self.set_plugin_field(address, action, "settings", settings)
+    }
+    pub fn set_plugin_resources(
+        &mut self,
+        address: ControlAddress,
+        action: &str,
+        resources: Value,
+    ) -> bool {
+        self.set_plugin_field(address, action, "resources", resources)
+    }
+    fn set_plugin_field(
+        &mut self,
+        address: ControlAddress,
+        action: &str,
+        field: &str,
+        value: Value,
+    ) -> bool {
         let binding = self.binding(address);
+        let existing = if field == "settings" {
+            binding.settings()
+        } else {
+            binding.resources()
+        };
         if binding.kind != "plugin"
             || binding.value != action
-            || !settings.is_object()
-            || binding.settings() == settings
+            || !value.is_object()
+            || existing == value
         {
             return false;
         }
@@ -932,9 +969,9 @@ impl Workspace {
                 DialDirection::Clockwise => "cw",
                 DialDirection::Counterclockwise => "ccw",
             };
-            stack["layers"][selected][mode]["settings"] = settings;
+            stack["layers"][selected][mode][field] = value;
         } else {
-            source[group][key]["settings"] = settings;
+            source[group][key][field] = value;
         }
         true
     }

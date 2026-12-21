@@ -73,16 +73,21 @@ fn valid_id(id: &str) -> bool {
 }
 pub fn relative_path(reference: &str) -> Result<PathBuf> {
     let path = Path::new(reference);
-    if reference.is_empty()
-        || reference.contains(['\\', '\0', ':'])
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
-    {
+    if reference.is_empty() || reference.contains(['\\', '\0', ':']) || path.is_absolute() {
         return Err("Invalid plugin package path".into());
     }
-    Ok(path.into())
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(name) => normalized.push(name),
+            Component::CurDir => {}
+            _ => return Err("Invalid plugin package path".into()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err("Invalid plugin package path".into());
+    }
+    Ok(normalized)
 }
 pub fn contained_path(root: &Path, reference: &str) -> Result<PathBuf> {
     let root = root.canonicalize().map_err(report)?;
@@ -95,7 +100,7 @@ pub fn contained_path(root: &Path, reference: &str) -> Result<PathBuf> {
     }
     Ok(target)
 }
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
@@ -201,6 +206,9 @@ impl Package {
     }
     pub fn action(&self, id: &str) -> Option<&Action> {
         self.actions.iter().find(|action| action.id == id)
+    }
+    pub fn file(&self, reference: &str, limit: u64) -> Result<Vec<u8>> {
+        read_bounded(&contained_path(&self.root, reference)?, limit)
     }
     pub fn image(&self, reference: &str) -> Result<Vec<u8>> {
         let path = contained_path(&self.root, reference)

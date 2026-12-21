@@ -4,7 +4,7 @@ use std::{path::Path, sync::OnceLock};
 use streamlux_core::BindingEditor;
 use streamlux_protocol::PixelSize;
 
-fn font() -> &'static FontArc {
+pub(crate) fn font() -> &'static FontArc {
     static FONT: OnceLock<FontArc> = OnceLock::new();
     FONT.get_or_init(|| {
         FontArc::try_from_slice(include_bytes!(
@@ -191,82 +191,6 @@ pub fn plugin_key(
     frame
 }
 
-pub fn sdk_feedback(size: PixelSize, layout: &str, values: &serde_json::Value) -> RgbImage {
-    let width = u32::from(size.width);
-    let height = u32::from(size.height);
-    let mut image = RgbImage::from_pixel(width, height, Rgb([21, 23, 26]));
-    let ratio = height as f32 / 100.0;
-    let margin = (10.0 * ratio).max(2.0);
-    let label = |key: &str| {
-        let value = &values[key];
-        let value = value.get("value").unwrap_or(value);
-        value
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| value.as_f64().map(|number| format!("{number:.0}")))
-            .unwrap_or_default()
-    };
-    let title = fit_line(&label("title"), 17.0 * ratio, width as f32 - 2.0 * margin);
-    draw_line(
-        &mut image,
-        &title,
-        17.0 * ratio,
-        margin,
-        25.0 * ratio,
-        [240, 242, 245],
-    );
-    let value = fit_line(&label("value"), 23.0 * ratio, width as f32 - 2.0 * margin);
-    draw_line(
-        &mut image,
-        &value,
-        23.0 * ratio,
-        margin,
-        62.0 * ratio,
-        [240, 242, 245],
-    );
-    let bars: &[&str] = if layout == "$C1" {
-        &["indicator1", "indicator2"]
-    } else {
-        &["indicator"]
-    };
-    for (index, key) in bars.iter().enumerate() {
-        let data = &values[*key];
-        if data.is_null() {
-            continue;
-        }
-        let numeric = data.get("value").unwrap_or(data).as_f64().unwrap_or(0.0);
-        let min = data["min"].as_f64().unwrap_or(0.0);
-        let max = data["max"].as_f64().unwrap_or(100.0);
-        let fraction = if max > min {
-            ((numeric - min) / (max - min)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let left = margin as u32;
-        let right = width.saturating_sub(left);
-        let end = left + ((right.saturating_sub(left)) as f64 * fraction) as u32;
-        let y = if bars.len() == 2 {
-            42 + index as u32 * 30
-        } else {
-            76
-        };
-        for y in (y as f32 * ratio) as u32..(((y + 12) as f32 * ratio) as u32).min(height) {
-            for x in left..right {
-                image.put_pixel(
-                    x,
-                    y,
-                    Rgb(if x < end {
-                        [112, 211, 175]
-                    } else {
-                        [61, 65, 69]
-                    }),
-                );
-            }
-        }
-    }
-    image
-}
-
 pub fn mixer_pager(cell: &mut RgbImage, slot: usize, slots: usize, active: usize, pages: usize) {
     let width = cell.width() as usize;
     let height = cell.height();
@@ -352,13 +276,13 @@ impl ClaudeTicker {
     }
 }
 
-fn text_width(text: &str, scale: f32) -> f32 {
+pub(crate) fn text_width(text: &str, scale: f32) -> f32 {
     let face = font().as_scaled(PxScale::from(scale));
     text.chars()
         .map(|ch| face.h_advance(face.glyph_id(ch)))
         .sum()
 }
-fn fit_line(text: &str, scale: f32, width: f32) -> String {
+pub(crate) fn fit_line(text: &str, scale: f32, width: f32) -> String {
     if text_width(text, scale) <= width {
         return text.into();
     }

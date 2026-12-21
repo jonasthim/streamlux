@@ -119,7 +119,7 @@ fn log_output(mut reader: impl Read + Send + 'static, id: String, events: mpsc::
         }
     });
 }
-fn info(package: &Package, devices: &[Value]) -> Value {
+pub fn registration_info(package: &Package, devices: &[Value]) -> Value {
     json!({
         "application":{"font":"Inter","language":"en","platform":"linux","platformVersion":std::env::consts::OS,"version":"8.0.0"},
         "plugin":{"uuid":package.id,"version":package.version},
@@ -276,7 +276,7 @@ fn run(
         "-registerEvent",
         "registerPlugin",
         "-info",
-        &info(package, &initial_devices).to_string(),
+        &registration_info(package, &initial_devices).to_string(),
     ]);
     let mut process = Process(
         command

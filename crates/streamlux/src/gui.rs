@@ -1280,8 +1280,13 @@ impl Editor {
                 } else {
                     None
                 };
-                let cell = if let Some((layout, values)) = self.sdk.feedback(index) {
-                    render::sdk_feedback(size, layout, values)
+                let cell = if let Some(frame) = self.sdk.feedback(index, true) {
+                    image::imageops::resize(
+                        frame.as_ref(),
+                        u32::from(size.width),
+                        u32::from(size.height),
+                        image::imageops::FilterType::Lanczos3,
+                    )
                 } else if let Some(session) = self.claude_dial_session(index) {
                     render::claude_strip(
                         session,
@@ -1526,6 +1531,26 @@ impl Editor {
                     }
                 }
                 SdkUpdate::Settings { .. } => {}
+                SdkUpdate::Resources {
+                    scope,
+                    address,
+                    action,
+                    resources,
+                } if scope == self.deck_context() && self.rack.is_none() => {
+                    if self
+                        .workspace
+                        .set_plugin_resources(address, &action, resources.clone())
+                    {
+                        if address == self.selected
+                            && self.binding.kind == "plugin"
+                            && self.binding.value == action
+                        {
+                            self.binding.replace_resources(resources);
+                        }
+                        save = true;
+                    }
+                }
+                SdkUpdate::Resources { .. } => {}
                 SdkUpdate::Globals { plugin, settings } => {
                     save |= self.workspace.set_plugin_globals(&plugin, settings)
                 }
@@ -1568,12 +1593,7 @@ impl Editor {
             }
         }
         for index in 0..layout.dials {
-            if let Some((layout, values)) = self.sdk.feedback(index) {
-                let image = std::sync::Arc::new(render::sdk_feedback(
-                    streamlux_protocol::PixelSize::new(200, 100),
-                    layout,
-                    values,
-                ));
+            if let Some(image) = self.sdk.feedback(index, false).cloned() {
                 let key = format!("dial:{index}");
                 let img = egui::ColorImage::from_rgb(
                     [image.width() as usize, image.height() as usize],
@@ -2551,6 +2571,29 @@ impl Editor {
                 self.binding.set_plugin_keypad(keypad);
             }
         }
+        let applied = self.workspace.binding(self.selected);
+        if applied.kind == "plugin"
+            && applied.value == self.binding.value
+            && self.sdk.has_inspector(self.selected)
+        {
+            ui.horizontal(|ui| {
+                if ui.button("Open plugin settings").clicked() {
+                    self.status = match self.sdk.open_inspector(self.selected) {
+                        Ok(url) => match sdk_host::open_browser(&serde_json::json!({"url":url})) {
+                            Ok(()) => "Property inspector opened in browser".into(),
+                            Err(error) => {
+                                self.sdk.close_inspector();
+                                error
+                            }
+                        },
+                        Err(error) => error,
+                    };
+                }
+                if self.sdk.inspector_open() && ui.button("Close inspector").clicked() {
+                    self.sdk.close_inspector();
+                }
+            });
+        }
         ui.label("Action settings (JSON)");
         ui.add(
             egui::TextEdit::multiline(&mut self.plugin_settings_text)
@@ -2586,6 +2629,9 @@ impl Editor {
                         self.send_frame();
                     }
                 });
+                if self.sdk.inspector_open() && ui.button("Close property inspector").clicked() {
+                    self.sdk.close_inspector();
+                }
                 if ui.button("Refresh installed plugins").clicked() {
                     self.sdk.rescan();
                     self.sync_sdk();
