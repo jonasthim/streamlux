@@ -223,6 +223,7 @@ struct Elgato<'a> {
     catalog: Value,
     root: String,
     source_deck: String,
+    neo: bool,
     ids: BTreeMap<String, String>,
     roots: Vec<String>,
     images: BTreeMap<String, String>,
@@ -293,6 +294,14 @@ impl Elgato<'_> {
         }
         let op = settings["actionIdx"].as_i64();
         let (kind, value) = match uuid {
+            crate::clock::CLOCK | crate::clock::WORLD_CLOCK => {
+                if let Some((zones, config)) = crate::clock::import_elgato(uuid, &settings) {
+                    settings = config;
+                    ("clock", zones)
+                } else {
+                    ("plugin", uuid.into())
+                }
+            }
             "com.elgato.streamdeck.system.website"
                 if settings["openInBrowser"].as_bool() != Some(false) =>
             {
@@ -611,6 +620,39 @@ impl Elgato<'_> {
         }
         Ok(json!({"press":action}))
     }
+    fn infobar(&mut self, raw: &Value, legacy: bool) -> Result<Option<Value>> {
+        let uuid = string(&raw["UUID"]);
+        if uuid.is_empty()
+            || !raw.is_object()
+            || raw
+                .get("Settings")
+                .is_some_and(|settings| !settings.is_object() && !settings.is_null())
+        {
+            return Ok(None);
+        }
+        let mut settings = json!(object(&raw["Settings"]));
+        let mut result = match uuid {
+            crate::clock::NEO_CLOCK => {
+                settings["clock_format"] =
+                    json!(if settings["24HourFormat"].as_bool() == Some(false) {
+                        "12h"
+                    } else {
+                        "24h"
+                    });
+                binding("clock", "Local", "", settings)
+            }
+            crate::clock::NEO_PAGINATION => binding("page_indicator", "", "", settings),
+            _ if !legacy => {
+                let mut action = binding("plugin", uuid, string(&raw["Name"]), settings);
+                action["plugin_source"] = json!(object(&raw["Plugin"]));
+                action["resources"] = self.resources(raw)?;
+                action
+            }
+            _ => return Ok(None),
+        };
+        result["elgato_source"] = raw.clone();
+        Ok(Some(result))
+    }
     fn populate(&mut self, data: &Value, parent: &str, id: &str) -> Result<Value> {
         let mut result = page(string(&data["Name"]), id);
         result["icon"] = json!(self.image(parent, string(&data["Icon"]))?);
@@ -678,6 +720,35 @@ impl Elgato<'_> {
                         for (mode, binding) in object(&self.dial(action, parent)?) {
                             result["dials"][format!("{x}:{mode}")] = binding;
                         }
+                    }
+                }
+            } else if matches!(controller["Type"].as_str(), Some("Neo" | "Infobar"))
+                || (self.neo && controller["Type"] == "{Invalid}")
+            {
+                let legacy = controller["Type"] == "{Invalid}";
+                let mut remaining = actions;
+                if result["infobar"].is_null() {
+                    let keys: Vec<_> = remaining.keys().cloned().collect();
+                    // The single canonical SDK coordinate takes precedence over older aliases.
+                    let ordered = keys
+                        .iter()
+                        .filter(|key| key.as_str() == "1,0")
+                        .chain(keys.iter().filter(|key| key.as_str() != "1,0"));
+                    for key in ordered {
+                        if let Some(binding) = self.infobar(&remaining[key], legacy)? {
+                            result["infobar"] = binding;
+                            remaining.remove(key);
+                            break;
+                        }
+                    }
+                }
+                if remaining.values().any(|value| !value.is_null()) {
+                    let mut controller = controller.clone();
+                    controller["Actions"] = json!(remaining);
+                    if let Some(items) = result["elgato_controllers"].as_array_mut() {
+                        items.push(controller);
+                    } else {
+                        result["elgato_controllers"] = json!([controller]);
                     }
                 }
             } else if controller["Actions"]
@@ -773,6 +844,11 @@ fn import_elgato(archive: &mut Archive, assets: &mut Assets, name: &str) -> Resu
             catalog: catalog.clone(),
             root: root.into(),
             source_deck: string(&manifest["Device"]["UUID"]).into(),
+            neo: matches!(
+                string(&manifest["Device"]["Model"]),
+                "20GBJ9901" | "Stream Deck Neo"
+            ) || (string(&manifest["Device"]["Model"]).is_empty()
+                && string(&package["DeviceModel"]) == "20GBJ9901"),
             ids,
             roots,
             images: BTreeMap::new(),

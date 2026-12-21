@@ -369,6 +369,7 @@ mod tests {
             columns: 4,
             rows: 2,
             dials: 4,
+            infobar: false,
         };
         let rack = MediaRack::new(binding);
         assert_eq!(rack.pages(&layout), 2);

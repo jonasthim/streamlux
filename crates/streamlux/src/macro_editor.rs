@@ -27,6 +27,7 @@ fn can_select(kind: &str, gesture: bool) -> bool {
             | "claude_rack"
             | "claude_session_channel"
             | "plugin"
+            | "page_indicator"
     ) {
         return false;
     }
@@ -182,6 +183,10 @@ fn step(
             .hint_text("Optional title")
             .desired_width(f32::INFINITY),
     );
+    if binding.kind == "clock" {
+        crate::clock_editor::edit(ui, binding, false);
+        return;
+    }
     if matches!(
         binding.kind.as_str(),
         "sequence" | "sequence_switch" | "random_action"

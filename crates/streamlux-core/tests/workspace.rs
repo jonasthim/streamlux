@@ -410,3 +410,55 @@ fn plugin_appearance_survives_initial_state_changes_and_workspace_save() {
         TitleStyle::default()
     );
 }
+
+#[test]
+fn neo_infobar_scope_and_clock_selection_preserve_runtime_state() {
+    use streamlux_core::BindingEditor;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("workspace.json");
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    workspace.set_preview_model("Stream Deck Neo").unwrap();
+    let address = ControlAddress::Infobar;
+    assert!(workspace.layout().infobar);
+    let plugin = BindingEditor::new("plugin", "", "dev.test.neo");
+    workspace.assign_infobar(&plugin, true).unwrap();
+    let original = workspace.binding_location(address);
+    assert!(original.pinned);
+    workspace.create_page("Other").unwrap();
+    assert!(workspace.binding_location(address).pinned);
+    let clock = BindingEditor::new("clock", "", "Europe/Stockholm");
+    workspace.assign_infobar(&clock, false).unwrap();
+    assert!(!workspace.binding_location(address).pinned);
+    assert!(workspace.set_plugin_field_at(
+        &original,
+        "dev.test.neo",
+        "settings",
+        json!({"sample":9})
+    ));
+    workspace
+        .assign_infobar(&BindingEditor::new("empty", "", ""), false)
+        .unwrap();
+    assert_eq!(workspace.binding(address).settings()["sample"], 9);
+    assert!(
+        workspace
+            .assign_infobar(&BindingEditor::new("mute", "", ""), false)
+            .is_err()
+    );
+    let key = ControlAddress::Key { column: 0, row: 0 };
+    let world = BindingEditor::new("clock", "", "Local, Europe/Stockholm, America/New_York");
+    workspace.assign(key, &world).unwrap();
+    let location = workspace.binding_location(key);
+    let (reading, changed) = workspace.cycle_clock(&location, &world, -1).unwrap();
+    assert!(changed);
+    assert_eq!(reading.setting("clock_selected"), Some(&json!(2)));
+    let (reading, changed) = workspace.cycle_clock(&location, &world, 2).unwrap();
+    assert!(changed);
+    assert_eq!(reading.setting("clock_selected"), Some(&json!(1)));
+    workspace.save().unwrap();
+    let reopened = Workspace::open(path).unwrap();
+    assert_eq!(
+        reopened.binding(key).setting("clock_selected"),
+        Some(&json!(1))
+    );
+    assert_eq!(reopened.binding(address).settings()["sample"], 9);
+}

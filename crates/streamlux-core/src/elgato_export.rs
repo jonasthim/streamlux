@@ -80,6 +80,7 @@ pub struct PluginExportInfo {
     pub name: String,
     pub keypad: bool,
     pub encoder: bool,
+    pub neo: bool,
 }
 /// A prepared archive and its exact per-control compatibility report.
 pub struct ElgatoExport {
@@ -422,12 +423,10 @@ impl Exporter<'_> {
         }
         if kind == "plugin" {
             let info = self.plugins.get(value);
-            if info.is_some_and(|info| {
-                if controller == "Encoder" {
-                    !info.encoder
-                } else {
-                    !info.keypad
-                }
+            if info.is_some_and(|info| match controller {
+                "Encoder" => !info.encoder,
+                "Neo" => !info.neo,
+                _ => !info.keypad,
             }) {
                 return Err(invalid("Plugin does not support this controller"));
             }
@@ -456,6 +455,21 @@ impl Exporter<'_> {
                 },
                 Some(owner),
                 info.map(|info| info.name.as_str()).unwrap_or(value),
+            );
+        }
+        if kind == "clock" {
+            let (uuid, config) = crate::clock::export_elgato(value, settings)
+                .map_err(|_| invalid("Clock requires portable local or named time zones"))?;
+            return self.record(
+                uuid,
+                binding,
+                config,
+                Some(json!({"UUID":"com.elgato.clocks","Name":"Clocks","Version":"1.2.0.44"})),
+                if uuid == crate::clock::WORLD_CLOCK {
+                    "World Clock"
+                } else {
+                    "Clock"
+                },
             );
         }
         let media = match kind {
@@ -721,6 +735,14 @@ impl Exporter<'_> {
         if !turns && !occupied(press) {
             return Ok(Value::Null);
         }
+        if press["kind"] == "clock" {
+            if turns {
+                return Err(invalid(
+                    "A clock encoder cannot export separate turn actions",
+                ));
+            }
+            return self.action(press, current, "Encoder");
+        }
         if press["kind"] == "plugin" && press["dial_keypad"].as_bool() != Some(true) {
             if turns {
                 return Err(invalid(
@@ -881,6 +903,54 @@ impl Exporter<'_> {
         self.omissions
             .push(format!("{} · {location}. {error}", text(&page["name"])));
     }
+    fn infobar(
+        &mut self,
+        binding: &Value,
+        current: &str,
+        layout: &crate::DeckLayout,
+    ) -> Result<Value> {
+        if !layout.infobar {
+            return Err(invalid("The target deck has no Neo Infobar"));
+        }
+        let settings = json!(binding["settings"].as_object().cloned().unwrap_or_default());
+        match text(&binding["kind"]) {
+            "clock" => {
+                let mode = text(&settings["clock_format"]);
+                if !crate::clock::zones(text(&binding["value"]))
+                    .is_ok_and(|zones| zones.len() == 1 && zones[0] == crate::clock::LOCAL)
+                    || !matches!(mode, "" | "24h" | "12h")
+                {
+                    return Err(invalid(
+                        "The Neo Infobar can export a digital local-time clock",
+                    ));
+                }
+                let mut config = json!({"layout":"digital_time_07","theme":"white"});
+                if let Some(fields) = settings.as_object() {
+                    for (key, value) in fields {
+                        config[key] = value.clone();
+                    }
+                }
+                config["24HourFormat"] = json!(mode != "12h");
+                config["location"] = json!("");
+                self.record(
+                    crate::clock::NEO_CLOCK,
+                    binding,
+                    config,
+                    None,
+                    "Digital time",
+                )
+            }
+            "page_indicator" => self.record(
+                crate::clock::NEO_PAGINATION,
+                binding,
+                settings,
+                None,
+                "Page indicator",
+            ),
+            "plugin" => self.action(binding, current, "Neo"),
+            _ => Err(invalid("Unsupported Neo Infobar action")),
+        }
+    }
     fn page(&mut self, page: &Value, layout: &crate::DeckLayout) -> Result<()> {
         let id = text(&page["id"]);
         self.page_path = format!("{}/Profiles/{}", self.root, self.page_ids[id]);
@@ -952,22 +1022,42 @@ impl Exporter<'_> {
                 String::new()
             }
         };
-        if !page["infobar"].is_null()
-            || page["elgato_controllers"].as_array().is_some_and(|items| {
-                items.iter().any(|controller| {
-                    controller["Actions"]
-                        .as_object()
-                        .is_some_and(|actions| actions.values().any(|value| !value.is_null()))
-                })
+        let mut neo = json!({});
+        if occupied(&page["infobar"]) {
+            match self.control(|exporter| exporter.infobar(&page["infobar"], id, layout)) {
+                Ok(record) => neo["1,0"] = record,
+                Err(error) => {
+                    if id != "streamlux-pinned-keys" {
+                        self.blocked_pins.insert(("infobar".into(), String::new()));
+                    }
+                    self.omit(page, "Neo Infobar", error);
+                }
+            }
+        }
+        if page["elgato_controllers"].as_array().is_some_and(|items| {
+            items.iter().any(|controller| {
+                controller["Actions"]
+                    .as_object()
+                    .is_some_and(|actions| actions.values().any(|value| !value.is_null()))
             })
-        {
+        }) {
             self.omit(
                 page,
                 "Additional controller",
-                "Neo and vendor-specific controls require reassignment",
+                "Vendor-specific controls require reassignment",
             );
         }
-        self.json(format!("{}/manifest.json",self.page_path),&json!({"Name":text(&page["name"]),"Icon":icon,"Controllers":[{"Type":"Keypad","Actions":keys},{"Type":"Encoder","Actions":dials}]}))
+        let mut controllers = vec![
+            json!({"Type":"Keypad","Actions":keys}),
+            json!({"Type":"Encoder","Actions":dials}),
+        ];
+        if layout.infobar {
+            controllers.push(json!({"Type":"Neo","Actions":neo}));
+        }
+        self.json(
+            format!("{}/manifest.json", self.page_path),
+            &json!({"Name":text(&page["name"]),"Icon":icon,"Controllers":controllers}),
+        )
     }
 }
 /// Prepare a single profile for its current preview device model.
@@ -1045,6 +1135,15 @@ pub fn prepare_elgato_export(
                 exporter.omit(
                     &pinned,
                     &format!("Pinned key {address}"),
+                    "Omitted because a page override cannot be exported",
+                );
+            }
+        } else if group == "infobar" {
+            if occupied(&pinned["infobar"]) {
+                pinned["infobar"] = Value::Null;
+                exporter.omit(
+                    &pinned,
+                    "Pinned Infobar",
                     "Omitted because a page override cannot be exported",
                 );
             }

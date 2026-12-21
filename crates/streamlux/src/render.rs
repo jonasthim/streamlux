@@ -181,6 +181,9 @@ pub fn plugin_key(
     live: Option<&RgbImage>,
     status: Option<bool>,
 ) -> RgbImage {
+    if binding.kind == "clock" {
+        return clock_key(binding, size);
+    }
     let (width, height) = (u32::from(size.width), u32::from(size.height));
     let power = streamlux_platform::system::Action::from_kind(&binding.kind);
     let progress = binding
@@ -427,6 +430,209 @@ fn draw_line(frame: &mut RgbImage, text: &str, scale: f32, x: f32, baseline: f32
             });
         }
     }
+}
+
+fn paint_segment(
+    frame: &mut RgbImage,
+    start: (f32, f32),
+    end: (f32, f32),
+    radius: f32,
+    color: [u8; 3],
+) {
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let length = dx * dx + dy * dy;
+    for (x, y, pixel) in frame.enumerate_pixels_mut() {
+        let (px, py) = (x as f32 + 0.5 - start.0, y as f32 + 0.5 - start.1);
+        let t = if length > 0.0 {
+            ((px * dx + py * dy) / length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let distance = (px - t * dx).hypot(py - t * dy);
+        let alpha = (radius + 0.5 - distance).clamp(0.0, 1.0);
+        if alpha > 0.0 {
+            for (channel, value) in pixel.0.iter_mut().zip(color) {
+                *channel =
+                    (f32::from(*channel) * (1.0 - alpha) + f32::from(value) * alpha).round() as u8;
+            }
+        }
+    }
+}
+
+pub fn clock_key(binding: &BindingEditor, size: PixelSize) -> RgbImage {
+    let (width, height) = (u32::from(size.width), u32::from(size.height));
+    let reading = streamlux_core::clock::reading(binding);
+    let background = [21, 48, 42];
+    let foreground = [211, 247, 233];
+    let mut frame = RgbImage::from_pixel(width, height, Rgb(background));
+    let mut style = binding.title_style();
+    style.position.get_or_insert_with(|| "bottom".into());
+    let band = if binding.show_title {
+        height as f32 * 0.31
+    } else {
+        0.0
+    };
+    let (top, body) = match style.position.as_deref() {
+        Some("top") => (band, height as f32 - band),
+        Some("middle") if binding.show_title => (
+            height as f32 / 2.0 + band / 2.0,
+            height as f32 / 2.0 - band / 2.0,
+        ),
+        _ => (0.0, height as f32 - band),
+    };
+    let center = (width as f32 / 2.0, top + body / 2.0);
+    if let Some((hour, minute)) = reading.analog {
+        let radius = (width as f32).min(body) * 0.43;
+        for (x, y, pixel) in frame.enumerate_pixels_mut() {
+            let distance = (x as f32 + 0.5 - center.0).hypot(y as f32 + 0.5 - center.1);
+            if (distance - radius).abs() < 0.8 {
+                *pixel = Rgb([100, 155, 134]);
+            }
+        }
+        let end = |turn: f32, length: f32| {
+            let angle = turn * std::f32::consts::TAU;
+            (
+                center.0 + angle.sin() * radius * length,
+                center.1 - angle.cos() * radius * length,
+            )
+        };
+        for quarter in 0..4 {
+            let point = end(quarter as f32 / 4.0, 0.84);
+            paint_segment(&mut frame, point, point, 1.1, foreground);
+        }
+        paint_segment(
+            &mut frame,
+            center,
+            end(
+                (f32::from(hour % 12) + f32::from(minute) / 60.0) / 12.0,
+                0.55,
+            ),
+            1.6,
+            foreground,
+        );
+        paint_segment(
+            &mut frame,
+            center,
+            end(f32::from(minute) / 60.0, 0.76),
+            1.0,
+            foreground,
+        );
+    } else {
+        let initial = (body * 0.72).clamp(9.0, 48.0);
+        let scale = (initial
+            * ((width as f32 - 8.0).max(1.0) / text_width(&reading.text, initial).max(1.0))
+                .min(1.0))
+        .max(4.0);
+        let text = fit_line(&reading.text, scale, (width as f32 - 8.0).max(1.0));
+        let scaled = font().as_scaled(PxScale::from(scale));
+        let baseline = center.1 + (scaled.ascent() + scaled.descent()) * 0.5;
+        draw_line(
+            &mut frame,
+            &text,
+            scale,
+            center.0 - text_width(&text, scale) * 0.5,
+            baseline,
+            foreground,
+        );
+    }
+    if binding.show_title {
+        let scale = style
+            .size
+            .map(|size| size as f32 * width.min(height) as f32 / 72.0)
+            .unwrap_or(width as f32 / 8.0)
+            .clamp(4.0, (height as f32 * 0.28).max(4.0));
+        let caption = fit_line(&reading.caption, scale, (width as f32 - 8.0).max(1.0));
+        paint_key_title(&mut frame, &caption, &style);
+    }
+    frame
+}
+
+pub struct InfobarReading {
+    pub title: String,
+    pub caption: String,
+    pub position: usize,
+    pub count: usize,
+    pub back: bool,
+    pub position_only: bool,
+}
+pub fn infobar(reading: &InfobarReading, sdk: Option<&RgbImage>) -> RgbImage {
+    let mut frame = RgbImage::from_pixel(248, 58, Rgb([13, 13, 15]));
+    if let Some(sdk) = sdk {
+        // The SDK canvas sits inside the physical Neo screen's bezel.
+        let image = if sdk.dimensions() == (232, 50) {
+            sdk.clone()
+        } else {
+            imageops::resize(sdk, 232, 50, imageops::FilterType::Lanczos3)
+        };
+        imageops::replace(&mut frame, &image, 8, 4);
+        return frame;
+    }
+    let position = format!("{}/{}", reading.position, reading.count);
+    let badge = if reading.position_only {
+        0.0
+    } else {
+        text_width(&position, 12.0) + 12.0
+    };
+    let available = 184.0 - badge;
+    let title = fit_line(
+        &reading
+            .title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        21.0,
+        available,
+    );
+    let caption = fit_line(
+        &reading
+            .caption
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        12.0,
+        available,
+    );
+    draw_line(&mut frame, &title, 21.0, 30.0, 25.0, [244, 244, 245]);
+    draw_line(&mut frame, &caption, 12.0, 30.0, 48.0, [161, 161, 170]);
+    if !reading.position_only {
+        let x = (218.0 - badge).max(30.0) as u32;
+        for py in 17..41 {
+            for px in x..218 {
+                frame.put_pixel(px, py, Rgb([35, 51, 44]));
+            }
+        }
+        draw_line(
+            &mut frame,
+            &position,
+            12.0,
+            218.0 - badge / 2.0 - text_width(&position, 12.0) / 2.0,
+            34.0,
+            [143, 224, 190],
+        );
+    }
+    let left = if reading.position == 1 && reading.back {
+        "↑"
+    } else {
+        "‹"
+    };
+    for (symbol, x, enabled) in [
+        (left, 13.0, reading.position > 1 || reading.back),
+        ("›", 235.0, reading.position < reading.count),
+    ] {
+        draw_line(
+            &mut frame,
+            symbol,
+            23.0,
+            x - text_width(symbol, 23.0) * 0.5,
+            36.0,
+            if enabled {
+                [213, 238, 133]
+            } else {
+                [54, 54, 59]
+            },
+        );
+    }
+    frame
 }
 
 pub struct MediaStrip<'a> {

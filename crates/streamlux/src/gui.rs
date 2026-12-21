@@ -172,7 +172,7 @@ enum SdkPreviewSource {
         image: Option<std::sync::Arc<RgbImage>>,
         status: Option<bool>,
     },
-    Dial(std::sync::Arc<RgbImage>),
+    Canvas(std::sync::Arc<RgbImage>),
 }
 impl SdkPreviewSource {
     fn render(&self, images: &std::path::Path) -> std::sync::Arc<RgbImage> {
@@ -195,7 +195,7 @@ impl SdkPreviewSource {
                     *status,
                 ))
             }
-            Self::Dial(image) => image.clone(),
+            Self::Canvas(image) => image.clone(),
         }
     }
 }
@@ -212,6 +212,7 @@ struct Editor {
     restore_pending: bool,
     create_dialog: Option<CreateDialog>,
     selected: ControlAddress,
+    infobar_pinned: bool,
     binding: BindingEditor,
     sdk: SdkHost,
     plugins_open: bool,
@@ -258,6 +259,8 @@ struct Editor {
     claude_watch_at: Instant,
     claude_ticker: render::ClaudeTicker,
     claude_animation_at: Instant,
+    clock_animation_at: Instant,
+    clock_minute: Option<u64>,
     keyboard: keyboard_worker::Worker,
     keyboard_enabled: bool,
     macros: MacroRunner,
@@ -311,6 +314,7 @@ impl Editor {
             restore_pending: false,
             create_dialog: None,
             selected,
+            infobar_pinned: false,
             action_category: actions::category(&binding.kind).into(),
             binding,
             sdk,
@@ -357,6 +361,8 @@ impl Editor {
             claude_watch_at: Instant::now(),
             claude_ticker: render::ClaudeTicker::new(),
             claude_animation_at: Instant::now(),
+            clock_animation_at: Instant::now(),
+            clock_minute: None,
             keyboard: keyboard_worker::Worker::start(),
             keyboard_enabled: false,
             macros: MacroRunner::default(),
@@ -391,6 +397,9 @@ impl Editor {
     fn select(&mut self, address: ControlAddress) {
         self.selected = address;
         self.binding = self.workspace.runtime_binding(address);
+        self.infobar_pinned = address == ControlAddress::Infobar
+            && self.binding.kind != "empty"
+            && self.workspace.binding_location(address).pinned;
         self.mixer_draft = self.workspace.page_mixer_settings();
         self.plugin_settings_text =
             serde_json::to_string_pretty(&self.binding.settings()).unwrap_or_default();
@@ -409,7 +418,13 @@ impl Editor {
         self.media_scrubs.clear();
         self.held_gesture.clear();
         self.held_power.clear();
+        if self.selected == ControlAddress::Infobar && !self.active_layout().infobar {
+            self.selected = ControlAddress::Key { column: 0, row: 0 };
+        }
         self.binding = self.workspace.runtime_binding(self.selected);
+        self.infobar_pinned = self.selected == ControlAddress::Infobar
+            && self.binding.kind != "empty"
+            && self.workspace.binding_location(self.selected).pinned;
         self.mixer_draft = self.workspace.page_mixer_settings();
         self.plugin_settings_text =
             serde_json::to_string_pretty(&self.binding.settings()).unwrap_or_default();
@@ -451,6 +466,7 @@ impl Editor {
                 columns: spec.columns,
                 rows: spec.rows,
                 dials: spec.encoders,
+                infobar: spec.touch_points == 2 && spec.window_image.is_some(),
             };
         }
         self.workspace.device_layout()
@@ -1379,8 +1395,122 @@ impl Editor {
         self.claude_inventory
             .select(&binding.value, waiting, slot, running_only)
     }
+    fn infobar_reading(&self) -> render::InfobarReading {
+        let layout = self.active_layout();
+        if let Some(rack) = &self.rack {
+            return render::InfobarReading {
+                title: rack.title().into(),
+                caption: self.workspace.profile_name().into(),
+                position: rack
+                    .page()
+                    .min(rack.pages(&layout, self.rack_data()).saturating_sub(1))
+                    + 1,
+                count: rack.pages(&layout, self.rack_data()).max(1),
+                back: true,
+                position_only: false,
+            };
+        }
+        let (position, count, back) = self.workspace.page_position();
+        let binding = self.workspace.binding(ControlAddress::Infobar);
+        let mut reading = render::InfobarReading {
+            title: self.workspace.page_name().into(),
+            caption: self.workspace.profile_name().into(),
+            position,
+            count,
+            back,
+            position_only: false,
+        };
+        match binding.kind.as_str() {
+            "clock" => {
+                let clock = streamlux_core::clock::reading(&binding);
+                reading.title = clock.text;
+                reading.caption = clock.caption;
+            }
+            "page_indicator" => {
+                reading.title = format!("{position} / {count}");
+                reading.caption = self.workspace.page_name().into();
+                reading.position_only = true;
+            }
+            "plugin" => {
+                let action = self
+                    .sdk
+                    .catalog
+                    .find(&binding.value)
+                    .filter(|(_, action)| action.supports("Neo"));
+                reading.title = if binding.title.is_empty() {
+                    action
+                        .map(|(_, action)| action.name.clone())
+                        .unwrap_or(binding.value)
+                } else {
+                    binding.title
+                };
+                reading.caption = if action.is_some() {
+                    "Waiting for plugin display".into()
+                } else {
+                    "Neo plugin action unavailable".into()
+                };
+            }
+            _ => {}
+        }
+        reading
+    }
+    fn infobar_image(&self, hardware: bool) -> RgbImage {
+        let frame = if self.rack.is_none() {
+            self.sdk
+                .infobar_feedback(hardware)
+                .map(|frame| frame.as_ref())
+        } else {
+            None
+        };
+        render::infobar(&self.infobar_reading(), frame)
+    }
+    fn infobar_touch(&mut self, index: u8) {
+        if index > 1 || !self.active_layout().infobar {
+            return;
+        }
+        let reading = self.infobar_reading();
+        if index == 0 && reading.position == 1 && reading.back {
+            if self.rack.is_some() {
+                self.close_rack();
+                return;
+            }
+            if self
+                .workspace
+                .navigate("back", "")
+                .is_ok_and(|changed| changed)
+            {
+                self.refresh_selection();
+                return;
+            }
+            if let Some(plugin) = self.workspace.active_bundled_plugin().map(str::to_owned)
+                && self.workspace.return_from_bundled_profile(&plugin)
+            {
+                self.refresh_selection();
+            }
+            return;
+        }
+        let direction = if index == 0 && reading.position > 1 {
+            -1
+        } else if index == 1 && reading.position < reading.count {
+            1
+        } else {
+            return;
+        };
+        if self.rack.is_some() {
+            self.move_rack(direction);
+        } else if self
+            .workspace
+            .navigate(if direction < 0 { "previous" } else { "next" }, "")
+            .is_ok_and(|changed| changed)
+        {
+            self.refresh_selection();
+        }
+    }
     fn render_window(&self, spec: DeviceSpec, image_dir: &std::path::Path) -> Option<Vec<u8>> {
         let size = spec.window_image?;
+        if spec.touch_points == 2 && spec.encoders == 0 {
+            return encode_window_image(spec, &self.infobar_image(true)).ok();
+        }
         let mut strip =
             RgbImage::from_pixel(size.width.into(), size.height.into(), Rgb([23, 26, 27]));
         if spec.encoders > 0 {
@@ -1465,6 +1595,43 @@ impl Editor {
         self.paint_media_groups(&mut strip, spec.encoders, Instant::now());
         encode_window_image(spec, &strip).ok()
     }
+    fn animate_clocks(&mut self) {
+        let now = Instant::now();
+        if !self.ready || now < self.clock_animation_at {
+            return;
+        }
+        self.clock_animation_at = now + Duration::from_secs(1);
+        let minute = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|time| time.as_secs() / 60);
+        let minute_changed = minute != self.clock_minute;
+        self.clock_minute = minute;
+        let layout = self.active_layout();
+        let needs_update = |binding: BindingEditor| {
+            binding.kind == "clock"
+                && (minute_changed
+                    || binding
+                        .setting("clock_seconds")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true))
+        };
+        if (layout.infobar && needs_update(self.effective_binding(ControlAddress::Infobar)))
+            || (0..layout.rows).any(|row| {
+                (0..layout.columns).any(|column| {
+                    needs_update(self.effective_binding(ControlAddress::Key { column, row }))
+                })
+            })
+            || (0..layout.dials).any(|index| {
+                needs_update(self.effective_binding(ControlAddress::Dial {
+                    index,
+                    direction: DialDirection::Press,
+                }))
+            })
+        {
+            self.send_frame();
+        }
+    }
     fn animate_claude_strip(&mut self) {
         let now = Instant::now();
         if !self.ready || now < self.claude_animation_at {
@@ -1539,6 +1706,19 @@ impl Editor {
                         self.workspace.binding_location(address),
                         binding,
                         SdkController::Keypad,
+                        false,
+                        &mut desired,
+                    );
+                }
+            }
+            if layout.infobar {
+                let address = ControlAddress::Infobar;
+                let binding = self.workspace.binding(address);
+                if binding.kind == "plugin" {
+                    SdkDesired::collect(
+                        self.workspace.binding_location(address),
+                        binding,
+                        SdkController::Neo,
                         false,
                         &mut desired,
                     );
@@ -1970,13 +2150,47 @@ impl Editor {
                             status: self.sdk.feedback_status(address),
                         },
                     );
+                } else if binding.kind == "clock" {
+                    sources.insert(
+                        format!("{column},{row}"),
+                        SdkPreviewSource::Canvas(std::sync::Arc::new(render::clock_key(
+                            &binding,
+                            streamlux_protocol::PixelSize {
+                                width: 96,
+                                height: 96,
+                            },
+                        ))),
+                    );
                 }
             }
         }
         for index in 0..layout.dials {
             if let Some(image) = self.sdk.feedback(index, false).cloned() {
-                sources.insert(format!("dial:{index}"), SdkPreviewSource::Dial(image));
+                sources.insert(format!("dial:{index}"), SdkPreviewSource::Canvas(image));
+            } else {
+                let binding = self.effective_binding(ControlAddress::Dial {
+                    index,
+                    direction: DialDirection::Press,
+                });
+                if binding.kind == "clock" {
+                    sources.insert(
+                        format!("dial:{index}"),
+                        SdkPreviewSource::Canvas(std::sync::Arc::new(render::clock_key(
+                            &binding,
+                            streamlux_protocol::PixelSize {
+                                width: 200,
+                                height: 100,
+                            },
+                        ))),
+                    );
+                }
             }
+        }
+        if layout.infobar {
+            sources.insert(
+                "infobar".into(),
+                SdkPreviewSource::Canvas(std::sync::Arc::new(self.infobar_image(false))),
+            );
         }
         let images = self
             .workspace
@@ -2070,7 +2284,30 @@ impl Editor {
             self.sync_mixer_owner();
         }
     }
+    fn clock_step(
+        &mut self,
+        location: BindingLocation,
+        binding: &BindingEditor,
+        direction: DialDirection,
+        ticks: i32,
+    ) -> Result<String, String> {
+        let delta = if direction == DialDirection::Counterclockwise {
+            -ticks.saturating_abs()
+        } else {
+            ticks.saturating_abs()
+        };
+        let (binding, changed) = self.workspace.cycle_clock(&location, binding, delta)?;
+        if changed {
+            self.workspace.save().map_err(|error| error.to_string())?;
+            self.refresh_selection();
+        }
+        let reading = streamlux_core::clock::reading(&binding);
+        Ok(format!("{} · {}", reading.caption, reading.text))
+    }
     fn run_control(&mut self, address: ControlAddress, ticks: i32) {
+        if address == ControlAddress::Infobar {
+            return;
+        }
         self.sync_sdk();
         if let ControlAddress::Dial { index, direction } = address
             && direction != DialDirection::Press
@@ -2085,6 +2322,21 @@ impl Editor {
                 self.status = error;
             }
             return;
+        }
+        if let ControlAddress::Dial { index, direction } = address
+            && direction != DialDirection::Press
+            && !self.workspace.dial_wheel(index)
+            && self.effective_binding(address).kind == "empty"
+        {
+            let press = ControlAddress::Dial {
+                index,
+                direction: DialDirection::Press,
+            };
+            let binding = self.effective_binding(press);
+            if binding.kind == "clock" {
+                self.run_binding_at(press, binding, direction, ticks);
+                return;
+            }
         }
         let binding = self.effective_binding(address);
         if binding.kind == "plugin" {
@@ -2126,6 +2378,17 @@ impl Editor {
         direction: DialDirection,
         ticks: i32,
     ) {
+        if binding.kind == "clock" {
+            self.status = self
+                .clock_step(
+                    self.workspace.binding_location(address),
+                    &binding,
+                    direction,
+                    ticks,
+                )
+                .unwrap_or_else(|error| error);
+            return;
+        }
         if macro_runner::is_container(&binding.kind) {
             let origin = MacroOrigin::root(self.workspace.binding_location(address), binding);
             self.status = self
@@ -2283,6 +2546,15 @@ impl Editor {
             self.status = self
                 .macros
                 .start(origin, DialDirection::Press, 1, Instant::now())
+                .unwrap_or_else(|error| error);
+        } else if binding.kind == "clock" {
+            self.status = self
+                .clock_step(
+                    self.workspace.binding_location(address).child(index),
+                    &binding,
+                    DialDirection::Press,
+                    1,
+                )
                 .unwrap_or_else(|error| error);
         } else if binding.kind == "plugin" {
             self.sync_sdk();
@@ -2442,6 +2714,10 @@ impl Editor {
                             reply,
                             deadline: now + Duration::from_secs(8),
                         });
+                    } else if binding.kind == "clock" {
+                        let result = self.clock_step(location, &binding, direction, ticks);
+                        self.status = result.clone().unwrap_or_else(|error| error);
+                        reply.finish(result);
                     } else {
                         self.macro_step(binding, direction, ticks, reply);
                     }
@@ -2811,19 +3087,7 @@ impl Editor {
             InputEvent::TouchPoint {
                 index,
                 pressed: true,
-            } => {
-                if self.rack.is_some() {
-                    self.move_rack(if index == 0 { -1 } else { 1 });
-                    return;
-                }
-                let result = self
-                    .workspace
-                    .navigate(if index == 0 { "previous" } else { "next" }, "");
-                if index == 0 && matches!(result, Ok(false)) {
-                    let _ = self.workspace.navigate("back", "");
-                }
-                self.refresh_selection();
-            }
+            } => self.infobar_touch(index),
             _ => {}
         }
     }
@@ -2918,6 +3182,51 @@ impl Editor {
                     }
                 }
             });
+        }
+        if layout.infobar {
+            let reading = self.infobar_reading();
+            ui.add_space(6.0);
+            let width = (ui.available_width() - 68.0).clamp(120.0, 372.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), width * 58.0 / 248.0 + 12.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if ui
+                        .add_enabled(
+                            reading.position > 1 || reading.back,
+                            egui::Button::new(if reading.position == 1 && reading.back {
+                                "↑"
+                            } else {
+                                "‹"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        self.infobar_touch(0);
+                    }
+                    if let Some((_, texture)) = self.plugin_preview_images.get("infobar") {
+                        if ui
+                            .add(egui::Button::image(egui::Image::new((
+                                texture.id(),
+                                egui::vec2(width, width * 58.0 / 248.0),
+                            ))))
+                            .on_hover_text("Neo Infobar settings")
+                            .clicked()
+                            && self.rack.is_none()
+                        {
+                            self.select(ControlAddress::Infobar);
+                        }
+                    } else if ui.button("Neo Infobar").clicked() && self.rack.is_none() {
+                        self.select(ControlAddress::Infobar);
+                    }
+                    if ui
+                        .add_enabled(reading.position < reading.count, egui::Button::new("›"))
+                        .clicked()
+                    {
+                        self.infobar_touch(1);
+                    }
+                },
+            );
         }
         if layout.dials > 0 {
             ui.add_space(14.0);
@@ -3079,6 +3388,41 @@ impl Editor {
                         }
                         return;
                     }
+                    let press = ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    };
+                    if self.effective_binding(press).kind == "clock" {
+                        if let Some((_, texture)) =
+                            self.plugin_preview_images.get(&format!("dial:{index}"))
+                        {
+                            if ui
+                                .add(egui::Button::image(egui::Image::new((
+                                    texture.id(),
+                                    egui::vec2(180.0, 90.0),
+                                ))))
+                                .clicked()
+                            {
+                                self.select(press);
+                            }
+                        } else if ui.button("World clock").clicked() {
+                            self.select(press);
+                        }
+                        for (direction, label) in [
+                            (DialDirection::Counterclockwise, "−"),
+                            (DialDirection::Press, "Press"),
+                            (DialDirection::Clockwise, "+"),
+                        ] {
+                            let address = ControlAddress::Dial { index, direction };
+                            let response = ui.button(label);
+                            if response.clicked() {
+                                self.run_control(address, 1);
+                            } else if response.secondary_clicked() {
+                                self.select(address);
+                            }
+                        }
+                        return;
+                    }
                     if let Some(rack) = &self.rack {
                         let press_label = rack.press_label().to_owned();
                         let press = ControlAddress::Dial {
@@ -3231,7 +3575,12 @@ impl Editor {
                 .actions
                 .iter()
                 .filter(|action| {
-                    (action.supports("Keypad") || encoder && action.supports("Encoder"))
+                    (if self.selected == ControlAddress::Infobar {
+                        action.supports("Neo")
+                    } else {
+                        action.supports("Keypad") || encoder && action.supports("Encoder")
+                    }) && (action.definition["VisibleInActionsList"].as_bool() != Some(false)
+                        || action.id == self.binding.value)
                         && format!("{} {} {}", package.name, action.name, action.id)
                             .to_lowercase()
                             .contains(&filter)
@@ -3907,6 +4256,49 @@ impl Editor {
             });
         self.ha_settings_open = open;
     }
+    fn edit_infobar(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Neo Infobar");
+        let choices = [
+            ("empty", "Profile and page"),
+            ("clock", "World clock"),
+            ("page_indicator", "Page number"),
+            ("plugin", "SDK plugin display"),
+        ];
+        let mut kind = self.binding.kind.clone();
+        let name = choices
+            .iter()
+            .find(|(value, _)| *value == kind)
+            .map(|(_, label)| *label)
+            .unwrap_or("Choose display");
+        egui::ComboBox::from_id_salt("infobar-display")
+            .selected_text(name)
+            .show_ui(ui, |ui| {
+                for (value, label) in choices {
+                    ui.selectable_value(&mut kind, value.into(), label);
+                }
+            });
+        if kind != self.binding.kind {
+            self.binding =
+                BindingEditor::new(&kind, "", if kind == "clock" { "Local" } else { "" });
+            self.plugin_settings_text = "{}".into();
+        }
+        if kind == "clock" {
+            crate::clock_editor::edit(ui, &mut self.binding, true);
+        }
+        if kind == "plugin" {
+            self.plugin_editor(ui);
+        }
+        egui::ComboBox::from_id_salt("infobar-scope")
+            .selected_text(if self.infobar_pinned {
+                "Across this profile"
+            } else {
+                "This page only"
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.infobar_pinned, false, "This page only");
+                ui.selectable_value(&mut self.infobar_pinned, true, "Across this profile");
+            });
+    }
     fn edit(&mut self, ui: &mut egui::Ui) {
         if let Some(rack) = &self.rack {
             ui.heading(rack.title());
@@ -3916,16 +4308,21 @@ impl Editor {
             }
             return;
         }
+        if self.selected == ControlAddress::Infobar {
+            self.edit_infobar(ui);
+            return;
+        }
         ui.heading("Action");
         ui.label(match self.selected {
             ControlAddress::Key { column, row } => format!("Key {}, {}", column + 1, row + 1),
+            ControlAddress::Infobar => "Neo Infobar".into(),
             ControlAddress::Dial { index, direction } => {
                 format!("Dial {} · {direction:?}", index + 1)
             }
         });
         let mut categories = Vec::new();
         for action in ACTIONS {
-            if !categories.contains(&action.category) {
+            if action.kind != "page_indicator" && !categories.contains(&action.category) {
                 categories.push(action.category);
             }
         }
@@ -3973,7 +4370,7 @@ impl Editor {
                         .iter()
                         .filter(|action| {
                             action.category == category
-                                && action.kind != "delay"
+                                && !matches!(action.kind, "delay" | "page_indicator")
                                 && (action.kind != "key_gestures"
                                     || matches!(
                                         selected,
@@ -4058,7 +4455,9 @@ impl Editor {
             egui::TextEdit::singleline(&mut self.binding.title),
         );
 
-        if crate::keyboard_editor::supported(&self.binding.kind) {
+        if self.binding.kind == "clock" {
+            crate::clock_editor::edit(ui, &mut self.binding, false);
+        } else if crate::keyboard_editor::supported(&self.binding.kind) {
             ui.push_id(
                 (self.deck_context(), format!("{:?}", self.selected)),
                 |ui| crate::keyboard_editor::edit(ui, &mut self.binding),
@@ -4140,6 +4539,7 @@ impl Editor {
             && !matches!(
                 self.binding.kind.as_str(),
                 "plugin"
+                    | "clock"
                     | "sequence"
                     | "sequence_switch"
                     | "random_action"
@@ -4446,7 +4846,10 @@ impl Editor {
                         }
                     }
                 }
-                let result = if self.binding.kind == "audio_mixer_channel" {
+                let result = if self.selected == ControlAddress::Infobar {
+                    self.workspace
+                        .assign_infobar(&self.binding, self.infobar_pinned)
+                } else if self.binding.kind == "audio_mixer_channel" {
                     self.workspace.assign_mixer_channel(
                         self.selected,
                         &self.binding,
@@ -4461,8 +4864,12 @@ impl Editor {
                         self.sdk.release_gestures(Some(self.selected));
                         self.gestures.cancel_key(self.selected);
                         self.status = "Binding applied".into();
-                        self.sync_inline_controls();
-                        self.send_frame();
+                        if self.selected == ControlAddress::Infobar {
+                            self.refresh_selection();
+                        } else {
+                            self.sync_inline_controls();
+                            self.send_frame();
+                        }
                     }
                     Err(error) => self.status = error.to_string(),
                 }
@@ -4471,7 +4878,9 @@ impl Editor {
                 .is_some_and(SystemAction::requires_hold);
             if ui
                 .add_enabled(
-                    !hold_required && self.binding.kind != "audio_mixer_channel",
+                    self.selected != ControlAddress::Infobar
+                        && !hold_required
+                        && self.binding.kind != "audio_mixer_channel",
                     egui::Button::new("Try action"),
                 )
                 .clicked()
@@ -4718,6 +5127,7 @@ impl eframe::App for Editor {
         }
         self.animate_media(ctx);
         self.animate_claude_strip();
+        self.animate_clocks();
         self.poll_macros(ctx);
         ctx.request_repaint_after(Duration::from_millis(250));
         if self.runtime.is_some() {
@@ -4978,21 +5388,38 @@ impl eframe::App for Editor {
                         ui.separator();
                         ui.horizontal(|ui| {
                             ui.heading("Profiles");
-                            if let Some(plugin) =
-                                self.workspace.active_bundled_plugin().map(str::to_owned)
-                            {
-                                ui.label("Bundled plugin profile");
-                                if ui.button("Return to previous profile").clicked() {
-                                    self.workspace.return_from_bundled_profile(&plugin);
-                                    self.rack = None;
-                                    self.refresh_selection();
-                                }
-                            }
-
                             if ui.small_button("+").on_hover_text("New profile").clicked() {
                                 self.begin_create(CreateKind::Profile);
                             }
                         });
+                        if let Some(plugin) =
+                            self.workspace.active_bundled_plugin().map(str::to_owned)
+                        {
+                            ui.label("Bundled plugin profile");
+                            if ui.button("Return to previous profile").clicked() {
+                                self.workspace.return_from_bundled_profile(&plugin);
+                                self.rack = None;
+                                self.refresh_selection();
+                            }
+                        } else {
+                            let mut model = self.workspace.layout().name;
+                            let before = model.clone();
+                            ui.label("Deck model");
+                            egui::ComboBox::from_id_salt("profile-deck-model")
+                                .selected_text(&model)
+                                .width(ui.available_width())
+                                .show_ui(ui, |ui| {
+                                    for name in Workspace::PREVIEW_MODELS {
+                                        ui.selectable_value(&mut model, (*name).into(), *name);
+                                    }
+                                });
+                            if model != before {
+                                match self.workspace.set_preview_model(&model) {
+                                    Ok(()) => self.refresh_selection(),
+                                    Err(error) => self.status = error.to_string(),
+                                }
+                            }
+                        }
                         let names: Vec<_> = self
                             .workspace
                             .profiles()
@@ -5540,6 +5967,203 @@ await streamDeck.connect();
                     && e["payload"]["application"] == watch)
                 .count(),
             1
+        );
+    }
+    #[test]
+    #[ignore = "requires Node.js 22+ and an isolated desktop session"]
+    fn private_virtual_editor_neo_infobar_and_clock_navigation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.json");
+        let plugin = temp.path().join("plugins/dev.streamlux.neo.sdPlugin");
+        fs::create_dir_all(&plugin).unwrap();
+        let action = "dev.streamlux.neo.display";
+        fs::write(plugin.join("manifest.json"),json!({
+            "UUID":"dev.streamlux.neo","Name":"Neo fixture","Version":"1.0.0","CodePath":"plugin.mjs",
+            "SDKVersion":3,"Software":{"MinimumVersion":"7.6"},"Nodejs":{"Version":"22"},
+            "Actions":[{"UUID":action,"Name":"Neo display","Controllers":["Neo"]}]
+        }).to_string()).unwrap();
+        fs::write(
+            plugin.join("layout.json"),
+            json!({"controller":"Neo","items":[
+                {"key":"leading","type":"pixmap","rect":[0,0,50,50]},
+                {"key":"title","type":"text","rect":[52,0,180,50],"font":{"size":18}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(plugin.join("plugin.mjs"),r##"
+import {appendFileSync} from 'node:fs';
+const arg=key=>process.argv[process.argv.indexOf(key)+1];
+const socket=new WebSocket('ws://127.0.0.1:'+arg('-port'));
+const send=body=>socket.send(JSON.stringify(body));
+const green='<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><rect width="50" height="50" fill="#00ff00"/></svg>';
+socket.addEventListener('open',()=>send({event:arg('-registerEvent'),uuid:arg('-pluginUUID')}));
+socket.addEventListener('message',ev=>{
+ const body=JSON.parse(ev.data);
+ appendFileSync(new URL('events.jsonl',import.meta.url),JSON.stringify(body)+'\n');
+ if(body.event==='willAppear'){
+  send({event:'setFeedbackLayout',context:body.context,payload:{layout:'layout.json'}});
+  send({event:'setFeedback',context:body.context,payload:{leading:green,title:'Neo ready'}});
+  send({event:'setSettings',context:body.context,payload:{...body.payload.settings,ready:true}});
+ }
+});
+"##).unwrap();
+        if let Some(modules) = std::env::var_os("STREAMLUX_TEST_NODE_MODULES") {
+            std::os::unix::fs::symlink(modules, plugin.join("node_modules")).unwrap();
+            fs::write(plugin.join("plugin.mjs"),r##"
+import streamDeck,{SingletonAction} from '@elgato/streamdeck';
+import {appendFileSync} from 'node:fs';
+const green='<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><rect width="50" height="50" fill="#00ff00"/></svg>';
+const log=(event,ev)=>appendFileSync(new URL('events.jsonl',import.meta.url),JSON.stringify({event,context:ev.action.id,payload:ev.payload})+'\n');
+class Neo extends SingletonAction {
+ manifestId='dev.streamlux.neo.display';
+ async onWillAppear(ev){
+  log('willAppear',ev);
+  if(!ev.action.isNeoInfobar())throw Error('wrong controller');
+  await ev.action.setFeedbackLayout('layout.json');
+  await ev.action.setFeedback({leading:green,title:'Neo ready'});
+  await ev.action.setSettings({...ev.payload.settings,ready:true});
+ }
+ onWillDisappear(ev){log('willDisappear',ev);}
+}
+streamDeck.actions.registerAction(new Neo());
+await streamDeck.connect();
+"##).unwrap();
+        }
+        let data = json!({"version":1,"profile_id":"p","brightness":70,"undo":[],"redo":[],"profiles":[
+            {"id":"p","name":"Neo test","preview_model":"Stream Deck Neo","page_id":"home",
+                "pinned":{"infobar":{"kind":"plugin","value":action,"settings":{"city":"Stockholm"}}},
+                "pages":[
+                    {"id":"home","name":"Home","parent":"","keys":{},"dials":{}},
+                    {"id":"clock","name":"Clock","parent":"","keys":{},"dials":{},"infobar":{"kind":"clock","value":"Europe/Stockholm","settings":{"clock_format":"24h"}}},
+                    {"id":"number","name":"Number","parent":"","keys":{},"dials":{},"infobar":{"kind":"page_indicator"}},
+                    {"id":"folder","name":"Folder","parent":"home","keys":{},"dials":{},"infobar":{"kind":"page_indicator"}}
+                ]},
+            {"id":"overlay","name":"Bundle","preview_model":"Stream Deck Neo","page_id":"root",
+                "plugin_source":{"plugin":"dev.streamlux.neo","name":"bundle","device_type":9},
+                "pages":[{"id":"root","name":"Root","parent":"","keys":{},"dials":{}}]}
+        ]});
+        fs::write(&path, data.to_string()).unwrap();
+        let mut editor = Editor::new(path.clone(), true).unwrap();
+        let ctx = egui::Context::default();
+        assert!(editor.active_layout().infobar);
+        let location = editor.workspace.binding_location(ControlAddress::Infobar);
+        assert!(location.pinned);
+        let pump = |editor: &mut Editor, condition: &dyn Fn(&Editor) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                editor.poll_sdk(&ctx);
+                if condition(editor) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!(
+                "Neo fixture timed out: {} {}",
+                editor.status,
+                editor.sdk.log("dev.streamlux.neo")
+            );
+        };
+        editor.sync_sdk();
+        pump(&mut editor, &|editor| {
+            editor.sdk.infobar_feedback(true).is_some()
+                && editor
+                    .workspace
+                    .binding(ControlAddress::Infobar)
+                    .setting("ready")
+                    == Some(&json!(true))
+        });
+        let image = editor.infobar_image(true);
+        assert_eq!(image.dimensions(), (248, 58));
+        assert_eq!(*image.get_pixel(0, 0), Rgb([13, 13, 15]));
+        assert_eq!(*image.get_pixel(30, 25), Rgb([0, 255, 0]));
+        let spec = streamlux_protocol::DeviceModel::Neo.spec();
+        let encoded = editor.render_window(spec, temp.path()).unwrap();
+        assert_eq!(
+            image::load_from_memory(&encoded)
+                .unwrap()
+                .to_rgb8()
+                .dimensions(),
+            (248, 58)
+        );
+        assert!(editor.sdk.press(ControlAddress::Infobar, true).is_err());
+        let appeared: serde_json::Value = serde_json::from_str(
+            fs::read_to_string(plugin.join("events.jsonl"))
+                .unwrap()
+                .lines()
+                .find(|line| line.contains("willAppear"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(appeared["payload"]["controller"], "Neo");
+        assert_eq!(
+            appeared["payload"]["coordinates"],
+            json!({"column":1,"row":0})
+        );
+        editor.infobar_touch(1);
+        assert_eq!(editor.workspace.page_name(), "Clock");
+        assert!(editor.sdk.infobar_feedback(true).is_none());
+        assert!(editor.infobar_reading().title.contains(':'));
+        editor.infobar_touch(1);
+        assert_eq!(editor.infobar_reading().title, "3 / 3");
+        editor.infobar_touch(1);
+        assert_eq!(editor.workspace.page_name(), "Number");
+        editor.infobar_touch(0);
+        editor.infobar_touch(0);
+        pump(&mut editor, &|editor| {
+            editor.sdk.infobar_feedback(true).is_some()
+        });
+        assert_eq!(editor.workspace.page_name(), "Home");
+        editor.workspace.navigate("page", "folder").unwrap();
+        editor.refresh_selection();
+        editor.infobar_touch(0);
+        assert_eq!(editor.workspace.page_name(), "Home");
+        editor.workspace.activate_bundled_profile(1, None).unwrap();
+        editor.refresh_selection();
+        editor.infobar_touch(0);
+        assert_eq!(editor.workspace.profile_name(), "Neo test");
+        assert_eq!(
+            Workspace::open(path.clone())
+                .unwrap()
+                .binding_at(&location)
+                .unwrap()
+                .setting("ready"),
+            Some(&json!(true))
+        );
+        editor.workspace.set_preview_model("Stream Deck +").unwrap();
+        editor.refresh_selection();
+        assert!(!editor.active_layout().infobar);
+        let dial = |direction| ControlAddress::Dial {
+            index: 0,
+            direction,
+        };
+        let binding = BindingEditor::new("clock", "", "Local, Europe/Stockholm, America/New_York");
+        editor
+            .workspace
+            .assign(dial(DialDirection::Press), &binding)
+            .unwrap();
+        editor.run_control(dial(DialDirection::Clockwise), 2);
+        assert_eq!(
+            editor
+                .workspace
+                .binding(dial(DialDirection::Press))
+                .setting("clock_selected"),
+            Some(&json!(2))
+        );
+        editor.run_control(dial(DialDirection::Counterclockwise), 1);
+        assert_eq!(
+            editor
+                .workspace
+                .binding(dial(DialDirection::Press))
+                .setting("clock_selected"),
+            Some(&json!(1))
+        );
+        assert_eq!(
+            Workspace::open(path)
+                .unwrap()
+                .binding(dial(DialDirection::Press))
+                .setting("clock_selected"),
+            Some(&json!(1))
         );
     }
 }

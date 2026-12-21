@@ -18,3 +18,5 @@ mod elgato_export;
 pub use elgato_export::{ElgatoExport, PluginExportInfo, prepare_elgato_export};
 
 pub mod keyboard;
+
+pub mod clock;

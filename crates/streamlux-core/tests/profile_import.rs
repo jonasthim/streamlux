@@ -228,3 +228,113 @@ fn bundled_profiles_preserve_base_selection_and_remember_transient_pages() {
     assert_eq!(reopened.page_name(), "Base page");
     assert_eq!(reopened.bundled_profile_index(&source), Some(index));
 }
+
+#[test]
+fn neo_modern_and_legacy_infobar_profiles_roundtrip_with_resources_and_pins() {
+    use std::collections::BTreeMap;
+    use streamlux_core::{ControlAddress, PluginExportInfo, prepare_elgato_export};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("neo.streamDeckProfile");
+    let root = "Profiles/11111111-1111-1111-1111-111111111111.sdProfile";
+    let first = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    let second = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    let pinned = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+    archive(
+        &path,
+        &[
+            (
+                &format!("{root}/manifest.json"),
+                bytes(
+                    json!({"Name":"Neo","Device":{"Model":"20GBJ9901"},"Pages":{"Pages":[first,second],"Current":first,"Default":pinned}}),
+                ),
+            ),
+            (
+                &format!("{root}/Profiles/{first}/manifest.json"),
+                bytes(
+                    json!({"Name":"First","Controllers":[{"Type":"Neo","Actions":{"1,0":{"UUID":"dev.test.neo","Name":"Weather","Plugin":{"UUID":"dev.test","Name":"Fixture","Version":"1.0"},"Settings":{"city":"Stockholm"},"Resources":{"attachment":"abc"}}}}]}),
+                ),
+            ),
+            (
+                &format!("{root}/Profiles/{second}/manifest.json"),
+                bytes(
+                    json!({"Name":"Second","Controllers":[{"Type":"Neo","Actions":{}},{"Type":"{Invalid}","Actions":{"1,0":{"UUID":"com.elgato.streamdeck.system.digitaltime","Settings":{"24HourFormat":false,"layout":"digital_time_07","location":""}}}}]}),
+                ),
+            ),
+            (
+                &format!("{root}/Profiles/{pinned}/manifest.json"),
+                bytes(
+                    json!({"Name":"Pinned","Controllers":[{"Type":"Neo","Actions":{"1,0":{"UUID":"com.elgato.streamdeck.system.pagination","Settings":{}}}}]}),
+                ),
+            ),
+            (
+                "Resources/manifest.json",
+                bytes(json!({"resources":{"abc":{"file":"weather.txt"}}})),
+            ),
+            ("Resources/weather.txt", b"fixture".to_vec()),
+        ],
+    );
+    let mut workspace = Workspace::open(temp.path().join("workspace.json")).unwrap();
+    import_profile(&mut workspace, &path).unwrap();
+    assert!(workspace.layout().infobar);
+    let address = ControlAddress::Infobar;
+    assert_eq!(workspace.binding(address).kind, "plugin");
+    let original = workspace.binding_location(address);
+    let attachment = workspace.binding(address).resources()["attachment"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        fs::read(temp.path().join("plugin-resources").join(attachment)).unwrap(),
+        b"fixture"
+    );
+    workspace.select_page(1);
+    assert_eq!(workspace.binding(address).kind, "clock");
+    assert_eq!(
+        workspace.binding(address).setting("clock_format").unwrap(),
+        "12h"
+    );
+    assert!(workspace.set_plugin_field_at(
+        &original,
+        "dev.test.neo",
+        "settings",
+        json!({"city":"Paris"})
+    ));
+    let plan = prepare_elgato_export(&workspace, &BTreeMap::new()).unwrap();
+    assert!(plan.omissions.is_empty(), "{:?}", plan.omissions);
+    let exported = temp.path().join("export.streamDeckProfile");
+    plan.save(&workspace, &exported, false).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let mut reopened = Workspace::open(target.path().join("workspace.json")).unwrap();
+    import_profile(&mut reopened, &exported).unwrap();
+    assert!(reopened.layout().infobar);
+    reopened.select_page(0);
+    assert_eq!(reopened.binding(address).settings()["city"], "Paris");
+    reopened.select_page(1);
+    assert_eq!(reopened.binding(address).kind, "clock");
+    reopened.create_page("Third").unwrap();
+    assert_eq!(reopened.binding(address).kind, "page_indicator");
+    assert!(reopened.binding_location(address).pinned);
+    let categories = BTreeMap::from([(
+        "dev.test.neo".into(),
+        PluginExportInfo {
+            owner: json!({"UUID":"dev.test","Name":"Fixture","Version":"1.0"}),
+            name: "Weather".into(),
+            keypad: true,
+            encoder: false,
+            neo: false,
+        },
+    )]);
+    let incompatible = prepare_elgato_export(&workspace, &categories).unwrap();
+    assert!(
+        incompatible
+            .omissions
+            .iter()
+            .any(|message| message.contains("Plugin does not support"))
+    );
+    assert!(
+        incompatible
+            .omissions
+            .iter()
+            .any(|message| message.contains("Pinned Infobar"))
+    );
+}

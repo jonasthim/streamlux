@@ -1,11 +1,29 @@
-//! Native encoder layout validation, partial property updates and rasterization.
+//! Native SDK canvas validation, partial property updates and rasterization.
 use ab_glyph::{Font, PxScale, ScaleFont, point};
 use image::{Pixel, RgbImage, Rgba, RgbaImage, imageops};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use streamlux_platform::sdk_package::Package;
 
-const SIZE: (u32, u32) = (200, 100);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Encoder,
+    Neo,
+}
+impl Surface {
+    fn size(self) -> (u32, u32) {
+        match self {
+            Self::Encoder => (200, 100),
+            Self::Neo => (232, 50),
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Encoder => "Encoder",
+            Self::Neo => "Neo",
+        }
+    }
+}
 const MAX_LAYOUT_BYTES: u64 = 128 * 1024;
 const MAX_STATE: usize = 16 * 1024 * 1024;
 type Result<T> = std::result::Result<T, String>;
@@ -18,6 +36,7 @@ struct Item {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
+    surface: Surface,
     items: Vec<Item>,
 }
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -72,22 +91,25 @@ fn overlaps(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }
 impl Layout {
-    pub fn load(package: &Package, reference: &str) -> Result<Self> {
-        let source = if let Some(source) = preset(reference) {
+    pub fn load(package: &Package, reference: &str, surface: Surface) -> Result<Self> {
+        let source = if surface == Surface::Encoder
+            && let Some(source) = preset(reference)
+        {
             source
         } else {
             let bytes = package.file(reference, MAX_LAYOUT_BYTES)?;
             serde_json::from_slice(&bytes).map_err(|error| error.to_string())?
         };
-        Self::parse(source)
+        Self::parse(source, surface)
     }
-    fn parse(source: Value) -> Result<Self> {
+    fn parse(source: Value, surface: Surface) -> Result<Self> {
         if source
             .get("controller")
-            .is_some_and(|controller| controller != "Encoder")
+            .is_some_and(|controller| controller != surface.name())
         {
-            return Err("Expected an encoder layout".into());
+            return Err(format!("Expected a {} layout", surface.name()));
         }
+        let size = surface.size();
         let definitions = source["items"]
             .as_array()
             .filter(|items| (1..=64).contains(&items.len()))
@@ -116,8 +138,8 @@ impl Layout {
             }
             if rect[2] == 0
                 || rect[3] == 0
-                || rect[0].saturating_add(rect[2]) > SIZE.0
-                || rect[1].saturating_add(rect[3]) > SIZE.1
+                || rect[0].saturating_add(rect[2]) > size.0
+                || rect[1].saturating_add(rect[3]) > size.1
                 || !keys.insert(key.clone())
             {
                 return Err("Feedback item is outside its layout or has a duplicate key".into());
@@ -137,7 +159,7 @@ impl Layout {
                 props: definition.clone(),
             });
         }
-        Ok(Self { items })
+        Ok(Self { surface, items })
     }
     pub fn with_icon(&mut self, icon: Option<&str>) {
         if let Some(icon) = icon
@@ -188,6 +210,14 @@ impl Layout {
                 return Err("Invalid feedback layer".into());
             }
         }
+        for (index, item) in candidate.items.iter().enumerate() {
+            if candidate.items[index + 1..].iter().any(|other| {
+                number(&item.props["zOrder"], 0.0) == number(&other.props["zOrder"], 0.0)
+                    && overlaps(item.rect, other.rect)
+            }) {
+                return Err("Feedback layout has overlapping items on the same layer".into());
+            }
+        }
         let bytes: usize = candidate
             .items
             .iter()
@@ -211,8 +241,9 @@ impl Layout {
         icon: Option<&RgbImage>,
         mut pixmap: impl FnMut(&str, u32, u32) -> Option<RgbaImage>,
     ) -> RgbImage {
-        let mut canvas = RgbaImage::from_pixel(SIZE.0, SIZE.1, Rgba([13, 13, 15, 255]));
-        if let Some(image) = background.and_then(|reference| pixmap(reference, SIZE.0, SIZE.1)) {
+        let size = self.surface.size();
+        let mut canvas = RgbaImage::from_pixel(size.0, size.1, Rgba([13, 13, 15, 255]));
+        if let Some(image) = background.and_then(|reference| pixmap(reference, size.0, size.1)) {
             imageops::overlay(&mut canvas, &image, 0, 0);
         }
         let mut items: Vec<_> = self.items.iter().collect();
@@ -463,7 +494,7 @@ mod tests {
             {"key":"title","type":"text","rect":[30,0,170,24],"value":"hello"},
             {"key":"overlay","type":"text","rect":[0,30,200,20],"background":"white","opacity":0.5,"zOrder":7,"enabled":false}
         ]});
-        let mut layout = Layout::parse(source).unwrap();
+        let mut layout = Layout::parse(source, Surface::Encoder).unwrap();
         assert!(layout.update(&json!({"bar":{"rect":[0,0,1,1],"value":0,"type":"text"},"overlay":{"enabled":true}})).unwrap());
         assert_eq!(layout.items[1].rect, [0, 30, 200, 20]);
         assert_eq!(layout.items[1].kind, "bar");
@@ -479,13 +510,42 @@ mod tests {
         assert!(image.get_pixel(10, 40).0[0] > 200);
         assert_eq!(*image.get_pixel(170, 40), image::Rgb([34, 34, 34]));
         assert!(
-            Layout::parse(json!({"items":[{"key":"a","type":"text","rect":[199,0,2,2]}]})).is_err()
+            Layout::parse(
+                json!({"items":[{"key":"a","type":"text","rect":[199,0,2,2]}]}),
+                Surface::Encoder
+            )
+            .is_err()
         );
     }
     #[test]
     fn all_stock_layouts_validate() {
         for preset in ["$A0", "$A1", "$B1", "$B2", "$C1", "$X1"] {
-            Layout::parse(super::preset(preset).unwrap()).unwrap();
+            Layout::parse(super::preset(preset).unwrap(), Surface::Encoder).unwrap();
         }
+    }
+    #[test]
+    fn neo_layout_has_its_own_canvas_and_checks_layer_updates() {
+        let source = json!({"controller":"Neo","items":[
+            {"key":"title","type":"text","rect":[40,15,152,20],"value":"Neo"},
+            {"key":"edge","type":"pixmap","rect":[202,15,20,20]},
+            {"key":"overlay","type":"bar","rect":[40,15,20,10],"zOrder":1,"value":50}
+        ]});
+        let mut layout = Layout::parse(source.clone(), Surface::Neo).unwrap();
+        assert!(Layout::parse(source, Surface::Encoder).is_err());
+        assert_eq!(
+            layout
+                .render(None, None, "", true, None, |_, _, _| None)
+                .dimensions(),
+            (232, 50)
+        );
+        assert!(layout.update(&json!({"overlay":{"zOrder":0}})).is_err());
+        assert!(
+            Layout::parse(
+                json!({"controller":"Neo","items":[{"key":"a","type":"text","rect":[0,49,10,2]}]}),
+                Surface::Neo
+            )
+            .is_err()
+        );
+        assert!(layout.update(&json!({"title":"Updated"})).unwrap());
     }
 }

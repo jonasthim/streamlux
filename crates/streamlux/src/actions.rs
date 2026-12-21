@@ -30,6 +30,18 @@ pub const ACTIONS: &[Action] = &[
         default: "",
     },
     Action {
+        kind: "clock",
+        label: "World clock",
+        category: "System",
+        default: "Local",
+    },
+    Action {
+        kind: "page_indicator",
+        label: "Page number",
+        category: "Navigation",
+        default: "",
+    },
+    Action {
         kind: "volume",
         label: "Adjust volume",
         category: "Audio mixer",

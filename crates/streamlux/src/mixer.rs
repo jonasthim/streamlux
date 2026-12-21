@@ -326,6 +326,7 @@ impl InlineMixer {
             columns: count + 3,
             rows: 1,
             dials: count,
+            infobar: false,
         }
     }
     pub fn pages(&self, inventory: Option<&AudioSnapshot>) -> usize {
@@ -433,6 +434,7 @@ mod tests {
             columns: 4,
             rows: 2,
             dials: 4,
+            infobar: false,
         };
         let inventory = AudioSnapshot {
             applications: (0..5)

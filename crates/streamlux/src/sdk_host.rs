@@ -1,5 +1,5 @@
 //! SDK action contexts, launch management, runtime feedback and persistent settings delivery.
-use crate::sdk_feedback::Layout;
+use crate::sdk_feedback::{Layout, Surface};
 use base64::Engine as _;
 use image::{ImageReader, RgbImage};
 use serde_json::{Value, json};
@@ -27,12 +27,21 @@ type Result<T> = std::result::Result<T, String>;
 pub enum Controller {
     Keypad,
     Encoder,
+    Neo,
 }
 impl Controller {
     fn name(self) -> &'static str {
         match self {
             Self::Keypad => "Keypad",
             Self::Encoder => "Encoder",
+            Self::Neo => "Neo",
+        }
+    }
+    fn surface(self) -> Option<Surface> {
+        match self {
+            Self::Keypad => None,
+            Self::Encoder => Some(Surface::Encoder),
+            Self::Neo => Some(Surface::Neo),
         }
     }
 }
@@ -138,6 +147,7 @@ impl Slot {
         let coordinates = match self.desired.location.address {
             ControlAddress::Key { column, row } => json!({"column":column,"row":row}),
             ControlAddress::Dial { index, .. } => json!({"column":index,"row":0}),
+            ControlAddress::Infobar => json!({"column":1,"row":0}),
         };
         let mut payload = json!({"settings":self.desired.binding.settings(),"controller":self.desired.controller.name(),"isInMultiAction":self.desired.multi,"resources":self.resource_paths,"state":self.state,"coordinates":coordinates});
         if self.desired.multi {
@@ -172,7 +182,7 @@ impl Slot {
         } else {
             &default_title
         };
-        let show_title = self.show_title(self.state);
+        let show_title = self.desired.controller == Controller::Neo || self.show_title(self.state);
         let custom_title = self.custom_title(self.state);
         let draw = |hardware| {
             let face = self.faces.get(&(self.state, hardware));
@@ -195,7 +205,12 @@ impl Slot {
         self.frames = Some((draw(false), draw(true)));
     }
     fn set_layout(&mut self, package: &Package, reference: &str) -> Result<()> {
-        let mut layout = Layout::load(package, reference)?;
+        let surface = self
+            .desired
+            .controller
+            .surface()
+            .ok_or("Action has no SDK canvas")?;
+        let mut layout = Layout::load(package, reference, surface)?;
         layout.with_icon(self.encoder_icon.as_deref());
         self.layout = Some(layout);
         self.render_layout(package);
@@ -464,7 +479,9 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 pub fn device_type(layout: &DeckLayout) -> u32 {
     let name = layout.name.to_lowercase();
-    if name.contains("+ xl") || name.contains("plus xl") {
+    if layout.infobar {
+        9
+    } else if name.contains("+ xl") || name.contains("plus xl") {
         13
     } else if name.contains("studio") {
         10
@@ -710,7 +727,9 @@ impl Host {
                 let Some((package, action)) = self.catalog.find(&choice.binding.value) else {
                     continue;
                 };
-                if !action.supports(choice.controller.name())
+                if (choice.location.address == ControlAddress::Infobar)
+                    != (choice.controller == Controller::Neo)
+                    || !action.supports(choice.controller.name())
                     || (choice.multi
                         && action.definition["SupportedInMultiActions"].as_bool() == Some(false))
                     || (!choice.multi
@@ -817,8 +836,8 @@ impl Host {
                         context: uuid::Uuid::new_v4().simple().to_string(),
                         state,
                         defaults,
-                        user_title_enabled: action.definition["UserTitleEnabled"].as_bool()
-                            != Some(false),
+                        user_title_enabled: controller != Controller::Neo
+                            && action.definition["UserTitleEnabled"].as_bool() != Some(false),
                         pending_titles: BTreeSet::new(),
                         default_triggers: trigger_descriptions(
                             &encoder["TriggerDescription"],
@@ -961,6 +980,7 @@ impl Host {
             (Controller::Keypad, false) => "keyUp",
             (Controller::Encoder, true) => "dialDown",
             (Controller::Encoder, false) => "dialUp",
+            (Controller::Neo, _) => return Err("Neo Infobar is display-only".into()),
         };
         self.emit(address, event, json!({}))
     }
@@ -1063,14 +1083,28 @@ impl Host {
             })
     }
     pub fn feedback(&self, index: u8, hardware: bool) -> Option<&Arc<RgbImage>> {
+        self.feedback_at(
+            ControlAddress::Dial {
+                index,
+                direction: DialDirection::Press,
+            },
+            Controller::Encoder,
+            hardware,
+        )
+    }
+    pub fn infobar_feedback(&self, hardware: bool) -> Option<&Arc<RgbImage>> {
+        self.feedback_at(ControlAddress::Infobar, Controller::Neo, hardware)
+    }
+    fn feedback_at(
+        &self,
+        address: ControlAddress,
+        controller: Controller,
+        hardware: bool,
+    ) -> Option<&Arc<RgbImage>> {
         let slot = self.slots.iter().find(|slot| {
             slot.desired.location.path.is_empty()
-                && slot.desired.location.address
-                    == ControlAddress::Dial {
-                        index,
-                        direction: DialDirection::Press,
-                    }
-                && slot.desired.controller == Controller::Encoder
+                && slot.desired.location.address == address
+                && slot.desired.controller == controller
         })?;
         let frames = slot.frames.as_ref()?;
         Some(if hardware { &frames.1 } else { &frames.0 })
@@ -1693,7 +1727,7 @@ impl Host {
                     }
                 }
             }
-            "setTitle" | "setImage" => {
+            "setTitle" | "setImage" if slot.desired.controller != Controller::Neo => {
                 let target = payload["target"].as_u64().unwrap_or(0);
                 if target > 2 {
                     return Ok(());
@@ -1742,7 +1776,7 @@ impl Host {
                 }
                 changes.push(Update::Feedback);
             }
-            "setState" => {
+            "setState" if slot.desired.controller != Controller::Neo => {
                 if let Some(state) = payload["state"]
                     .as_u64()
                     .filter(|state| *state < slot.defaults.len() as u64)
@@ -1762,7 +1796,7 @@ impl Host {
                 };
                 changes.push(Update::Feedback);
             }
-            "setFeedbackLayout" if slot.desired.controller == Controller::Encoder => {
+            "setFeedbackLayout" if slot.desired.controller.surface().is_some() => {
                 let reference = text(&payload, "layout")
                     .filter(|layout| !layout.is_empty() && layout.len() < 1024)
                     .ok_or("Expected a feedback layout reference")?;
@@ -1775,7 +1809,7 @@ impl Host {
                 slot.set_layout(package, reference)?;
                 changes.push(Update::Feedback);
             }
-            "setFeedback" if slot.desired.controller == Controller::Encoder => {
+            "setFeedback" if slot.desired.controller.surface().is_some() => {
                 let package = self
                     .catalog
                     .packages
@@ -1783,6 +1817,9 @@ impl Host {
                     .find(|package| package.id == id)
                     .ok_or("Plugin package unavailable")?;
                 if slot.layout.is_none() {
+                    if slot.desired.controller == Controller::Neo {
+                        return Err("Set a Neo Infobar layout before updating feedback".into());
+                    }
                     slot.set_layout(package, "$X1")?;
                 }
                 let layout = slot.layout.as_mut().expect("encoder layout");
@@ -1800,7 +1837,7 @@ impl Host {
                 slot.render_layout(package);
                 changes.push(Update::Feedback);
             }
-            "showAlert" | "showOk" => {
+            "showAlert" | "showOk" if slot.desired.controller != Controller::Neo => {
                 slot.status = Some((
                     event == "showOk",
                     Instant::now() + Duration::from_secs_f32(1.8),
@@ -1850,6 +1887,13 @@ pub fn open_browser(payload: &Value) -> Result<()> {
 }
 
 fn image_bytes(package: &Package, reference: &str, resources: &Value) -> Option<Vec<u8>> {
+    if reference
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with('<')
+    {
+        return (reference.len() <= 1024 * 1024).then(|| reference.as_bytes().to_vec());
+    }
     if let Some((prefix, encoded)) = reference
         .split_once(',')
         .filter(|(prefix, _)| prefix.starts_with("data:image/") && prefix.ends_with(";base64"))
@@ -2066,6 +2110,7 @@ await streamDeck.connect();
             columns: 4,
             rows: 2,
             dials: 4,
+            infobar: false,
         };
         let device = device("fixture", &layout);
         host.sync(Some(device.clone()), desired.clone()).unwrap();

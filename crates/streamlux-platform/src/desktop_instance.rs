@@ -97,6 +97,7 @@ impl Request {
             "iic"
                 | "streamdeckprofile"
                 | "streamdeckprofiles"
+                | "streamdeckprofilesbackup"
                 | "streamdeckplugin"
                 | "scpage"
                 | "json"

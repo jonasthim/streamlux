@@ -42,6 +42,7 @@ impl From<serde_json::Error> for WorkspaceError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlAddress {
     Key { column: u8, row: u8 },
+    Infobar,
     Dial { index: u8, direction: DialDirection },
 }
 
@@ -56,6 +57,7 @@ impl ControlAddress {
     fn location(self) -> (&'static str, String) {
         match self {
             Self::Key { column, row } => ("keys", format!("{column},{row}")),
+            Self::Infobar => ("infobar", String::new()),
             Self::Dial { index, direction } => (
                 "dials",
                 format!(
@@ -102,6 +104,7 @@ pub struct DeckLayout {
     pub columns: u8,
     pub rows: u8,
     pub dials: u8,
+    pub infobar: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,20 +149,23 @@ impl BindingEditor {
             data,
         }
     }
-    /// Compare the configured action tree while ignoring plugin-owned runtime data.
+    /// Compare the configured action tree while ignoring runtime-owned settings.
     pub fn same_action_tree(&self, other: &Self) -> bool {
-        fn without_plugin_data(mut binding: BindingEditor) -> BindingEditor {
+        fn without_runtime_data(mut binding: BindingEditor) -> BindingEditor {
             if binding.kind == "plugin" {
                 binding.replace_settings(json!({}));
                 binding.replace_resources(json!({}));
+            } else if binding.kind == "clock" {
+                binding.set_setting("clock_selected", json!(0));
             }
             let children = binding.steps();
             if !children.is_empty() {
-                binding.replace_steps(children.into_iter().map(without_plugin_data).collect());
+                binding.replace_steps(children.into_iter().map(without_runtime_data).collect());
             }
             binding
         }
-        without_plugin_data(self.clone()) == without_plugin_data(other.clone())
+        without_runtime_data(self.clone()).to_data()
+            == without_runtime_data(other.clone()).to_data()
     }
     pub fn update_plugin_child(
         &mut self,
@@ -596,6 +602,24 @@ impl Workspace {
     pub fn page_name(&self) -> &str {
         self.current_page()["name"].as_str().unwrap_or("Page")
     }
+    pub fn page_position(&self) -> (usize, usize, bool) {
+        let page = self.current_page();
+        let parent = page["parent"].as_str().unwrap_or_default();
+        let siblings = self
+            .pages()
+            .iter()
+            .filter(|candidate| candidate["parent"].as_str().unwrap_or_default() == parent);
+        let count = siblings.clone().count();
+        let index = siblings
+            .clone()
+            .position(|candidate| candidate["id"] == page["id"])
+            .unwrap_or(0);
+        (
+            index + 1,
+            count.max(1),
+            !parent.is_empty() || self.active_bundled_plugin().is_some(),
+        )
+    }
     pub fn brightness(&self) -> u8 {
         self.data["brightness"].as_u64().unwrap_or(70).min(100) as u8
     }
@@ -975,6 +999,46 @@ impl Workspace {
         Ok(())
     }
 
+    pub const PREVIEW_MODELS: &'static [&'static str] = &[
+        "Stream Deck (2017)",
+        "Stream Deck (2019)",
+        "Stream Deck MK.2",
+        "Stream Deck Mini",
+        "Stream Deck XL",
+        "Stream Deck +",
+        "Stream Deck + XL",
+        "Stream Deck Neo",
+        "Stream Deck Studio",
+        "Stream Deck Pedal",
+        "Galleon 100 SD",
+        "Galleon PRO 80 SD",
+        "Vanguard 96",
+        "Vanguard 96 Wireless",
+        "Vanguard Pro 96",
+        "Vanguard Pro 96 Gumayusi",
+        "Vanguard Air 99",
+        "Nightsword v2 Wireless SD",
+    ];
+    pub fn set_preview_model(&mut self, model: &str) -> Result<(), WorkspaceError> {
+        if self.current_profile()["plugin_source"]["readonly"].as_bool() == Some(true) {
+            return Err(WorkspaceError::Invalid("This plugin profile is read-only"));
+        }
+        if !Self::PREVIEW_MODELS.contains(&model) {
+            return Err(WorkspaceError::Invalid("Unknown preview model"));
+        }
+        if self.current_profile()["preview_model"] == model
+            && self.current_profile()["preview_grid"].is_null()
+        {
+            return Ok(());
+        }
+        self.record("Change preview deck");
+        self.data["profiles"][self.profile]["preview_model"] = json!(model);
+        self.data["profiles"][self.profile]
+            .as_object_mut()
+            .expect("validated profile")
+            .remove("preview_grid");
+        Ok(())
+    }
     pub fn layout(&self) -> DeckLayout {
         Self::profile_layout(self.current_profile())
     }
@@ -994,6 +1058,7 @@ impl Workspace {
                 "20GAA9901" => "Stream Deck (2017)",
                 "20GAA9902" => "Stream Deck (2019)",
                 "20GBA9901" | "20GBL9901" => "Stream Deck MK.2",
+                "20GBD9901" => "Stream Deck +",
                 "20GBX9901" => "Stream Deck + XL",
                 "MARSHALL" => "Galleon PRO 80 SD",
                 "CORSAIR_NORD_KBD" => "Vanguard 96",
@@ -1008,6 +1073,13 @@ impl Workspace {
                 "20GBO9901" => "Stream Deck Studio",
                 "20GBF9901" => "Stream Deck Pedal",
                 "GRETSCH" => "Galleon 100 SD",
+                _ if profile["pinned"]["infobar"].is_object()
+                    || profile["pages"].as_array().is_some_and(|pages| {
+                        pages.iter().any(|page| page["infobar"].is_object())
+                    }) =>
+                {
+                    "Stream Deck Neo"
+                }
                 _ => "Stream Deck +",
             });
         if let Some(grid) = profile["preview_grid"].as_object()
@@ -1023,6 +1095,8 @@ impl Workspace {
                 columns: columns as u8,
                 rows: rows as u8,
                 dials: 0,
+                infobar: name == "Stream Deck Neo"
+                    || grid.get("infobar").and_then(Value::as_bool) == Some(true),
             };
         }
         let (columns, rows, dials) = match name {
@@ -1048,6 +1122,7 @@ impl Workspace {
             columns,
             rows,
             dials,
+            infobar: name == "Stream Deck Neo",
         }
     }
     pub fn binding(&self, address: ControlAddress) -> BindingEditor {
@@ -1055,6 +1130,10 @@ impl Workspace {
         let page = self.current_page();
         let pinned = &self.current_profile()["pinned"];
         let value = match address {
+            ControlAddress::Infobar => page
+                .get("infobar")
+                .filter(|binding| binding.is_object())
+                .or_else(|| pinned.get("infobar").filter(|binding| binding.is_object())),
             ControlAddress::Key { .. } => page[group].get(&key).or_else(|| {
                 pinned[group].get(&key).filter(|binding| {
                     binding["kind"].as_str() != Some("page") || binding["value"] != page["id"]
@@ -1075,6 +1154,7 @@ impl Workspace {
     fn location_in(profile: &Value, page: &Value, address: ControlAddress) -> BindingLocation {
         let (group, key) = address.location();
         let pinned = match address {
+            ControlAddress::Infobar => !page["infobar"].is_object(),
             ControlAddress::Key { .. } => page[group].get(&key).is_none(),
             ControlAddress::Dial { index, .. } => !has_dial(page, index),
         };
@@ -1110,6 +1190,9 @@ impl Workspace {
         };
         let (group, key) = location.address.location();
         let mut slot = match (location.address, location.layer) {
+            (ControlAddress::Infobar, _) => source
+                .get("infobar")
+                .filter(|binding| binding.is_object())?,
             (ControlAddress::Dial { index, .. }, Some(layer)) => source["dial_stacks"]
                 .get(index.to_string())?["layers"]
                 .get(layer)?
@@ -1138,6 +1221,9 @@ impl Workspace {
         };
         let (group, key) = location.address.location();
         let mut slot = match (location.address, location.layer) {
+            (ControlAddress::Infobar, _) => source
+                .get_mut("infobar")
+                .filter(|binding| binding.is_object())?,
             (ControlAddress::Dial { index, .. }, Some(layer)) => source["dial_stacks"]
                 .get_mut(index.to_string())?["layers"]
                 .get_mut(layer)?
@@ -1150,6 +1236,15 @@ impl Workspace {
         Some(slot)
     }
 
+    pub fn dial_wheel(&self, index: u8) -> bool {
+        let page = self.current_page();
+        let source = if has_dial(page, index) {
+            page
+        } else {
+            &self.current_profile()["pinned"]
+        };
+        source["dial_stacks"][index.to_string()]["wheel"].as_bool() == Some(true)
+    }
     pub fn dial_has_stack(&self, index: u8) -> bool {
         let page = self.current_page();
         let source = if has_dial(page, index) {
@@ -1209,6 +1304,61 @@ impl Workspace {
         self.assign_with_label(address, binding, "Edit control")
     }
 
+    pub fn assign_infobar(
+        &mut self,
+        binding: &BindingEditor,
+        pinned: bool,
+    ) -> Result<(), WorkspaceError> {
+        if self.current_profile()["plugin_source"]["readonly"].as_bool() == Some(true) {
+            return Err(WorkspaceError::Invalid("This plugin profile is read-only"));
+        }
+        if !matches!(
+            binding.kind.as_str(),
+            "empty" | "clock" | "page_indicator" | "plugin"
+        ) || !binding.steps().is_empty()
+        {
+            return Err(WorkspaceError::Invalid(
+                "The Infobar requires a display action",
+            ));
+        }
+        if binding.kind == "clock"
+            && (crate::clock::zones(&binding.value).map_or(true, |zones| zones.len() != 1)
+                || crate::clock::format(&binding.settings()) == "analog")
+        {
+            return Err(WorkspaceError::Invalid(
+                "Choose one time zone and a digital Infobar clock",
+            ));
+        }
+        let next = if binding.kind == "empty" {
+            Value::Null
+        } else {
+            binding.to_data()
+        };
+        let clear_override =
+            pinned && !next.is_null() && self.current_page()["infobar"].is_object();
+        let existing = if pinned {
+            &self.current_profile()["pinned"]["infobar"]
+        } else {
+            &self.current_page()["infobar"]
+        };
+        if existing == &next && !clear_override {
+            return Ok(());
+        }
+        self.record("Edit Infobar");
+        let profile = &mut self.data["profiles"][self.profile];
+        if pinned {
+            if !profile["pinned"].is_object() {
+                profile["pinned"] = json!({});
+            }
+            profile["pinned"]["infobar"] = next;
+            if clear_override {
+                profile["pages"][self.page]["infobar"] = Value::Null;
+            }
+        } else {
+            profile["pages"][self.page]["infobar"] = next;
+        }
+        Ok(())
+    }
     fn assign_with_label(
         &mut self,
         address: ControlAddress,
@@ -1217,6 +1367,12 @@ impl Workspace {
     ) -> Result<(), WorkspaceError> {
         if self.current_profile()["plugin_source"]["readonly"].as_bool() == Some(true) {
             return Err(WorkspaceError::Invalid("This plugin profile is read-only"));
+        }
+        if address == ControlAddress::Infobar {
+            return self.assign_infobar(binding, false);
+        }
+        if binding.kind == "clock" && crate::clock::zones(&binding.value).is_err() {
+            return Err(WorkspaceError::Invalid("Choose valid clock time zones"));
         }
         let (group, key) = address.location();
         let next = binding.to_data();
@@ -1395,6 +1551,32 @@ impl Workspace {
         }
         binding["settings"][key] = value;
         true
+    }
+    pub fn cycle_clock(
+        &mut self,
+        location: &BindingLocation,
+        expected: &BindingEditor,
+        delta: i32,
+    ) -> Result<(BindingEditor, bool), String> {
+        let mut current = self
+            .binding_at(location)
+            .filter(|binding| binding.kind == "clock" && binding.same_action_tree(expected))
+            .ok_or("Apply the clock binding before switching its time zone")?;
+        let zones = crate::clock::zones(&current.value)?;
+        let previous = crate::clock::selected(&current.settings(), &zones);
+        let target = (previous as i64 + i64::from(delta)).rem_euclid(zones.len() as i64) as usize;
+        if target == previous {
+            return Ok((current, false));
+        }
+        let slot = self
+            .binding_at_mut(location)
+            .ok_or("Clock is no longer available")?;
+        if !slot["settings"].is_object() {
+            slot["settings"] = json!({});
+        }
+        slot["settings"]["clock_selected"] = json!(target);
+        current.set_setting("clock_selected", json!(target));
+        Ok((current, true))
     }
     pub fn page_mixer_settings(&self) -> Value {
         self.current_page()

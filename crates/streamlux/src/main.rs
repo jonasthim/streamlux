@@ -3,6 +3,7 @@ mod application_worker;
 mod artwork;
 mod audio_worker;
 mod claude_worker;
+mod clock_editor;
 mod gui;
 mod ha_worker;
 mod keyboard_editor;
@@ -31,7 +32,7 @@ fn export_plugin_catalog(
     catalog: &streamlux_platform::sdk_package::Catalog,
 ) -> std::collections::BTreeMap<String, streamlux_core::PluginExportInfo> {
     catalog.packages.iter().flat_map(|package|package.actions.iter().map(|action|(action.id.clone(),streamlux_core::PluginExportInfo{
-        owner:serde_json::json!({"UUID":package.id,"Name":package.name,"Version":package.version}),name:action.name.clone(),keypad:action.supports("Keypad"),encoder:action.supports("Encoder")
+        owner:serde_json::json!({"UUID":package.id,"Name":package.name,"Version":package.version}),name:action.name.clone(),keypad:action.supports("Keypad"),encoder:action.supports("Encoder"),neo:action.supports("Neo")
     }))).collect()
 }
 

@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 serde_json = "1"
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 streamlux-protocol = { path = "../streamlux-protocol" }

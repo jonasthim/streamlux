@@ -310,6 +310,7 @@ mod tests {
             columns: 4,
             rows: 2,
             dials: 4,
+            infobar: false,
         };
         assert_eq!(
             rack.binding(
