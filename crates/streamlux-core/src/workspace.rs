@@ -104,7 +104,7 @@ impl BindingEditor {
         )
     }
 
-    fn from_data(data: Value) -> Self {
+    pub(crate) fn from_data(data: Value) -> Self {
         Self {
             kind: data
                 .get("kind")
@@ -184,6 +184,17 @@ impl BindingEditor {
                 self.data = self.to_data();
             }
             self.data["settings"] = settings;
+        }
+    }
+
+    pub(crate) fn reversible_turn(&self) -> bool {
+        match self.kind.as_str() {
+            "volume" | "brightness" | "media_volume" | "media_seek" | "ha_brightness" => true,
+            "audio_device" | "audio_app" => {
+                self.setting("audio_operation").and_then(Value::as_str) == Some("adjust")
+                    && self.setting("audio_reassign").and_then(Value::as_bool) != Some(true)
+            }
+            _ => false,
         }
     }
 
@@ -817,14 +828,7 @@ impl Workspace {
             index,
             direction: other_direction,
         });
-        let reversible = match other.kind.as_str() {
-            "volume" | "brightness" | "media_volume" | "media_seek" | "ha_brightness" => true,
-            "audio_device" | "audio_app" => {
-                other.setting("audio_operation").and_then(Value::as_str) == Some("adjust")
-                    && other.setting("audio_reassign").and_then(Value::as_bool) != Some(true)
-            }
-            _ => false,
-        };
+        let reversible = other.reversible_turn();
         if reversible { other } else { binding }
     }
 

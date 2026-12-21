@@ -10,3 +10,6 @@ pub use workspace::{
 
 mod backup;
 pub use backup::{RestoreReport, export_backup, export_profile_bundle, restore_backup};
+
+mod elgato_export;
+pub use elgato_export::{ElgatoExport, PluginExportInfo, prepare_elgato_export};

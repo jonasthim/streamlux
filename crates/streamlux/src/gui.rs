@@ -145,6 +145,7 @@ struct Editor {
     transfer_open: bool,
     transfer_path: String,
     transfer_history: bool,
+    elgato_export: Option<streamlux_core::ElgatoExport>,
     restore_pending: bool,
     create_dialog: Option<CreateDialog>,
     selected: ControlAddress,
@@ -231,6 +232,7 @@ impl Editor {
             transfer_open: false,
             transfer_path: String::new(),
             transfer_history: true,
+            elgato_export: None,
             restore_pending: false,
             create_dialog: None,
             selected,
@@ -3984,6 +3986,31 @@ impl eframe::App for Editor {
                         }
                     }
                 });
+                if ui.button("Review Windows Stream Deck export…").clicked(){
+                    match streamlux_core::prepare_elgato_export(&self.workspace,&crate::export_plugin_catalog(&self.sdk.catalog)){
+                        Ok(export)=>self.elgato_export=Some(export),
+                        Err(error)=>self.status=error.to_string(),
+                    }
+                }
+                let mut clear_export=false;
+                if let Some(export)=&self.elgato_export {
+                    ui.label(format!("Target device: {}",export.model));
+                    if export.omissions.is_empty(){ui.label("All configured controls have an export representation.");}
+                    else {
+                        ui.label(format!("{} controls or assignments require review",export.omissions.len()));
+                        egui::ScrollArea::vertical().max_height(180.0).show(ui,|ui|{for omission in &export.omissions{ui.label(omission);}});
+                    }
+                    ui.horizontal(|ui|{
+                        if ui.button("Cancel export").clicked(){clear_export=true;}
+                        if ui.button(if export.omissions.is_empty(){"Save .streamDeckProfile"}else{"Save compatible controls only"}).clicked(){
+                            match export.save(&self.workspace,std::path::Path::new(&self.transfer_path),true){
+                                Ok(())=>{self.status=format!("Stream Deck profile exported ({} omissions)",export.omissions.len());clear_export=true;transfer_done=true;}
+                                Err(error)=>self.status=error.to_string(),
+                            }
+                        }
+                    });
+                }
+                if clear_export{self.elgato_export=None;}
                 ui.separator();
                 if ui.button("Restore workspace backup…").clicked(){self.restore_pending=true;}
                 if self.restore_pending {
@@ -4008,6 +4035,7 @@ impl eframe::App for Editor {
             });
         self.transfer_open = transfer_open && !transfer_done;
         if !self.transfer_open {
+            self.elgato_export = None;
             self.restore_pending = false;
         }
 

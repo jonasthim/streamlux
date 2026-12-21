@@ -26,6 +26,13 @@ fn object(value: &Value) -> Map<String, Value> {
 fn string(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
+fn setting_number(value: &Value) -> String {
+    value
+        .as_i64()
+        .or_else(|| string(value).parse().ok())
+        .map(|n| n.to_string())
+        .unwrap_or_default()
+}
 fn read_json(path: &Path) -> Result<Value> {
     let mut bytes = Vec::new();
     File::open(path)?
@@ -217,6 +224,7 @@ struct Elgato<'a> {
     root: String,
     source_deck: String,
     ids: BTreeMap<String, String>,
+    roots: Vec<String>,
     images: BTreeMap<String, String>,
 }
 impl Elgato<'_> {
@@ -269,6 +277,12 @@ impl Elgato<'_> {
         Ok(result)
     }
     fn action(&mut self, raw: &Value, parent: &str) -> Result<Value> {
+        self.action_inner(raw, parent, 0)
+    }
+    fn action_inner(&mut self, raw: &Value, parent: &str, depth: usize) -> Result<Value> {
+        if depth > 16 {
+            return Err(invalid("Imported action nesting exceeds limit"));
+        }
         let uuid = string(&raw["UUID"]);
         let mut settings = json!(object(&raw["Settings"]));
         let index = raw["State"].as_u64().unwrap_or(0);
@@ -293,6 +307,54 @@ impl Elgato<'_> {
                     .cloned()
                     .unwrap_or_default(),
             ),
+            "com.elgato.streamdeck.page.goto" => {
+                let target = settings["PageIndex"]
+                    .as_u64()
+                    .and_then(|index| index.checked_sub(1))
+                    .and_then(|index| self.roots.get(index as usize));
+                ("page", target.cloned().unwrap_or_default())
+            }
+            "com.elgato.streamdeck.system.text" if settings["pastedText"].is_string() => {
+                let value = string(&settings["pastedText"]).to_owned();
+                let kind = if settings["isTypingMode"].as_bool() == Some(true) {
+                    "type_text"
+                } else {
+                    "paste_text"
+                };
+                settings["send_enter"] = json!(settings["isSendingEnter"].as_bool() == Some(true));
+                (kind, value)
+            }
+            "com.elgato.volume-controller.output-device-control"
+            | "com.elgato.volume-controller.input-device-control" => {
+                let (operation, amount) = match settings["action"].as_str() {
+                    Some("mute") => ("toggle", String::new()),
+                    Some("set") => ("set", setting_number(&settings["volume"])),
+                    Some("adjust") | None => ("adjust", setting_number(&settings["volumeStep"])),
+                    _ => ("", String::new()),
+                };
+                if operation.is_empty() {
+                    ("unavailable", uuid.into())
+                } else {
+                    let device = string(&settings["deviceId"]).to_owned();
+                    settings["elgato_volume_action"] = json!(uuid);
+                    settings["audio_kind"] = json!(if uuid.ends_with("input-device-control") {
+                        "input"
+                    } else {
+                        "output"
+                    });
+                    settings["audio_target"] = json!("");
+                    settings["audio_reassign"] = json!(!device.is_empty() && device != "default");
+                    settings["audio_operation"] = json!(operation);
+                    (
+                        "audio_device",
+                        if operation == "adjust" && amount.is_empty() {
+                            "5".into()
+                        } else {
+                            amount
+                        },
+                    )
+                }
+            }
             "com.elgato.streamdeck.profile.backtoparent" => ("back", String::new()),
             "com.elgato.streamdeck.profile.rotate" => {
                 if !self.source_deck.is_empty()
@@ -320,6 +382,11 @@ impl Elgato<'_> {
                 Some(n @ 2..=6) => ("set_brightness", ((6 - n) * 25).to_string()),
                 _ => ("unavailable", uuid.into()),
             },
+            "com.elgato.streamdeck.multiactions.delay"
+                if raw["Settings"]["delay"].as_u64().is_some() =>
+            {
+                ("delay", setting_number(&settings["delay"]))
+            }
             _ if uuid.starts_with("com.elgato.streamdeck.") => ("unavailable", uuid.into()),
             _ if uuid.is_empty() => ("empty", String::new()),
             _ => ("plugin", uuid.into()),
@@ -329,7 +396,7 @@ impl Elgato<'_> {
         result["show_title"] = json!(face["ShowTitle"].as_bool() != Some(false));
         result["image"] = json!(self.image(parent, string(&face["Image"]))?);
         result["title_style"] = title_style(face);
-        if kind == "plugin" {
+        if matches!(kind, "plugin" | "unavailable") {
             let initial = usize::from(index == 1);
             if let Some(states) = raw["States"]
                 .as_array()
@@ -339,14 +406,137 @@ impl Elgato<'_> {
                 result["plugin_alternate"] = json!({"title":string(&alternate["Title"]),"image":self.image(parent,string(&alternate["Image"]))?,"show_title":alternate["ShowTitle"].as_bool()!=Some(false),"title_style":title_style(alternate)});
                 result["plugin_initial_state"] = json!(initial);
             }
-            result["plugin_source"] = json!(object(&raw["Plugin"]));
-            result["resources"] = self.resources(raw)?;
+            if kind == "plugin" {
+                result["plugin_source"] = json!(object(&raw["Plugin"]));
+                result["resources"] = self.resources(raw)?;
+            }
+        }
+        if uuid == "com.elgato.streamdeck.keys.logic" {
+            if let Some(children) = raw["Actions"]
+                .as_array()
+                .filter(|items| items.len() <= 3 && items.iter().any(|item| item.is_object()))
+            {
+                let mut steps = Vec::new();
+                for i in 0..3 {
+                    steps.push(self.action_inner(
+                        children.get(i).unwrap_or(&Value::Null),
+                        parent,
+                        depth + 1,
+                    )?);
+                }
+                result["kind"] = json!("key_gestures");
+                result["value"] = json!("");
+                result["steps"] = json!(steps);
+            }
+        } else if matches!(
+            uuid,
+            "com.elgato.streamdeck.multiactions.routine"
+                | "com.elgato.streamdeck.multiactions.routine2"
+                | "com.elgato.streamdeck.multiactions.random"
+        ) {
+            let switch = uuid.ends_with("routine2");
+            let count = if switch { 2 } else { 1 };
+            let groups: Vec<_> = if let Some(groups) = raw["Actions"].as_array() {
+                groups
+                    .iter()
+                    .map(|group| group["Actions"].clone())
+                    .collect()
+            } else {
+                vec![
+                    raw["Settings"]["Routine"].clone(),
+                    raw["Settings"]["RoutineAlt"].clone(),
+                ]
+            };
+            let valid = groups.iter().take(count).all(|group| {
+                group.is_null()
+                    || group.as_array().is_some_and(|items| {
+                        items.len() <= 32 && items.iter().all(Value::is_object)
+                    })
+            }) && groups
+                .iter()
+                .skip(count)
+                .all(|group| group.is_null() || group.as_array().is_some_and(Vec::is_empty))
+                && groups
+                    .iter()
+                    .take(count)
+                    .any(|group| group.as_array().is_some_and(|items| !items.is_empty()));
+            if valid {
+                let mut branches = Vec::new();
+                for i in 0..count {
+                    let mut steps = Vec::new();
+                    for child in groups
+                        .get(i)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        let mut step = self.action_inner(child, parent, depth + 1)?;
+                        if step["kind"] == "plugin" {
+                            step["multi_state"] =
+                                json!(usize::from(child["State"].as_u64() == Some(1)));
+                        }
+                        steps.push(step);
+                    }
+                    if switch {
+                        let face = raw["States"].get(i).unwrap_or(&Value::Null);
+                        branches.push(json!({"kind":"sequence","value":"","title":string(&face["Title"]),"image":self.image(parent,string(&face["Image"]))?,"show_title":face["ShowTitle"].as_bool()!=Some(false),"title_style":title_style(face),"steps":steps}));
+                    } else {
+                        branches = steps;
+                    }
+                }
+                result["kind"] = json!(if switch {
+                    "sequence_switch"
+                } else if uuid.ends_with("random") {
+                    "random_action"
+                } else {
+                    "sequence"
+                });
+                result["value"] = json!("");
+                result["steps"] = json!(branches);
+                if switch {
+                    result["settings"]["sequence_next"] = json!(usize::from(index == 1));
+                    result["title"] = json!("");
+                }
+                if let Some(object) = result.as_object_mut() {
+                    object.remove("plugin_alternate");
+                    object.remove("plugin_initial_state");
+                }
+            }
         }
         Ok(result)
     }
     fn dial(&mut self, raw: &Value, parent: &str) -> Result<Value> {
-        let mut action = self.action(raw, parent)?;
         let uuid = string(&raw["UUID"]);
+        if uuid == "com.elgato.streamdeck.keys.adaptor" {
+            let mut layer = json!({});
+            for (mode, child) in ["ccw", "press", "cw"]
+                .into_iter()
+                .zip(raw["Actions"].as_array().into_iter().flatten())
+            {
+                if !child.is_object() || string(&child["UUID"]).is_empty() {
+                    continue;
+                }
+                let mut action = self.action(child, parent)?;
+                if action["kind"] == "plugin" {
+                    action["dial_keypad"] = json!(true);
+                } else if mode == "ccw"
+                    && (matches!(string(&action["kind"]), "volume" | "brightness")
+                        || action["kind"] == "audio_device"
+                            && action["settings"]["audio_operation"] == "adjust")
+                    && let Ok(value) = string(&action["value"]).parse::<i64>()
+                {
+                    action["value"] = json!(
+                        value
+                            .checked_neg()
+                            .ok_or_else(|| invalid("Invalid imported dial step"))?
+                            .to_string()
+                    );
+                }
+                layer[mode] = action;
+            }
+            return Ok(layer);
+        }
+        let mut action = self.action(raw, parent)?;
         if uuid == "com.elgato.streamdeck.system.multimedia"
             && raw["Settings"]["actionIdx"].as_i64() == Some(18)
         {
@@ -360,6 +550,12 @@ impl Elgato<'_> {
         if action["kind"] == "brightness" && action["value"] == "10" {
             action["value"] = json!("5");
             return Ok(json!({"cw":action,"ccw":action}));
+        }
+        if action["kind"] == "audio_device" && action["settings"]["audio_operation"] == "adjust" {
+            let mut press = action.clone();
+            press["settings"]["audio_operation"] = json!("toggle");
+            press["value"] = json!("");
+            return Ok(json!({"press":press,"cw":action,"ccw":action}));
         }
         Ok(json!({"press":action}))
     }
@@ -407,11 +603,19 @@ impl Elgato<'_> {
                     if stack
                         && let Some(children) = action["Actions"]
                             .as_array()
-                            .filter(|items| !items.is_empty() && items.len() <= 32)
+                            .filter(|items| !items.is_empty() && items.len() <= 64)
                     {
                         let mut layers = Vec::new();
                         for child in children {
-                            layers.push(self.dial(child, parent)?);
+                            if action["UUID"] == "com.elgato.streamdeck.keys.stack" {
+                                let mut binding = self.action(child, parent)?;
+                                if binding["kind"] == "plugin" {
+                                    binding["dial_keypad"] = json!(true);
+                                }
+                                layers.push(json!({"press":binding}));
+                            } else {
+                                layers.push(self.dial(child, parent)?);
+                            }
                         }
                         let selected = action["Settings"]["CurrentIdx"]
                             .as_u64()
@@ -424,7 +628,10 @@ impl Elgato<'_> {
                         }
                     }
                 }
-            } else if !controller.is_null() {
+            } else if controller["Actions"]
+                .as_object()
+                .is_some_and(|actions| actions.values().any(|value| !value.is_null()))
+            {
                 if let Some(items) = result["elgato_controllers"].as_array_mut() {
                     items.push(controller);
                 } else {
@@ -501,6 +708,13 @@ fn import_elgato(archive: &mut Archive, assets: &mut Assets, name: &str) -> Resu
             .keys()
             .map(|key| (key.clone(), Uuid::new_v4().to_string()))
             .collect();
+        let roots = metadata["Pages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(|value| ids.get(&page_identity(value)).cloned())
+            .collect();
         let mut importer = Elgato {
             archive,
             assets,
@@ -508,6 +722,7 @@ fn import_elgato(archive: &mut Archive, assets: &mut Assets, name: &str) -> Resu
             root: root.into(),
             source_deck: string(&manifest["Device"]["UUID"]).into(),
             ids,
+            roots,
             images: BTreeMap::new(),
         };
         let mut pages = BTreeMap::new();
@@ -533,8 +748,31 @@ fn import_elgato(archive: &mut Archive, assets: &mut Assets, name: &str) -> Resu
             .flatten();
         let mut links = Vec::new();
         for p in pages.values().chain(pinned.iter()) {
-            for action in object(&p["keys"]).values() {
-                if action["kind"] == "page" {
+            let mut bindings: Vec<_> = p["keys"]
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.values())
+                .chain(
+                    p["dials"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|map| map.values()),
+                )
+                .collect();
+            for stack in p["dial_stacks"]
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.values())
+            {
+                for layer in stack["layers"].as_array().into_iter().flatten() {
+                    bindings.extend(layer.as_object().into_iter().flat_map(|map| map.values()));
+                }
+            }
+            while let Some(action) = bindings.pop() {
+                bindings.extend(action["steps"].as_array().into_iter().flatten());
+                if action["kind"] == "page"
+                    && action["elgato_source"]["UUID"] == "com.elgato.streamdeck.profile.openchild"
+                {
                     links.push((
                         string(&action["value"]).to_owned(),
                         string(&p["id"]).to_owned(),

@@ -38,7 +38,7 @@ fn file_digest(name: &str, extensions: &[&str]) -> bool {
         .is_some_and(|(hash, ext)| digest(hash) && extensions.contains(&ext))
 }
 #[derive(Clone, Copy)]
-enum AssetKind {
+pub(crate) enum AssetKind {
     Image,
     Sound,
     Resource,
@@ -217,7 +217,12 @@ impl References {
         Ok(references)
     }
 }
-fn local_asset(root: &Path, relative: &str, kind: AssetKind) -> Result<Vec<u8>> {
+pub(crate) fn local_asset(root: &Path, relative: &str, kind: AssetKind) -> Result<Vec<u8>> {
+    let name = relative
+        .strip_prefix(kind.folder())
+        .and_then(|path| path.strip_prefix('/'))
+        .filter(|name| kind.valid(name))
+        .ok_or_else(|| invalid("Invalid workspace asset reference"))?;
     let mut path = root.to_path_buf();
     for component in Path::new(relative).components() {
         path.push(component);
@@ -232,15 +237,15 @@ fn local_asset(root: &Path, relative: &str, kind: AssetKind) -> Result<Vec<u8>> 
     File::open(path)?
         .take(kind.limit() + 1)
         .read_to_end(&mut bytes)?;
-    kind.verify(relative.split_once('/').expect("asset folder").1, &bytes)?;
+    kind.verify(name, &bytes)?;
     Ok(bytes)
 }
-fn path_parent(path: &Path) -> &Path {
+pub(crate) fn path_parent(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
 }
-fn destination(path: &Path, workspace: &Workspace) -> Result<()> {
+pub(crate) fn destination(path: &Path, workspace: &Workspace) -> Result<()> {
     let resolved = |path: &Path| {
         path.canonicalize().ok().or_else(|| {
             path_parent(path)

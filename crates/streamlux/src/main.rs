@@ -19,6 +19,14 @@ mod system_worker;
 use std::{env, error::Error, path::PathBuf};
 use streamlux_platform::DeviceManager;
 
+fn export_plugin_catalog(
+    catalog: &streamlux_platform::sdk_package::Catalog,
+) -> std::collections::BTreeMap<String, streamlux_core::PluginExportInfo> {
+    catalog.packages.iter().flat_map(|package|package.actions.iter().map(|action|(action.id.clone(),streamlux_core::PluginExportInfo{
+        owner:serde_json::json!({"UUID":package.id,"Name":package.name,"Version":package.version}),name:action.name.clone(),keypad:action.supports("Keypad"),encoder:action.supports("Encoder")
+    }))).collect()
+}
+
 fn list_devices() -> Result<(), Box<dyn Error>> {
     let mut manager = DeviceManager::new()?;
     let devices = manager.enumerate()?;
@@ -154,7 +162,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                         .ok_or("profile import path required")?,
                 );
             }
-            Some(option @ ("--export-backup" | "--export-profile" | "--restore-backup")) => {
+            Some(
+                option @ ("--export-backup"
+                | "--export-profile"
+                | "--restore-backup"
+                | "--export-elgato"
+                | "--export-elgato-compatible"),
+            ) => {
                 transfer = Some((
                     option.to_owned(),
                     args.next()
@@ -170,7 +184,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
+                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato, StreamController and Streamlux profiles\n--export-profile PATH  Share active Streamlux profile and linked profiles\n--export-elgato PATH   Export current profile for Windows Stream Deck\n--export-elgato-compatible PATH  Export supported controls and report omissions\n--export-backup PATH   Back up workspace and edit history\n--restore-backup PATH  Restore workspace with a recovery archive\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -186,6 +200,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         match option.as_str() {
             "--export-backup" => streamlux_core::export_backup(&workspace, &archive, true)?,
             "--export-profile" => streamlux_core::export_profile_bundle(&workspace, &archive)?,
+            "--export-elgato" | "--export-elgato-compatible" => {
+                let root = workspace
+                    .path()
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .join("plugins");
+                let catalog = streamlux_platform::sdk_package::Catalog::scan(&root);
+                let export = streamlux_core::prepare_elgato_export(
+                    &workspace,
+                    &export_plugin_catalog(&catalog),
+                )?;
+                for omission in &export.omissions {
+                    eprintln!("{omission}");
+                }
+                export.save(&workspace, &archive, option == "--export-elgato-compatible")?;
+            }
             "--restore-backup" => {
                 let report = streamlux_core::restore_backup(&mut workspace, &archive)?;
                 workspace.save()?;
