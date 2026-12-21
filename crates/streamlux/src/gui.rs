@@ -3868,7 +3868,7 @@ impl eframe::App for Editor {
                             Err(error) => self.status = error.to_string(),
                         }
                     }
-                    if ui.button("Import original layout").clicked() {
+                    if ui.button("Import profile").clicked() {
                         self.import_open = true;
                     }
                     if ui.button("Plugins").clicked() {
@@ -3925,23 +3925,23 @@ impl eframe::App for Editor {
         self.create_dialog(ui.ctx());
         let mut import_open = self.import_open;
         let mut imported = false;
-        egui::Window::new("Import Stream Deck 1.0 layout")
+        egui::Window::new("Import profile")
             .open(&mut import_open)
             .collapsible(false)
             .resizable(false)
             .show(ui.ctx(), |ui| {
-                ui.label("Path to the original .iic layout file");
+                ui.label("Stream Deck archive, original .iic layout, or StreamController pages");
                 ui.add(egui::TextEdit::singleline(&mut self.import_path).desired_width(420.0));
                 if ui.button("Import profile").clicked() {
-                    match streamlux_core::import_classic(
+                    match streamlux_core::import_profile(
                         &mut self.workspace,
                         std::path::Path::new(&self.import_path),
                     ) {
                         Ok(()) => {
                             self.select(ControlAddress::Key { column: 0, row: 0 });
-                            self.status =
-                                "Original layout imported. Save workspace to keep it.".into();
-                            self.send_frame();
+                            self.rack = None;
+                            self.refresh_selection();
+                            self.status = "Profile imported. Save workspace to keep it.".into();
                             imported = true;
                         }
                         Err(error) => self.status = error.to_string(),

@@ -64,7 +64,7 @@ fn default_workspace() -> PathBuf {
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let mut preview = false;
-    let mut classic_import = None;
+    let mut profile_import = None;
     let mut path = default_workspace();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -146,11 +146,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                 return Ok(());
             }
             Some("--preview") => preview = true,
-            Some("--import-classic") => {
-                classic_import = Some(
+            Some("--import-classic" | "--import-profile" | "--import-streamcontroller") => {
+                profile_import = Some(
                     args.next()
                         .map(PathBuf::from)
-                        .ok_or("original layout path required")?,
+                        .ok_or("profile import path required")?,
                 );
             }
             Some("--config") => {
@@ -161,7 +161,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--version",
+                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--claude-status        Summarize local Claude Code sessions\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--import-profile PATH  Import Elgato and StreamController profiles\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
@@ -169,9 +169,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             _ => return Err("unknown option; use --help".into()),
         }
     }
-    if let Some(source) = classic_import {
+    if let Some(source) = profile_import {
         let mut workspace = streamlux_core::Workspace::open(path)?;
-        streamlux_core::import_classic(&mut workspace, &source)?;
+        streamlux_core::import_profile(&mut workspace, &source)?;
         workspace.save()?;
         println!("Imported {}", workspace.profile_name());
         return Ok(());
