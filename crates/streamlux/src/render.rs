@@ -18,7 +18,7 @@ pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage 
     let (width, height) = (u32::from(size.width), u32::from(size.height));
     let color = match binding.kind.as_str() {
         "empty" => [28, 30, 31],
-        "volume" | "mute" => [22, 57, 51],
+        "volume" | "mute" | "audio_device" | "audio_app" | "audio_output_cycle" => [22, 57, 51],
         "brightness" | "set_brightness" => [72, 56, 29],
         "page" | "back" | "page_home" => [40, 50, 80],
         _ => [40, 44, 49],

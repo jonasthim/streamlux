@@ -1,13 +1,19 @@
 use crate::{
     actions::{self, ACTIONS, Outcome},
-    media_worker, render,
+    audio_worker, media_worker,
+    mixer::Mixer,
+    render,
     runtime::{self, Runtime},
 };
 use eframe::egui::{self, Color32, RichText};
 use image::{Rgb, RgbImage};
 use std::{path::PathBuf, sync::mpsc, time::Duration};
-use streamlux_core::{BindingEditor, ControlAddress, DialDirection, Workspace};
-use streamlux_platform::{DeckInfo, DeviceManager, media::MediaPlayer};
+use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection, Workspace};
+use streamlux_platform::{
+    DeckInfo, DeviceManager,
+    audio::{AudioSnapshot, DeviceKind},
+    media::MediaPlayer,
+};
 use streamlux_protocol::{InputEvent, TouchGesture, encode_key_image, encode_window_image};
 
 pub fn run(path: PathBuf, preview: bool) -> eframe::Result {
@@ -75,6 +81,9 @@ struct Editor {
     status_rx: mpsc::Receiver<String>,
     media: media_worker::Worker,
     media_players: Vec<MediaPlayer>,
+    audio: audio_worker::Worker,
+    audio_inventory: Option<AudioSnapshot>,
+    mixer: Option<Mixer>,
 }
 impl Editor {
     fn new(path: PathBuf, preview: bool) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -100,6 +109,9 @@ impl Editor {
             status_rx,
             media: media_worker::Worker::start(),
             media_players: Vec::new(),
+            audio: audio_worker::Worker::start(),
+            audio_inventory: None,
+            mixer: None,
         };
         if !preview {
             editor.scan();
@@ -118,10 +130,10 @@ impl Editor {
     }
     fn select(&mut self, address: ControlAddress) {
         self.selected = address;
-        self.binding = self.workspace.binding(address);
+        self.binding = self.workspace.runtime_binding(address);
     }
     fn refresh_selection(&mut self) {
-        self.binding = self.workspace.binding(self.selected);
+        self.binding = self.workspace.runtime_binding(self.selected);
         self.send_frame();
     }
     fn connect(&mut self) {
@@ -136,8 +148,71 @@ impl Editor {
             self.status = "Opening USB device…".into();
         }
     }
+    fn active_layout(&self) -> DeckLayout {
+        if self.ready
+            && let Some(deck) = self.devices.get(self.device_index)
+        {
+            let spec = deck.spec();
+            return DeckLayout {
+                name: spec.name.into(),
+                columns: spec.columns,
+                rows: spec.rows,
+                dials: spec.encoders,
+            };
+        }
+        self.workspace.layout()
+    }
+    fn effective_binding(&self, address: ControlAddress) -> BindingEditor {
+        if let Some(mixer) = &self.mixer {
+            mixer.binding(
+                &self.active_layout(),
+                address,
+                self.audio_inventory.as_ref(),
+            )
+        } else {
+            self.workspace.runtime_binding(address)
+        }
+    }
+    fn close_mixer(&mut self) {
+        self.mixer = None;
+        self.status = "Application mixer closed".into();
+        self.send_frame();
+    }
+    fn move_mixer(&mut self, direction: i32) {
+        let layout = self.active_layout();
+        if let Some(mixer) = &mut self.mixer {
+            mixer.move_page(&layout, self.audio_inventory.as_ref(), direction);
+            self.send_frame();
+        }
+    }
+    fn click_control(&mut self, address: ControlAddress) {
+        if self.mixer.is_some() {
+            self.run_control(address, 1);
+        } else {
+            self.select(address);
+        }
+    }
     fn displayed_binding(&self, address: ControlAddress) -> BindingEditor {
-        let mut binding = self.workspace.binding(address);
+        let mut binding = self.effective_binding(address);
+        if actions::is_audio(&binding.kind)
+            && binding
+                .setting("mixer_step_key")
+                .and_then(serde_json::Value::as_bool)
+                != Some(true)
+        {
+            let reading = actions::audio_target(&binding)
+                .ok()
+                .and_then(|target| self.audio_inventory.as_ref()?.reading(&target));
+            if let Some(reading) = reading {
+                let title = if binding.title.is_empty() {
+                    actions::label(&binding).to_owned()
+                } else {
+                    binding.title.clone()
+                };
+                binding.title = format!("{title}\n{reading}");
+            }
+            return binding;
+        }
         if !actions::is_media(&binding.kind) || !binding.title.is_empty() {
             return binding;
         }
@@ -245,15 +320,49 @@ impl Editor {
         }
     }
     fn run_control(&mut self, address: ControlAddress, ticks: i32) {
-        let binding = self.workspace.binding(address);
+        let binding = self.effective_binding(address);
+        match binding.kind.as_str() {
+            "mixer_close" => {
+                self.close_mixer();
+                return;
+            }
+            "mixer_previous" => {
+                self.move_mixer(-1);
+                return;
+            }
+            "mixer_next" => {
+                self.move_mixer(1);
+                return;
+            }
+            _ => {}
+        }
         let direction = match address {
             ControlAddress::Dial { direction, .. } => direction,
             _ => DialDirection::Press,
         };
+        self.run_binding(binding, direction, ticks);
+    }
+    fn run_binding(&mut self, binding: BindingEditor, direction: DialDirection, ticks: i32) {
         match actions::execute(&mut self.workspace, &binding, direction, ticks) {
             Ok(Outcome::Done(message)) => {
                 self.status = message;
                 self.refresh_selection();
+            }
+            Ok(Outcome::Audio(request)) => {
+                self.status = match self.audio.submit(request) {
+                    Ok(()) => "Sending audio action…".into(),
+                    Err(error) => error,
+                };
+            }
+            Ok(Outcome::ShowMixer) => {
+                if Mixer::capacity(&self.active_layout()) == 0 {
+                    self.status =
+                        "This mixer needs a deck with room for at least one channel".into();
+                } else {
+                    self.mixer = Some(Mixer::new(binding));
+                    self.status = "Application mixer opened".into();
+                    self.send_frame();
+                }
             }
             Ok(Outcome::Media { preference, action }) => {
                 self.status = match self.media.submit(preference, action) {
@@ -331,6 +440,10 @@ impl Editor {
                 index,
                 pressed: true,
             } => {
+                if self.mixer.is_some() {
+                    self.move_mixer(if index == 0 { -1 } else { 1 });
+                    return;
+                }
                 let n = self.workspace.pages().len();
                 let page = self.workspace.active_page();
                 self.workspace.select_page(if index == 0 {
@@ -344,8 +457,31 @@ impl Editor {
         }
     }
     fn controls(&mut self, ui: &mut egui::Ui) {
-        let layout = self.workspace.layout();
-        ui.heading(&layout.name);
+        let layout = self.active_layout();
+        if let Some(mixer) = &self.mixer {
+            ui.heading("Application mixer");
+            ui.label(format!(
+                "Page {} of {}",
+                mixer
+                    .page
+                    .min(mixer.pages(&layout, self.audio_inventory.as_ref()) - 1)
+                    + 1,
+                mixer.pages(&layout, self.audio_inventory.as_ref())
+            ));
+            ui.horizontal(|ui| {
+                if ui.button("Previous").clicked() {
+                    self.move_mixer(-1);
+                }
+                if ui.button("Close mixer").clicked() {
+                    self.close_mixer();
+                }
+                if ui.button("Next").clicked() {
+                    self.move_mixer(1);
+                }
+            });
+        } else {
+            ui.heading(&layout.name);
+        }
         ui.label(format!(
             "{} keys · {} dials",
             u16::from(layout.columns) * u16::from(layout.rows),
@@ -376,11 +512,13 @@ impl Editor {
                     if ui
                         .add_sized(
                             [key_size, key_size],
-                            egui::Button::new(RichText::new(caption).size(12.0)).fill(fill),
+                            egui::Button::new(RichText::new(caption).size(12.0))
+                                .wrap()
+                                .fill(fill),
                         )
                         .clicked()
                     {
-                        self.select(address);
+                        self.click_control(address);
                     }
                 }
             });
@@ -391,6 +529,32 @@ impl Editor {
             for index in 0..layout.dials {
                 ui.horizontal(|ui| {
                     ui.label(format!("{}", index + 1));
+                    if self.mixer.is_some() {
+                        let press = ControlAddress::Dial {
+                            index,
+                            direction: DialDirection::Press,
+                        };
+                        let binding = self.displayed_binding(press);
+                        let width = (ui.available_width() - 145.0).clamp(70.0, 240.0);
+                        ui.add_sized(
+                            [width, 24.0],
+                            egui::Label::new(binding.title.replace('\n', " · ")).truncate(),
+                        );
+                        for (direction, label) in [
+                            (DialDirection::Counterclockwise, "−"),
+                            (DialDirection::Press, "Mute"),
+                            (DialDirection::Clockwise, "+"),
+                        ] {
+                            let address = ControlAddress::Dial { index, direction };
+                            if ui
+                                .add_enabled(binding.kind != "empty", egui::Button::new(label))
+                                .clicked()
+                            {
+                                self.click_control(address);
+                            }
+                        }
+                        return;
+                    }
                     for (direction, label) in [
                         (DialDirection::Counterclockwise, "CCW"),
                         (DialDirection::Press, "Press"),
@@ -407,7 +571,7 @@ impl Editor {
                             .selectable_label(self.selected == address, text)
                             .clicked()
                         {
-                            self.select(address);
+                            self.click_control(address);
                         }
                     }
                 });
@@ -423,7 +587,197 @@ impl Editor {
             self.send_frame();
         }
     }
+    fn edit_audio(&mut self, ui: &mut egui::Ui) {
+        let kind = self.binding.kind.clone();
+        if kind == "audio_mixer" {
+            let mut step = self
+                .binding
+                .setting("mixer_step")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(5)
+                .clamp(1, 25);
+            if ui
+                .add(egui::Slider::new(&mut step, 1..=25).text("Volume step"))
+                .changed()
+            {
+                self.binding
+                    .set_setting("mixer_step", serde_json::json!(step));
+            }
+            for (key, label, default) in [
+                ("mixer_include_system", "System volume", true),
+                ("mixer_include_microphone", "Microphone", true),
+                ("mixer_active_only", "Playing applications only", false),
+            ] {
+                let mut value = self
+                    .binding
+                    .setting(key)
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(default);
+                if ui.checkbox(&mut value, label).changed() {
+                    self.binding.set_setting(key, serde_json::json!(value));
+                }
+            }
+            return;
+        }
+        if !matches!(kind.as_str(), "audio_device" | "audio_app") {
+            return;
+        }
+        let inventory = self.audio_inventory.as_ref();
+        let mut target = self
+            .binding
+            .setting("audio_target")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let old_target = target.clone();
+        if kind == "audio_device" {
+            let mut device_kind = if self
+                .binding
+                .setting("audio_kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("input")
+            {
+                DeviceKind::Input
+            } else {
+                DeviceKind::Output
+            };
+            let previous_kind = device_kind;
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut device_kind, DeviceKind::Output, "Output");
+                ui.selectable_value(&mut device_kind, DeviceKind::Input, "Input");
+            });
+            if previous_kind != device_kind {
+                self.binding.set_setting(
+                    "audio_kind",
+                    serde_json::json!(if device_kind == DeviceKind::Output {
+                        "output"
+                    } else {
+                        "input"
+                    }),
+                );
+                target.clear();
+            }
+            let label = if target.is_empty() {
+                "Default device"
+            } else {
+                inventory
+                    .and_then(|graph| graph.device(device_kind, &target))
+                    .map(|device| device.label.as_str())
+                    .unwrap_or(&target)
+            };
+            let reassign = self
+                .binding
+                .setting("audio_reassign")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            ui.label("Audio device");
+            let mut confirmed = false;
+            egui::ComboBox::from_id_salt("audio-target")
+                .selected_text(if reassign { "Choose device" } else { label })
+                .show_ui(ui, |ui| {
+                    confirmed |= ui
+                        .selectable_value(&mut target, String::new(), "Default device")
+                        .clicked();
+                    if let Some(graph) = inventory {
+                        for device in graph
+                            .devices
+                            .iter()
+                            .filter(|device| device.kind == device_kind)
+                        {
+                            confirmed |= ui
+                                .selectable_value(&mut target, device.name.clone(), &device.label)
+                                .clicked();
+                        }
+                    }
+                });
+            if confirmed || previous_kind != device_kind {
+                self.binding
+                    .set_setting("audio_reassign", serde_json::json!(false));
+                self.binding.set_setting(
+                    "audio_kind",
+                    serde_json::json!(if device_kind == DeviceKind::Output {
+                        "output"
+                    } else {
+                        "input"
+                    }),
+                );
+            }
+        } else {
+            ui.label("Playback application");
+            let label = if target.is_empty() {
+                "Choose application"
+            } else {
+                inventory
+                    .and_then(|graph| graph.application(&target))
+                    .map(|app| app.label.as_str())
+                    .unwrap_or(&target)
+            };
+            egui::ComboBox::from_id_salt("audio-target")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    if let Some(graph) = inventory {
+                        for application in &graph.applications {
+                            ui.selectable_value(
+                                &mut target,
+                                application.identity.clone(),
+                                &application.label,
+                            );
+                        }
+                    }
+                });
+        }
+        if target != old_target {
+            self.binding
+                .set_setting("audio_target", serde_json::json!(target));
+        }
+        let mut operation = self
+            .binding
+            .setting("audio_operation")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("adjust")
+            .to_owned();
+        let previous = operation.clone();
+        ui.label("Operation");
+        egui::ComboBox::from_id_salt("audio-operation")
+            .selected_text(match operation.as_str() {
+                "adjust" => "Adjust volume",
+                "set" => "Set volume",
+                "toggle" => "Toggle mute",
+                "mute" => "Mute",
+                "unmute" => "Unmute",
+                _ => "Choose operation",
+            })
+            .show_ui(ui, |ui| {
+                for (value, label) in [
+                    ("adjust", "Adjust volume"),
+                    ("set", "Set volume"),
+                    ("toggle", "Toggle mute"),
+                    ("mute", "Mute"),
+                    ("unmute", "Unmute"),
+                ] {
+                    ui.selectable_value(&mut operation, value.to_owned(), label);
+                }
+            });
+        if operation != previous {
+            if matches!(operation.as_str(), "adjust" | "set") && self.binding.value.is_empty() {
+                self.binding.value = "5".into();
+            }
+            self.binding
+                .set_setting("audio_operation", serde_json::json!(operation));
+        }
+        if inventory.is_none() {
+            ui.label("PipeWire is unavailable");
+        }
+    }
     fn edit(&mut self, ui: &mut egui::Ui) {
+        if self.mixer.is_some() {
+            ui.heading("Application mixer");
+            ui.label("Turn a dial to adjust volume or press it to toggle mute. On the virtual deck, click the controls to operate the mixer.");
+            if ui.button("Return to profile").clicked() {
+                self.close_mixer();
+            }
+            return;
+        }
         ui.heading("Action");
         ui.label(match self.selected {
             ControlAddress::Key { column, row } => format!("Key {}, {}", column + 1, row + 1),
@@ -489,8 +843,31 @@ impl Editor {
         ui.separator();
         ui.label("Title");
         ui.text_edit_singleline(&mut self.binding.title);
-        ui.label("Value");
-        ui.text_edit_singleline(&mut self.binding.value);
+        if !matches!(
+            self.binding.kind.as_str(),
+            "audio_mixer"
+                | "mute"
+                | "audio_output_cycle"
+                | "play"
+                | "next_track"
+                | "prev_track"
+                | "media_stop"
+                | "media_mute"
+                | "media_shuffle"
+                | "media_repeat"
+                | "media_restart"
+                | "media_now_playing"
+                | "media_cover"
+                | "empty"
+                | "back"
+                | "next"
+                | "previous"
+                | "page_home"
+        ) {
+            ui.label("Value");
+            ui.text_edit_singleline(&mut self.binding.value);
+        }
+        self.edit_audio(ui);
         if actions::is_media(&self.binding.kind) {
             ui.label("Media player");
             let mut preference = self
@@ -538,6 +915,11 @@ impl Editor {
             }
         }
         ui.checkbox(&mut self.binding.show_title, "Show title");
+    }
+    fn edit_buttons(&mut self, ui: &mut egui::Ui) {
+        if self.mixer.is_some() {
+            return;
+        }
         ui.horizontal(|ui| {
             if ui.button("Apply binding").clicked() {
                 match self.workspace.assign(self.selected, &self.binding) {
@@ -549,7 +931,11 @@ impl Editor {
                 }
             }
             if ui.button("Try action").clicked() {
-                self.run_control(self.selected, 1);
+                let direction = match self.selected {
+                    ControlAddress::Dial { direction, .. } => direction,
+                    _ => DialDirection::Press,
+                };
+                self.run_binding(self.binding.clone(), direction, 1);
             }
         });
     }
@@ -589,6 +975,20 @@ impl eframe::App for Editor {
                 media_worker::Event::Inventory(_) => {}
                 media_worker::Event::Status(status) => self.status = status,
             }
+        }
+        let mut audio_changed = false;
+        for event in self.audio.events() {
+            match event {
+                audio_worker::Event::Inventory(inventory) if self.audio_inventory != inventory => {
+                    self.audio_inventory = inventory;
+                    audio_changed = true;
+                }
+                audio_worker::Event::Inventory(_) => {}
+                audio_worker::Event::Status(status) => self.status = status,
+            }
+        }
+        if audio_changed {
+            self.send_frame();
         }
         if media_changed {
             self.send_frame();
@@ -653,6 +1053,7 @@ impl eframe::App for Editor {
                         match Workspace::open(PathBuf::from(&self.path_edit)) {
                             Ok(workspace) => {
                                 self.workspace = workspace;
+                                self.mixer = None;
                                 self.select(ControlAddress::Key { column: 0, row: 0 });
                                 self.status = "Workspace loaded".into();
                                 self.send_frame();
@@ -747,6 +1148,7 @@ impl eframe::App for Editor {
                                 .selectable_label(self.workspace.active_profile() == index, name)
                                 .clicked()
                             {
+                                self.mixer = None;
                                 self.workspace.select_profile(index);
                                 self.refresh_selection();
                             }
@@ -765,6 +1167,7 @@ impl eframe::App for Editor {
                                 .selectable_label(self.workspace.active_page() == index, name)
                                 .clicked()
                             {
+                                self.mixer = None;
                                 self.workspace.select_page(index);
                                 self.refresh_selection();
                             }
@@ -776,6 +1179,9 @@ impl eframe::App for Editor {
             .resizable(false)
             .frame(surface)
             .show(ui, |ui| {
+                egui::Panel::bottom("inspector-buttons")
+                    .resizable(false)
+                    .show(ui, |ui| self.edit_buttons(ui));
                 egui::ScrollArea::vertical()
                     .id_salt("inspector-scroll")
                     .show(ui, |ui| self.edit(ui));

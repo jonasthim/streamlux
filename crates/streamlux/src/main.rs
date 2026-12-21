@@ -1,6 +1,8 @@
 mod actions;
+mod audio_worker;
 mod gui;
 mod media_worker;
+mod mixer;
 mod render;
 mod runtime;
 
@@ -61,6 +63,29 @@ fn main() -> Result<(), Box<dyn Error>> {
                 return Ok(());
             }
             Some("--list-devices") => return list_devices(),
+            Some("--audio-devices") => {
+                let graph = streamlux_platform::audio::snapshot()?;
+                println!(
+                    "{} audio devices, {} playback applications",
+                    graph.devices.len(),
+                    graph.applications.len()
+                );
+                for device in &graph.devices {
+                    println!(
+                        "{:?} · {} · {}",
+                        device.kind,
+                        device.label,
+                        graph
+                            .reading(&streamlux_platform::audio::AudioTarget::Device {
+                                kind: device.kind,
+                                name: device.name.clone()
+                            })
+                            .unwrap_or_else(|| "Unknown".into())
+                            .replace('\n', " · ")
+                    );
+                }
+                return Ok(());
+            }
             Some("--media-players") => {
                 let controller = streamlux_platform::media::MediaController::connect()?;
                 for player in controller.players()? {
@@ -106,7 +131,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Some("--help") | Some("-h") => {
                 println!(
-                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--version",
+                    "Streamlux {} (Rust)\n\n--preview              Virtual deck without USB access\n--config PATH          Open a workspace JSON file\n--list-devices         Discover Stream Deck USB devices\n--media-players        Discover native MPRIS media players\n--audio-devices        Discover PipeWire devices and playback applications\n--probe                Query read-only USB identity and firmware\n--doctor               Show USB diagnostic inventory\n--inspect-workspace    Read existing Streamlux workspace JSON\n--import-classic PATH Import a Stream Deck 1.0 .iic layout\n--version",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());

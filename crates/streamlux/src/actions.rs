@@ -1,6 +1,9 @@
 use std::process::Command;
 use streamlux_core::{BindingEditor, DialDirection, Workspace};
-use streamlux_platform::media::MediaAction;
+use streamlux_platform::{
+    audio::{AudioOperation, AudioRequest, AudioTarget, DeviceKind},
+    media::MediaAction,
+};
 
 pub struct Action {
     pub kind: &'static str,
@@ -25,6 +28,30 @@ pub const ACTIONS: &[Action] = &[
     Action {
         kind: "mute",
         label: "Toggle mute",
+        category: "Audio and media",
+        default: "",
+    },
+    Action {
+        kind: "audio_device",
+        label: "Control audio device",
+        category: "Audio and media",
+        default: "5",
+    },
+    Action {
+        kind: "audio_app",
+        label: "Control application audio",
+        category: "Audio and media",
+        default: "5",
+    },
+    Action {
+        kind: "audio_output_cycle",
+        label: "Cycle audio output",
+        category: "Audio and media",
+        default: "",
+    },
+    Action {
+        kind: "audio_mixer",
+        label: "Open application mixer",
         category: "Audio and media",
         default: "",
     },
@@ -167,6 +194,8 @@ pub fn label(binding: &BindingEditor) -> &str {
 pub enum Outcome {
     Done(String),
     Desktop(Command),
+    Audio(AudioRequest),
+    ShowMixer,
     Media {
         preference: String,
         action: MediaAction,
@@ -189,6 +218,97 @@ pub fn is_media(kind: &str) -> bool {
             | "media_now_playing"
             | "media_cover"
     )
+}
+
+pub fn audio_target(binding: &BindingEditor) -> Result<AudioTarget, String> {
+    let target = binding
+        .setting("audio_target")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    match binding.kind.as_str() {
+        "volume" | "mute" => Ok(AudioTarget::Device {
+            kind: DeviceKind::Output,
+            name: String::new(),
+        }),
+        "audio_device"
+            if binding
+                .setting("audio_reassign")
+                .and_then(serde_json::Value::as_bool)
+                != Some(true) =>
+        {
+            let kind = match binding
+                .setting("audio_kind")
+                .and_then(serde_json::Value::as_str)
+            {
+                None | Some("output") => DeviceKind::Output,
+                Some("input") => DeviceKind::Input,
+                _ => return Err("Choose an audio input or output".into()),
+            };
+            Ok(AudioTarget::Device {
+                kind,
+                name: target.into(),
+            })
+        }
+        "audio_app" if !target.is_empty() => Ok(AudioTarget::Application(target.into())),
+        "audio_output_cycle" => Ok(AudioTarget::OutputCycle),
+        _ => Err("Choose an available audio target".into()),
+    }
+}
+
+pub fn is_audio(kind: &str) -> bool {
+    matches!(
+        kind,
+        "volume" | "mute" | "audio_device" | "audio_app" | "audio_output_cycle"
+    )
+}
+
+fn audio_request(
+    binding: &BindingEditor,
+    direction: i32,
+    ticks: i32,
+) -> Result<AudioRequest, String> {
+    let target = audio_target(binding)?;
+    let operation = match binding.kind.as_str() {
+        "volume" => "adjust",
+        "mute" => "toggle",
+        "audio_output_cycle" => "cycle",
+        _ => binding
+            .setting("audio_operation")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("adjust"),
+    };
+    let amount = || {
+        if binding.value.trim().is_empty() {
+            Ok(5_i32)
+        } else {
+            binding
+                .value
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| "Enter a valid audio volume or step")
+        }
+    };
+    let operation = match operation {
+        "adjust" => {
+            let value = amount()?;
+            if value == 0 || value.unsigned_abs() > 100 {
+                return Err("Enter a volume step from -100 to 100".into());
+            }
+            AudioOperation::Adjust(value.saturating_mul(direction).saturating_mul(ticks))
+        }
+        "set" => AudioOperation::Set(
+            u8::try_from(amount()?)
+                .ok()
+                .filter(|value| *value <= 100)
+                .ok_or("Set volume between 0 and 100")?,
+        ),
+        "toggle" => AudioOperation::Toggle,
+        "mute" => AudioOperation::Mute,
+        "unmute" => AudioOperation::Unmute,
+        "cycle" => AudioOperation::Cycle(direction.saturating_mul(ticks)),
+        _ => return Err("Choose an audio operation".into()),
+    };
+    Ok(AudioRequest { target, operation })
 }
 
 pub fn execute(
@@ -267,34 +387,10 @@ pub fn execute(
             workspace.set_brightness(percent as u8);
             return Ok(Outcome::Done(format!("Brightness {percent}%")));
         }
-        "volume" => {
-            let volume = amount()?
-                .saturating_mul(direction)
-                .saturating_mul(ticks)
-                .clamp(-100, 100);
-            if volume == 0 {
-                return Ok(Outcome::Done("Volume unchanged".into()));
-            }
-            let step = format!(
-                "{}%{}",
-                volume.unsigned_abs(),
-                if volume > 0 { "+" } else { "-" }
-            );
-            let mut cmd = Command::new("wpctl");
-            cmd.args([
-                "set-volume",
-                "--limit",
-                "1.0",
-                "@DEFAULT_AUDIO_SINK@",
-                &step,
-            ]);
-            cmd
+        kind if is_audio(kind) => {
+            return Ok(Outcome::Audio(audio_request(binding, direction, ticks)?));
         }
-        "mute" => {
-            let mut cmd = Command::new("wpctl");
-            cmd.args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
-            cmd
-        }
+        "audio_mixer" => return Ok(Outcome::ShowMixer),
         kind if is_media(kind) => {
             let step = |maximum: i32| -> Result<i32, String> {
                 let value = if binding.value.trim().is_empty() {

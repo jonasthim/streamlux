@@ -110,3 +110,34 @@ fn new_action_settings_survive_assign_without_carrying_old_plugin_fields() {
     assert_eq!(restored.setting("media_player"), Some(&json!("spotify")));
     assert!(restored.setting("opaque").is_none());
 }
+
+#[test]
+fn a_single_relative_dial_turn_controls_both_directions_without_overwriting_explicit_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    fs::write(&path, serde_json::to_vec(&fixture()).unwrap()).unwrap();
+    let mut workspace = Workspace::open(path).unwrap();
+    let left = ControlAddress::Dial {
+        index: 1,
+        direction: DialDirection::Counterclockwise,
+    };
+    assert_eq!(workspace.binding(left).kind, "empty");
+    assert_eq!(workspace.runtime_binding(left).kind, "volume");
+    assert_eq!(workspace.runtime_binding(left).value, "5");
+    workspace
+        .assign(
+            left,
+            &streamlux_core::BindingEditor::new("media_seek", "", "8"),
+        )
+        .unwrap();
+    assert_eq!(workspace.runtime_binding(left).kind, "media_seek");
+    assert_eq!(
+        workspace
+            .runtime_binding(ControlAddress::Dial {
+                index: 1,
+                direction: DialDirection::Clockwise
+            })
+            .kind,
+        "volume"
+    );
+}

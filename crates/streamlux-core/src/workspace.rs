@@ -97,6 +97,12 @@ fn text(value: &Value, key: &str) -> String {
 }
 
 impl BindingEditor {
+    pub fn new(kind: &str, title: &str, value: &str) -> Self {
+        Self::from_data(
+            json!({"kind":kind,"title":title,"value":value,"settings":{},"steps":[],"resources":{}}),
+        )
+    }
+
     fn from_data(data: Value) -> Self {
         Self {
             kind: data
@@ -419,6 +425,54 @@ impl Workspace {
             }
         };
         BindingEditor::from_data(value.cloned().unwrap_or_else(|| json!({"kind":"empty"})))
+    }
+
+    /// Relative controls share the opposite turn when a single direction was configured.
+    /// A separately configured turn always wins, and wheel stacks reserve turns for layers.
+    pub fn runtime_binding(&self, address: ControlAddress) -> BindingEditor {
+        let binding = self.binding(address);
+        let ControlAddress::Dial { index, direction } = address else {
+            return binding;
+        };
+        let other_direction = match direction {
+            DialDirection::Clockwise => DialDirection::Counterclockwise,
+            DialDirection::Counterclockwise => DialDirection::Clockwise,
+            DialDirection::Press => return binding,
+        };
+        if binding.kind != "empty" {
+            return binding;
+        }
+        let page = self.current_page();
+        let source = if has_dial(page, index) {
+            page
+        } else {
+            &self.current_profile()["pinned"]
+        };
+        if source["dial_stacks"][index.to_string()]["wheel"].as_bool() == Some(true) {
+            return binding;
+        }
+        let press = self.binding(ControlAddress::Dial {
+            index,
+            direction: DialDirection::Press,
+        });
+        if press.kind == "clock"
+            || (press.kind == "plugin" && press.data["dial_keypad"].as_bool() != Some(true))
+        {
+            return binding;
+        }
+        let other = self.binding(ControlAddress::Dial {
+            index,
+            direction: other_direction,
+        });
+        let reversible = match other.kind.as_str() {
+            "volume" | "brightness" | "media_volume" | "media_seek" => true,
+            "audio_device" | "audio_app" => {
+                other.setting("audio_operation").and_then(Value::as_str) == Some("adjust")
+                    && other.setting("audio_reassign").and_then(Value::as_bool) != Some(true)
+            }
+            _ => false,
+        };
+        if reversible { other } else { binding }
     }
 
     pub fn assign(
