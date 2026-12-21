@@ -224,6 +224,7 @@ struct Elgato<'a> {
     root: String,
     source_deck: String,
     neo: bool,
+    galleon: bool,
     ids: BTreeMap<String, String>,
     roots: Vec<String>,
     images: BTreeMap<String, String>,
@@ -690,6 +691,43 @@ impl Elgato<'_> {
                     }
                 }
                 for (x, (_, action)) in slots {
+                    if self.galleon {
+                        let top = format!("{x},0");
+                        let bottom = format!("{x},1");
+                        let route = controller["Routers"].get(&top).and_then(Value::as_str);
+                        let rows = [actions.get(&top), actions.get(&bottom)];
+                        if (rows[1].is_some() || route == Some(bottom.as_str()))
+                            && rows.iter().flatten().any(|raw| raw.is_object())
+                            && rows.iter().flatten().all(|raw| {
+                                !matches!(
+                                    string(&raw["UUID"]),
+                                    "com.elgato.streamdeck.dial.stack"
+                                        | "com.elgato.streamdeck.keys.stack"
+                                )
+                            })
+                        {
+                            let mut layers = Vec::new();
+                            for raw in rows {
+                                layers.push(
+                                    match raw.filter(|raw| {
+                                        raw.is_object() && !string(&raw["UUID"]).is_empty()
+                                    }) {
+                                        Some(raw) => self.dial(raw, parent)?,
+                                        None => json!({}),
+                                    },
+                                );
+                            }
+                            let selected = if route == Some(bottom.as_str())
+                                || (route.is_none() && rows[0].is_none())
+                            {
+                                1
+                            } else {
+                                0
+                            };
+                            result["dial_stacks"][x.to_string()] = json!({"selected":selected,"layers":layers,"routed":true,"show_indicator":false});
+                            continue;
+                        }
+                    }
                     let stack = matches!(
                         string(&action["UUID"]),
                         "com.elgato.streamdeck.dial.stack" | "com.elgato.streamdeck.keys.stack"
@@ -701,7 +739,9 @@ impl Elgato<'_> {
                     {
                         let mut layers = Vec::new();
                         for child in children {
-                            if action["UUID"] == "com.elgato.streamdeck.keys.stack" {
+                            if !child.is_object() || string(&child["UUID"]).is_empty() {
+                                layers.push(json!({}));
+                            } else if action["UUID"] == "com.elgato.streamdeck.keys.stack" {
                                 let mut binding = self.action(child, parent)?;
                                 if binding["kind"] == "plugin" {
                                     binding["dial_keypad"] = json!(true);
@@ -849,6 +889,11 @@ fn import_elgato(archive: &mut Archive, assets: &mut Assets, name: &str) -> Resu
                 "20GBJ9901" | "Stream Deck Neo"
             ) || (string(&manifest["Device"]["Model"]).is_empty()
                 && string(&package["DeviceModel"]) == "20GBJ9901"),
+            galleon: matches!(
+                string(&manifest["Device"]["Model"]),
+                "GRETSCH" | "Galleon 100 SD"
+            ) || (string(&manifest["Device"]["Model"]).is_empty()
+                && string(&package["DeviceModel"]) == "GRETSCH"),
             ids,
             roots,
             images: BTreeMap::new(),

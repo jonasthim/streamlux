@@ -7,8 +7,8 @@ pub use profile_import::{import_bundled_profile, import_profile};
 pub use title_style::{Appearance, TitleStyle};
 
 pub use workspace::{
-    BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, PluginProfileSource,
-    Workspace, WorkspaceError,
+    BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, DialStackInfo,
+    DialStackKind, PluginProfileSource, Workspace, WorkspaceError,
 };
 
 mod backup;

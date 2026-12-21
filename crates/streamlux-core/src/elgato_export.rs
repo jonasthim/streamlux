@@ -956,6 +956,7 @@ impl Exporter<'_> {
         self.page_path = format!("{}/Profiles/{}", self.root, self.page_ids[id]);
         let mut keys = json!({});
         let mut dials = json!({});
+        let mut routes = json!({});
         if let Some(bindings) = page["keys"].as_object() {
             for (address, binding) in bindings {
                 if !occupied(binding) {
@@ -1004,8 +1005,53 @@ impl Exporter<'_> {
                 );
                 continue;
             }
+            let stack = &page["dial_stacks"][&index];
+            if layout.name == "Galleon 100 SD" && stack["routed"] == true {
+                match self.control(|exporter| {
+                    let layers = stack["layers"]
+                        .as_array()
+                        .filter(|layers| layers.len() == 2)
+                        .ok_or_else(|| invalid("Invalid routed dial set"))?;
+                    let mut records = Vec::new();
+                    for layer in layers {
+                        let mut record = exporter.dial_layer(layer, id)?;
+                        if record.is_null() {
+                            record = exporter.record(
+                                ADAPTOR,
+                                &json!({}),
+                                json!({}),
+                                None,
+                                "Action Trigger",
+                            )?;
+                            record["Actions"] = json!([null, null, null]);
+                        }
+                        records.push(record);
+                    }
+                    Ok(json!(records))
+                }) {
+                    Ok(records) => {
+                        dials[format!("{index},0")] = records[0].clone();
+                        dials[format!("{index},1")] = records[1].clone();
+                        let selected = stack["selected"]
+                            .as_u64()
+                            .filter(|selected| *selected < 2)
+                            .unwrap_or(0);
+                        routes[format!("{index},0")] = json!(format!("{index},{selected}"));
+                    }
+                    Err(error) => {
+                        self.blocked_pins.insert(("dials".into(), index.clone()));
+                        self.omit(page, &format!("Dial {index}"), error);
+                    }
+                }
+                continue;
+            }
             match self.control(|exporter| exporter.dial(page, &index, id)) {
-                Ok(record) if !record.is_null() => dials[format!("{index},0")] = record,
+                Ok(record) if !record.is_null() => {
+                    dials[format!("{index},0")] = record;
+                    if layout.name == "Galleon 100 SD" {
+                        routes[format!("{index},0")] = json!(format!("{index},0"));
+                    }
+                }
                 Ok(_) => {
                     self.blocked_pins.insert(("dials".into(), index.clone()));
                 }
@@ -1047,10 +1093,11 @@ impl Exporter<'_> {
                 "Vendor-specific controls require reassignment",
             );
         }
-        let mut controllers = vec![
-            json!({"Type":"Keypad","Actions":keys}),
-            json!({"Type":"Encoder","Actions":dials}),
-        ];
+        let mut encoder = json!({"Type":"Encoder","Actions":dials});
+        if routes.as_object().is_some_and(|routes| !routes.is_empty()) {
+            encoder["Routers"] = routes;
+        }
+        let mut controllers = vec![json!({"Type":"Keypad","Actions":keys}), encoder];
         if layout.infobar {
             controllers.push(json!({"Type":"Neo","Actions":neo}));
         }

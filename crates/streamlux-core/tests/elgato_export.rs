@@ -7,6 +7,34 @@ fn fixture() -> Value {
     json!({"version":1,"profile_id":"p","brightness":70,"profiles":[{"id":"p","name":"Export proof","preview_model":"Stream Deck +","page_id":"home","pinned":{"keys":{"3,0":{"kind":"mute"}}},"pages":[{"id":"home","name":"Home","parent":"","keys":{"0,0":{"kind":"page","title":"Folder","value":"folder"},"1,0":{"kind":"page","value":"second"},"2,0":{"kind":"plugin","value":"com.example.plugin.action","title":"Plugin","plugin_source":{"UUID":"com.example.plugin","Name":"Example","Version":"1.0"},"settings":{"message":"saved"}}},"dials":{"0:press":{"kind":"mute"},"0:cw":{"kind":"volume","value":"5"},"1:cw":{"kind":"volume","value":"7"},"2:press":{"kind":"audio_device","settings":{"audio_kind":"input","audio_target":"","audio_operation":"toggle"}},"2:cw":{"kind":"audio_device","value":"3","settings":{"audio_kind":"input","audio_target":"","audio_operation":"adjust"}}},"dial_stacks":{"3":{"selected":1,"layers":[{"press":{"kind":"play"}},{"cw":{"kind":"brightness","value":"5"}}]}}},{"id":"second","name":"Second","parent":"","keys":{"0,0":{"kind":"page","value":"home"}}},{"id":"folder","name":"Folder","parent":"home","keys":{"0,0":{"kind":"back"},"1,0":{"kind":"url","value":"https://example.com"}}}]}]})
 }
 #[test]
+fn routed_dial_set_and_empty_wheel_layers_roundtrip() {
+    let source = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let path = source.path().join("workspace.json");
+    let mut data = fixture();
+    data["profiles"][0]["preview_model"] = json!("Galleon 100 SD");
+    data["profiles"][0]["pinned"] = json!({});
+    data["profiles"][0]["pages"][0]["dials"] = json!({});
+    data["profiles"][0]["pages"][0]["dial_stacks"] = json!({"0":{"routed":true,"selected":1,"layers":[{}, {"cw":{"kind":"volume","value":"4"}}]},"1":{"wheel":true,"selected":1,"inverted":true,"layers":[{"press":{"kind":"mute"}},{}]}});
+    fs::write(&path, data.to_string()).unwrap();
+    let workspace = Workspace::open(path).unwrap();
+    let plan = prepare_elgato_export(&workspace, &BTreeMap::new()).unwrap();
+    assert!(plan.omissions.is_empty(), "{:?}", plan.omissions);
+    let file = source.path().join("sets.streamDeckProfile");
+    plan.save(&workspace, &file, false).unwrap();
+    let mut imported = Workspace::open(target.path().join("workspace.json")).unwrap();
+    import_profile(&mut imported, &file).unwrap();
+    let stacks = &imported.profiles()[1]["pages"][0]["dial_stacks"];
+    assert_eq!(stacks["0"]["routed"], true);
+    assert_eq!(stacks["0"]["selected"], 1);
+    assert_eq!(stacks["0"]["layers"][0], json!({}));
+    assert_eq!(stacks["0"]["layers"][1]["ccw"]["value"], "4");
+    assert_eq!(stacks["1"]["wheel"], true);
+    assert_eq!(stacks["1"]["inverted"], true);
+    assert_eq!(stacks["1"]["layers"][1], json!({}));
+}
+
+#[test]
 fn modern_export_roundtrip_retains_links_signed_dials_and_sdk_attachments() {
     let source = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();

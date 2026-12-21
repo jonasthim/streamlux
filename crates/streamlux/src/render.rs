@@ -635,6 +635,58 @@ pub fn infobar(reading: &InfobarReading, sdk: Option<&RgbImage>) -> RgbImage {
     frame
 }
 
+/// Overlay stack navigation without modifying the action's original artwork.
+pub fn dial_stack_overlay(
+    frame: &mut RgbImage,
+    stack: &streamlux_core::DialStackInfo,
+    size: PixelSize,
+) {
+    let (width, height) = (u32::from(size.width), u32::from(size.height));
+    if width < 24 || height < 16 {
+        return;
+    }
+    let accent = [213, 238, 133];
+    let scale = (height as f32 * 0.14).clamp(10.0, 20.0);
+    if stack.kind == streamlux_core::DialStackKind::Wheel && stack.count > 1 {
+        let side = (width * 22 / 100).max(1);
+        let image = std::mem::replace(
+            frame,
+            RgbImage::from_pixel(width, height, Rgb([23, 26, 27])),
+        );
+        image::imageops::replace(frame, &image, i64::from(side), 0);
+        for (symbol, center) in [
+            ("‹", side as f32 / 2.0),
+            ("›", width as f32 - side as f32 / 2.0),
+        ] {
+            draw_line(
+                frame,
+                symbol,
+                scale * 1.6,
+                center - text_width(symbol, scale * 1.6) / 2.0,
+                height as f32 / 2.0 + scale * 0.5,
+                accent,
+            );
+        }
+    } else if let Some(position) = stack.position() {
+        let badge = (text_width(&position, scale) + 10.0).ceil() as u32;
+        let left = width.saturating_sub(badge + 4);
+        let top = height.saturating_sub(scale.ceil() as u32 + 8);
+        for y in top..height {
+            for x in left..width {
+                frame.put_pixel(x, y, Rgb([23, 26, 27]));
+            }
+        }
+        draw_line(
+            frame,
+            &position,
+            scale,
+            left as f32 + 4.0,
+            height as f32 - 5.0,
+            accent,
+        );
+    }
+}
+
 pub struct MediaStrip<'a> {
     pub title: &'a str,
     pub artist: &'a str,

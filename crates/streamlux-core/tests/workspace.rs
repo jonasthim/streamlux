@@ -34,6 +34,87 @@ fn edits_preserve_existing_settings_history_and_unrelated_fields() {
     assert_eq!(saved["title"], "Renamed");
 }
 #[test]
+fn dial_stack_editing_selection_persistence_and_inheritance() {
+    use streamlux_core::{BindingEditor, DialStackKind};
+    let target = tempfile::tempdir().unwrap();
+    let path = target.path().join("workspace.json");
+    let mut data = fixture();
+    data["profiles"][0]["pinned"]["dial_stacks"]["2"] = json!({"selected":0,"layers":[{"press":{"kind":"mute"}},{"cw":{"kind":"volume","value":"3"}}],"unknown":true});
+    fs::write(&path, data.to_string()).unwrap();
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    let press = |index| ControlAddress::Dial {
+        index,
+        direction: DialDirection::Press,
+    };
+    let cw = |index| ControlAddress::Dial {
+        index,
+        direction: DialDirection::Clockwise,
+    };
+    let ccw = |index| ControlAddress::Dial {
+        index,
+        direction: DialDirection::Counterclockwise,
+    };
+    let initial = workspace.profiles()[0]["pages"][0]["dial_stacks"]["0"].clone();
+    let layer = workspace.add_dial_layer(0, DialStackKind::Stack).unwrap();
+    assert_eq!(layer, 2);
+    workspace
+        .assign_dial_layer(cw(0), layer, &BindingEditor::new("volume", "", "12"))
+        .unwrap();
+    assert_eq!(workspace.binding(cw(0)).value, "7");
+    assert_eq!(workspace.dial_layer_binding(cw(0), 2).value, "12");
+    workspace.activate_dial_layer(0, 2).unwrap();
+    assert_eq!(workspace.runtime_binding(ccw(0)).value, "12");
+    workspace.move_dial_layer(0, 2, 1).unwrap();
+    assert_eq!(workspace.dial_stack(0).unwrap().selected, 1);
+    assert_eq!(workspace.binding(cw(0)).value, "12");
+    workspace.remove_dial_layer(0, 1).unwrap();
+    assert_eq!(
+        workspace.profiles()[0]["pages"][0]["dial_stacks"]["0"]["layers"],
+        initial["layers"]
+    );
+    // Runtime selection on an inherited stack updates the pin without creating a page override.
+    workspace.step_dial_layer(2, 1).unwrap();
+    assert!(workspace.binding_location(cw(2)).pinned);
+    assert_eq!(workspace.binding(cw(2)).value, "3");
+    workspace.add_dial_layer(2, DialStackKind::Stack).unwrap();
+    assert!(!workspace.binding_location(cw(2)).pinned);
+    assert_eq!(
+        workspace.profiles()[0]["pinned"]["dial_stacks"]["2"]["layers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        workspace.profiles()[0]["pages"][0]["dial_stacks"]["2"]["unknown"],
+        true
+    );
+    assert!(workspace.move_history(true).unwrap());
+    assert!(workspace.binding_location(cw(2)).pinned);
+    // Action wheels reserve signed turns, preserve independent selection and reverse rotation.
+    workspace.add_dial_layer(3, DialStackKind::Wheel).unwrap();
+    workspace.add_dial_layer(3, DialStackKind::Wheel).unwrap();
+    workspace
+        .assign_dial_layer(press(3), 1, &BindingEditor::new("mute", "", " "))
+        .unwrap();
+    assert!(
+        workspace
+            .assign_dial_layer(cw(3), 1, &BindingEditor::new("volume", "", "5"))
+            .is_err()
+    );
+    workspace.configure_dial_stack(3, true, true).unwrap();
+    workspace.step_dial_layer(3, i32::MIN).unwrap();
+    assert_eq!(workspace.dial_stack(3).unwrap().selected, 0);
+    workspace.step_dial_layer(3, 1).unwrap();
+    assert_eq!(workspace.dial_stack(3).unwrap().selected, 1);
+    assert_eq!(workspace.binding(press(3)).kind, "mute");
+    workspace.save().unwrap();
+    let reopened = Workspace::open(path).unwrap();
+    assert_eq!(reopened.dial_stack(3).unwrap().selected, 1);
+    assert_eq!(reopened.runtime_binding(cw(3)).kind, "empty");
+}
+
+#[test]
 fn active_dial_stack_and_pinned_dial_override_are_preserved() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("workspace.json");

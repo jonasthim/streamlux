@@ -708,6 +708,21 @@ impl Host {
             Ok(Some(package))
         }
     }
+    pub fn invalidate_dial(&mut self, index: u8) {
+        let matches =
+            |address| matches!(address, ControlAddress::Dial { index: slot, .. } if slot == index);
+        if self.inspector.as_ref().is_some_and(|inspector| {
+            self.slots.iter().any(|slot| {
+                slot.context == inspector.context && matches(slot.desired.location.address)
+            })
+        }) {
+            self.close_inspector();
+        }
+        self.slots
+            .retain(|slot| !matches(slot.desired.location.address));
+        self.retired.retain(|slot| !matches(slot.location.address));
+        self.states.retain(|state| !matches(state.location.address));
+    }
     fn clear_contexts(&mut self, id: &str) {
         self.slots.retain(|slot| slot.plugin != id);
         self.retired.retain(|slot| slot.plugin != id);
@@ -1070,8 +1085,26 @@ impl Host {
         self.emit(address, event, json!({}))
     }
     pub fn tap(&self, address: ControlAddress) -> Result<()> {
-        self.press(address, true)?;
-        self.press(address, false)
+        let slot = self
+            .slots
+            .iter()
+            .find(|slot| {
+                slot.desired.location.path.is_empty() && slot.desired.location.address == address
+            })
+            .ok_or("Plugin action unavailable")?;
+        let (down, up) = match slot.desired.controller {
+            Controller::Keypad => ("keyDown", "keyUp"),
+            Controller::Encoder => ("dialDown", "dialUp"),
+            Controller::Neo => return Err("Neo Infobar is display-only".into()),
+        };
+        let session = self
+            .sessions
+            .get(&slot.plugin)
+            .ok_or("Plugin is not running")?;
+        session.runtime.send_packets(vec![
+            slot.packet(down, json!({})),
+            slot.packet(up, json!({})),
+        ])
     }
     fn nested_slot(&self, location: &BindingLocation, action: &str) -> Result<(&Slot, &Session)> {
         let slot = self

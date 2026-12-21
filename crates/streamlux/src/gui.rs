@@ -29,7 +29,8 @@ use std::{
     time::{Duration, Instant},
 };
 use streamlux_core::{
-    BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, Workspace,
+    BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, DialStackKind,
+    Workspace,
 };
 use streamlux_platform::{
     DeckInfo, DeviceManager,
@@ -213,6 +214,9 @@ struct Editor {
     create_dialog: Option<CreateDialog>,
     selected: ControlAddress,
     infobar_pinned: bool,
+    dial_edit_layer: Option<usize>,
+    routed_presses: BTreeMap<u8, (BindingLocation, Instant)>,
+    dial_save_at: Option<Instant>,
     binding: BindingEditor,
     sdk: SdkHost,
     plugins_open: bool,
@@ -315,6 +319,9 @@ impl Editor {
             create_dialog: None,
             selected,
             infobar_pinned: false,
+            dial_edit_layer: None,
+            routed_presses: BTreeMap::new(),
+            dial_save_at: None,
             action_category: actions::category(&binding.kind).into(),
             binding,
             sdk,
@@ -395,8 +402,13 @@ impl Editor {
         }
     }
     fn select(&mut self, address: ControlAddress) {
+        if !matches!((self.selected, address), (ControlAddress::Dial {index: old, ..}, ControlAddress::Dial {index: new, ..}) if old == new)
+        {
+            self.dial_edit_layer = None;
+        }
         self.selected = address;
-        self.binding = self.workspace.runtime_binding(address);
+        self.refresh_dial_editor_address();
+        self.binding = self.editor_binding();
         self.infobar_pinned = address == ControlAddress::Infobar
             && self.binding.kind != "empty"
             && self.workspace.binding_location(address).pinned;
@@ -405,6 +417,103 @@ impl Editor {
             serde_json::to_string_pretty(&self.binding.settings()).unwrap_or_default();
         self.search.clear();
         self.action_category = actions::category(&self.binding.kind).into();
+    }
+    fn refresh_dial_editor_address(&mut self) {
+        if let ControlAddress::Dial { index, .. } = self.selected {
+            if let Some(stack) = self.workspace.dial_stack(index) {
+                self.dial_edit_layer = Some(
+                    self.dial_edit_layer
+                        .unwrap_or(stack.selected)
+                        .min(stack.count - 1),
+                );
+                if stack.kind == DialStackKind::Wheel {
+                    self.selected = ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    };
+                }
+            } else {
+                self.dial_edit_layer = None;
+            }
+        }
+    }
+    fn editor_binding(&self) -> BindingEditor {
+        self.dial_edit_layer.map_or_else(
+            || self.workspace.runtime_binding(self.selected),
+            |layer| self.workspace.dial_layer_binding(self.selected, layer),
+        )
+    }
+    fn editor_location(&self) -> BindingLocation {
+        self.workspace
+            .dial_layer_location(self.selected, self.dial_edit_layer)
+    }
+    fn cancel_dial_inputs(&mut self, index: u8) {
+        let matches =
+            |address| matches!(address, ControlAddress::Dial {index: slot, ..} if slot == index);
+        for direction in [
+            DialDirection::Press,
+            DialDirection::Clockwise,
+            DialDirection::Counterclockwise,
+        ] {
+            let address = ControlAddress::Dial { index, direction };
+            self.macros.cancel_key(address);
+            self.gestures.cancel_key(address);
+            self.sdk.release_gestures(Some(address));
+        }
+        self.pending_sdk_steps
+            .retain(|step| !matches(step.location.address));
+        self.held_gesture
+            .retain(|(address, _, _)| !matches(*address));
+        self.held_power.retain(|hold| !matches(hold.address));
+        self.routed_presses.remove(&index);
+    }
+    fn dial_selection_changed(
+        &mut self,
+        index: u8,
+        result: Result<bool, streamlux_core::WorkspaceError>,
+    ) {
+        match result {
+            Ok(true) => {
+                self.cancel_dial_inputs(index);
+                if self.workspace.dial_wheel(index) {
+                    self.dial_save_at = Some(Instant::now() + Duration::from_millis(200));
+                } else {
+                    self.dial_save_at = None;
+                    if let Err(error) = self.workspace.save() {
+                        self.status = error.to_string();
+                    }
+                }
+                self.send_frame();
+            }
+            Ok(false) => {}
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+    fn flush_dial_selection(&mut self) {
+        if self.dial_save_at.take().is_some()
+            && let Err(error) = self.workspace.save()
+        {
+            self.status = error.to_string();
+        }
+    }
+    fn step_dial_stack(&mut self, index: u8, ticks: i32) {
+        let result = self.workspace.step_dial_layer(index, ticks);
+        self.dial_selection_changed(index, result);
+    }
+    fn activate_dial_stack(&mut self, index: u8, layer: usize) {
+        let result = self.workspace.activate_dial_layer(index, layer);
+        self.dial_selection_changed(index, result);
+    }
+    fn dial_stack_edited(&mut self, index: u8, layer: Option<usize>) {
+        self.cancel_dial_inputs(index);
+        self.sdk.invalidate_dial(index);
+        self.dial_edit_layer = layer;
+        self.select(self.selected);
+        self.sync_inline_controls();
+        if let Err(error) = self.workspace.save() {
+            self.status = error.to_string();
+        }
+        self.send_frame();
     }
     fn refresh_selection(&mut self) {
         let context = self.deck_context();
@@ -418,10 +527,13 @@ impl Editor {
         self.media_scrubs.clear();
         self.held_gesture.clear();
         self.held_power.clear();
+        self.routed_presses.clear();
+        self.dial_edit_layer = None;
         if self.selected == ControlAddress::Infobar && !self.active_layout().infobar {
             self.selected = ControlAddress::Key { column: 0, row: 0 };
         }
-        self.binding = self.workspace.runtime_binding(self.selected);
+        self.refresh_dial_editor_address();
+        self.binding = self.editor_binding();
         self.infobar_pinned = self.selected == ControlAddress::Infobar
             && self.binding.kind != "empty"
             && self.workspace.binding_location(self.selected).pinned;
@@ -778,7 +890,7 @@ impl Editor {
                 return BindingEditor::new("claude_session_channel", "No running session", "");
             }
             if let ControlAddress::Dial { index, direction } = address
-                && !self.workspace.dial_has_stack(index)
+                && !self.workspace.dial_wheel(index)
             {
                 let press = self.workspace.binding(ControlAddress::Dial {
                     index,
@@ -846,6 +958,9 @@ impl Editor {
     fn media_groups(&self) -> Vec<MediaGroup> {
         let mut groups = Vec::<MediaGroup>::new();
         for index in 0..self.active_layout().dials {
+            if self.rack.is_none() && self.workspace.dial_has_stack(index) {
+                continue;
+            }
             let binding = self.effective_binding(ControlAddress::Dial {
                 index,
                 direction: DialDirection::Press,
@@ -1506,6 +1621,118 @@ impl Editor {
             self.refresh_selection();
         }
     }
+    fn render_dial_cell(
+        &self,
+        index: u8,
+        size: streamlux_protocol::PixelSize,
+        image_dir: &std::path::Path,
+        hardware: bool,
+    ) -> RgbImage {
+        let full_size = size;
+        let stack = if self.rack.is_none() {
+            self.workspace.dial_stack(index)
+        } else {
+            None
+        };
+        let size = if stack
+            .as_ref()
+            .is_some_and(|stack| stack.kind == DialStackKind::Wheel && stack.count > 1)
+        {
+            streamlux_protocol::PixelSize::new(
+                size.width - 2 * (size.width * 22 / 100),
+                size.height,
+            )
+        } else {
+            size
+        };
+        let pager = if self.rack.is_none() {
+            self.inline_claude
+                .as_ref()
+                .filter(|group| {
+                    group.config.slots.last() == Some(&index)
+                        && group.pages(&self.claude_inventory) > 1
+                })
+                .map(|group| {
+                    (
+                        group.page(&self.claude_inventory),
+                        group.pages(&self.claude_inventory),
+                    )
+                })
+        } else {
+            None
+        };
+        let mut cell = if let Some(frame) = self.sdk.feedback(index, hardware) {
+            image::imageops::resize(
+                frame.as_ref(),
+                u32::from(size.width),
+                u32::from(size.height),
+                image::imageops::FilterType::Lanczos3,
+            )
+        } else if let Some(session) = self.claude_dial_session(index) {
+            render::claude_strip(
+                session,
+                size,
+                self.claude_ticker.elapsed(session, Instant::now()),
+                pager,
+            )
+        } else {
+            let mut address = ControlAddress::Dial {
+                index,
+                direction: DialDirection::Press,
+            };
+            let mut binding = self.displayed_binding(address);
+            if binding.kind == "empty"
+                && stack
+                    .as_ref()
+                    .is_some_and(|stack| stack.kind != DialStackKind::Wheel)
+            {
+                for direction in [DialDirection::Clockwise, DialDirection::Counterclockwise] {
+                    let candidate = ControlAddress::Dial { index, direction };
+                    let turn = self.displayed_binding(candidate);
+                    if turn.kind != "empty" {
+                        address = candidate;
+                        binding = turn;
+                        break;
+                    }
+                }
+            }
+            if self.rack.is_none()
+                && let Some(room) = &self.inline_room
+                && room.config.slots.last() == Some(&index)
+                && room.pages() > 1
+            {
+                binding.title = format!("{}\n{}/{}", binding.title, room.page() + 1, room.pages());
+            }
+            let binding = self.sdk_display(address, binding, hardware);
+            let face = self.sdk.face(address, hardware);
+            let mut cell = render::plugin_key(
+                &binding,
+                image_dir,
+                size,
+                face.as_ref().and_then(|face| face.image.as_deref()),
+                self.sdk.feedback_status(address),
+            );
+            if self.rack.is_none()
+                && let Some(group) = &self.inline_mixer
+                && group.slots.contains(&index)
+                && group.pages(self.audio_inventory.as_ref()) > 1
+            {
+                let pages = group.pages(self.audio_inventory.as_ref());
+                let page = group.mixer.page.min(pages - 1);
+                let offset = group
+                    .slots
+                    .iter()
+                    .position(|slot| *slot == index)
+                    .unwrap_or(0);
+                render::mixer_pager(&mut cell, offset, group.slots.len(), page, pages);
+            }
+            cell
+        };
+        if let Some(stack) = stack {
+            render::dial_stack_overlay(&mut cell, &stack, full_size);
+        }
+        cell
+    }
     fn render_window(&self, spec: DeviceSpec, image_dir: &std::path::Path) -> Option<Vec<u8>> {
         let size = spec.window_image?;
         if spec.touch_points == 2 && spec.encoders == 0 {
@@ -1517,78 +1744,7 @@ impl Editor {
             let width = size.width / u16::from(spec.encoders);
             for index in 0..spec.encoders {
                 let size = streamlux_protocol::PixelSize::new(width, size.height);
-                let pager = if self.rack.is_none() {
-                    self.inline_claude
-                        .as_ref()
-                        .filter(|group| {
-                            group.config.slots.last() == Some(&index)
-                                && group.pages(&self.claude_inventory) > 1
-                        })
-                        .map(|group| {
-                            (
-                                group.page(&self.claude_inventory),
-                                group.pages(&self.claude_inventory),
-                            )
-                        })
-                } else {
-                    None
-                };
-                let cell = if let Some(frame) = self.sdk.feedback(index, true) {
-                    image::imageops::resize(
-                        frame.as_ref(),
-                        u32::from(size.width),
-                        u32::from(size.height),
-                        image::imageops::FilterType::Lanczos3,
-                    )
-                } else if let Some(session) = self.claude_dial_session(index) {
-                    render::claude_strip(
-                        session,
-                        size,
-                        self.claude_ticker.elapsed(session, Instant::now()),
-                        pager,
-                    )
-                } else {
-                    let mut binding = self.displayed_binding(ControlAddress::Dial {
-                        index,
-                        direction: DialDirection::Press,
-                    });
-                    if self.rack.is_none()
-                        && let Some(room) = &self.inline_room
-                        && room.config.slots.last() == Some(&index)
-                        && room.pages() > 1
-                    {
-                        binding.title =
-                            format!("{}\n{}/{}", binding.title, room.page() + 1, room.pages());
-                    }
-                    let address = ControlAddress::Dial {
-                        index,
-                        direction: DialDirection::Press,
-                    };
-                    let binding = self.sdk_display(address, binding, true);
-                    let face = self.sdk.face(address, true);
-                    let mut cell = render::plugin_key(
-                        &binding,
-                        image_dir,
-                        size,
-                        face.as_ref().and_then(|face| face.image.as_deref()),
-                        self.sdk.feedback_status(address),
-                    );
-                    if self.rack.is_none()
-                        && let Some(group) = &self.inline_mixer
-                        && group.slots.contains(&index)
-                        && group.pages(self.audio_inventory.as_ref()) > 1
-                    {
-                        let pages = group.pages(self.audio_inventory.as_ref());
-                        let page = group.mixer.page.min(pages - 1);
-                        let offset = group
-                            .slots
-                            .iter()
-                            .position(|slot| *slot == index)
-                            .unwrap_or(0);
-                        render::mixer_pager(&mut cell, offset, group.slots.len(), page, pages);
-                    }
-                    cell
-                };
+                let cell = self.render_dial_cell(index, size, image_dir, true);
                 image::imageops::replace(&mut strip, &cell, i64::from(u16::from(index) * width), 0);
             }
         }
@@ -1732,7 +1888,8 @@ impl Editor {
                 ] {
                     let address = ControlAddress::Dial { index, direction };
                     let binding = self.effective_binding(address);
-                    let keypad = binding.plugin_keypad()
+                    let keypad = self.workspace.dial_wheel(index)
+                        || binding.plugin_keypad()
                         || direction != DialDirection::Press
                         || self
                             .sdk
@@ -2053,7 +2210,7 @@ impl Editor {
                     );
                     if updated {
                         if self.rack.is_none()
-                            && self.workspace.binding_location(self.selected)
+                            && self.editor_location()
                                 == (BindingLocation {
                                     path: Vec::new(),
                                     ..location.clone()
@@ -2094,7 +2251,7 @@ impl Editor {
                     );
                     if updated {
                         if self.rack.is_none()
-                            && self.workspace.binding_location(self.selected)
+                            && self.editor_location()
                                 == (BindingLocation {
                                     path: Vec::new(),
                                     ..location.clone()
@@ -2173,7 +2330,23 @@ impl Editor {
             }
         }
         for index in 0..layout.dials {
-            if let Some(image) = self.sdk.feedback(index, false).cloned() {
+            if self.rack.is_none() && self.workspace.dial_has_stack(index) {
+                let images = self
+                    .workspace
+                    .path()
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .join("images");
+                sources.insert(
+                    format!("dial:{index}"),
+                    SdkPreviewSource::Canvas(std::sync::Arc::new(self.render_dial_cell(
+                        index,
+                        streamlux_protocol::PixelSize::new(200, 100),
+                        &images,
+                        false,
+                    ))),
+                );
+            } else if let Some(image) = self.sdk.feedback(index, false).cloned() {
                 sources.insert(format!("dial:{index}"), SdkPreviewSource::Canvas(image));
             } else {
                 let binding = self.effective_binding(ControlAddress::Dial {
@@ -2316,9 +2489,23 @@ impl Editor {
         if address == ControlAddress::Infobar {
             return;
         }
+        if let ControlAddress::Dial { index, direction } = address
+            && self.rack.is_none()
+            && self.workspace.dial_wheel(index)
+            && direction != DialDirection::Press
+        {
+            let delta = if direction == DialDirection::Counterclockwise {
+                -ticks
+            } else {
+                ticks
+            };
+            self.step_dial_stack(index, delta);
+            return;
+        }
         self.sync_sdk();
         if let ControlAddress::Dial { index, direction } = address
             && direction != DialDirection::Press
+            && self.effective_binding(address).kind == "empty"
             && self.sdk.encoder(index)
         {
             let sign = if direction == DialDirection::Counterclockwise {
@@ -2348,9 +2535,27 @@ impl Editor {
         }
         let binding = self.effective_binding(address);
         if binding.kind == "plugin" {
-            if let Err(error) = self.sdk.tap(address) {
-                self.status = error;
+            let count = if matches!(
+                address,
+                ControlAddress::Dial {
+                    direction: DialDirection::Clockwise | DialDirection::Counterclockwise,
+                    ..
+                }
+            ) {
+                ticks.unsigned_abs().min(128)
+            } else {
+                1
+            };
+            for _ in 0..count {
+                if let Err(error) = self.sdk.tap(address) {
+                    self.status = error;
+                    break;
+                }
             }
+            return;
+        }
+        if binding.kind == "key_gestures" {
+            self.run_gesture_slot(address, binding, 0);
             return;
         }
         match binding.kind.as_str() {
@@ -2826,6 +3031,37 @@ impl Editor {
         None
     }
     fn press_event(&mut self, address: ControlAddress, pressed: bool) {
+        if let ControlAddress::Dial {
+            index,
+            direction: DialDirection::Press,
+        } = address
+            && self.rack.is_none()
+            && let Some(stack) = self.workspace.dial_stack(index)
+        {
+            if stack.kind == DialStackKind::Stack {
+                if pressed {
+                    self.step_dial_stack(index, 1);
+                }
+                return;
+            }
+            if stack.kind == DialStackKind::Routed {
+                let location = self.workspace.binding_location(address);
+                if pressed {
+                    self.routed_presses
+                        .entry(index)
+                        .or_insert((location, Instant::now()));
+                } else if let Some((origin, start)) = self.routed_presses.remove(&index)
+                    && origin == location
+                {
+                    if start.elapsed() >= Duration::from_secs(3) {
+                        self.step_dial_stack(index, 1);
+                    } else {
+                        self.run_control(address, 1);
+                    }
+                }
+                return;
+            }
+        }
         let binding = self.effective_binding(address);
         if binding.kind == "key_gestures" || self.gestures.handles(address) {
             let events = self.gestures.event(
@@ -2932,8 +3168,22 @@ impl Editor {
                 pressed,
             ),
             InputEvent::EncoderTurn { index, ticks, held } => {
+                let direction = if ticks < 0 {
+                    DialDirection::Counterclockwise
+                } else {
+                    DialDirection::Clockwise
+                };
+                if self.rack.is_none() && self.workspace.dial_wheel(index) {
+                    self.step_dial_stack(index, i32::from(ticks));
+                    return;
+                }
                 self.sync_sdk();
-                if self.sdk.encoder(index) {
+                if self.sdk.encoder(index)
+                    && self
+                        .effective_binding(ControlAddress::Dial { index, direction })
+                        .kind
+                        == "empty"
+                {
                     if let Err(error) = self.sdk.rotate(index, i32::from(ticks), held) {
                         self.status = error;
                     }
@@ -3002,6 +3252,31 @@ impl Editor {
                         / u32::from(size.width)) as u8;
                     if index >= spec.encoders {
                         return;
+                    }
+                    if self.rack.is_none()
+                        && let Some(stack) = self.workspace.dial_stack(index)
+                        && stack.kind == DialStackKind::Wheel
+                        && stack.count > 1
+                    {
+                        let width = u32::from(size.width) / u32::from(spec.encoders);
+                        let x = u32::from(point.x) % width;
+                        let delta = if x * 100 < width * 22 {
+                            -1
+                        } else if x * 100 >= width * 78 {
+                            1
+                        } else {
+                            0
+                        };
+                        if delta != 0 {
+                            if matches!(event, InputEvent::Touch(TouchGesture::Tap(_))) {
+                                // Wheel side buttons always navigate visually left/right.
+                                let layer = (stack.selected as i64 + delta)
+                                    .rem_euclid(stack.count as i64)
+                                    as usize;
+                                self.activate_dial_stack(index, layer);
+                            }
+                            return;
+                        }
                     }
                     self.sync_sdk();
                     if self.sdk.encoder(index) {
@@ -3328,6 +3603,107 @@ impl Editor {
                         }
                         return;
                     }
+                    if self.rack.is_none()
+                        && let Some(stack) = self.workspace.dial_stack(index)
+                    {
+                        let press = ControlAddress::Dial {
+                            index,
+                            direction: DialDirection::Press,
+                        };
+                        let binding = self.displayed_binding(press);
+                        let title = if binding.title.is_empty() {
+                            actions::label(&binding).to_owned()
+                        } else {
+                            binding.title.replace('\n', " ")
+                        };
+                        let caption = format!("{} · {}/{}", title, stack.selected + 1, stack.count);
+                        let response = if let Some((_, texture)) =
+                            self.plugin_preview_images.get(&format!("dial:{index}"))
+                        {
+                            ui.add(egui::Button::image(egui::Image::new((
+                                texture.id(),
+                                egui::vec2(144.0, 72.0),
+                            ))))
+                            .on_hover_text(&caption)
+                        } else {
+                            ui.button(&caption)
+                        };
+                        if response.clicked() {
+                            let relative = response
+                                .interact_pointer_pos()
+                                .map(|pos| (pos.x - response.rect.left()) / response.rect.width());
+                            let side = if stack.kind == DialStackKind::Wheel
+                                && stack.count > 1
+                                && relative.is_some()
+                            {
+                                let x = relative.unwrap_or(0.5);
+                                if x < 0.22 {
+                                    -1
+                                } else if x >= 0.78 {
+                                    1
+                                } else {
+                                    0
+                                }
+                            } else {
+                                0
+                            };
+                            if side != 0 {
+                                let layer = (stack.selected as i64 + side)
+                                    .rem_euclid(stack.count as i64)
+                                    as usize;
+                                self.activate_dial_stack(index, layer);
+                            } else {
+                                self.select(press);
+                            }
+                        }
+                        if ui
+                            .button("−")
+                            .on_hover_text("Turn counterclockwise")
+                            .clicked()
+                        {
+                            self.run_control(
+                                ControlAddress::Dial {
+                                    index,
+                                    direction: DialDirection::Counterclockwise,
+                                },
+                                1,
+                            );
+                        }
+                        if ui
+                            .button(if stack.kind == DialStackKind::Stack {
+                                "Next layer"
+                            } else {
+                                "Press"
+                            })
+                            .clicked()
+                        {
+                            self.press_event(press, true);
+                            self.press_event(press, false);
+                        }
+                        if ui.button("+").on_hover_text("Turn clockwise").clicked() {
+                            self.run_control(
+                                ControlAddress::Dial {
+                                    index,
+                                    direction: DialDirection::Clockwise,
+                                },
+                                1,
+                            );
+                        }
+                        if stack.kind == DialStackKind::Stack && ui.button("Tap").clicked() {
+                            if self.sdk.encoder(index) {
+                                if let Err(error) = self.sdk.touch(index, 100, 50, false) {
+                                    self.status = error;
+                                }
+                            } else {
+                                self.run_control(press, 1);
+                            }
+                        }
+                        if stack.kind == DialStackKind::Routed && ui.button("Next layer").clicked()
+                        {
+                            self.step_dial_stack(index, 1);
+                        }
+                        return;
+                    }
                     if self.sdk.encoder(index) {
                         let press = ControlAddress::Dial {
                             index,
@@ -3559,6 +3935,192 @@ impl Editor {
         }
     }
 
+    fn dial_stack_editor(&mut self, ui: &mut egui::Ui) {
+        let ControlAddress::Dial { index, direction } = self.selected else {
+            return;
+        };
+        let Some(stack) = self.workspace.dial_stack(index) else {
+            let press = self.workspace.binding(ControlAddress::Dial {
+                index,
+                direction: DialDirection::Press,
+            });
+            let inline = matches!(
+                press.kind.as_str(),
+                "audio_mixer_channel" | "ha_room_channel" | "claude_session_channel"
+            );
+            ui.horizontal_wrapped(|ui| {
+                for (kind, label) in [
+                    (DialStackKind::Stack, "Create dial stack"),
+                    (DialStackKind::Wheel, "Create action wheel"),
+                    (DialStackKind::Routed, "Create dial set"),
+                ] {
+                    if kind == DialStackKind::Routed
+                        && self.active_layout().name != "Galleon 100 SD"
+                    {
+                        continue;
+                    }
+                    if ui
+                        .add_enabled(!inline, egui::Button::new(label))
+                        .on_disabled_hover_text(
+                            "Choose an independent action before stacking an inline channel",
+                        )
+                        .clicked()
+                    {
+                        match self.workspace.add_dial_layer(index, kind) {
+                            Ok(layer) => self.dial_stack_edited(index, Some(layer)),
+                            Err(error) => self.status = error.to_string(),
+                        }
+                    }
+                }
+            });
+            return;
+        };
+        let mut layer = self
+            .dial_edit_layer
+            .unwrap_or(stack.selected)
+            .min(stack.count - 1);
+        ui.label(match stack.kind {
+            DialStackKind::Stack => "Dial stack",
+            DialStackKind::Wheel => "Action wheel",
+            DialStackKind::Routed => "Dial set",
+        });
+        let caption = |layer: usize| {
+            let binding = [
+                DialDirection::Press,
+                DialDirection::Clockwise,
+                DialDirection::Counterclockwise,
+            ]
+            .into_iter()
+            .map(|direction| {
+                self.workspace
+                    .dial_layer_binding(ControlAddress::Dial { index, direction }, layer)
+            })
+            .find(|binding| binding.kind != "empty");
+            let title = binding.as_ref().map_or("Unassigned", |binding| {
+                if binding.title.is_empty() {
+                    actions::label(binding)
+                } else {
+                    &binding.title
+                }
+            });
+            format!(
+                "{} · {}{}",
+                layer + 1,
+                title.replace('\n', " "),
+                if layer == stack.selected {
+                    " · Active"
+                } else {
+                    ""
+                }
+            )
+        };
+        egui::ComboBox::from_id_salt("dial-layer")
+            .selected_text(caption(layer))
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for i in 0..stack.count {
+                    ui.selectable_value(&mut layer, i, caption(i));
+                }
+            });
+        if self.dial_edit_layer != Some(layer) {
+            self.dial_edit_layer = Some(layer);
+            self.select(self.selected);
+        }
+        let mut edit = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(stack.count < stack.limit(), egui::Button::new("Add"))
+                .clicked()
+            {
+                edit = Some(self.workspace.add_dial_layer(index, stack.kind).map(Some));
+            }
+            if ui
+                .add_enabled(layer > 0, egui::Button::new("Move up"))
+                .clicked()
+            {
+                edit = Some(
+                    self.workspace
+                        .move_dial_layer(index, layer, layer - 1)
+                        .map(|_| Some(layer - 1)),
+                );
+            }
+            if ui
+                .add_enabled(layer + 1 < stack.count, egui::Button::new("Move down"))
+                .clicked()
+            {
+                edit = Some(
+                    self.workspace
+                        .move_dial_layer(index, layer, layer + 1)
+                        .map(|_| Some(layer + 1)),
+                );
+            }
+            if ui.button("Remove").clicked() {
+                edit = Some(
+                    self.workspace
+                        .remove_dial_layer(index, layer)
+                        .map(|_| Some(layer.min(stack.count.saturating_sub(2)))),
+                );
+            }
+        });
+        if let Some(result) = edit {
+            match result {
+                Ok(layer) => self.dial_stack_edited(index, layer),
+                Err(error) => self.status = error.to_string(),
+            }
+            return;
+        }
+        let mut indicator = stack.show_indicator;
+        let mut inverted = stack.inverted;
+        let changed = match stack.kind {
+            DialStackKind::Stack => ui.checkbox(&mut indicator, "Show layer position").changed(),
+            DialStackKind::Wheel => ui
+                .checkbox(&mut inverted, "Reverse dial rotation")
+                .changed(),
+            DialStackKind::Routed => false,
+        };
+        if changed {
+            match self
+                .workspace
+                .configure_dial_stack(index, indicator, inverted)
+            {
+                Ok(()) => self.dial_stack_edited(index, Some(layer)),
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+        if ui
+            .add_enabled(
+                layer != stack.selected,
+                egui::Button::new("Activate on deck"),
+            )
+            .clicked()
+        {
+            self.activate_dial_stack(index, layer);
+        }
+        if stack.kind != DialStackKind::Wheel {
+            ui.horizontal(|ui| {
+                for (mode, label) in [
+                    (DialDirection::Counterclockwise, "CCW"),
+                    (
+                        DialDirection::Press,
+                        if stack.kind == DialStackKind::Stack {
+                            "Tap"
+                        } else {
+                            "Press"
+                        },
+                    ),
+                    (DialDirection::Clockwise, "CW"),
+                ] {
+                    if ui.selectable_label(direction == mode, label).clicked() {
+                        self.select(ControlAddress::Dial {
+                            index,
+                            direction: mode,
+                        });
+                    }
+                }
+            });
+        }
+        ui.separator();
+    }
     fn plugin_editor(&mut self, ui: &mut egui::Ui) {
         if self.binding.kind != "plugin" {
             return;
@@ -3570,13 +4132,14 @@ impl Editor {
         let filter = self.plugin_search.to_lowercase();
         let mut choice = None;
         let mut selected_name = self.binding.value.clone();
-        let encoder = matches!(
-            self.selected,
-            ControlAddress::Dial {
-                direction: DialDirection::Press,
-                ..
-            }
-        );
+        let encoder = !matches!(self.selected, ControlAddress::Dial { index, .. } if self.workspace.dial_wheel(index))
+            && matches!(
+                self.selected,
+                ControlAddress::Dial {
+                    direction: DialDirection::Press,
+                    ..
+                }
+            );
         let dial = matches!(self.selected, ControlAddress::Dial { .. });
         for package in &self.sdk.catalog.packages {
             let available: Vec<_> = package
@@ -3633,6 +4196,7 @@ impl Editor {
         }
         if let Some((_, action)) = self.sdk.catalog.find(&self.binding.value)
             && dial
+            && encoder
             && action.supports("Keypad")
             && action.supports("Encoder")
         {
@@ -3644,8 +4208,9 @@ impl Editor {
                 self.binding.set_plugin_keypad(keypad);
             }
         }
-        let applied = self.workspace.binding(self.selected);
-        if applied.kind == "plugin"
+        let applied = self.editor_binding();
+        if self.editor_location() == self.workspace.binding_location(self.selected)
+            && applied.kind == "plugin"
             && applied.value == self.binding.value
             && self.sdk.has_inspector(self.selected)
         {
@@ -4326,11 +4891,25 @@ impl Editor {
             return;
         }
         ui.heading("Action");
+        self.dial_stack_editor(ui);
         ui.label(match self.selected {
             ControlAddress::Key { column, row } => format!("Key {}, {}", column + 1, row + 1),
             ControlAddress::Infobar => "Neo Infobar".into(),
             ControlAddress::Dial { index, direction } => {
-                format!("Dial {} · {direction:?}", index + 1)
+                let trigger = match direction {
+                    DialDirection::Clockwise => "Clockwise",
+                    DialDirection::Counterclockwise => "Counterclockwise",
+                    DialDirection::Press
+                        if self
+                            .workspace
+                            .dial_stack(index)
+                            .is_some_and(|stack| stack.kind == DialStackKind::Stack) =>
+                    {
+                        "Tap"
+                    }
+                    DialDirection::Press => "Press",
+                };
+                format!("Dial {} · {trigger}", index + 1)
             }
         });
         let mut categories = Vec::new();
@@ -4401,16 +4980,9 @@ impl Editor {
                                     action.kind,
                                     "ha_room_channel"
                                         | "claude_session_channel"
-                                        | "media_dial"
                                         | "audio_mixer_channel"
-                                        | "plugin"
-                                ) || matches!(
-                                    selected,
-                                    ControlAddress::Dial {
-                                        direction: DialDirection::Press,
-                                        ..
-                                    }
-                                ))
+                                ) || matches!(selected, ControlAddress::Dial { index, direction: DialDirection::Press } if !self.workspace.dial_has_stack(index)))
+                                && (action.kind != "media_dial" || matches!(selected, ControlAddress::Dial {index,direction:DialDirection::Press} if !self.workspace.dial_wheel(index)))
                         })
                         .collect();
                     if choices.is_empty() {
@@ -4472,7 +5044,11 @@ impl Editor {
             crate::clock_editor::edit(ui, &mut self.binding, false);
         } else if crate::keyboard_editor::supported(&self.binding.kind) {
             ui.push_id(
-                (self.deck_context(), format!("{:?}", self.selected)),
+                (
+                    self.deck_context(),
+                    format!("{:?}", self.selected),
+                    self.dial_edit_layer,
+                ),
                 |ui| crate::keyboard_editor::edit(ui, &mut self.binding),
             );
             if (std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland")
@@ -4506,12 +5082,9 @@ impl Editor {
                 &self.workspace,
                 &self.sdk.catalog,
             ) {
-                let mut location = self.workspace.binding_location(self.selected);
+                let mut location = self.editor_location();
                 location.path = path;
-                if !self
-                    .binding
-                    .same_action_tree(&self.workspace.binding(self.selected))
-                {
+                if !self.binding.same_action_tree(&self.editor_binding()) {
                     self.status = "Apply the action tree before opening plugin settings".into();
                 } else {
                     self.status = match self.sdk.open_inspector_at(&location) {
@@ -4535,7 +5108,14 @@ impl Editor {
                         .into_iter()
                         .enumerate()
                     {
-                        if ui.small_button(label).clicked() {
+                        if ui
+                            .add_enabled(
+                                self.editor_location()
+                                    == self.workspace.binding_location(self.selected),
+                                egui::Button::new(label).small(),
+                            )
+                            .clicked()
+                        {
                             self.run_gesture_slot(self.selected, self.binding.clone(), index);
                         }
                     }
@@ -4859,7 +5439,10 @@ impl Editor {
                         }
                     }
                 }
-                let result = if self.selected == ControlAddress::Infobar {
+                let result = if let Some(layer) = self.dial_edit_layer {
+                    self.workspace
+                        .assign_dial_layer(self.selected, layer, &self.binding)
+                } else if self.selected == ControlAddress::Infobar {
                     self.workspace
                         .assign_infobar(&self.binding, self.infobar_pinned)
                 } else if self.binding.kind == "audio_mixer_channel" {
@@ -4892,6 +5475,7 @@ impl Editor {
             if ui
                 .add_enabled(
                     self.selected != ControlAddress::Infobar
+                        && self.editor_location() == self.workspace.binding_location(self.selected)
                         && !hold_required
                         && self.binding.kind != "audio_mixer_channel",
                     egui::Button::new("Try action"),
@@ -4922,8 +5506,20 @@ impl Editor {
         });
     }
 }
+impl Drop for Editor {
+    fn drop(&mut self) {
+        self.flush_dial_selection();
+    }
+}
 impl eframe::App for Editor {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(deadline) = self.dial_save_at {
+            if Instant::now() >= deadline {
+                self.flush_dial_selection();
+            } else {
+                ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
+            }
+        }
         if self.poll_desktop_launches() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -5215,6 +5811,7 @@ impl eframe::App for Editor {
                             .desired_width((ui.available_width() - 85.0).max(100.0)),
                     );
                     if ui.button("Open").clicked() {
+                        self.flush_dial_selection();
                         match Workspace::open(PathBuf::from(&self.path_edit)) {
                             Ok(workspace) => {
                                 if let Err(error) = self.bind_desktop_workspace(workspace.path()) {
@@ -5526,6 +6123,188 @@ mod macro_integration_tests {
     use super::*;
     use serde_json::json;
     use std::{fs, thread};
+
+    #[test]
+    #[ignore = "requires Node.js 22+ and an isolated desktop session"]
+    fn private_sdk_stacked_dials_route_explicit_turns_and_wheel_keypads() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.json");
+        let plugin = temp.path().join("plugins/dev.streamlux.stacked.sdPlugin");
+        fs::create_dir_all(&plugin).unwrap();
+        let encoder = "dev.streamlux.stacked.encoder";
+        let keypad = "dev.streamlux.stacked.keypad";
+        fs::write(plugin.join("manifest.json"),json!({"UUID":"dev.streamlux.stacked","Name":"Stacked fixture","Version":"1.0","CodePath":"plugin.mjs","Actions":[{"UUID":encoder,"Name":"Encoder","Controllers":["Encoder"]},{"UUID":keypad,"Name":"Keypad","Controllers":["Keypad","Encoder"]}]}).to_string()).unwrap();
+        fs::write(plugin.join("plugin.mjs"),r#"
+import {appendFileSync} from 'node:fs';
+const arg=key=>process.argv[process.argv.indexOf(key)+1];
+const socket=new WebSocket('ws://127.0.0.1:'+arg('-port'));
+socket.addEventListener('open',()=>socket.send(JSON.stringify({event:arg('-registerEvent'),uuid:arg('-pluginUUID')})));
+socket.addEventListener('message',ev=>appendFileSync(new URL('events.jsonl',import.meta.url),ev.data+'\n'));
+"#).unwrap();
+        let bind =
+            |action, label| json!({"kind":"plugin","value":action,"settings":{"layer":label}});
+        fs::write(&path,json!({"version":1,"profile_id":"p","brightness":70,"profiles":[{"id":"p","name":"SDK stacks","page_id":"home","preview_model":"Stream Deck +","pages":[{"id":"home","name":"Home","keys":{},"dials":{},"dial_stacks":{"0":{"selected":0,"layers":[{"press":bind(encoder,"A"),"cw":bind(keypad,"turn")},{"press":bind(encoder,"B")}]},"1":{"selected":0,"wheel":true,"layers":[{"press":bind(keypad,"wheel A")},{"press":bind(keypad,"wheel B")}]}}}]}]}).to_string()).unwrap();
+        let mut editor = Editor::new(path, true).unwrap();
+        let ctx = egui::Context::default();
+        let events = || {
+            fs::read_to_string(plugin.join("events.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let pump = |editor: &mut Editor, wanted: &dyn Fn(&[serde_json::Value]) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                editor.sync_sdk();
+                editor.poll_sdk(&ctx);
+                if wanted(&events()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("Missing event: {:?}", events());
+        };
+        let address = |index, direction| ControlAddress::Dial { index, direction };
+        pump(&mut editor, &|events| {
+            events.iter().filter(|e| e["event"] == "willAppear").count() >= 3
+        });
+        let first = events();
+        let context = |label: &str| {
+            first
+                .iter()
+                .find(|e| e["event"] == "willAppear" && e["payload"]["settings"]["layer"] == label)
+                .unwrap()["context"]
+                .clone()
+        };
+        let encoder_a = context("A");
+        let turn = context("turn");
+        assert_eq!(
+            first
+                .iter()
+                .find(|e| e["context"] == context("wheel A"))
+                .unwrap()["payload"]["controller"],
+            "Keypad"
+        );
+        editor.run_control(address(0, DialDirection::Clockwise), 3);
+        editor.run_control(address(0, DialDirection::Counterclockwise), 2);
+        pump(&mut editor, &|events| {
+            events
+                .iter()
+                .filter(|e| e["context"] == turn && e["event"] == "keyUp")
+                .count()
+                == 3
+                && events.iter().any(|e| {
+                    e["context"] == encoder_a
+                        && e["event"] == "dialRotate"
+                        && e["payload"]["ticks"] == -2
+                })
+        });
+        assert!(!events().iter().any(|e| e["context"] == encoder_a
+            && e["event"] == "dialRotate"
+            && e["payload"]["ticks"] == 3));
+        editor.press_event(address(0, DialDirection::Press), true);
+        editor.press_event(address(0, DialDirection::Press), false);
+        editor.run_control(address(1, DialDirection::Clockwise), 1);
+        pump(&mut editor, &|events| {
+            events
+                .iter()
+                .any(|e| e["context"] == encoder_a && e["event"] == "willDisappear")
+                && events
+                    .iter()
+                    .any(|e| e["event"] == "willAppear" && e["payload"]["settings"]["layer"] == "B")
+                && events.iter().any(|e| {
+                    e["event"] == "willAppear" && e["payload"]["settings"]["layer"] == "wheel B"
+                })
+        });
+        editor.press_event(address(1, DialDirection::Press), true);
+        editor.press_event(address(1, DialDirection::Press), false);
+        pump(&mut editor, &|events| {
+            events
+                .iter()
+                .any(|e| e["event"] == "keyUp" && e["payload"]["settings"]["layer"] == "wheel B")
+        });
+        assert!(!events().iter().any(|e| {
+            e["event"] == "dialRotate"
+                && e["payload"]["settings"]["layer"]
+                    .as_str()
+                    .is_some_and(|layer| layer.starts_with("wheel"))
+        }));
+    }
+
+    #[test]
+    #[ignore = "requires isolated desktop session and no connected hardware"]
+    fn private_virtual_editor_dial_stacks_wheels_and_routed_sets() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.json");
+        let data = json!({"version":1,"profile_id":"p","brightness":70,"profiles":[{"id":"p","name":"Dial fixture","page_id":"home","preview_model":"Stream Deck +","pages":[{"id":"home","name":"Home","keys":{},"dials":{},"dial_stacks":{
+            "0":{"selected":0,"layers":[{"press":{"kind":"set_brightness","value":"25"}},{"press":{"kind":"set_brightness","value":"50"},"cw":{"kind":"brightness","value":"5"}}]},
+            "1":{"selected":0,"wheel":true,"inverted":true,"layers":[{"press":{"kind":"set_brightness","value":"20"}},{"press":{"kind":"set_brightness","value":"80"}}]},
+            "2":{"selected":0,"routed":true,"layers":[{"press":{"kind":"set_brightness","value":"30"}},{"press":{"kind":"set_brightness","value":"60"}}]}
+        }}]}]});
+        fs::write(&path, data.to_string()).unwrap();
+        let mut editor = Editor::new(path.clone(), true).unwrap();
+        let press = |index| ControlAddress::Dial {
+            index,
+            direction: DialDirection::Press,
+        };
+        let cw = |index| ControlAddress::Dial {
+            index,
+            direction: DialDirection::Clockwise,
+        };
+        let ccw = |index| ControlAddress::Dial {
+            index,
+            direction: DialDirection::Counterclockwise,
+        };
+        editor.select(press(0));
+        assert_eq!(editor.binding.value, "25");
+        editor.press_event(press(0), true);
+        editor.press_event(press(0), false);
+        assert_eq!(editor.workspace.dial_stack(0).unwrap().selected, 1);
+        assert_eq!(editor.binding.value, "25"); // Editor still targets the first layer.
+        assert_eq!(editor.workspace.brightness(), 70);
+        editor.run_control(press(0), 1); // Touch executes the active layer's action.
+        assert_eq!(editor.workspace.brightness(), 50);
+        editor.run_control(cw(0), 2);
+        assert_eq!(editor.workspace.brightness(), 60);
+        editor.run_control(ccw(0), 1);
+        assert_eq!(editor.workspace.brightness(), 55);
+        editor.run_control(cw(1), 1);
+        assert_eq!(editor.workspace.dial_stack(1).unwrap().selected, 1);
+        editor.press_event(press(1), true);
+        editor.press_event(press(1), false);
+        assert_eq!(editor.workspace.brightness(), 80);
+        editor.press_event(press(2), true);
+        editor.press_event(press(2), false);
+        assert_eq!(editor.workspace.brightness(), 30);
+        editor.press_event(press(2), true);
+        editor.routed_presses.get_mut(&2).unwrap().1 = Instant::now() - Duration::from_secs(4);
+        editor.press_event(press(2), false);
+        assert_eq!(editor.workspace.dial_stack(2).unwrap().selected, 1);
+        assert_eq!(editor.workspace.brightness(), 30);
+        editor.press_event(press(2), true);
+        editor.press_event(press(2), false);
+        assert_eq!(editor.workspace.brightness(), 60);
+        let image = editor.render_dial_cell(
+            0,
+            streamlux_protocol::PixelSize::new(200, 100),
+            &temp.path().join("images"),
+            false,
+        );
+        assert_eq!(image.dimensions(), (200, 100));
+        let wheel = editor.render_dial_cell(
+            1,
+            streamlux_protocol::PixelSize::new(200, 100),
+            &temp.path().join("images"),
+            false,
+        );
+        assert_ne!(wheel, image);
+        editor.workspace.save().unwrap();
+        let loaded = Workspace::open(path).unwrap();
+        assert_eq!(loaded.dial_stack(0).unwrap().selected, 1);
+        assert_eq!(loaded.dial_stack(1).unwrap().selected, 1);
+        assert_eq!(loaded.dial_stack(2).unwrap().selected, 1);
+    }
 
     #[test]
     #[ignore = "requires isolated desktop session and no connected hardware"]

@@ -53,6 +53,57 @@ pub enum DialDirection {
     Clockwise,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialStackKind {
+    Stack,
+    Wheel,
+    Routed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialStackInfo {
+    pub kind: DialStackKind,
+    pub selected: usize,
+    pub count: usize,
+    pub show_indicator: bool,
+    pub inverted: bool,
+}
+impl DialStackInfo {
+    fn from_data(stack: &Value) -> Option<Self> {
+        let count = stack["layers"].as_array()?.len();
+        let kind = if stack["wheel"].as_bool() == Some(true) {
+            DialStackKind::Wheel
+        } else if stack["routed"].as_bool() == Some(true) {
+            DialStackKind::Routed
+        } else {
+            DialStackKind::Stack
+        };
+        let selected = usize::try_from(stack["selected"].as_u64().unwrap_or(0)).ok()?;
+        let info = Self {
+            kind,
+            selected,
+            count,
+            show_indicator: stack["show_indicator"].as_bool() != Some(false),
+            inverted: stack["inverted"].as_bool() == Some(true),
+        };
+        (selected < count
+            && count <= info.limit()
+            && stack["layers"].as_array()?.iter().all(Value::is_object))
+        .then_some(info)
+    }
+    pub fn limit(&self) -> usize {
+        if self.kind == DialStackKind::Routed {
+            2
+        } else {
+            64
+        }
+    }
+    pub fn position(&self) -> Option<String> {
+        (self.kind == DialStackKind::Stack && self.show_indicator && self.count > 1)
+            .then(|| format!("{}/{}", self.selected + 1, self.count))
+    }
+}
+
 impl ControlAddress {
     fn location(self) -> (&'static str, String) {
         match self {
@@ -993,7 +1044,7 @@ impl Workspace {
         if linked.title.is_empty() {
             linked.title = name.into();
         }
-        self.assign_with_label(address, &linked, "Create linked page")?;
+        self.assign_with_label(address, &linked, None, "Create linked page")?;
         self.data["profiles"][self.profile]["pages"].as_array_mut().expect("validated pages").push(json!({"id":id,"name":name,"parent":"","keys":{"0,0":{"kind":"page_history","title":"Back","value":""}},"dials":{},"dial_stacks":{}}));
         *binding = linked;
         Ok(())
@@ -1236,23 +1287,232 @@ impl Workspace {
         Some(slot)
     }
 
-    pub fn dial_wheel(&self, index: u8) -> bool {
-        let page = self.current_page();
-        let source = if has_dial(page, index) {
-            page
+    fn dial_source(&self, index: u8) -> &Value {
+        if has_dial(self.current_page(), index) {
+            self.current_page()
         } else {
             &self.current_profile()["pinned"]
-        };
-        source["dial_stacks"][index.to_string()]["wheel"].as_bool() == Some(true)
+        }
+    }
+    pub fn dial_stack(&self, index: u8) -> Option<DialStackInfo> {
+        DialStackInfo::from_data(self.dial_source(index)["dial_stacks"].get(index.to_string())?)
+    }
+    pub fn dial_wheel(&self, index: u8) -> bool {
+        self.dial_stack(index)
+            .is_some_and(|stack| stack.kind == DialStackKind::Wheel)
     }
     pub fn dial_has_stack(&self, index: u8) -> bool {
-        let page = self.current_page();
-        let source = if has_dial(page, index) {
-            page
+        self.dial_source(index)["dial_stacks"]
+            .get(index.to_string())
+            .is_some()
+    }
+    pub fn dial_layer_binding(&self, address: ControlAddress, layer: usize) -> BindingEditor {
+        let mut location = self.binding_location(address);
+        location.layer = Some(layer);
+        self.binding_at(&location)
+            .unwrap_or_else(|| BindingEditor::new("empty", "", ""))
+    }
+    pub fn dial_layer_location(
+        &self,
+        address: ControlAddress,
+        layer: Option<usize>,
+    ) -> BindingLocation {
+        let mut location = self.binding_location(address);
+        if layer.is_some() {
+            location.layer = layer;
+        }
+        location
+    }
+    fn edit_dial_stack(
+        &mut self,
+        index: u8,
+        stack: Value,
+        label: &str,
+    ) -> Result<(), WorkspaceError> {
+        if self.current_profile()["plugin_source"]["readonly"].as_bool() == Some(true) {
+            return Err(WorkspaceError::Invalid("This plugin profile is read-only"));
+        }
+        self.record(label);
+        let page = &mut self.data["profiles"][self.profile]["pages"][self.page];
+        if !page["dials"].is_object() {
+            page["dials"] = json!({});
+        }
+        if !page["dial_stacks"].is_object() {
+            page["dial_stacks"] = json!({});
+        }
+        for mode in ["press", "cw", "ccw"] {
+            page["dials"]
+                .as_object_mut()
+                .expect("dial map")
+                .remove(&format!("{index}:{mode}"));
+        }
+        let layers = stack["layers"].as_array().expect("validated layers");
+        if layers.is_empty() || (layers.len() == 1 && stack["wheel"] != true) {
+            page["dial_stacks"]
+                .as_object_mut()
+                .expect("stack map")
+                .remove(&index.to_string());
+            if let Some(first) = layers.first().and_then(Value::as_object) {
+                for (mode, binding) in first {
+                    page["dials"][format!("{index}:{mode}")] = binding.clone();
+                }
+            }
+            if !has_dial(page, index) {
+                // An explicitly emptied page stays empty even if a pinned dial exists.
+                page["dials"][format!("{index}:press")] = json!({"kind":"empty"});
+            }
         } else {
-            &self.current_profile()["pinned"]
+            page["dial_stacks"][index.to_string()] = stack;
+        }
+        Ok(())
+    }
+    pub fn add_dial_layer(
+        &mut self,
+        index: u8,
+        kind: DialStackKind,
+    ) -> Result<usize, WorkspaceError> {
+        let source = self.dial_source(index);
+        let (mut stack, selected) = if let Some(existing) =
+            source["dial_stacks"].get(index.to_string())
+        {
+            let info = DialStackInfo::from_data(existing)
+                .ok_or(WorkspaceError::Invalid("Invalid dial stack"))?;
+            if info.count == info.limit() {
+                return Err(WorkspaceError::Invalid("Dial stack is full"));
+            }
+            let mut stack = existing.clone();
+            stack["layers"]
+                .as_array_mut()
+                .expect("validated layers")
+                .push(json!({}));
+            (stack, info.count)
+        } else {
+            let mut first = serde_json::Map::new();
+            for mode in ["press", "cw", "ccw"] {
+                if let Some(binding) = source["dials"].get(format!("{index}:{mode}")) {
+                    if binding["kind"] == "empty" {
+                        continue;
+                    }
+                    if kind == DialStackKind::Wheel && mode != "press" {
+                        return Err(WorkspaceError::Invalid(
+                            "Clear the turn bindings to create an action wheel",
+                        ));
+                    }
+                    first.insert(mode.to_owned(), binding.clone());
+                }
+            }
+            let mut layers = vec![Value::Object(first)];
+            // A new stack needs two layers to switch between, even when both are empty.
+            if kind != DialStackKind::Wheel
+                || !layers[0].as_object().expect("dial layer").is_empty()
+            {
+                layers.push(json!({}));
+            }
+            let selected = layers.len() - 1;
+            (
+                json!({"selected":0,"layers":layers,"wheel":kind == DialStackKind::Wheel,"routed":kind == DialStackKind::Routed,"show_indicator":true,"inverted":false}),
+                selected,
+            )
         };
-        source["dial_stacks"].get(index.to_string()).is_some()
+        // The editing selection is separate from the live deck selection.
+        if stack["selected"].is_null() {
+            stack["selected"] = json!(0);
+        }
+        self.edit_dial_stack(index, stack, "Add dial layer")?;
+        Ok(selected)
+    }
+    pub fn remove_dial_layer(&mut self, index: u8, layer: usize) -> Result<(), WorkspaceError> {
+        let info = self
+            .dial_stack(index)
+            .ok_or(WorkspaceError::Invalid("Invalid dial stack"))?;
+        if layer >= info.count {
+            return Err(WorkspaceError::Invalid("Invalid dial layer"));
+        }
+        let mut stack = self.dial_source(index)["dial_stacks"][index.to_string()].clone();
+        stack["layers"]
+            .as_array_mut()
+            .expect("validated layers")
+            .remove(layer);
+        stack["selected"] = json!(
+            (info.selected - usize::from(layer < info.selected)).min(info.count.saturating_sub(2))
+        );
+        self.edit_dial_stack(index, stack, "Remove dial layer")
+    }
+    pub fn move_dial_layer(
+        &mut self,
+        index: u8,
+        from: usize,
+        to: usize,
+    ) -> Result<(), WorkspaceError> {
+        let info = self
+            .dial_stack(index)
+            .ok_or(WorkspaceError::Invalid("Invalid dial stack"))?;
+        if from >= info.count || to >= info.count || from.abs_diff(to) != 1 {
+            return Err(WorkspaceError::Invalid("Invalid dial layer move"));
+        }
+        let mut stack = self.dial_source(index)["dial_stacks"][index.to_string()].clone();
+        stack["layers"]
+            .as_array_mut()
+            .expect("validated layers")
+            .swap(from, to);
+        stack["selected"] = json!(if info.selected == from {
+            to
+        } else if info.selected == to {
+            from
+        } else {
+            info.selected
+        });
+        self.edit_dial_stack(index, stack, "Reorder dial layers")
+    }
+    pub fn configure_dial_stack(
+        &mut self,
+        index: u8,
+        indicator: bool,
+        inverted: bool,
+    ) -> Result<(), WorkspaceError> {
+        let info = self
+            .dial_stack(index)
+            .ok_or(WorkspaceError::Invalid("Invalid dial stack"))?;
+        if info.show_indicator == indicator && info.inverted == inverted {
+            return Ok(());
+        }
+        let mut stack = self.dial_source(index)["dial_stacks"][index.to_string()].clone();
+        stack["show_indicator"] = json!(indicator);
+        stack["inverted"] = json!(inverted);
+        self.edit_dial_stack(index, stack, "Configure dial stack")
+    }
+    /// Deck selection is runtime state, like page navigation. It is persisted without undo.
+    pub fn activate_dial_layer(&mut self, index: u8, layer: usize) -> Result<bool, WorkspaceError> {
+        let info = self
+            .dial_stack(index)
+            .ok_or(WorkspaceError::Invalid("Invalid dial stack"))?;
+        if layer >= info.count {
+            return Err(WorkspaceError::Invalid("Invalid dial layer"));
+        }
+        if layer == info.selected {
+            return Ok(false);
+        }
+        let pinned = !has_dial(self.current_page(), index);
+        let profile = &mut self.data["profiles"][self.profile];
+        let source = if pinned {
+            &mut profile["pinned"]
+        } else {
+            &mut profile["pages"][self.page]
+        };
+        source["dial_stacks"][index.to_string()]["selected"] = json!(layer);
+        Ok(true)
+    }
+    pub fn step_dial_layer(&mut self, index: u8, ticks: i32) -> Result<bool, WorkspaceError> {
+        let info = self
+            .dial_stack(index)
+            .ok_or(WorkspaceError::Invalid("Invalid dial stack"))?;
+        let delta = if info.kind == DialStackKind::Wheel && info.inverted {
+            -i64::from(ticks)
+        } else {
+            i64::from(ticks)
+        };
+        let next = (info.selected as i64 + delta).rem_euclid(info.count as i64) as usize;
+        self.activate_dial_layer(index, next)
     }
 
     /// Relative controls share the opposite turn when a single direction was configured.
@@ -1301,7 +1561,19 @@ impl Workspace {
         address: ControlAddress,
         binding: &BindingEditor,
     ) -> Result<(), WorkspaceError> {
-        self.assign_with_label(address, binding, "Edit control")
+        self.assign_with_label(address, binding, None, "Edit control")
+    }
+
+    pub fn assign_dial_layer(
+        &mut self,
+        address: ControlAddress,
+        layer: usize,
+        binding: &BindingEditor,
+    ) -> Result<(), WorkspaceError> {
+        if !matches!(address, ControlAddress::Dial { .. }) {
+            return Err(WorkspaceError::Invalid("Expected a dial address"));
+        }
+        self.assign_with_label(address, binding, Some(layer), "Edit dial layer")
     }
 
     pub fn assign_infobar(
@@ -1363,6 +1635,7 @@ impl Workspace {
         &mut self,
         address: ControlAddress,
         binding: &BindingEditor,
+        layer: Option<usize>,
         label: &str,
     ) -> Result<(), WorkspaceError> {
         if self.current_profile()["plugin_source"]["readonly"].as_bool() == Some(true) {
@@ -1376,7 +1649,11 @@ impl Workspace {
         }
         let (group, key) = address.location();
         let next = binding.to_data();
-        if self.binding(address).to_data() == next {
+        let previous = layer.map_or_else(
+            || self.binding(address),
+            |layer| self.dial_layer_binding(address, layer),
+        );
+        if previous.to_data() == next {
             return Ok(());
         }
         let inherit = match address {
@@ -1406,12 +1683,17 @@ impl Workspace {
                 &self.current_profile()["pinned"]
             };
             if let Some(stack) = source["dial_stacks"].get(index.to_string()) {
-                selected_layer(stack).ok_or(WorkspaceError::Invalid(
+                let info = DialStackInfo::from_data(stack).ok_or(WorkspaceError::Invalid(
                     "Dial stack has an invalid selected layer",
                 ))?;
+                if layer.is_some_and(|layer| layer >= info.count) {
+                    return Err(WorkspaceError::Invalid("Invalid dial layer"));
+                }
                 if stack["wheel"].as_bool() == Some(true) && !key.ends_with(":press") {
                     return Err(WorkspaceError::Invalid("Wheel-stack turns select a layer"));
                 }
+            } else if layer.is_some() {
+                return Err(WorkspaceError::Invalid("Dial stack is unavailable"));
             }
         }
         self.record(label);
@@ -1433,7 +1715,7 @@ impl Workspace {
         if let ControlAddress::Dial { index, .. } = address
             && let Some(stack) = page["dial_stacks"].get_mut(index.to_string())
         {
-            let selected = stack["selected"].as_u64().unwrap_or(0) as usize;
+            let selected = layer.unwrap_or(stack["selected"].as_u64().unwrap_or(0) as usize);
             let mode = key.split_once(':').expect("dial locator").1;
             stack["layers"][selected][mode] = next;
             return Ok(());
