@@ -3,7 +3,16 @@ use crate::actions::{self, ACTIONS};
 use eframe::egui;
 use serde_json::{Value, json};
 use streamlux_core::{BindingEditor, Workspace};
-use streamlux_platform::{applications::Catalog, system::Action as SystemAction};
+use streamlux_platform::{
+    applications::Catalog, sdk_inspector, sdk_package, system::Action as SystemAction,
+};
+
+struct EditContext<'a> {
+    apps: &'a Catalog,
+    workspace: &'a Workspace,
+    plugins: &'a sdk_package::Catalog,
+    inspector: Option<Vec<usize>>,
+}
 
 fn can_select(kind: &str, gesture: bool) -> bool {
     if matches!(
@@ -40,10 +49,24 @@ fn new_step() -> BindingEditor {
 fn branch() -> BindingEditor {
     BindingEditor::new("sequence", "", "")
 }
-fn pick_kind(ui: &mut egui::Ui, binding: &mut BindingEditor, gesture: bool) {
+fn pick_kind(
+    ui: &mut egui::Ui,
+    binding: &mut BindingEditor,
+    gesture: bool,
+    plugins: &sdk_package::Catalog,
+) {
     let mut choice = None;
+    let mut plugin_choice = None;
+    let selected = if binding.kind == "plugin" {
+        plugins
+            .find(&binding.value)
+            .map(|(_, action)| action.name.as_str())
+            .unwrap_or(&binding.value)
+    } else {
+        actions::label(binding)
+    };
     egui::ComboBox::from_id_salt("kind")
-        .selected_text(actions::label(binding))
+        .selected_text(selected)
         .width(ui.available_width())
         .show_ui(ui, |ui| {
             let mut categories: Vec<_> = ACTIONS
@@ -66,8 +89,43 @@ fn pick_kind(ui: &mut egui::Ui, binding: &mut BindingEditor, gesture: bool) {
                     }
                 }
             }
+            for package in &plugins.packages {
+                let flag = if gesture {
+                    "SupportedInKeyLogicActions"
+                } else {
+                    "SupportedInMultiActions"
+                };
+                let choices: Vec<_> = package
+                    .actions
+                    .iter()
+                    .filter(|action| {
+                        action.supports("Keypad")
+                            && action.definition[flag].as_bool() != Some(false)
+                            && action.definition["VisibleInActionsList"].as_bool() != Some(false)
+                    })
+                    .collect();
+                if choices.is_empty() {
+                    continue;
+                }
+                ui.label(egui::RichText::new(&package.name).strong());
+                for action in choices {
+                    if ui
+                        .selectable_label(
+                            binding.kind == "plugin" && binding.value == action.id,
+                            &action.name,
+                        )
+                        .clicked()
+                    {
+                        plugin_choice = Some(action.id.clone());
+                    }
+                }
+            }
         });
-    if let Some(action) = choice
+    if let Some(id) = plugin_choice {
+        if binding.kind != "plugin" || binding.value != id {
+            *binding = BindingEditor::new("plugin", "", &id);
+        }
+    } else if let Some(action) = choice
         && binding.kind != action.kind
     {
         *binding = BindingEditor::new(action.kind, "", action.default);
@@ -108,10 +166,10 @@ fn step(
     ui: &mut egui::Ui,
     binding: &mut BindingEditor,
     gesture: bool,
-    apps: &Catalog,
-    workspace: &Workspace,
+    context: &mut EditContext<'_>,
+    path: &[usize],
 ) {
-    pick_kind(ui, binding, gesture);
+    pick_kind(ui, binding, gesture, context.plugins);
     if binding.kind == "empty" {
         return;
     }
@@ -129,7 +187,35 @@ fn step(
         "sequence" | "sequence_switch" | "random_action"
     ) && gesture
     {
-        edit(ui, binding, apps, workspace);
+        edit_tree(ui, binding, context, path);
+        return;
+    }
+    if binding.kind == "plugin" {
+        if let Some((package, action)) = context.plugins.find(&binding.value) {
+            if !gesture && action.states() > 1 {
+                let mut state = binding.plugin_multi_state();
+                egui::ComboBox::from_id_salt("desired-state")
+                    .selected_text(format!("State {}", state + 1))
+                    .show_ui(ui, |ui| {
+                        for index in 0..action.states() {
+                            let name = action.definition["States"][index]["Name"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("State {}", index + 1));
+                            ui.selectable_value(&mut state, index, name);
+                        }
+                    });
+                binding.set_plugin_multi_state(state);
+            }
+            if sdk_inspector::entry(package, &action.id).is_some()
+                && ui.button("Open plugin settings").clicked()
+            {
+                context.inspector = Some(path.to_vec());
+            }
+        } else {
+            ui.label("Plugin unavailable");
+        }
+        settings_editor(ui, binding);
         return;
     }
     if binding.kind == "delay" {
@@ -149,25 +235,29 @@ fn step(
     if matches!(binding.kind.as_str(), "app" | "close_app") {
         let mut value = binding.value.clone();
         egui::ComboBox::from_id_salt("application")
-            .selected_text(apps.get(&value).map(|app| app.name.as_str()).unwrap_or(
-                if value.is_empty() {
-                    "Choose application"
-                } else {
-                    &value
-                },
-            ))
+            .selected_text(
+                context
+                    .apps
+                    .get(&value)
+                    .map(|app| app.name.as_str())
+                    .unwrap_or(if value.is_empty() {
+                        "Choose application"
+                    } else {
+                        &value
+                    }),
+            )
             .width(ui.available_width())
             .show_ui(ui, |ui| {
-                for app in apps.entries.iter().filter(|app| app.visible) {
+                for app in context.apps.entries.iter().filter(|app| app.visible) {
                     ui.selectable_value(&mut value, app.id.clone(), &app.name);
                 }
             });
         binding.value = value;
     } else if matches!(binding.kind.as_str(), "page" | "switch_profile") {
         let values = if binding.kind == "page" {
-            workspace.pages()
+            context.workspace.pages()
         } else {
-            workspace.profiles()
+            context.workspace.profiles()
         };
         let selected = values
             .iter()
@@ -231,7 +321,17 @@ fn step(
     }
     settings_editor(ui, binding);
 }
-fn list(ui: &mut egui::Ui, binding: &mut BindingEditor, apps: &Catalog, workspace: &Workspace) {
+fn child_path(path: &[usize], index: usize) -> Vec<usize> {
+    let mut child = path.to_vec();
+    child.push(index);
+    child
+}
+fn list(
+    ui: &mut egui::Ui,
+    binding: &mut BindingEditor,
+    context: &mut EditContext<'_>,
+    path: &[usize],
+) {
     let mut steps = binding.steps();
     let mut movement = None;
     let mut remove = None;
@@ -253,7 +353,7 @@ fn list(ui: &mut egui::Ui, binding: &mut BindingEditor, apps: &Catalog, workspac
                     remove = Some(index);
                 }
             });
-            step(ui, child, false, apps, workspace);
+            step(ui, child, false, context, &child_path(path, index));
             ui.separator();
         });
     }
@@ -273,9 +373,30 @@ fn list(ui: &mut egui::Ui, binding: &mut BindingEditor, apps: &Catalog, workspac
     }
     binding.replace_steps(steps);
 }
-pub fn edit(ui: &mut egui::Ui, binding: &mut BindingEditor, apps: &Catalog, workspace: &Workspace) {
+pub fn edit(
+    ui: &mut egui::Ui,
+    binding: &mut BindingEditor,
+    apps: &Catalog,
+    workspace: &Workspace,
+    plugins: &sdk_package::Catalog,
+) -> Option<Vec<usize>> {
+    let mut context = EditContext {
+        apps,
+        workspace,
+        plugins,
+        inspector: None,
+    };
+    edit_tree(ui, binding, &mut context, &[]);
+    context.inspector
+}
+fn edit_tree(
+    ui: &mut egui::Ui,
+    binding: &mut BindingEditor,
+    context: &mut EditContext<'_>,
+    path: &[usize],
+) {
     match binding.kind.as_str() {
-        "sequence" => list(ui, binding, apps, workspace),
+        "sequence" => list(ui, binding, context, path),
         "random_action" => {
             let mut avoid = binding.setting("avoid_repeat").and_then(Value::as_bool) == Some(true);
             if ui
@@ -284,7 +405,7 @@ pub fn edit(ui: &mut egui::Ui, binding: &mut BindingEditor, apps: &Catalog, work
             {
                 binding.set_setting("avoid_repeat", json!(avoid));
             }
-            list(ui, binding, apps, workspace);
+            list(ui, binding, context, path);
         }
         "sequence_switch" => {
             let mut steps = binding.steps();
@@ -304,7 +425,7 @@ pub fn edit(ui: &mut egui::Ui, binding: &mut BindingEditor, apps: &Catalog, work
                             .hint_text("Branch title")
                             .desired_width(f32::INFINITY),
                     );
-                    list(ui, branch, apps, workspace);
+                    list(ui, branch, context, &child_path(path, index));
                 });
             }
             binding.replace_steps(steps);
@@ -317,7 +438,7 @@ pub fn edit(ui: &mut egui::Ui, binding: &mut BindingEditor, apps: &Catalog, work
                     ui.label(
                         egui::RichText::new(["Press", "Double press", "Hold"][index]).strong(),
                     );
-                    step(ui, child, true, apps, workspace);
+                    step(ui, child, true, context, &child_path(path, index));
                     ui.separator();
                 });
             }

@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
-use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection};
+use streamlux_core::{BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection};
 use streamlux_platform::{
     sdk_inspector::{self, Inspector},
     sdk_package::{Catalog, Package, StagedPackage},
@@ -33,9 +33,46 @@ impl Controller {
 }
 #[derive(Clone, Debug)]
 pub struct Desired {
-    pub address: ControlAddress,
+    pub location: BindingLocation,
+    pub multi: bool,
     pub binding: BindingEditor,
     pub controller: Controller,
+}
+impl Desired {
+    pub fn collect(
+        location: BindingLocation,
+        binding: BindingEditor,
+        controller: Controller,
+        multi: bool,
+        output: &mut Vec<Self>,
+    ) {
+        if binding.kind == "plugin" {
+            if !output.iter().any(|choice| choice.location == location) {
+                output.push(Self {
+                    location,
+                    binding,
+                    controller,
+                    multi,
+                });
+            }
+        } else if crate::macro_runner::is_container(&binding.kind) || binding.kind == "key_gestures"
+        {
+            // Profile import validates depth, and the editor limits action trees.
+            if location.path.len() >= 8 {
+                return;
+            }
+            let multi = multi || crate::macro_runner::is_container(&binding.kind);
+            for (index, child) in binding.steps().into_iter().enumerate() {
+                Self::collect(
+                    location.child(index),
+                    child,
+                    Controller::Keypad,
+                    multi,
+                    output,
+                );
+            }
+        }
+    }
 }
 #[derive(Clone, Default)]
 pub struct Face {
@@ -43,7 +80,6 @@ pub struct Face {
     pub image: Option<Arc<RgbImage>>,
 }
 struct Slot {
-    scope: (String, String),
     device: String,
     desired: Desired,
     plugin: String,
@@ -61,11 +97,25 @@ struct Slot {
 }
 impl Slot {
     fn packet(&self, event: &str, extra: Value) -> Value {
-        let coordinates = match self.desired.address {
+        let coordinates = match self.desired.location.address {
             ControlAddress::Key { column, row } => json!({"column":column,"row":row}),
             ControlAddress::Dial { index, .. } => json!({"column":index,"row":0}),
         };
-        let mut payload = json!({"settings":self.desired.binding.settings(),"controller":self.desired.controller.name(),"isInMultiAction":false,"resources":self.resource_paths,"state":self.state,"coordinates":coordinates});
+        let mut payload = json!({"settings":self.desired.binding.settings(),"controller":self.desired.controller.name(),"isInMultiAction":self.desired.multi,"resources":self.resource_paths,"state":self.state,"coordinates":coordinates});
+        if self.desired.multi {
+            payload
+                .as_object_mut()
+                .expect("payload object")
+                .remove("coordinates");
+            if matches!(event, "keyDown" | "keyUp") {
+                payload["userDesiredState"] = json!(
+                    self.desired
+                        .binding
+                        .plugin_multi_state()
+                        .min(self.defaults.len() - 1)
+                );
+            }
+        }
         if let Some(extra) = extra.as_object() {
             for (key, value) in extra {
                 payload[key] = value.clone();
@@ -131,16 +181,16 @@ impl Slot {
 }
 pub enum Update {
     Settings {
-        scope: (String, String),
-        address: ControlAddress,
+        location: BindingLocation,
         action: String,
         settings: Value,
+        previous: Option<Value>,
     },
     Resources {
-        scope: (String, String),
-        address: ControlAddress,
+        location: BindingLocation,
         action: String,
         resources: Value,
+        previous: Option<Value>,
     },
     Globals {
         plugin: String,
@@ -162,11 +212,20 @@ struct InspectorSession {
     appearance: Value,
     connected: bool,
 }
+/// A short-lived record for SDK persistence messages in flight during disappearance.
+struct Retired {
+    location: BindingLocation,
+    plugin: String,
+    context: String,
+    binding: BindingEditor,
+    expires: Instant,
+}
 pub struct Host {
     directory: PathBuf,
     inspector: Option<InspectorSession>,
     pub catalog: Catalog,
     slots: Vec<Slot>,
+    retired: VecDeque<Retired>,
     sessions: BTreeMap<String, Session>,
     failures: BTreeMap<String, String>,
     logs: BTreeMap<String, VecDeque<String>>,
@@ -207,6 +266,7 @@ impl Host {
             inspector: None,
             catalog,
             slots: Vec::new(),
+            retired: VecDeque::new(),
             sessions: BTreeMap::new(),
             failures: BTreeMap::new(),
             logs: BTreeMap::new(),
@@ -245,7 +305,9 @@ impl Host {
     pub fn has_inspector(&self, address: ControlAddress) -> bool {
         self.slots
             .iter()
-            .find(|slot| slot.desired.address == address)
+            .find(|slot| {
+                slot.desired.location.path.is_empty() && slot.desired.location.address == address
+            })
             .and_then(|slot| self.catalog.find(&slot.desired.binding.value))
             .and_then(|(package, action)| sdk_inspector::entry(package, &action.id))
             .is_some()
@@ -254,11 +316,22 @@ impl Host {
         self.inspector.is_some()
     }
     pub fn open_inspector(&mut self, address: ControlAddress) -> Result<String> {
+        let location = self
+            .slots
+            .iter()
+            .find(|slot| {
+                slot.desired.location.path.is_empty() && slot.desired.location.address == address
+            })
+            .map(|slot| slot.desired.location.clone())
+            .ok_or("Apply the SDK action before opening its settings")?;
+        self.open_inspector_at(&location)
+    }
+    pub fn open_inspector_at(&mut self, location: &BindingLocation) -> Result<String> {
         self.close_inspector();
         let slot = self
             .slots
             .iter()
-            .find(|slot| slot.desired.address == address)
+            .find(|slot| &slot.desired.location == location)
             .ok_or("Apply the SDK action before opening its settings")?;
         let (package, action) = self
             .catalog
@@ -343,6 +416,7 @@ impl Host {
         let name = staged.package.name.clone();
         self.restart(&id);
         self.slots.retain(|slot| slot.plugin != id);
+        self.retired.retain(|slot| slot.plugin != id);
         staged.install(previous.as_ref())?;
         self.catalog = Catalog::scan(&self.directory);
         Ok(format!("{name} installed"))
@@ -357,6 +431,7 @@ impl Host {
             .ok_or("Plugin is not installed")?;
         self.restart(id);
         self.slots.retain(|slot| slot.plugin != id);
+        self.retired.retain(|slot| slot.plugin != id);
         let path = streamlux_platform::sdk_package::archive_installed(&self.directory, &package)?;
         self.catalog = Catalog::scan(&self.directory);
         Ok(format!("{} archived at {}", package.name, path.display()))
@@ -373,15 +448,11 @@ impl Host {
         for id in affected {
             self.restart(&id);
             self.slots.retain(|slot| slot.plugin != id);
+            self.retired.retain(|slot| slot.plugin != id);
         }
         self.catalog = updated;
     }
-    pub fn sync(
-        &mut self,
-        scope: (String, String),
-        device: Option<Value>,
-        desired: Vec<Desired>,
-    ) -> Result<()> {
+    pub fn sync(&mut self, device: Option<Value>, desired: Vec<Desired>) -> Result<()> {
         self.devices = device.into_iter().collect();
         let id = self
             .devices
@@ -397,13 +468,19 @@ impl Host {
                 let Some((package, action)) = self.catalog.find(&choice.binding.value) else {
                     continue;
                 };
-                if !action.supports(choice.controller.name()) {
+                if !action.supports(choice.controller.name())
+                    || (choice.multi
+                        && action.definition["SupportedInMultiActions"].as_bool() == Some(false))
+                    || (!choice.multi
+                        && !choice.location.path.is_empty()
+                        && action.definition["SupportedInKeyLogicActions"].as_bool() == Some(false))
+                {
                     continue;
                 }
                 let position = self.slots.iter().position(|slot| {
-                    slot.scope == scope
+                    slot.desired.location == choice.location
+                        && slot.desired.multi == choice.multi
                         && slot.device == id
-                        && slot.desired.address == choice.address
                         && slot.desired.binding.value == choice.binding.value
                         && slot.desired.controller == choice.controller
                         && slot.plugin == package.id
@@ -460,7 +537,6 @@ impl Host {
                     let controller = choice.controller;
                     let mut slot = Slot {
                         resource_paths,
-                        scope: scope.clone(),
                         device: id.clone(),
                         desired: choice,
                         plugin: package.id.clone(),
@@ -493,6 +569,27 @@ impl Host {
                 .any(|slot| slot.context == inspector.context)
         }) {
             self.close_inspector();
+        }
+        let expires = Instant::now() + Duration::from_secs(5);
+        for slot in self.slots.drain(..) {
+            if !slot.desired.location.path.is_empty() {
+                self.retired.push_back(Retired {
+                    location: slot.desired.location,
+                    plugin: slot.plugin,
+                    context: slot.context,
+                    binding: slot.desired.binding,
+                    expires,
+                });
+            }
+        }
+        // A newly visible context supersedes a previously retired one at the same slot.
+        self.retired.retain(|retired| {
+            !incoming
+                .iter()
+                .any(|slot| slot.desired.location.same_slot(&retired.location))
+        });
+        while self.retired.len() > 256 {
+            self.retired.pop_front();
         }
         self.slots = incoming;
         let mut views = BTreeMap::<String, View>::new();
@@ -548,11 +645,12 @@ impl Host {
     }
     pub fn encoder(&self, index: u8) -> bool {
         self.slots.iter().any(|slot| {
-            slot.desired.address
-                == ControlAddress::Dial {
-                    index,
-                    direction: DialDirection::Press,
-                }
+            slot.desired.location.path.is_empty()
+                && slot.desired.location.address
+                    == ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    }
                 && slot.desired.controller == Controller::Encoder
         })
     }
@@ -560,7 +658,9 @@ impl Host {
         let slot = self
             .slots
             .iter()
-            .find(|slot| slot.desired.address == address)
+            .find(|slot| {
+                slot.desired.location.path.is_empty() && slot.desired.location.address == address
+            })
             .ok_or("Plugin action is unavailable on this control")?;
         let session = self
             .sessions
@@ -572,7 +672,9 @@ impl Host {
         let slot = self
             .slots
             .iter()
-            .find(|slot| slot.desired.address == address)
+            .find(|slot| {
+                slot.desired.location.path.is_empty() && slot.desired.location.address == address
+            })
             .ok_or("Plugin action unavailable")?;
         let event = match (slot.desired.controller, pressed) {
             (Controller::Keypad, true) => "keyDown",
@@ -585,6 +687,54 @@ impl Host {
     pub fn tap(&self, address: ControlAddress) -> Result<()> {
         self.press(address, true)?;
         self.press(address, false)
+    }
+    fn nested_slot(&self, location: &BindingLocation, action: &str) -> Result<(&Slot, &Session)> {
+        let slot = self
+            .slots
+            .iter()
+            .find(|slot| &slot.desired.location == location && slot.desired.binding.value == action)
+            .ok_or("Plugin action is unavailable or unsupported in this action tree")?;
+        let session = self
+            .sessions
+            .get(&slot.plugin)
+            .ok_or("Plugin is not running")?;
+        if !session.runtime.running() {
+            return Err("Plugin process stopped".into());
+        }
+        Ok((slot, session))
+    }
+    pub fn nested_ready(&self, location: &BindingLocation, action: &str) -> Result<bool> {
+        self.nested_slot(location, action)
+            .map(|(_, session)| session.connected)
+    }
+    pub fn nested_press(
+        &self,
+        location: &BindingLocation,
+        action: &str,
+        pressed: bool,
+    ) -> Result<()> {
+        let (slot, session) = self.nested_slot(location, action)?;
+        session
+            .runtime
+            .send(slot.packet(if pressed { "keyDown" } else { "keyUp" }, json!({})))
+    }
+    pub fn nested_tap(&self, location: &BindingLocation, action: &str) -> Result<()> {
+        let (slot, session) = self.nested_slot(location, action)?;
+        session.runtime.send_packets(vec![
+            slot.packet("keyDown", json!({})),
+            slot.packet("keyUp", json!({})),
+        ])
+    }
+    pub fn release_gestures(&self, address: Option<ControlAddress>) {
+        for slot in &self.slots {
+            if !slot.desired.multi
+                && slot.desired.location.path == [2]
+                && address.is_none_or(|address| slot.desired.location.address == address)
+                && let Some(session) = self.sessions.get(&slot.plugin)
+            {
+                let _ = session.runtime.send(slot.packet("keyUp", json!({})));
+            }
+        }
     }
     pub fn rotate(&self, index: u8, ticks: i32, held: bool) -> Result<()> {
         self.emit(
@@ -609,16 +759,19 @@ impl Host {
     pub fn face(&self, address: ControlAddress, hardware: bool) -> Option<Face> {
         self.slots
             .iter()
-            .find(|slot| slot.desired.address == address)
+            .find(|slot| {
+                slot.desired.location.path.is_empty() && slot.desired.location.address == address
+            })
             .map(|slot| slot.face(hardware))
     }
     pub fn feedback(&self, index: u8, hardware: bool) -> Option<&Arc<RgbImage>> {
         let slot = self.slots.iter().find(|slot| {
-            slot.desired.address
-                == ControlAddress::Dial {
-                    index,
-                    direction: DialDirection::Press,
-                }
+            slot.desired.location.path.is_empty()
+                && slot.desired.location.address
+                    == ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    }
                 && slot.desired.controller == Controller::Encoder
         })?;
         let frames = slot.frames.as_ref()?;
@@ -627,7 +780,9 @@ impl Host {
     pub fn feedback_status(&self, address: ControlAddress) -> Option<bool> {
         self.slots
             .iter()
-            .find(|slot| slot.desired.address == address)
+            .find(|slot| {
+                slot.desired.location.path.is_empty() && slot.desired.location.address == address
+            })
             .and_then(|slot| slot.status)
             .filter(|(_, end)| Instant::now() < *end)
             .map(|(ok, _)| ok)
@@ -640,6 +795,7 @@ impl Host {
         }
     }
     pub fn poll(&mut self) -> Vec<Update> {
+        self.retired.retain(|slot| Instant::now() < slot.expires);
         let mut changes = Vec::new();
         let events: Vec<_> = self
             .sessions
@@ -809,10 +965,10 @@ impl Host {
             "setSettings" if payload.is_object() && slot.desired.binding.settings() != payload => {
                 slot.desired.binding.replace_settings(payload.clone());
                 changes.push(Update::Settings {
-                    scope: slot.scope.clone(),
-                    address: slot.desired.address,
+                    location: slot.desired.location.clone(),
                     action: slot.desired.binding.value.clone(),
                     settings: payload,
+                    previous: None,
                 });
                 if let Some(runtime) = self.sessions.get(&id) {
                     runtime
@@ -838,10 +994,10 @@ impl Host {
                     slot.desired.binding.replace_resources(resources.clone());
                     slot.resource_paths = sdk_resources::paths(&resource_directory, &resources);
                     changes.push(Update::Resources {
-                        scope: slot.scope.clone(),
-                        address: slot.desired.address,
+                        location: slot.desired.location.clone(),
                         action: slot.desired.binding.value.clone(),
                         resources,
+                        previous: None,
                     });
                     let packet = slot.packet("didReceiveResources", json!({}));
                     if let Some(runtime) = self.sessions.get(&id) {
@@ -927,6 +1083,56 @@ impl Host {
             .iter_mut()
             .find(|slot| slot.plugin == id && slot.context == context)
         else {
+            // The final SDK input can produce persistence messages after the sequence
+            // has finished and the transport has already announced disappearance.
+            let Some(slot) = self
+                .retired
+                .iter_mut()
+                .find(|slot| slot.plugin == id && slot.context == context)
+            else {
+                return Ok(());
+            };
+            if text(&body, "action").is_some_and(|action| action != slot.binding.value) {
+                return Ok(());
+            }
+            match event {
+                "setSettings" if slot.binding.settings() != payload => {
+                    let previous = slot.binding.settings();
+                    slot.binding.replace_settings(payload.clone());
+                    changes.push(Update::Settings {
+                        location: slot.location.clone(),
+                        action: slot.binding.value.clone(),
+                        settings: payload,
+                        previous: Some(previous),
+                    });
+                }
+                "setResources" => {
+                    let package = self
+                        .catalog
+                        .packages
+                        .iter()
+                        .find(|package| package.id == id)
+                        .ok_or("Plugin package unavailable")?;
+                    let previous = slot.binding.resources();
+                    let resources = sdk_resources::replace(
+                        &resource_directory,
+                        &package.root,
+                        &previous,
+                        &payload,
+                        false,
+                    )?;
+                    if previous != resources {
+                        slot.binding.replace_resources(resources.clone());
+                        changes.push(Update::Resources {
+                            location: slot.location.clone(),
+                            action: slot.binding.value.clone(),
+                            resources,
+                            previous: Some(previous),
+                        });
+                    }
+                }
+                _ => {}
+            }
             return Ok(());
         };
         if let Some(action) = body.get("action").and_then(Value::as_str)
@@ -952,10 +1158,10 @@ impl Host {
             "setSettings" if slot.desired.binding.settings() != payload => {
                 slot.desired.binding.replace_settings(payload.clone());
                 changes.push(Update::Settings {
-                    scope: slot.scope.clone(),
-                    address: slot.desired.address,
+                    location: slot.desired.location.clone(),
                     action: slot.desired.binding.value.clone(),
                     settings: payload,
+                    previous: None,
                 });
                 if let Some(inspector) = self
                     .inspector
@@ -985,10 +1191,10 @@ impl Host {
                     slot.desired.binding.replace_resources(resources.clone());
                     slot.resource_paths = sdk_resources::paths(&resource_directory, &resources);
                     changes.push(Update::Resources {
-                        scope: slot.scope.clone(),
-                        address: slot.desired.address,
+                        location: slot.desired.location.clone(),
                         action: slot.desired.binding.value.clone(),
                         resources,
+                        previous: None,
                     });
                     if let Some(inspector) = self.inspector.as_ref().filter(|inspector| {
                         inspector.context == slot.context && inspector.connected

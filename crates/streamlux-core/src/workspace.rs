@@ -71,6 +71,31 @@ impl ControlAddress {
     }
 }
 
+/// Identifies a persisted action independently of page navigation and dial selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingLocation {
+    pub context: (String, String),
+    pub address: ControlAddress,
+    pub pinned: bool,
+    pub layer: Option<usize>,
+    pub path: Vec<usize>,
+}
+impl BindingLocation {
+    pub fn same_slot(&self, other: &Self) -> bool {
+        self.context.0 == other.context.0
+            && self.pinned == other.pinned
+            && (self.pinned || self.context.1 == other.context.1)
+            && self.address == other.address
+            && self.layer == other.layer
+            && self.path == other.path
+    }
+    pub fn child(&self, index: usize) -> Self {
+        let mut location = self.clone();
+        location.path.push(index);
+        location
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeckLayout {
     pub name: String,
@@ -120,6 +145,48 @@ impl BindingEditor {
                 .unwrap_or(true),
             data,
         }
+    }
+    /// Compare the configured action tree while ignoring plugin-owned runtime data.
+    pub fn same_action_tree(&self, other: &Self) -> bool {
+        fn without_plugin_data(mut binding: BindingEditor) -> BindingEditor {
+            if binding.kind == "plugin" {
+                binding.replace_settings(json!({}));
+                binding.replace_resources(json!({}));
+            }
+            let children = binding.steps();
+            if !children.is_empty() {
+                binding.replace_steps(children.into_iter().map(without_plugin_data).collect());
+            }
+            binding
+        }
+        without_plugin_data(self.clone()) == without_plugin_data(other.clone())
+    }
+    pub fn update_plugin_child(
+        &mut self,
+        path: &[usize],
+        action: &str,
+        field: &str,
+        value: Value,
+    ) -> bool {
+        if let Some((index, rest)) = path.split_first() {
+            let mut steps = self.steps();
+            if let Some(child) = steps.get_mut(*index)
+                && child.update_plugin_child(rest, action, field, value)
+            {
+                self.replace_steps(steps);
+                return true;
+            }
+            return false;
+        }
+        if self.kind != "plugin" || self.value != action {
+            return false;
+        }
+        match field {
+            "settings" => self.replace_settings(value),
+            "resources" => self.replace_resources(value),
+            _ => return false,
+        }
+        true
     }
     pub fn steps(&self) -> Vec<Self> {
         if self.data["kind"] != self.kind {
@@ -187,6 +254,14 @@ impl BindingEditor {
                 self.data = self.to_data();
             }
             self.data["dial_keypad"] = json!(keypad);
+        }
+    }
+    pub fn plugin_multi_state(&self) -> usize {
+        self.data["multi_state"].as_u64().unwrap_or(0).min(1) as usize
+    }
+    pub fn set_plugin_multi_state(&mut self, state: usize) {
+        if self.kind == "plugin" {
+            self.data["multi_state"] = json!(state.min(1));
         }
     }
     pub fn plugin_state(&self) -> usize {
@@ -798,6 +873,88 @@ impl Workspace {
         BindingEditor::from_data(value.cloned().unwrap_or_else(|| json!({"kind":"empty"})))
     }
 
+    pub fn binding_location(&self, address: ControlAddress) -> BindingLocation {
+        Self::location_in(self.current_profile(), self.current_page(), address)
+    }
+
+    fn location_in(profile: &Value, page: &Value, address: ControlAddress) -> BindingLocation {
+        let (group, key) = address.location();
+        let pinned = match address {
+            ControlAddress::Key { .. } => page[group].get(&key).is_none(),
+            ControlAddress::Dial { index, .. } => !has_dial(page, index),
+        };
+        let source = if pinned { &profile["pinned"] } else { page };
+        let layer = match address {
+            ControlAddress::Dial { index, .. } => source["dial_stacks"]
+                .get(index.to_string())
+                .map(|stack| stack["selected"].as_u64().unwrap_or(0) as usize),
+            _ => None,
+        };
+        BindingLocation {
+            context: (text(profile, "id"), text(page, "id")),
+            address,
+            pinned,
+            layer,
+            path: Vec::new(),
+        }
+    }
+
+    pub fn binding_at(&self, location: &BindingLocation) -> Option<BindingEditor> {
+        let profile = self
+            .profiles()
+            .iter()
+            .find(|p| p["id"] == location.context.0)?;
+        let page = profile["pages"]
+            .as_array()?
+            .iter()
+            .find(|p| p["id"] == location.context.1)?;
+        let source = if location.pinned {
+            &profile["pinned"]
+        } else {
+            page
+        };
+        let (group, key) = location.address.location();
+        let mut slot = match (location.address, location.layer) {
+            (ControlAddress::Dial { index, .. }, Some(layer)) => source["dial_stacks"]
+                .get(index.to_string())?["layers"]
+                .get(layer)?
+                .get(key.split_once(':')?.1)?,
+            _ => source[group].get(key)?,
+        };
+        for index in &location.path {
+            slot = slot["steps"].get(*index)?;
+        }
+        Some(BindingEditor::from_data(slot.clone()))
+    }
+
+    fn binding_at_mut(&mut self, location: &BindingLocation) -> Option<&mut Value> {
+        let profile = self.data["profiles"]
+            .as_array_mut()?
+            .iter_mut()
+            .find(|p| p["id"] == location.context.0)?;
+        let page_index = profile["pages"]
+            .as_array()?
+            .iter()
+            .position(|p| p["id"] == location.context.1)?;
+        let source = if location.pinned {
+            &mut profile["pinned"]
+        } else {
+            &mut profile["pages"][page_index]
+        };
+        let (group, key) = location.address.location();
+        let mut slot = match (location.address, location.layer) {
+            (ControlAddress::Dial { index, .. }, Some(layer)) => source["dial_stacks"]
+                .get_mut(index.to_string())?["layers"]
+                .get_mut(layer)?
+                .get_mut(key.split_once(':')?.1)?,
+            _ => source[group].get_mut(key)?,
+        };
+        for index in &location.path {
+            slot = slot["steps"].get_mut(*index)?;
+        }
+        Some(slot)
+    }
+
     pub fn dial_has_stack(&self, index: u8) -> bool {
         let page = self.current_page();
         let source = if has_dial(page, index) {
@@ -978,43 +1135,27 @@ impl Workspace {
         field: &str,
         value: Value,
     ) -> bool {
-        let binding = self.binding(address);
-        let existing = if field == "settings" {
-            binding.settings()
-        } else {
-            binding.resources()
-        };
-        if binding.kind != "plugin"
-            || binding.value != action
-            || !value.is_object()
-            || existing == value
-        {
+        let location = self.binding_location(address);
+        self.set_plugin_field_at(&location, action, field, value)
+    }
+
+    pub fn set_plugin_field_at(
+        &mut self,
+        location: &BindingLocation,
+        action: &str,
+        field: &str,
+        value: Value,
+    ) -> bool {
+        if !matches!(field, "settings" | "resources") || !value.is_object() {
             return false;
         }
-        let (group, key) = address.location();
-        let pinned = match address {
-            ControlAddress::Key { .. } => self.current_page()[group].get(&key).is_none(),
-            ControlAddress::Dial { index, .. } => !has_dial(self.current_page(), index),
+        let Some(binding) = self.binding_at_mut(location) else {
+            return false;
         };
-        let profile = &mut self.data["profiles"][self.profile];
-        let source = if pinned {
-            &mut profile["pinned"]
-        } else {
-            &mut profile["pages"][self.page]
-        };
-        if let ControlAddress::Dial { index, direction } = address
-            && let Some(stack) = source["dial_stacks"].get_mut(index.to_string())
-        {
-            let selected = stack["selected"].as_u64().unwrap_or(0) as usize;
-            let mode = match direction {
-                DialDirection::Press => "press",
-                DialDirection::Clockwise => "cw",
-                DialDirection::Counterclockwise => "ccw",
-            };
-            stack["layers"][selected][mode][field] = value;
-        } else {
-            source[group][key][field] = value;
+        if binding["kind"] != "plugin" || binding["value"] != action || binding[field] == value {
+            return false;
         }
+        binding[field] = value;
         true
     }
 
@@ -1028,48 +1169,30 @@ impl Workspace {
         key: &str,
         value: Value,
     ) -> bool {
-        let Some(profile) = self.data["profiles"]
-            .as_array_mut()
-            .and_then(|profiles| profiles.iter_mut().find(|p| p["id"] == context.0))
-        else {
+        let Some(profile) = self.profiles().iter().find(|p| p["id"] == context.0) else {
             return false;
         };
-        let Some(page_index) = profile["pages"]
+        let Some(page) = profile["pages"]
             .as_array()
-            .and_then(|pages| pages.iter().position(|p| p["id"] == context.1))
+            .and_then(|pages| pages.iter().find(|p| p["id"] == context.1))
         else {
             return false;
         };
-        let (group, locator) = address.location();
-        let page = &profile["pages"][page_index];
-        let pinned = match address {
-            ControlAddress::Key { .. } => page[group].get(&locator).is_none(),
-            ControlAddress::Dial { index, .. } => !has_dial(page, index),
-        };
-        let source = if pinned {
-            &mut profile["pinned"]
-        } else {
-            &mut profile["pages"][page_index]
-        };
-        let mut slot = match address {
-            ControlAddress::Dial { index, .. }
-                if source["dial_stacks"].get(index.to_string()).is_some() =>
-            {
-                let stack = &mut source["dial_stacks"][index.to_string()];
-                let selected = stack["selected"].as_u64().unwrap_or(0) as usize;
-                stack["layers"].get_mut(selected).and_then(|layer| {
-                    layer.get_mut(locator.split_once(':').expect("dial locator").1)
-                })
-            }
-            _ => source[group].get_mut(&locator),
-        };
-        for index in steps {
-            slot = slot.and_then(|binding| binding["steps"].get_mut(*index));
-        }
-        let Some(binding) = slot else {
+        let mut location = Self::location_in(profile, page, address);
+        location.path = steps.to_vec();
+        self.update_macro_state_at(&location, expected, key, value)
+    }
+    pub fn update_macro_state_at(
+        &mut self,
+        location: &BindingLocation,
+        expected: &BindingEditor,
+        key: &str,
+        value: Value,
+    ) -> bool {
+        let Some(binding) = self.binding_at_mut(location) else {
             return false;
         };
-        if &BindingEditor::from_data(binding.clone()) != expected {
+        if !BindingEditor::from_data(binding.clone()).same_action_tree(expected) {
             return false;
         }
         if !binding["settings"].is_object() {

@@ -314,3 +314,60 @@ fn runtime_macro_state_updates_nested_pinned_binding_after_navigation() {
         Some(&json!(1))
     );
 }
+
+#[test]
+fn nested_sdk_updates_keep_the_original_page_and_dial_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    let mut data = fixture();
+    let action = json!({"kind":"plugin","value":"dev.test.key","settings":{"old":true}});
+    data["profiles"][0]["pages"][0]["dial_stacks"]["0"]["layers"][1]["press"] =
+        json!({"kind":"sequence","steps":[action.clone(),action.clone()]});
+    data["profiles"][0]["pinned"]["keys"]["0,0"] =
+        json!({"kind":"key_gestures","steps":[action.clone()]});
+    fs::write(&path, data.to_string()).unwrap();
+    let mut workspace = Workspace::open(path.clone()).unwrap();
+    let dial = ControlAddress::Dial {
+        index: 0,
+        direction: DialDirection::Press,
+    };
+    let original = workspace.binding_location(dial);
+    let pinned = workspace
+        .binding_location(ControlAddress::Key { column: 0, row: 0 })
+        .child(0);
+    assert_eq!(original.layer, Some(1));
+    assert!(pinned.pinned);
+    workspace.create_page("Other").unwrap();
+    assert!(workspace.set_plugin_field_at(
+        &original.child(1),
+        "dev.test.key",
+        "settings",
+        json!({"changed":true})
+    ));
+    assert!(workspace.set_plugin_field_at(
+        &pinned,
+        "dev.test.key",
+        "resources",
+        json!({"attachment":"file.png"})
+    ));
+    assert!(!workspace.set_plugin_field_at(
+        &original.child(0),
+        "wrong.action",
+        "settings",
+        json!({})
+    ));
+    assert_eq!(
+        workspace.binding_at(&original.child(0)).unwrap().settings(),
+        json!({"old":true})
+    );
+    assert_eq!(
+        workspace.binding_at(&original.child(1)).unwrap().settings(),
+        json!({"changed":true})
+    );
+    workspace.save().unwrap();
+    let reopened = Workspace::open(path).unwrap();
+    assert_eq!(
+        reopened.binding_at(&pinned).unwrap().resources(),
+        json!({"attachment":"file.png"})
+    );
+}

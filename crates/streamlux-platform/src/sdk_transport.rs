@@ -33,7 +33,7 @@ pub enum Event {
 }
 enum Command {
     Sync(View),
-    Packet(Value, Instant),
+    Packets(Vec<Value>, Instant),
 }
 pub struct Runtime {
     commands: mpsc::SyncSender<Command>,
@@ -80,8 +80,11 @@ impl Runtime {
             .map_err(|_| "Plugin command queue is full or disconnected".into())
     }
     pub fn send(&self, packet: Value) -> Result<()> {
+        self.send_packets(vec![packet])
+    }
+    pub fn send_packets(&self, packets: Vec<Value>) -> Result<()> {
         self.commands
-            .try_send(Command::Packet(packet, Instant::now()))
+            .try_send(Command::Packets(packets, Instant::now()))
             .map_err(|_| "Plugin command queue is full or disconnected".into())
     }
     pub fn running(&self) -> bool {
@@ -306,12 +309,15 @@ fn run(
                     desired = view;
                     pending.retain(|(packet, _)| packet_allowed(&desired, packet));
                 }
-                Command::Packet(packet, at)
-                    if pending.len() < 32 && packet_allowed(&desired, &packet) =>
+                Command::Packets(packets, at)
+                    if pending.len() + packets.len() <= 32
+                        && packets
+                            .iter()
+                            .all(|packet| packet_allowed(&desired, packet)) =>
                 {
-                    pending.push_back((packet, at))
+                    pending.extend(packets.into_iter().map(|packet| (packet, at)));
                 }
-                Command::Packet(_, _) => {}
+                Command::Packets(_, _) => {}
             }
         }
         if let Some(socket) = accept_registration(&listener, &token)? {
@@ -339,8 +345,10 @@ fn run(
         for command in commands.try_iter().take(128) {
             match command {
                 Command::Sync(view) => apply_view(&mut socket, &mut announced, view, &mut pressed)?,
-                Command::Packet(packet, _) => {
-                    send_packet(&mut socket, &announced, &packet, &mut pressed)?
+                Command::Packets(packets, _) => {
+                    for packet in packets {
+                        send_packet(&mut socket, &announced, &packet, &mut pressed)?;
+                    }
                 }
             }
         }

@@ -9,7 +9,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use streamlux_core::{BindingEditor, ControlAddress, DialDirection};
+use streamlux_core::{BindingEditor, BindingLocation, ControlAddress, DialDirection};
 
 pub type Context = (String, String);
 const MAX_STEPS: usize = 32;
@@ -49,19 +49,12 @@ pub fn is_container(kind: &str) -> bool {
 }
 
 pub struct Origin {
-    pub context: Context,
-    pub address: ControlAddress,
-    pub path: Vec<usize>,
+    pub location: BindingLocation,
     pub binding: BindingEditor,
 }
 impl Origin {
-    pub fn root(context: Context, address: ControlAddress, binding: BindingEditor) -> Self {
-        Self {
-            context,
-            address,
-            path: Vec::new(),
-            binding,
-        }
+    pub fn root(location: BindingLocation, binding: BindingEditor) -> Self {
+        Self { location, binding }
     }
 }
 struct Run {
@@ -69,7 +62,7 @@ struct Run {
     origin: Origin,
     context: Context,
     name: String,
-    steps: VecDeque<BindingEditor>,
+    steps: VecDeque<(BindingLocation, BindingEditor)>,
     direction: DialDirection,
     ticks: i32,
     position: usize,
@@ -86,6 +79,7 @@ pub enum Event {
     Dispatch {
         id: u64,
         context: Context,
+        location: BindingLocation,
         binding: BindingEditor,
         direction: DialDirection,
         ticks: i32,
@@ -114,7 +108,7 @@ impl Runner {
         if self
             .runs
             .iter()
-            .any(|run| run.origin.address == origin.address)
+            .any(|run| run.origin.location.address == origin.location.address)
         {
             return Err("This control already has a running sequence".into());
         }
@@ -122,7 +116,12 @@ impl Runner {
             return Err("Too many concurrent sequences".into());
         }
         let binding = &origin.binding;
-        let mut steps = binding.steps();
+        let mut steps: Vec<_> = binding
+            .steps()
+            .into_iter()
+            .enumerate()
+            .map(|(index, binding)| (origin.location.child(index), binding))
+            .collect();
         if steps.is_empty() || steps.len() > MAX_STEPS {
             return Err("Assign between one and 32 actions".into());
         }
@@ -145,7 +144,13 @@ impl Runner {
                 let index = usize::from(
                     binding.setting("sequence_next").and_then(Value::as_u64) == Some(1),
                 );
-                steps = steps[index].steps();
+                let (location, branch) = steps.remove(index);
+                steps = branch
+                    .steps()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, binding)| (location.child(index), binding))
+                    .collect();
                 state = Some(("sequence_next", json!(1 - index)));
             }
             "random_action" => {
@@ -168,7 +173,7 @@ impl Runner {
         if steps.is_empty() || steps.len() > MAX_STEPS {
             return Err("Assign between one and 32 actions to the active branch".into());
         }
-        if steps.iter().any(|step| {
+        if steps.iter().any(|(_, step)| {
             step.kind == "empty" || is_container(&step.kind) || step.kind == "key_gestures"
         }) {
             return Err("Assign each sequence step; nested sequences and gestures require a separate control".into());
@@ -187,7 +192,7 @@ impl Runner {
         self.next = self.next.wrapping_add(1);
         self.runs.push(Run {
             id: self.next,
-            context: origin.context.clone(),
+            context: origin.location.context.clone(),
             origin,
             name: name.clone(),
             total: steps.len(),
@@ -201,18 +206,23 @@ impl Runner {
         });
         Ok(format!("{name} started"))
     }
+    pub fn origins(&self) -> impl Iterator<Item = &Origin> {
+        self.runs.iter().map(|run| &run.origin)
+    }
     pub fn active(&self) -> bool {
         !self.runs.is_empty()
     }
     pub fn progress(&self, context: &Context, address: ControlAddress) -> Option<(usize, usize)> {
         self.runs
             .iter()
-            .find(|run| run.origin.context == *context && run.origin.address == address)
+            .find(|run| {
+                run.origin.location.context == *context && run.origin.location.address == address
+            })
             .map(|run| (run.position, run.total))
     }
     pub fn cancel_key(&mut self, address: ControlAddress) {
         self.runs.retain(|run| {
-            if run.origin.address == address {
+            if run.origin.location.address == address {
                 run.live.store(false, Ordering::Release);
                 false
             } else {
@@ -267,7 +277,7 @@ impl Runner {
                 retained.push(run);
                 continue;
             }
-            let Some(binding) = run.steps.pop_front() else {
+            let Some((location, binding)) = run.steps.pop_front() else {
                 run.live.store(false, Ordering::Release);
                 events.push(Event::Finished {
                     origin: run.origin,
@@ -294,6 +304,7 @@ impl Runner {
                 events.push(Event::Dispatch {
                     id: run.id,
                     context: run.context.clone(),
+                    location,
                     binding,
                     direction: run.direction,
                     ticks: run.ticks,
@@ -328,7 +339,14 @@ struct Pending {
     binding: BindingEditor,
     phase: Phase,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Tap,
+    Down,
+    Up,
+}
 pub struct Fired {
+    pub delivery: Delivery,
     pub address: ControlAddress,
     pub context: Context,
     pub source: BindingEditor,
@@ -349,6 +367,7 @@ impl Gestures {
     }
     fn fired(pending: &Pending, index: usize) -> Option<Fired> {
         Some(Fired {
+            delivery: Delivery::Tap,
             address: pending.address,
             context: pending.context.clone(),
             source: pending.binding.clone(),
@@ -379,7 +398,8 @@ impl Gestures {
         now: Instant,
     ) -> Vec<Fired> {
         self.pending.retain(|pending| {
-            pending.context == context && (pending.address != address || pending.binding == binding)
+            pending.context == context
+                && (pending.address != address || pending.binding.same_action_tree(&binding))
         });
         let mut fired = self.tick(&context, now);
         let position = self
@@ -403,7 +423,13 @@ impl Gestures {
             let pending = &mut self.pending[position];
             match pending.phase {
                 Phase::Held => {
-                    self.pending.remove(position);
+                    let pending = self.pending.remove(position);
+                    if let Some(mut action) = Self::fired(&pending, 2)
+                        && action.binding.kind == "plugin"
+                    {
+                        action.delivery = Delivery::Up;
+                        fired.push(action);
+                    }
                 }
                 Phase::Second(_) => {
                     let pending = self.pending.remove(position);
@@ -434,7 +460,12 @@ impl Gestures {
                     if now.saturating_duration_since(start) >= HOLD
                         && Self::slot(&pending.binding, 2).is_some() =>
                 {
-                    fired.extend(Self::fired(&pending, 2));
+                    if let Some(mut action) = Self::fired(&pending, 2) {
+                        if action.binding.kind == "plugin" {
+                            action.delivery = Delivery::Down;
+                        }
+                        fired.push(action);
+                    }
                     pending.phase = Phase::Held;
                 }
                 Phase::Between(deadline) if now >= deadline => {
@@ -465,7 +496,16 @@ mod tests {
     fn root(kind: &str, steps: Vec<BindingEditor>) -> Origin {
         let mut b = action(kind, "");
         b.replace_steps(steps);
-        Origin::root(context(), address(), b)
+        Origin::root(
+            BindingLocation {
+                context: context(),
+                address: address(),
+                pinned: false,
+                layer: None,
+                path: Vec::new(),
+            },
+            b,
+        )
     }
     fn dispatch(events: Vec<Event>) -> (BindingEditor, Reply) {
         let mut events = events.into_iter();

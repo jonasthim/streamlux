@@ -5,7 +5,8 @@ mod workspace;
 pub use profile_import::import_profile;
 
 pub use workspace::{
-    BindingEditor, ControlAddress, DeckLayout, DialDirection, Workspace, WorkspaceError,
+    BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, Workspace,
+    WorkspaceError,
 };
 
 mod backup;

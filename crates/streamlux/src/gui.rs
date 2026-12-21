@@ -28,7 +28,9 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection, Workspace};
+use streamlux_core::{
+    BindingEditor, BindingLocation, ControlAddress, DeckLayout, DialDirection, Workspace,
+};
 use streamlux_platform::{
     DeckInfo, DeviceManager,
     applications::Catalog,
@@ -201,6 +203,7 @@ struct Editor {
     keyboard: keyboard_worker::Worker,
     keyboard_enabled: bool,
     macros: MacroRunner,
+    pending_sdk_steps: Vec<PendingSdkStep>,
     gestures: Gestures,
     held_gesture: Vec<(ControlAddress, Instant, BindingEditor)>,
     held_power: Vec<PowerHold>,
@@ -211,6 +214,12 @@ struct Editor {
     app_catalog: Catalog,
     running_apps: BTreeSet<String>,
     app_search: String,
+}
+struct PendingSdkStep {
+    location: BindingLocation,
+    action: String,
+    reply: MacroReply,
+    deadline: Instant,
 }
 impl Editor {
     fn new(path: PathBuf, preview: bool) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -292,6 +301,7 @@ impl Editor {
             keyboard: keyboard_worker::Worker::start(),
             keyboard_enabled: false,
             macros: MacroRunner::default(),
+            pending_sdk_steps: Vec::new(),
             gestures: Gestures::default(),
             held_gesture: Vec::new(),
             held_power: Vec::new(),
@@ -1459,13 +1469,13 @@ impl Editor {
                 for column in 0..layout.columns {
                     let address = ControlAddress::Key { column, row };
                     let binding = self.effective_binding(address);
-                    if binding.kind == "plugin" {
-                        desired.push(SdkDesired {
-                            address,
-                            binding,
-                            controller: SdkController::Keypad,
-                        });
-                    }
+                    SdkDesired::collect(
+                        self.workspace.binding_location(address),
+                        binding,
+                        SdkController::Keypad,
+                        false,
+                        &mut desired,
+                    );
                 }
             }
             for index in 0..layout.dials {
@@ -1476,9 +1486,6 @@ impl Editor {
                 ] {
                     let address = ControlAddress::Dial { index, direction };
                     let binding = self.effective_binding(address);
-                    if binding.kind != "plugin" {
-                        continue;
-                    }
                     let keypad = binding.plugin_keypad()
                         || direction != DialDirection::Press
                         || self
@@ -1488,15 +1495,34 @@ impl Editor {
                             .is_some_and(|(_, action)| {
                                 !action.supports("Encoder") && action.supports("Keypad")
                             });
-                    desired.push(SdkDesired {
-                        address,
+                    SdkDesired::collect(
+                        self.workspace.binding_location(address),
                         binding,
-                        controller: if keypad {
+                        if keypad {
                             SdkController::Keypad
                         } else {
                             SdkController::Encoder
                         },
-                    });
+                        false,
+                        &mut desired,
+                    );
+                }
+            }
+        }
+        if active {
+            // Sequences that navigate to another page keep their original SDK contexts
+            // until the last step completes. Read current plugin-owned settings from disk state.
+            for origin in self.macros.origins() {
+                if let Some(binding) = self.workspace.binding_at(&origin.location)
+                    && binding.same_action_tree(&origin.binding)
+                {
+                    SdkDesired::collect(
+                        origin.location.clone(),
+                        binding,
+                        SdkController::Keypad,
+                        true,
+                        &mut desired,
+                    );
                 }
             }
         }
@@ -1513,7 +1539,7 @@ impl Editor {
             })
             .collect();
         self.sdk.set_globals(globals);
-        if let Err(error) = self.sdk.sync(self.deck_context(), device, desired) {
+        if let Err(error) = self.sdk.sync(device, desired) {
             self.status = error;
         }
     }
@@ -1559,20 +1585,39 @@ impl Editor {
         for update in updates {
             match update {
                 SdkUpdate::Settings {
-                    scope,
-                    address,
+                    location,
                     action,
                     settings,
-                } if scope == self.deck_context() && self.rack.is_none() => {
-                    if self
-                        .workspace
-                        .set_plugin_settings(address, &action, settings.clone())
-                    {
-                        if address == self.selected
-                            && self.binding.kind == "plugin"
-                            && self.binding.value == action
+                    previous,
+                } => {
+                    if previous.is_some_and(|previous| {
+                        self.workspace
+                            .binding_at(&location)
+                            .is_none_or(|binding| binding.settings() != previous)
+                    }) {
+                        continue;
+                    }
+                    let updated = self.workspace.set_plugin_field_at(
+                        &location,
+                        &action,
+                        "settings",
+                        settings.clone(),
+                    );
+                    if updated {
+                        if self.rack.is_none()
+                            && self.workspace.binding_location(self.selected)
+                                == (BindingLocation {
+                                    path: Vec::new(),
+                                    ..location.clone()
+                                })
+                            && self.binding.update_plugin_child(
+                                &location.path,
+                                &action,
+                                "settings",
+                                settings,
+                            )
+                            && location.path.is_empty()
                         {
-                            self.binding.replace_settings(settings);
                             self.plugin_settings_text =
                                 serde_json::to_string_pretty(&self.binding.settings())
                                     .unwrap_or_default();
@@ -1580,27 +1625,43 @@ impl Editor {
                         save = true;
                     }
                 }
-                SdkUpdate::Settings { .. } => {}
                 SdkUpdate::Resources {
-                    scope,
-                    address,
+                    location,
                     action,
                     resources,
-                } if scope == self.deck_context() && self.rack.is_none() => {
-                    if self
-                        .workspace
-                        .set_plugin_resources(address, &action, resources.clone())
-                    {
-                        if address == self.selected
-                            && self.binding.kind == "plugin"
-                            && self.binding.value == action
+                    previous,
+                } => {
+                    if previous.is_some_and(|previous| {
+                        self.workspace
+                            .binding_at(&location)
+                            .is_none_or(|binding| binding.resources() != previous)
+                    }) {
+                        continue;
+                    }
+                    let updated = self.workspace.set_plugin_field_at(
+                        &location,
+                        &action,
+                        "resources",
+                        resources.clone(),
+                    );
+                    if updated {
+                        if self.rack.is_none()
+                            && self.workspace.binding_location(self.selected)
+                                == (BindingLocation {
+                                    path: Vec::new(),
+                                    ..location.clone()
+                                })
                         {
-                            self.binding.replace_resources(resources);
+                            self.binding.update_plugin_child(
+                                &location.path,
+                                &action,
+                                "resources",
+                                resources,
+                            );
                         }
                         save = true;
                     }
                 }
-                SdkUpdate::Resources { .. } => {}
                 SdkUpdate::Globals { plugin, settings } => {
                     save |= self.workspace.set_plugin_globals(&plugin, settings)
                 }
@@ -1782,7 +1843,7 @@ impl Editor {
         ticks: i32,
     ) {
         if macro_runner::is_container(&binding.kind) {
-            let origin = MacroOrigin::root(self.deck_context(), address, binding);
+            let origin = MacroOrigin::root(self.workspace.binding_location(address), binding);
             self.status = self
                 .macros
                 .start(origin, direction, ticks, Instant::now())
@@ -1931,18 +1992,22 @@ impl Editor {
             return;
         };
         if macro_runner::is_container(&binding.kind) {
-            let origin = MacroOrigin {
-                context: self.deck_context(),
-                address,
-                path: vec![index],
+            let origin = MacroOrigin::root(
+                self.workspace.binding_location(address).child(index),
                 binding,
-            };
+            );
             self.status = self
                 .macros
                 .start(origin, DialDirection::Press, 1, Instant::now())
                 .unwrap_or_else(|error| error);
         } else if binding.kind == "plugin" {
-            self.status = "Nested SDK gesture delivery is not available yet".into();
+            self.sync_sdk();
+            let location = self.workspace.binding_location(address).child(index);
+            self.status = self
+                .sdk
+                .nested_tap(&location, &binding.value)
+                .map(|_| "Plugin gesture delivered".into())
+                .unwrap_or_else(|error| error);
         } else {
             self.run_binding_at(address, binding, DialDirection::Press, 1);
         }
@@ -1950,15 +2015,34 @@ impl Editor {
     fn fire_gestures(&mut self, events: Vec<macro_runner::Fired>) {
         for event in events {
             if event.context == self.deck_context()
-                && event.source == self.effective_binding(event.address)
+                && event
+                    .source
+                    .same_action_tree(&self.effective_binding(event.address))
             {
                 debug_assert_eq!(event.source.steps().get(event.index), Some(&event.binding));
-                self.run_gesture_slot(event.address, event.source, event.index);
+                if event.binding.kind == "plugin" && event.delivery != macro_runner::Delivery::Tap {
+                    let location = self
+                        .workspace
+                        .binding_location(event.address)
+                        .child(event.index);
+                    self.sync_sdk();
+                    if let Err(error) = self.sdk.nested_press(
+                        &location,
+                        &event.binding.value,
+                        event.delivery == macro_runner::Delivery::Down,
+                    ) {
+                        self.status = error;
+                    }
+                } else {
+                    self.run_gesture_slot(event.address, event.source, event.index);
+                }
             }
         }
     }
     fn cancel_macros(&mut self) {
         self.macros.cancel();
+        self.pending_sdk_steps.clear();
+        self.sdk.release_gestures(None);
         self.gestures.cancel();
     }
     fn macro_step(
@@ -2057,6 +2141,7 @@ impl Editor {
                 macro_runner::Event::Dispatch {
                     id,
                     context,
+                    location,
                     binding,
                     direction,
                     ticks,
@@ -2066,7 +2151,16 @@ impl Editor {
                         reply.finish(Err("Control context changed".into()));
                         continue;
                     }
-                    self.macro_step(binding, direction, ticks, reply);
+                    if binding.kind == "plugin" {
+                        self.pending_sdk_steps.push(PendingSdkStep {
+                            location,
+                            action: binding.value,
+                            reply,
+                            deadline: now + Duration::from_secs(8),
+                        });
+                    } else {
+                        self.macro_step(binding, direction, ticks, reply);
+                    }
                     self.macros.adopt_context(id, self.deck_context());
                 }
                 macro_runner::Event::Finished {
@@ -2075,10 +2169,8 @@ impl Editor {
                     message,
                 } => {
                     if let Some((key, value)) = state
-                        && self.workspace.update_macro_state(
-                            &origin.context,
-                            origin.address,
-                            &origin.path,
+                        && self.workspace.update_macro_state_at(
+                            &origin.location,
                             &origin.binding,
                             key,
                             value,
@@ -2094,6 +2186,30 @@ impl Editor {
                 }
                 macro_runner::Event::Status(message) => self.status = message,
             }
+        }
+        if !self.pending_sdk_steps.is_empty() {
+            self.sync_sdk();
+            let mut retained = Vec::new();
+            for step in self.pending_sdk_steps.drain(..) {
+                if !step.reply.active() {
+                    continue;
+                }
+                match self.sdk.nested_ready(&step.location, &step.action) {
+                    Ok(true) => {
+                        step.reply.finish(
+                            self.sdk
+                                .nested_tap(&step.location, &step.action)
+                                .map(|_| "Plugin action delivered".into()),
+                        );
+                    }
+                    Ok(false) if now < step.deadline => retained.push(step),
+                    Ok(false) => step
+                        .reply
+                        .finish(Err("Plugin did not register in time".into())),
+                    Err(error) => step.reply.finish(Err(error)),
+                }
+            }
+            self.pending_sdk_steps = retained;
         }
         if changed {
             self.send_frame();
@@ -2256,6 +2372,10 @@ impl Editor {
                     return;
                 }
                 if held {
+                    self.sdk.release_gestures(Some(ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press,
+                    }));
                     self.gestures.cancel_key(ControlAddress::Dial {
                         index,
                         direction: DialDirection::Press,
@@ -3653,7 +3773,36 @@ impl Editor {
         } else if macro_runner::is_container(&self.binding.kind)
             || self.binding.kind == "key_gestures"
         {
-            crate::macro_editor::edit(ui, &mut self.binding, &self.app_catalog, &self.workspace);
+            if let Some(path) = crate::macro_editor::edit(
+                ui,
+                &mut self.binding,
+                &self.app_catalog,
+                &self.workspace,
+                &self.sdk.catalog,
+            ) {
+                let mut location = self.workspace.binding_location(self.selected);
+                location.path = path;
+                if !self
+                    .binding
+                    .same_action_tree(&self.workspace.binding(self.selected))
+                {
+                    self.status = "Apply the action tree before opening plugin settings".into();
+                } else {
+                    self.status = match self.sdk.open_inspector_at(&location) {
+                        Ok(url) => match sdk_host::open_browser(&serde_json::json!({"url":url})) {
+                            Ok(()) => "Property inspector opened in browser".into(),
+                            Err(error) => {
+                                self.sdk.close_inspector();
+                                error
+                            }
+                        },
+                        Err(error) => error,
+                    };
+                }
+            }
+            if self.sdk.inspector_open() && ui.button("Close inspector").clicked() {
+                self.sdk.close_inspector();
+            }
             if self.binding.kind == "key_gestures" {
                 ui.horizontal(|ui| {
                     for (index, label) in ["Try press", "Try double press", "Try hold"]
@@ -3931,6 +4080,7 @@ impl Editor {
                 match result {
                     Ok(()) => {
                         self.macros.cancel_key(self.selected);
+                        self.sdk.release_gestures(Some(self.selected));
                         self.gestures.cancel_key(self.selected);
                         self.status = "Binding applied".into();
                         self.sync_inline_controls();
@@ -4603,5 +4753,186 @@ mod macro_integration_tests {
         assert_eq!(editor.workspace.brightness(), 65);
         editor.press_event(key(2), false);
         assert_eq!(editor.workspace.brightness(), 65);
+    }
+    #[test]
+    #[ignore = "requires Node.js 22+ and an isolated desktop session"]
+    fn private_virtual_editor_nested_sdk_contexts() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace.json");
+        let plugin = temp.path().join("plugins/dev.streamlux.nested.sdPlugin");
+        fs::create_dir_all(&plugin).unwrap();
+        let action = "dev.streamlux.nested.key";
+        let denied = "dev.streamlux.nested.denied";
+        fs::write(plugin.join("manifest.json"), json!({
+            "UUID":"dev.streamlux.nested","CodePath":"plugin.mjs","Nodejs":{"Version":"22"},
+            "Actions":[{"UUID":action,"Name":"Nested","States":[{},{}]},
+                {"UUID":denied,"Name":"Denied","SupportedInMultiActions":false,"SupportedInKeyLogicActions":false}]
+        }).to_string()).unwrap();
+        fs::write(plugin.join("plugin.mjs"), r#"
+import {appendFileSync} from 'node:fs';
+const arg = key => process.argv[process.argv.indexOf(key)+1];
+const socket = new WebSocket('ws://127.0.0.1:'+arg('-port'));
+const send = body => socket.send(JSON.stringify(body));
+socket.addEventListener('open',()=>send({event:arg('-registerEvent'),uuid:arg('-pluginUUID')}));
+socket.addEventListener('message',ev=>{
+  const body=JSON.parse(ev.data);
+  appendFileSync(new URL('events.jsonl',import.meta.url),JSON.stringify(body)+'\n');
+  if (body.event==='keyDown') {
+    send({event:'setSettings',context:body.context,payload:{...body.payload.settings,pressed:true}});
+  }
+});
+"#).unwrap();
+        let step = |name| json!({"kind":"plugin","value":action,"settings":{"name":name}});
+        let mut second = step("after");
+        second["multi_state"] = json!(1);
+        let data = json!({"version":1,"profile_id":"p","brightness":70,"undo":[],"redo":[],
+        "profiles":[{"id":"p","name":"Fixture","page_id":"home","pages":[
+            {"id":"home","name":"Home","keys":{
+                "0,0":{"kind":"sequence_switch","settings":{"sequence_next":0},"steps":[
+                    {"kind":"sequence","steps":[step("before"),{"kind":"page","value":"other"},second]},
+                    {"kind":"sequence","steps":[step("alternate")]}]},
+                "1,0":{"kind":"key_gestures","steps":[step("press"),step("double"),step("hold")]},
+                "2,0":{"kind":"sequence","steps":[{"kind":"plugin","value":denied}]},
+                "3,0":{"kind":"key_gestures","steps":[{"kind":"plugin","value":denied}]}
+            },"dials":{}},
+            {"id":"other","name":"Other","keys":{},"dials":{}}
+        ]}]});
+        fs::write(&path, data.to_string()).unwrap();
+        let mut editor = Editor::new(path.clone(), true).unwrap();
+        let ctx = egui::Context::default();
+        let key = |column| ControlAddress::Key { column, row: 0 };
+        let read = || {
+            fs::read_to_string(plugin.join("events.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let pump = |editor: &mut Editor, condition: &dyn Fn(&Editor) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                editor.poll_sdk(&ctx);
+                editor.poll_macros(&ctx);
+                if condition(editor) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("fixture timed out: {} {:?}", editor.status, read());
+        };
+        editor.sync_sdk();
+        pump(&mut editor, &|_| {
+            read().iter().filter(|e| e["event"] == "willAppear").count() == 6
+        });
+        let appearances = read()
+            .into_iter()
+            .filter(|e| e["event"] == "willAppear")
+            .collect::<Vec<_>>();
+        assert!(appearances.iter().all(|e| e["action"] == action));
+        let contexts: BTreeSet<_> = appearances
+            .iter()
+            .map(|e| e["context"].as_str().unwrap())
+            .collect();
+        assert_eq!(contexts.len(), 6);
+        editor.press_event(key(1), true);
+        editor.press_event(key(1), false);
+        editor.press_event(key(1), true);
+        editor.press_event(key(1), false);
+        pump(&mut editor, &|_| {
+            read()
+                .iter()
+                .any(|e| e["event"] == "keyUp" && e["payload"]["settings"]["name"] == "double")
+        });
+        editor.press_event(key(1), true);
+        thread::sleep(Duration::from_millis(560));
+        pump(&mut editor, &|_| {
+            read()
+                .iter()
+                .any(|e| e["event"] == "keyDown" && e["payload"]["settings"]["name"] == "hold")
+        });
+        assert!(
+            !read()
+                .iter()
+                .any(|e| e["event"] == "keyUp" && e["payload"]["settings"]["name"] == "hold")
+        );
+        editor.press_event(key(1), false);
+        pump(&mut editor, &|_| {
+            read()
+                .iter()
+                .any(|e| e["event"] == "keyUp" && e["payload"]["settings"]["name"] == "hold")
+        });
+        editor.run_control(key(2), 1);
+        pump(&mut editor, &|editor| !editor.macros.active());
+        assert!(editor.status.contains("unsupported"));
+        let origin = editor.workspace.binding_location(key(0));
+        editor.run_control(key(0), 1);
+        pump(&mut editor, &|editor| {
+            !editor.macros.active()
+                && editor
+                    .workspace
+                    .binding_at(&origin.child(0).child(2))
+                    .unwrap()
+                    .setting("pressed")
+                    == Some(&json!(true))
+        });
+        assert_eq!(editor.workspace.page_name(), "Other");
+        assert_eq!(
+            editor
+                .workspace
+                .binding_at(&origin)
+                .unwrap()
+                .setting("sequence_next"),
+            Some(&json!(1))
+        );
+        assert_eq!(
+            editor
+                .workspace
+                .binding_at(&origin.child(0).child(0))
+                .unwrap()
+                .setting("pressed"),
+            Some(&json!(true))
+        );
+        let events = read();
+        for name in ["before", "after"] {
+            let down = events
+                .iter()
+                .find(|e| e["event"] == "keyDown" && e["payload"]["settings"]["name"] == name)
+                .unwrap();
+            let up = events
+                .iter()
+                .find(|e| e["event"] == "keyUp" && e["context"] == down["context"])
+                .unwrap();
+            assert_eq!(down["payload"]["isInMultiAction"], true);
+            assert!(down["payload"].get("coordinates").is_none());
+            assert_eq!(
+                down["payload"]["userDesiredState"],
+                if name == "after" { 1 } else { 0 }
+            );
+            assert_eq!(
+                down["payload"]["userDesiredState"],
+                up["payload"]["userDesiredState"]
+            );
+            assert_eq!(
+                appearances
+                    .iter()
+                    .find(|e| e["payload"]["settings"]["name"] == name)
+                    .unwrap()["context"],
+                down["context"]
+            );
+        }
+        let hold = events
+            .iter()
+            .find(|e| e["event"] == "keyDown" && e["payload"]["settings"]["name"] == "hold")
+            .unwrap();
+        assert_eq!(hold["payload"]["isInMultiAction"], false);
+        assert_eq!(hold["payload"]["coordinates"], json!({"column":1,"row":0}));
+        let persisted = Workspace::open(path).unwrap();
+        assert_eq!(
+            persisted
+                .binding_at(&origin.child(0).child(2))
+                .unwrap()
+                .setting("pressed"),
+            Some(&json!(true))
+        );
     }
 }
