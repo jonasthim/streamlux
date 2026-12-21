@@ -468,6 +468,7 @@ impl Session {
         let limits = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
+        crate::init_tls();
         let (socket, _) = client_tls_with_config(url.as_str(), stream, Some(limits), None)
             .map_err(|_| "Cannot open Home Assistant WebSocket")?;
         let mut session = Self {

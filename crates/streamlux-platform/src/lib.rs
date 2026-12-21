@@ -1,6 +1,7 @@
 //! Linux USB HID discovery and connections for the Streamlux wire protocol.
 pub mod application_windows;
 pub mod applications;
+pub mod artwork;
 pub mod audio;
 pub mod claude;
 pub mod claude_focus;
@@ -16,6 +17,11 @@ use streamlux_protocol::{
     OutputError, brightness_report, encoder_light_reports, keepalive_report, key_image_reports,
     window_image_reports,
 };
+
+// The TLS consumers share Rustls's process-wide provider.
+fn init_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
 
 #[derive(Debug, Clone)]
 pub struct DeckInfo {

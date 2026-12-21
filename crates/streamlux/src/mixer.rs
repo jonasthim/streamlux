@@ -1,4 +1,5 @@
 //! A temporary deck surface for the current PipeWire mixer. It never writes workspace profiles.
+use std::sync::atomic::{AtomicU64, Ordering};
 use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection};
 use streamlux_platform::audio::{AudioSnapshot, AudioTarget, DeviceKind};
 
@@ -8,7 +9,10 @@ struct Channel {
     label: String,
 }
 
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+
 pub struct Mixer {
+    pub owner: u64,
     options: BindingEditor,
     pub page: usize,
     step: u8,
@@ -22,6 +26,7 @@ impl Mixer {
             .filter(|step| (1..=25).contains(step))
             .unwrap_or(5) as u8;
         Self {
+            owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             options,
             page: 0,
             step,
@@ -144,6 +149,9 @@ impl Mixer {
             AudioTarget::Application(identity) => {
                 let mut binding = BindingEditor::new("audio_app", &channel.label, value);
                 binding.set_setting("audio_target", serde_json::json!(identity));
+                if operation == "toggle" {
+                    binding.set_setting("mixer_hold_solo", serde_json::json!(true));
+                }
                 binding
             }
             AudioTarget::OutputCycle => unreachable!(),

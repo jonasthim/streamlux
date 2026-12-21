@@ -1,6 +1,8 @@
 use crate::{
     actions::{self, ACTIONS, Outcome},
-    application_worker, audio_worker, claude_worker, ha_worker, media_worker,
+    application_worker, artwork, audio_worker, claude_worker, ha_worker,
+    media_controls::{self, Group as MediaGroup, MediaRack, Role as MediaRole, Scrub},
+    media_worker,
     mixer::Mixer,
     power_hold::Hold as PowerHold,
     rack::{
@@ -14,7 +16,7 @@ use crate::{
 use eframe::egui::{self, Color32, RichText};
 use image::{Rgb, RgbImage};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
@@ -26,7 +28,7 @@ use streamlux_platform::{
     audio::{AudioSnapshot, DeviceKind},
     claude::{Inventory as ClaudeInventory, usage as claude_usage},
     home_assistant::{ConnectionConfig, matching_room},
-    media::MediaPlayer,
+    media::{MediaPlayer, select_player},
     system::Action as SystemAction,
 };
 use streamlux_protocol::{
@@ -151,8 +153,15 @@ struct Editor {
     status_rx: mpsc::Receiver<String>,
     media: media_worker::Worker,
     media_players: Vec<MediaPlayer>,
+    media_received: Instant,
+    media_track_times: BTreeMap<String, (String, Instant)>,
+    media_scrubs: BTreeMap<String, Scrub>,
+    artwork: artwork::Cache,
+    media_preview: Option<egui::TextureHandle>,
+    media_animation_at: Instant,
     audio: audio_worker::Worker,
     audio_inventory: Option<AudioSnapshot>,
+    solo_target: Option<String>,
     rack: Option<Rack>,
     ha: ha_worker::Worker,
     ha_inventory: Option<ha_worker::Inventory>,
@@ -210,8 +219,15 @@ impl Editor {
             status_rx,
             media: media_worker::Worker::start(),
             media_players: Vec::new(),
+            media_received: Instant::now(),
+            media_track_times: BTreeMap::new(),
+            media_scrubs: BTreeMap::new(),
+            artwork: artwork::Cache::new(),
+            media_preview: None,
+            media_animation_at: Instant::now(),
             audio: audio_worker::Worker::start(),
             audio_inventory: None,
+            solo_target: None,
             rack: None,
             ha: ha_worker::Worker::start(ha_path, ha_config.clone()),
             ha_inventory: None,
@@ -269,6 +285,7 @@ impl Editor {
         {
             self.pending_room = None;
         }
+        self.media_scrubs.clear();
         self.held_gesture.clear();
         self.held_power.clear();
         self.binding = self.workspace.runtime_binding(self.selected);
@@ -281,6 +298,9 @@ impl Editor {
         if self.runtime.is_some() {
             self.runtime = None;
             self.ready = false;
+            self.rack = None;
+            self.sync_mixer_owner();
+            self.media_scrubs.clear();
             self.held_gesture.clear();
             self.held_power.clear();
             self.sync_inline_controls();
@@ -560,11 +580,27 @@ impl Editor {
                 }
                 return BindingEditor::new("claude_session_channel", "No running session", "");
             }
+            if let ControlAddress::Dial { index, direction } = address
+                && !self.workspace.dial_has_stack(index)
+            {
+                let press = self.workspace.binding(ControlAddress::Dial {
+                    index,
+                    direction: DialDirection::Press,
+                });
+                if press.kind == "media_dial"
+                    && (direction == DialDirection::Press
+                        || self.workspace.binding(address).kind == "empty")
+                {
+                    let role = MediaRole::from_binding(&press).unwrap_or(MediaRole::Track);
+                    return role.binding(&press, direction, false);
+                }
+            }
             self.workspace.runtime_binding(address)
         }
     }
     fn close_rack(&mut self) {
         self.pending_room = None;
+        self.media_scrubs.clear();
         self.held_gesture.clear();
         self.held_power.clear();
         let title = self
@@ -580,6 +616,7 @@ impl Editor {
     fn move_rack(&mut self, direction: i32) {
         let layout = self.active_layout();
         if let Some(mixer) = &mut self.rack {
+            self.media_scrubs.clear();
             self.held_gesture.clear();
             self.held_power.clear();
             mixer.move_page(
@@ -600,6 +637,317 @@ impl Editor {
         } else {
             self.select(address);
         }
+    }
+    fn click_solo(&mut self, address: ControlAddress) {
+        if self.mixer_owner() != 0
+            && let Some(binding) = Self::hold_binding(&self.effective_binding(address))
+            && binding.kind == "audio_solo"
+        {
+            self.run_binding(binding, DialDirection::Press, 1);
+        }
+    }
+    fn media_groups(&self) -> Vec<MediaGroup> {
+        let mut groups = Vec::<MediaGroup>::new();
+        for index in 0..self.active_layout().dials {
+            let binding = self.effective_binding(ControlAddress::Dial {
+                index,
+                direction: DialDirection::Press,
+            });
+            if !actions::is_media(&binding.kind) {
+                continue;
+            }
+            let Some(role) = MediaRole::from_binding(&binding) else {
+                continue;
+            };
+            let preference = media_controls::preference(&binding);
+            let group = if let Some(group) = groups
+                .iter_mut()
+                .find(|group| group.preference == preference)
+            {
+                group
+            } else {
+                groups.push(MediaGroup::new(&binding));
+                groups.last_mut().expect("new media group")
+            };
+            group.slots.push((index, role));
+        }
+        groups
+    }
+    fn cover_source(&self, binding: &BindingEditor) -> Option<&str> {
+        if binding.kind != "media_cover" || !binding.image.is_empty() {
+            return None;
+        }
+        select_player(&self.media_players, media_controls::preference(binding))?
+            .artwork
+            .as_deref()
+    }
+    fn refresh_media_artwork(&mut self, ctx: &egui::Context) -> bool {
+        let mut sources = BTreeSet::new();
+        let layout = self.active_layout();
+        for row in 0..layout.rows {
+            for column in 0..layout.columns {
+                let binding = self.effective_binding(ControlAddress::Key { column, row });
+                if let Some(source) = self.cover_source(&binding) {
+                    sources.insert(source.to_owned());
+                }
+            }
+        }
+        for group in self.media_groups() {
+            if let Some(source) = select_player(&self.media_players, &group.preference)
+                .and_then(|player| player.artwork.as_ref())
+            {
+                sources.insert(source.clone());
+            }
+        }
+        let updated = self.artwork.poll(ctx);
+        for source in sources {
+            self.artwork.request(&source);
+        }
+        updated
+    }
+    fn sync_media_tracks(&mut self, now: Instant) {
+        self.media_track_times.retain(|owner, _| {
+            self.media_players
+                .iter()
+                .any(|player| &player.owner == owner)
+        });
+        for player in &self.media_players {
+            let identity = format!("{:?} {:?} {:?}", player.track, player.title, player.artist);
+            let entry = self
+                .media_track_times
+                .entry(player.owner.clone())
+                .or_insert_with(|| (identity.clone(), now));
+            if entry.0 != identity {
+                *entry = (identity, now);
+            }
+        }
+    }
+    fn paint_media_groups(&self, strip: &mut RgbImage, cells: u8, now: Instant) {
+        if cells == 0 {
+            return;
+        }
+        let cell_width = strip.width() / u32::from(cells);
+        if cell_width == 0 {
+            return;
+        }
+        for group in self.media_groups() {
+            let Some(width) = cell_width
+                .checked_mul(group.slots.len() as u32)
+                .and_then(|width| u16::try_from(width).ok())
+            else {
+                continue;
+            };
+            let size = streamlux_protocol::PixelSize::new(width, strip.height() as u16);
+            let player = select_player(&self.media_players, &group.preference);
+            let elapsed = now.saturating_duration_since(self.media_received);
+            let scrub = player.and_then(|player| {
+                self.media_scrubs
+                    .get(&group.preference)
+                    .filter(|scrub| scrub.group == group && scrub.matches(player))
+            });
+            let position = scrub
+                .map(|scrub| scrub.target)
+                .or_else(|| player.and_then(|player| player.position_after(elapsed)));
+            let progress = player
+                .and_then(|player| player.length)
+                .filter(|length| *length > 0)
+                .and_then(|length| position.map(|pos| pos as f32 / length as f32));
+            let title = if group.title {
+                player
+                    .and_then(|player| player.title.as_deref())
+                    .unwrap_or("No track")
+            } else {
+                ""
+            };
+            let artist = if group.artist {
+                player
+                    .and_then(|player| player.artist.as_deref())
+                    .unwrap_or("")
+            } else {
+                ""
+            };
+            let cover = player
+                .and_then(|player| player.artwork.as_deref())
+                .and_then(|source| self.artwork.image(source));
+            let marquee = player
+                .and_then(|player| self.media_track_times.get(&player.owner))
+                .filter(|_| group.scroll)
+                .map(|(_, start)| now.saturating_duration_since(*start));
+            let labels: Vec<_> = group
+                .slots
+                .iter()
+                .map(|(_, role)| role.reading(player, position))
+                .collect();
+            let rendered = render::media_strip(
+                size,
+                render::MediaStrip {
+                    title,
+                    artist,
+                    cover,
+                    progress,
+                    scrubbing: scrub.is_some(),
+                    elapsed: marquee,
+                    labels: &labels,
+                },
+            );
+            for (offset, (index, _)) in group
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, (index, _))| *index < cells)
+            {
+                let portion = image::imageops::crop_imm(
+                    &rendered,
+                    offset as u32 * cell_width,
+                    0,
+                    cell_width,
+                    strip.height(),
+                )
+                .to_image();
+                image::imageops::replace(
+                    strip,
+                    &portion,
+                    i64::from(u32::from(*index) * cell_width),
+                    0,
+                );
+            }
+        }
+    }
+    fn media_scrub_control(
+        &mut self,
+        address: ControlAddress,
+        binding: &BindingEditor,
+        ticks: i32,
+    ) -> bool {
+        let ControlAddress::Dial { index, direction } = address else {
+            return false;
+        };
+        let preference = media_controls::preference(binding);
+        let Some(group) = self.media_groups().into_iter().find(|group| {
+            group.preference == preference && group.slots.iter().any(|(slot, _)| *slot == index)
+        }) else {
+            return false;
+        };
+        if direction == DialDirection::Press
+            && matches!(binding.kind.as_str(), "media_restart" | "play")
+            && self.media_scrubs.contains_key(preference)
+        {
+            self.finish_media_scrub(preference);
+            return true;
+        }
+        if binding.kind != "media_seek" || direction == DialDirection::Press {
+            return false;
+        }
+        let Some(player) = select_player(&self.media_players, preference) else {
+            return false;
+        };
+        let Ok(step) = binding.value.parse::<i32>().or_else(|_| {
+            if binding.value.trim().is_empty() {
+                Ok(5)
+            } else {
+                Err(())
+            }
+        }) else {
+            return false;
+        };
+        if step == 0 || step.unsigned_abs() > 600 {
+            return false;
+        }
+        let sign = if direction == DialDirection::Counterclockwise {
+            -1
+        } else {
+            1
+        };
+        let offset = i64::from(step)
+            .saturating_mul(i64::from(ticks))
+            .saturating_mul(sign * 1_000_000);
+        let now = Instant::now();
+        if let Some(scrub) = Scrub::update(
+            self.media_scrubs.get(preference),
+            group,
+            player,
+            offset,
+            now.saturating_duration_since(self.media_received),
+            now,
+        ) {
+            self.media_scrubs.insert(preference.into(), scrub);
+            self.status = "Seeking…".into();
+            self.media_animation_at = now;
+            self.send_frame();
+            true
+        } else {
+            false
+        }
+    }
+    fn finish_media_scrub(&mut self, preference: &str) {
+        let Some(scrub) = self.media_scrubs.remove(preference) else {
+            return;
+        };
+        if !self.media_groups().contains(&scrub.group)
+            || !select_player(&self.media_players, preference)
+                .is_some_and(|player| scrub.matches(player))
+        {
+            return;
+        }
+        self.status = match self.media.submit(preference.into(), scrub.action()) {
+            Ok(()) => "Seeking to selected position…".into(),
+            Err(error) => error,
+        };
+        self.send_frame();
+    }
+    fn animate_media(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let expired: Vec<_> = self
+            .media_scrubs
+            .iter()
+            .filter(|(_, scrub)| now >= scrub.deadline)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in expired {
+            self.finish_media_scrub(&key);
+        }
+        if now < self.media_animation_at {
+            return;
+        }
+        self.media_animation_at = now + Duration::from_millis(125);
+        let groups = self.media_groups();
+        if groups.is_empty() {
+            self.media_preview = None;
+            return;
+        }
+        let layout = self.active_layout();
+        let mut preview =
+            RgbImage::from_pixel(u32::from(layout.dials) * 200, 100, Rgb([23, 26, 27]));
+        self.paint_media_groups(&mut preview, layout.dials, now);
+        let image = egui::ColorImage::from_rgb(
+            [preview.width() as usize, preview.height() as usize],
+            preview.as_raw(),
+        );
+        if let Some(texture) = &mut self.media_preview {
+            texture.set(image, egui::TextureOptions::LINEAR);
+        } else {
+            self.media_preview =
+                Some(ctx.load_texture("media-strip", image, egui::TextureOptions::LINEAR));
+        }
+        if self.ready
+            && let Some(runtime) = &self.runtime
+            && let Some(deck) = self.devices.get(self.device_index)
+        {
+            let image_dir = self
+                .workspace
+                .path()
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join("images");
+            if let Some(window) = self.render_window(deck.spec(), &image_dir)
+                && !runtime.window(window)
+            {
+                self.ready = false;
+                self.rack = None;
+                self.sync_mixer_owner();
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(125));
     }
     fn displayed_binding(&self, address: ControlAddress) -> BindingEditor {
         let mut binding = self.effective_binding(address);
@@ -731,34 +1079,63 @@ impl Editor {
                 } else {
                     binding.title.clone()
                 };
-                binding.title = format!("{title}\n{reading}");
+                let solo = binding.kind == "audio_app"
+                    && self.solo_target.as_deref().is_some_and(|identity| {
+                        binding
+                            .setting("audio_target")
+                            .and_then(serde_json::Value::as_str)
+                            == Some(identity)
+                    });
+                if solo {
+                    binding.set_setting("mixer_solo_active", serde_json::json!(true));
+                    binding.title = format!("Solo · {title}\n{reading}");
+                } else {
+                    binding.title = format!("{title}\n{reading}");
+                }
             }
             return binding;
         }
-        if !actions::is_media(&binding.kind) || !binding.title.is_empty() {
+        if !actions::is_media(&binding.kind) {
             return binding;
         }
-        let preference = binding
-            .setting("media_player")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let Some(player) =
-            streamlux_platform::media::select_player(&self.media_players, preference)
+        let Some(player) = select_player(&self.media_players, media_controls::preference(&binding))
         else {
             return binding;
         };
-        let title = match binding.kind.as_str() {
+        let reading = match binding.kind.as_str() {
             "media_now_playing" => player
                 .title
                 .clone()
                 .unwrap_or_else(|| player.family.clone()),
             "media_volume" => player
                 .volume
-                .map(|volume| format!("{}%", (volume * 100.0).round() as u32))
+                .map(|vol| format!("{:.0}%", vol * 100.0))
                 .unwrap_or_default(),
             "media_mute" => player
                 .volume
-                .map(|volume| if volume == 0.0 { "Muted" } else { "Audible" }.to_owned())
+                .map(|vol| {
+                    if vol <= 0.0 {
+                        "Muted".to_owned()
+                    } else {
+                        format!("{:.0}%", vol * 100.0)
+                    }
+                })
+                .unwrap_or_default(),
+            "media_shuffle" => player
+                .shuffle
+                .map(|shuffle| if shuffle { "Shuffle on" } else { "Shuffle off" }.to_owned())
+                .unwrap_or_default(),
+            "media_repeat" => player
+                .repeat
+                .as_deref()
+                .map(|value| {
+                    match value {
+                        "Track" => "Repeat track",
+                        "Playlist" => "Repeat all",
+                        _ => "Repeat off",
+                    }
+                    .into()
+                })
                 .unwrap_or_default(),
             "play" => {
                 if player.playback == "Playing" {
@@ -769,8 +1146,15 @@ impl Editor {
             }
             _ => String::new(),
         };
-        if !title.is_empty() {
-            binding.title = title;
+        if !reading.is_empty() {
+            if binding.title.is_empty()
+                || binding.title == actions::label(&binding)
+                || binding.kind == "media_now_playing"
+            {
+                binding.title = reading;
+            } else {
+                binding.title = format!("{}\n{reading}", binding.title);
+            }
         }
         binding
     }
@@ -835,6 +1219,7 @@ impl Editor {
                 image::imageops::replace(&mut strip, &cell, i64::from(u16::from(index) * width), 0);
             }
         }
+        self.paint_media_groups(&mut strip, spec.encoders, Instant::now());
         encode_window_image(spec, &strip).ok()
     }
     fn animate_claude_strip(&mut self) {
@@ -871,7 +1256,17 @@ impl Editor {
             self.status = "USB runtime disconnected".into();
         }
     }
+    fn mixer_owner(&self) -> u64 {
+        match &self.rack {
+            Some(Rack::Mixer(mixer)) => mixer.owner,
+            _ => 0,
+        }
+    }
+    fn sync_mixer_owner(&self) {
+        self.audio.set_mixer_owner(self.mixer_owner());
+    }
     fn send_frame(&mut self) {
+        self.sync_mixer_owner();
         if !self.ready {
             return;
         }
@@ -893,7 +1288,10 @@ impl Editor {
             for row in 0..spec.rows {
                 for column in 0..spec.columns {
                     let binding = self.displayed_binding(ControlAddress::Key { column, row });
-                    let frame = render::key(&binding, &image_dir, size);
+                    let cover = self
+                        .cover_source(&binding)
+                        .and_then(|source| self.artwork.image(source));
+                    let frame = render::media_cover(&binding, &image_dir, size, cover);
                     match encode_key_image(spec, &frame) {
                         Ok(data) => keys.push((row * spec.columns + column, data)),
                         Err(error) => {
@@ -912,6 +1310,8 @@ impl Editor {
         }) {
             self.status = "USB runtime disconnected".into();
             self.ready = false;
+            self.rack = None;
+            self.sync_mixer_owner();
         }
     }
     fn run_control(&mut self, address: ControlAddress, ticks: i32) {
@@ -935,9 +1335,24 @@ impl Editor {
             ControlAddress::Dial { direction, .. } => direction,
             _ => DialDirection::Press,
         };
-        self.run_binding(binding, direction, ticks);
+        if !self.media_scrub_control(address, &binding, ticks) {
+            self.run_binding(binding, direction, ticks);
+        }
     }
     fn run_binding(&mut self, binding: BindingEditor, direction: DialDirection, ticks: i32) {
+        if binding.kind == "audio_solo" {
+            let owner = self.mixer_owner();
+            if owner == 0 {
+                self.status = "Open the application mixer to solo a channel".into();
+                return;
+            }
+            self.sync_mixer_owner();
+            self.status = match self.audio.solo(owner, binding.value.clone()) {
+                Ok(()) => "Updating application solo…".into(),
+                Err(error) => error,
+            };
+            return;
+        }
         match actions::execute(&mut self.workspace, &binding, direction, ticks) {
             Ok(Outcome::Done(message)) => {
                 self.status = message;
@@ -961,12 +1376,22 @@ impl Editor {
                     Err(error) => error,
                 };
             }
+            Ok(Outcome::ShowMedia) => {
+                self.pending_room = None;
+                self.media_scrubs.clear();
+                self.held_gesture.clear();
+                self.held_power.clear();
+                self.rack = Some(Rack::Media(MediaRack::new(binding)));
+                self.status = "Media controls opened".into();
+                self.send_frame();
+            }
             Ok(Outcome::ShowMixer) => {
                 if Mixer::capacity(&self.active_layout()) == 0 {
                     self.status =
                         "This mixer needs a deck with room for at least one channel".into();
                 } else {
                     self.pending_room = None;
+                    self.media_scrubs.clear();
                     self.held_gesture.clear();
                     self.held_power.clear();
                     self.rack = Some(Rack::Mixer(Mixer::new(binding)));
@@ -1000,6 +1425,7 @@ impl Editor {
                     return;
                 }
                 self.pending_room = None;
+                self.media_scrubs.clear();
                 self.held_gesture.clear();
                 self.held_power.clear();
                 self.rack = Some(Rack::Claude(ClaudeRack::default()));
@@ -1033,6 +1459,17 @@ impl Editor {
         }
     }
     fn hold_binding(binding: &BindingEditor) -> Option<BindingEditor> {
+        if binding.kind == "audio_app"
+            && binding
+                .setting("mixer_hold_solo")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && let Some(identity) = binding
+                .setting("audio_target")
+                .and_then(serde_json::Value::as_str)
+        {
+            return Some(BindingEditor::new("audio_solo", &binding.title, identity));
+        }
         if binding.kind == "app" && actions::app_hold_close(binding) {
             return Some(BindingEditor::new(
                 "close_app",
@@ -1212,6 +1649,7 @@ impl Editor {
                         if let Some(room) = &mut self.inline_room
                             && room.config.slots.contains(&index)
                         {
+                            self.media_scrubs.clear();
                             self.held_gesture.clear();
                             self.held_power.clear();
                             room.move_page(direction);
@@ -1285,6 +1723,10 @@ impl Editor {
                 for column in 0..layout.columns {
                     let address = ControlAddress::Key { column, row };
                     let binding = self.displayed_binding(address);
+                    let cover_texture = self
+                        .cover_source(&binding)
+                        .and_then(|source| self.artwork.texture(source))
+                        .cloned();
                     let running = binding
                         .setting("launcher_running")
                         .and_then(serde_json::Value::as_bool)
@@ -1307,19 +1749,24 @@ impl Editor {
                     } else {
                         Color32::from_rgb(39, 44, 46)
                     };
-                    if ui
-                        .add_sized(
-                            [key_size, key_size],
-                            egui::Button::new(
-                                RichText::new(preview_caption(&caption, key_size)).size(12.0),
-                            )
-                            .wrap()
-                            .fill(fill),
+                    let button = if let Some(texture) = &cover_texture {
+                        egui::Button::image(egui::Image::new((
+                            texture.id(),
+                            egui::vec2(key_size - 10.0, key_size - 10.0),
+                        )))
+                    } else {
+                        egui::Button::new(
+                            RichText::new(preview_caption(&caption, key_size)).size(12.0),
                         )
-                        .on_hover_text(caption)
-                        .clicked()
-                    {
+                        .wrap()
+                    };
+                    let response = ui
+                        .add_sized([key_size, key_size], button.fill(fill))
+                        .on_hover_text(caption);
+                    if response.clicked() {
                         self.click_control(address);
+                    } else if response.secondary_clicked() {
+                        self.click_solo(address);
                     }
                 }
             });
@@ -1327,6 +1774,11 @@ impl Editor {
         if layout.dials > 0 {
             ui.add_space(14.0);
             ui.label("Encoders");
+            if let Some(texture) = &self.media_preview {
+                let size = texture.resolution_vec2();
+                let width = ui.available_width().min(size.x);
+                ui.image((texture.id(), egui::vec2(width, width * size.y / size.x)));
+            }
             if self.rack.is_none()
                 && let Some(group) = &self.inline_claude
             {
@@ -1368,14 +1820,16 @@ impl Editor {
                             (DialDirection::Clockwise, "+"),
                         ] {
                             let address = ControlAddress::Dial { index, direction };
-                            if ui
-                                .add_enabled(
-                                    self.effective_binding(address).kind != "empty",
-                                    egui::Button::new(label),
-                                )
-                                .clicked()
-                            {
+                            let response = ui.add_enabled(
+                                self.effective_binding(address).kind != "empty",
+                                egui::Button::new(label),
+                            );
+                            if response.clicked() {
                                 self.click_control(address);
+                            } else if response.secondary_clicked()
+                                && direction == DialDirection::Press
+                            {
+                                self.click_solo(address);
                             }
                         }
                         return;
@@ -1848,6 +2302,7 @@ impl Editor {
         self.ha_settings_result = error;
         self.pending_room = None;
         self.inline_room = None;
+        self.media_scrubs.clear();
         self.held_gesture.clear();
         self.held_power.clear();
     }
@@ -1898,7 +2353,7 @@ impl Editor {
     fn edit(&mut self, ui: &mut egui::Ui) {
         if let Some(rack) = &self.rack {
             ui.heading(rack.title());
-            ui.label(match rack {Rack::Mixer(_)=>"Turn a dial to adjust volume or press it to toggle mute. On the virtual deck, click the controls to operate the mixer.",Rack::HomeRoom(_)=>"Turn a light's dial to adjust brightness or press it to toggle the entity. Click the virtual controls to operate the room.",Rack::Claude(_)=>"Press a session to focus its running terminal or resume saved work. Browse further sessions with the page controls."});
+            ui.label(match rack {Rack::Mixer(_)=>"Turn a dial to adjust volume, press to mute, or hold an application channel to solo it. Right-click a virtual application mute control to solo.",Rack::HomeRoom(_)=>"Turn a light's dial to adjust brightness or press it to toggle the entity. Click the virtual controls to operate the room.",Rack::Claude(_)=>"Press a session to focus its running terminal or resume saved work. Browse further sessions with the page controls.",Rack::Media(_)=>"Turn to change tracks, seek, adjust player volume or cycle repeat. Press the corresponding dial for playback, mute or shuffle."});
             if ui.button("Return to profile").clicked() {
                 self.close_rack();
             }
@@ -1967,7 +2422,7 @@ impl Editor {
                                         .contains(&filter))
                                 && (!matches!(
                                     action.kind,
-                                    "ha_room_channel" | "claude_session_channel"
+                                    "ha_room_channel" | "claude_session_channel" | "media_dial"
                                 ) || matches!(
                                     selected,
                                     ControlAddress::Dial {
@@ -2040,6 +2495,7 @@ impl Editor {
                     | "media_restart"
                     | "media_now_playing"
                     | "media_cover"
+                    | "media_rack"
                     | "empty"
                     | "back"
                     | "next"
@@ -2070,7 +2526,9 @@ impl Editor {
         self.edit_audio(ui);
         self.edit_ha(ui);
         self.edit_claude(ui);
-        if actions::is_media(&self.binding.kind) {
+        if actions::is_media(&self.binding.kind)
+            || matches!(self.binding.kind.as_str(), "media_dial" | "media_rack")
+        {
             ui.label("Media player");
             let mut preference = self
                 .binding
@@ -2101,6 +2559,39 @@ impl Editor {
             if preference != previous {
                 self.binding
                     .set_setting("media_player", serde_json::json!(preference));
+            }
+        }
+        if self.binding.kind == "media_dial" {
+            let mut role = MediaRole::from_binding(&self.binding).unwrap_or(MediaRole::Track);
+            let previous = role;
+            ui.label("Encoder role");
+            egui::ComboBox::from_id_salt("media-role")
+                .selected_text(role.label())
+                .show_ui(ui, |ui| {
+                    for candidate in MediaRole::ALL {
+                        ui.selectable_value(&mut role, candidate, candidate.label());
+                    }
+                });
+            if role != previous {
+                self.binding
+                    .set_setting("media_dial_role", serde_json::json!(role.id()));
+            }
+            ui.label("The role supplies the press and both turn actions when no explicit turn is assigned.");
+        }
+        if matches!(self.binding.kind.as_str(), "media_dial" | "media_rack") {
+            for (key, label) in [
+                ("media_title", "Show track title"),
+                ("media_artist", "Show artist"),
+                ("media_scroll", "Scroll long track text"),
+            ] {
+                let mut enabled = self
+                    .binding
+                    .setting(key)
+                    .and_then(serde_json::Value::as_bool)
+                    != Some(false);
+                if ui.checkbox(&mut enabled, label).changed() {
+                    self.binding.set_setting(key, serde_json::json!(enabled));
+                }
             }
         }
         if self.binding.kind == "page" {
@@ -2231,7 +2722,14 @@ impl Editor {
                     ControlAddress::Dial { direction, .. } => direction,
                     _ => DialDirection::Press,
                 };
-                self.run_binding(self.binding.clone(), direction, 1);
+                let binding = if self.binding.kind == "media_dial" {
+                    MediaRole::from_binding(&self.binding)
+                        .unwrap_or(MediaRole::Track)
+                        .binding(&self.binding, direction, false)
+                } else {
+                    self.binding.clone()
+                };
+                self.run_binding(binding, direction, 1);
             }
         });
     }
@@ -2255,12 +2753,16 @@ impl eframe::App for Editor {
                 runtime::Event::Failed(error) => {
                     self.ready = false;
                     self.runtime = None;
+                    self.rack = None;
+                    self.sync_mixer_owner();
+                    self.media_scrubs.clear();
                     self.held_gesture.clear();
                     self.held_power.clear();
                     self.status = error;
                 }
             }
         }
+        self.sync_mixer_owner();
         while let Ok(message) = self.status_rx.try_recv() {
             self.status = message;
         }
@@ -2323,10 +2825,13 @@ impl eframe::App for Editor {
             self.send_frame();
         }
         let mut media_changed = false;
-        for event in self.media.events() {
+        let media_events: Vec<_> = self.media.events().collect();
+        for event in media_events {
             match event {
                 media_worker::Event::Inventory(players) if self.media_players != players => {
                     self.media_players = players;
+                    self.media_received = Instant::now();
+                    self.sync_media_tracks(self.media_received);
                     media_changed = true;
                 }
                 media_worker::Event::Inventory(_) => {}
@@ -2341,6 +2846,10 @@ impl eframe::App for Editor {
                     audio_changed = true;
                 }
                 audio_worker::Event::Inventory(_) => {}
+                audio_worker::Event::Solo(target) => {
+                    self.solo_target = target;
+                    audio_changed = true;
+                }
                 audio_worker::Event::Status(status) => self.status = status,
             }
         }
@@ -2361,6 +2870,7 @@ impl eframe::App for Editor {
                             self.ha_draft = self.ha_draft.validate().unwrap_or_default();
                             self.pending_room = None;
                             self.inline_room = None;
+                            self.media_scrubs.clear();
                             self.held_gesture.clear();
                             self.held_power.clear();
                             self.sync_inline_controls();
@@ -2385,6 +2895,7 @@ impl eframe::App for Editor {
                     match result {
                         Ok(room) => {
                             self.status = format!("Opened {}", room.name);
+                            self.media_scrubs.clear();
                             self.held_gesture.clear();
                             self.held_power.clear();
                             if inline {
@@ -2428,9 +2939,11 @@ impl eframe::App for Editor {
         if audio_changed {
             self.send_frame();
         }
-        if media_changed {
+        let art_changed = self.refresh_media_artwork(ctx);
+        if media_changed || art_changed {
             self.send_frame();
         }
+        self.animate_media(ctx);
         self.animate_claude_strip();
         ctx.request_repaint_after(Duration::from_millis(250));
         if self.runtime.is_some() {

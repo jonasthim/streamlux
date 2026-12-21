@@ -1,5 +1,5 @@
 //! Temporary control pages for built-in integrations.
-use crate::{ha_worker::Inventory as HaInventory, mixer::Mixer};
+use crate::{ha_worker::Inventory as HaInventory, media_controls::MediaRack, mixer::Mixer};
 use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection};
 use streamlux_platform::{
     audio::AudioSnapshot,
@@ -16,6 +16,7 @@ pub struct RackData<'a> {
 
 pub enum Rack {
     Mixer(Mixer),
+    Media(MediaRack),
     HomeRoom(RoomRack),
     Claude(ClaudeRack),
 }
@@ -23,6 +24,7 @@ impl Rack {
     pub fn title(&self) -> &str {
         match self {
             Self::Mixer(_) => "Application mixer",
+            Self::Media(_) => "Media controls",
             Self::HomeRoom(room) => &room.room.name,
             Self::Claude(_) => "Claude Code sessions",
         }
@@ -30,6 +32,7 @@ impl Rack {
     pub fn press_label(&self) -> &str {
         match self {
             Self::Mixer(_) => "Mute",
+            Self::Media(_) => "Press",
             Self::HomeRoom(_) => "Toggle",
             Self::Claude(_) => "Open",
         }
@@ -37,6 +40,7 @@ impl Rack {
     pub fn page(&self) -> usize {
         match self {
             Self::Mixer(mixer) => mixer.page,
+            Self::Media(media) => media.page,
             Self::HomeRoom(room) => room.page,
             Self::Claude(claude) => claude.page,
         }
@@ -44,6 +48,7 @@ impl Rack {
     pub fn pages(&self, layout: &DeckLayout, data: RackData<'_>) -> usize {
         match self {
             Self::Mixer(mixer) => mixer.pages(layout, data.audio),
+            Self::Media(media) => media.pages(layout),
             Self::HomeRoom(room) => room.pages(layout),
             Self::Claude(claude) => claude.pages(layout, data.claude),
         }
@@ -51,6 +56,7 @@ impl Rack {
     pub fn move_page(&mut self, layout: &DeckLayout, data: RackData<'_>, direction: i32) {
         match self {
             Self::Mixer(mixer) => mixer.move_page(layout, data.audio, direction),
+            Self::Media(media) => media.move_page(layout, direction),
             Self::HomeRoom(room) => room.move_page(layout, direction),
             Self::Claude(claude) => claude.move_page(layout, data.claude, direction),
         }
@@ -63,6 +69,7 @@ impl Rack {
     ) -> BindingEditor {
         match self {
             Self::Mixer(mixer) => mixer.binding(layout, address, data.audio),
+            Self::Media(media) => media.binding(layout, address),
             Self::HomeRoom(room) => room.binding(layout, address, data.ha),
             Self::Claude(claude) => claude.binding(layout, address, data.claude),
         }

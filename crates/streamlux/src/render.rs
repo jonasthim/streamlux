@@ -23,6 +23,14 @@ pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage 
         .map(|value| value.min(100));
     let color = match binding.kind.as_str() {
         "empty" => [28, 30, 31],
+        "audio_app"
+            if binding
+                .setting("mixer_solo_active")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true) =>
+        {
+            [76, 63, 23]
+        }
         "volume" | "mute" | "audio_device" | "audio_app" | "audio_output_cycle" => [22, 57, 51],
         "brightness" | "set_brightness" => [72, 56, 29],
         "page" | "back" | "page_home" | "page_history" | "switch_profile" => [40, 50, 80],
@@ -160,6 +168,23 @@ pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage 
     frame
 }
 
+pub fn media_cover(
+    binding: &BindingEditor,
+    images: &Path,
+    size: PixelSize,
+    cover: Option<&RgbImage>,
+) -> RgbImage {
+    let Some(cover) = cover.filter(|_| binding.image.is_empty()) else {
+        return key(binding, images, size);
+    };
+    imageops::resize(
+        cover,
+        u32::from(size.width),
+        u32::from(size.height),
+        imageops::FilterType::Lanczos3,
+    )
+}
+
 pub struct ClaudeTicker {
     started: std::collections::BTreeMap<String, (String, std::time::Instant)>,
 }
@@ -253,6 +278,100 @@ fn draw_line(frame: &mut RgbImage, text: &str, scale: f32, x: f32, baseline: f32
             });
         }
     }
+}
+
+pub struct MediaStrip<'a> {
+    pub title: &'a str,
+    pub artist: &'a str,
+    pub cover: Option<&'a RgbImage>,
+    pub progress: Option<f32>,
+    pub scrubbing: bool,
+    pub elapsed: Option<std::time::Duration>,
+    pub labels: &'a [String],
+}
+pub fn media_strip(size: PixelSize, data: MediaStrip<'_>) -> RgbImage {
+    let width = u32::from(size.width);
+    let height = u32::from(size.height);
+    let background = [24, 25, 29];
+    let mut frame = RgbImage::from_pixel(width, height, Rgb(background));
+    let ratio = height as f32 / 100.0;
+    let margin = (12.0 * ratio).max(3.0);
+    let mut text_x = margin;
+    if let Some(cover) = data.cover {
+        let side = (58.0 * ratio).max(1.0) as u32;
+        if side + ((margin * 3.0) as u32) < width {
+            let cover = imageops::resize(cover, side, side, imageops::FilterType::Lanczos3);
+            imageops::replace(&mut frame, &cover, margin as i64, (9.0 * ratio) as i64);
+            text_x += side as f32 + 12.0 * ratio;
+        }
+    }
+    let available = (width as f32 - text_x - margin).max(1.0);
+    for (text, baseline, scale, color) in [
+        (
+            data.title,
+            if data.artist.is_empty() { 43.0 } else { 31.0 },
+            22.0,
+            [244, 244, 245],
+        ),
+        (data.artist, 56.0, 14.0, [161, 161, 170]),
+    ] {
+        if text.is_empty() {
+            continue;
+        }
+        let scale = scale * ratio;
+        let baseline = baseline * ratio;
+        let metrics = text_width(text, scale);
+        let mut line = RgbImage::from_pixel(
+            available as u32,
+            (30.0 * ratio).ceil().max(1.0) as u32,
+            Rgb(background),
+        );
+        let offset_y = baseline - 23.0 * ratio;
+        if let Some(elapsed) = data.elapsed
+            && metrics > available
+        {
+            let span = metrics + 32.0 * ratio;
+            let offset = ((elapsed.as_secs_f32() - 1.5).max(0.0) * 32.0 * ratio) % span;
+            draw_line(&mut line, text, scale, -offset, 23.0 * ratio, color);
+            draw_line(&mut line, text, scale, span - offset, 23.0 * ratio, color);
+        } else {
+            draw_line(
+                &mut line,
+                &fit_line(text, scale, available),
+                scale,
+                0.0,
+                23.0 * ratio,
+                color,
+            );
+        }
+        imageops::replace(&mut frame, &line, text_x as i64, offset_y.max(0.0) as i64);
+    }
+    if let Some(progress) = data.progress {
+        let left = margin as u32;
+        let right = width.saturating_sub(left);
+        let end =
+            left + ((right.saturating_sub(left)) as f32 * progress.clamp(0.0, 1.0)).round() as u32;
+        for y in (72.0 * ratio) as u32..((78.0 * ratio) as u32).min(height) {
+            for x in left..right {
+                let color = if data.scrubbing && x.abs_diff(end) <= (3.0 * ratio).max(1.0) as u32 {
+                    [249, 249, 250]
+                } else if x < end {
+                    [167, 229, 151]
+                } else {
+                    [57, 60, 68]
+                };
+                frame.put_pixel(x, y, Rgb(color));
+            }
+        }
+    }
+    let cell = width as f32 / data.labels.len().max(1) as f32;
+    for (index, label) in data.labels.iter().enumerate() {
+        let scale = 12.0 * ratio;
+        let label = fit_line(label, scale, (cell - 8.0 * ratio).max(1.0));
+        let x = cell * (index as f32 + 0.5) - text_width(&label, scale) * 0.5;
+        draw_line(&mut frame, &label, scale, x, 94.0 * ratio, [171, 174, 182]);
+    }
+    frame
 }
 
 pub fn claude_strip(
@@ -408,5 +527,32 @@ mod claude_strip_tests {
             now + std::time::Duration::from_secs(4),
         );
         assert!(ticker.elapsed(&saved, now).is_none());
+    }
+}
+
+#[cfg(test)]
+mod media_strip_tests {
+    use super::*;
+    #[test]
+    fn artwork_and_seek_preview_render_across_encoder_cells() {
+        let cover = RgbImage::from_pixel(192, 192, Rgb([224, 45, 91]));
+        let labels = ["Track · Playing".into(), "Seek · 0:45".into()];
+        let frame = media_strip(
+            PixelSize::new(400, 100),
+            MediaStrip {
+                title: "Native track",
+                artist: "Artist",
+                cover: Some(&cover),
+                progress: Some(0.5),
+                scrubbing: true,
+                elapsed: None,
+                labels: &labels,
+            },
+        );
+        assert_eq!(frame.dimensions(), (400, 100));
+        assert_eq!(*frame.get_pixel(30, 30), Rgb([224, 45, 91]));
+        assert_eq!(*frame.get_pixel(40, 74), Rgb([167, 229, 151]));
+        assert_eq!(*frame.get_pixel(200, 74), Rgb([249, 249, 250]));
+        assert_eq!(*frame.get_pixel(360, 74), Rgb([57, 60, 68]));
     }
 }

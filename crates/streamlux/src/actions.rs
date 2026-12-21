@@ -132,6 +132,18 @@ pub const ACTIONS: &[Action] = &[
         default: "",
     },
     Action {
+        kind: "media_dial",
+        label: "Media encoder",
+        category: "Media controls",
+        default: "5",
+    },
+    Action {
+        kind: "media_rack",
+        label: "Open media controls",
+        category: "Media controls",
+        default: "",
+    },
+    Action {
         kind: "ha_toggle",
         label: "Toggle entity",
         category: "Home Assistant",
@@ -371,6 +383,7 @@ pub enum Outcome {
     Application(ApplicationRequest),
     Audio(AudioRequest),
     ShowMixer,
+    ShowMedia,
     System(SystemAction),
     Claude(ClaudeRequest),
     ShowClaude,
@@ -715,6 +728,8 @@ pub fn execute(
             return Ok(Outcome::System(action));
         }
         "audio_mixer" => return Ok(Outcome::ShowMixer),
+        "media_rack" => return Ok(Outcome::ShowMedia),
+        "media_dial" => return Err("Assign the media encoder to a dial press".into()),
         kind if is_media(kind) => {
             let step = |maximum: i32| -> Result<i32, String> {
                 let value = if binding.value.trim().is_empty() {

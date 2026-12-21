@@ -11,7 +11,7 @@ const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const NO_TRACK: &str = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaAction {
     PlayPause,
     Previous,
@@ -19,6 +19,11 @@ pub enum MediaAction {
     Stop,
     Seek(i64),
     Restart,
+    SetPosition {
+        owner: String,
+        track: String,
+        position: i64,
+    },
     Volume(i32),
     Mute,
     Shuffle,
@@ -36,8 +41,42 @@ pub struct MediaPlayer {
     pub volume: Option<f64>,
     pub title: Option<String>,
     pub artist: Option<String>,
+    pub artwork: Option<String>,
+    pub track: Option<String>,
+    pub length: Option<i64>,
+    pub position: Option<i64>,
+    pub rate: f64,
+    pub can_seek: bool,
+    pub shuffle: Option<bool>,
+    pub repeat: Option<String>,
 }
 
+impl MediaPlayer {
+    pub fn position_after(&self, elapsed: Duration) -> Option<i64> {
+        let position = self.position?;
+        let advance = if self.playback == "Playing" {
+            (elapsed.as_secs_f64().min(3.0) * self.rate * 1_000_000.0) as i64
+        } else {
+            0
+        };
+        Some(
+            position
+                .saturating_add(advance)
+                .clamp(0, self.length.unwrap_or(i64::MAX)),
+        )
+    }
+    pub fn progress(&self, elapsed: Duration) -> Option<f32> {
+        let length = self.length.filter(|length| *length > 0)?;
+        Some((self.position_after(elapsed)? as f64 / length as f64).clamp(0.0, 1.0) as f32)
+    }
+}
+fn track_id(metadata: &HashMap<String, OwnedValue>) -> Option<OwnedObjectPath> {
+    metadata
+        .get("mpris:trackid")
+        .and_then(|value| value.try_clone().ok())
+        .and_then(|value| OwnedObjectPath::try_from(value).ok())
+        .filter(|track| track.as_str() != NO_TRACK)
+}
 pub struct MediaController {
     connection: Connection,
     muted: HashMap<String, f64>,
@@ -146,6 +185,28 @@ impl MediaController {
                     .filter(|value| value.is_finite() && *value >= 0.0),
                 title,
                 artist,
+                artwork: metadata
+                    .get("mpris:artUrl")
+                    .and_then(|value| <&str>::try_from(value).ok())
+                    .filter(|value| value.len() <= 2048)
+                    .map(str::to_owned),
+                track: track_id(&metadata).map(|track| track.to_string()),
+                length: metadata
+                    .get("mpris:length")
+                    .and_then(|value| i64::try_from(value).ok())
+                    .filter(|length| *length > 0),
+                position: proxy
+                    .get_property::<i64>("Position")
+                    .ok()
+                    .filter(|position| *position >= 0),
+                rate: proxy
+                    .get_property::<f64>("Rate")
+                    .ok()
+                    .filter(|rate| rate.is_finite() && *rate > 0.0 && *rate <= 32.0)
+                    .unwrap_or(1.0),
+                can_seek: proxy.get_property("CanSeek").unwrap_or(false),
+                shuffle: proxy.get_property("Shuffle").ok(),
+                repeat: proxy.get_property("LoopStatus").ok(),
             });
         }
         players.sort_by(|a, b| a.name.cmp(&b.name));
@@ -154,7 +215,16 @@ impl MediaController {
 
     pub fn execute(&mut self, preference: &str, action: MediaAction) -> Result<MediaPlayer> {
         let players = self.players()?;
-        let player = select_player(&players, preference)
+        let selected = match &action {
+            MediaAction::SetPosition { owner, track, .. } => players.iter().find(|player| {
+                &player.owner == owner
+                    && player.track.as_ref() == Some(track)
+                    && player.can_control
+                    && player.can_seek
+            }),
+            _ => select_player(&players, preference),
+        };
+        let player = selected
             .ok_or_else(|| {
                 if preference.is_empty() {
                     "No controllable media player found".into()
@@ -169,12 +239,14 @@ impl MediaController {
         let mut saved_volume = None;
         {
             let proxy = self.proxy(&player.owner)?;
-            let capability = match action {
+            let capability = match &action {
                 MediaAction::PlayPause if player.playback == "Playing" => Some("CanPause"),
                 MediaAction::PlayPause => Some("CanPlay"),
                 MediaAction::Previous => Some("CanGoPrevious"),
                 MediaAction::Next => Some("CanGoNext"),
-                MediaAction::Seek(_) | MediaAction::Restart => Some("CanSeek"),
+                MediaAction::Seek(_) | MediaAction::Restart | MediaAction::SetPosition { .. } => {
+                    Some("CanSeek")
+                }
                 _ => None,
             };
             if let Some(capability) = capability
@@ -192,17 +264,31 @@ impl MediaController {
                 MediaAction::Seek(offset) => {
                     proxy.call::<_, _, ()>("Seek", &(offset,)).map_err(error)?
                 }
-                MediaAction::Restart => {
+                MediaAction::Restart | MediaAction::SetPosition { .. } => {
                     let metadata: HashMap<String, OwnedValue> =
                         proxy.get_property("Metadata").map_err(error)?;
-                    let track = metadata
-                        .get("mpris:trackid")
-                        .and_then(|value| value.try_clone().ok())
-                        .and_then(|value| OwnedObjectPath::try_from(value).ok())
-                        .filter(|track| track.as_str() != NO_TRACK)
+                    let track = track_id(&metadata)
                         .ok_or("The media player does not expose a seekable track")?;
+                    let position = match action {
+                        MediaAction::SetPosition {
+                            track: expected,
+                            position,
+                            ..
+                        } => {
+                            if track.as_str() != expected {
+                                return Err("The media track changed during seeking".into());
+                            }
+                            let length = metadata
+                                .get("mpris:length")
+                                .and_then(|value| i64::try_from(value).ok())
+                                .filter(|length| *length > 0)
+                                .ok_or("Track length unavailable")?;
+                            position.clamp(0, length)
+                        }
+                        _ => 0,
+                    };
                     proxy
-                        .call::<_, _, ()>("SetPosition", &(track, 0_i64))
+                        .call::<_, _, ()>("SetPosition", &(track, position))
                         .map_err(error)?;
                 }
                 MediaAction::Volume(_) | MediaAction::Mute => {
@@ -328,12 +414,21 @@ mod tests {
             self.repeat = value;
         }
         #[zbus(property)]
+        fn rate(&self) -> f64 {
+            1.0
+        }
+        #[zbus(property)]
         fn position(&self) -> i64 {
             self.offset
         }
         #[zbus(property)]
         fn metadata(&self) -> HashMap<String, OwnedValue> {
             HashMap::from([
+                ("mpris:length".into(), OwnedValue::from(180_000_000_i64)),
+                (
+                    "mpris:artUrl".into(),
+                    OwnedValue::from(Str::from("file:///tmp/fixture-cover.png")),
+                ),
                 (
                     "xesam:title".into(),
                     OwnedValue::from(Str::from("Native test track")),
@@ -444,6 +539,36 @@ mod tests {
                 .unwrap(),
             2_000_000
         );
+        let player = controller.players().unwrap().remove(0);
+        assert_eq!(player.length, Some(180_000_000));
+        assert_eq!(player.position, Some(2_000_000));
+        assert_eq!(
+            player.artwork.as_deref(),
+            Some("file:///tmp/fixture-cover.png")
+        );
+        assert!(
+            controller
+                .execute(
+                    "",
+                    MediaAction::SetPosition {
+                        owner: player.owner.clone(),
+                        track: "/wrong".into(),
+                        position: 5_000_000
+                    }
+                )
+                .is_err()
+        );
+        controller
+            .execute(
+                "",
+                MediaAction::SetPosition {
+                    owner: player.owner.clone(),
+                    track: player.track.unwrap(),
+                    position: 500_000_000,
+                },
+            )
+            .unwrap();
+        assert_eq!(controller.players().unwrap()[0].position, Some(180_000_000));
         controller.execute("", MediaAction::Restart).unwrap();
         controller.execute("", MediaAction::Shuffle).unwrap();
         controller.execute("", MediaAction::Repeat(-1)).unwrap();

@@ -493,6 +493,156 @@ pub fn execute(request: &AudioRequest) -> Result<()> {
     Ok(())
 }
 
+// A solo session owns the original mute state of each identified playback stream.
+// Track the serial as well as the node ID because PipeWire may reuse IDs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct StreamKey {
+    application: String,
+    id: u64,
+    serial: String,
+}
+fn playback_streams(graph: &AudioSnapshot) -> BTreeMap<StreamKey, Option<bool>> {
+    graph
+        .applications
+        .iter()
+        .flat_map(|app| {
+            app.streams.iter().map(|stream| {
+                (
+                    StreamKey {
+                        application: app.identity.clone(),
+                        id: stream.id,
+                        serial: stream.serial.clone(),
+                    },
+                    stream.muted,
+                )
+            })
+        })
+        .collect()
+}
+fn set_stream_mute(key: &StreamKey, muted: bool) -> Result<()> {
+    let graph = snapshot()?;
+    if !playback_streams(&graph).contains_key(key) || key.serial.is_empty() {
+        return Err("Playback stream disappeared or could not be identified".into());
+    }
+    run(
+        "wpctl",
+        &[
+            "set-mute".into(),
+            key.id.to_string(),
+            if muted { "1" } else { "0" }.into(),
+        ],
+    )?;
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct SoloController {
+    target: Option<String>,
+    original: BTreeMap<StreamKey, bool>,
+}
+impl SoloController {
+    pub fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+    pub fn needs_restore(&self) -> bool {
+        !self.original.is_empty()
+    }
+
+    pub fn toggle(&mut self, identity: &str) -> Result<()> {
+        if self.target.as_deref() == Some(identity) {
+            return self.restore();
+        }
+        let graph = snapshot()?;
+        let streams = playback_streams(&graph);
+        if !streams.keys().any(|key| key.application == identity) {
+            return Err("The selected application has no active playback".into());
+        }
+        if streams
+            .iter()
+            .any(|(key, muted)| key.serial.is_empty() || muted.is_none())
+        {
+            return Err("Could not identify and read every playback stream's mute state".into());
+        }
+        self.target = Some(identity.into());
+        self.apply(&streams, true)
+    }
+
+    // Register new playback streams before changing them. On partial failure retain
+    // the original values and restore the whole session, including successful writes.
+    fn apply(&mut self, streams: &BTreeMap<StreamKey, Option<bool>>, all: bool) -> Result<()> {
+        let target = self.target.clone().expect("active solo session");
+        self.original.retain(|key, _| streams.contains_key(key));
+        let mut changes = Vec::new();
+        for (key, muted) in streams {
+            let Some(muted) = muted.filter(|_| !key.serial.is_empty()) else {
+                continue;
+            };
+            let new = !self.original.contains_key(key);
+            self.original.entry(key.clone()).or_insert(muted);
+            let desired = key.application != target;
+            if (new || all) && muted != desired {
+                changes.push((key.clone(), desired));
+            }
+        }
+        for (key, desired) in changes {
+            if let Err(error) = set_stream_mute(&key, desired) {
+                let restored = self.restore();
+                return Err(match restored {
+                    Ok(()) => format!("Solo canceled: {error}"),
+                    Err(restore) => format!("Solo canceled: {error}. Restore pending: {restore}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn refresh(&mut self, graph: &AudioSnapshot) -> Result<()> {
+        let Some(target) = self.target.as_deref() else {
+            return if self.needs_restore() {
+                self.restore()
+            } else {
+                Ok(())
+            };
+        };
+        let streams = playback_streams(graph);
+        if !streams.keys().any(|key| key.application == target) {
+            return self.restore();
+        }
+        self.apply(&streams, false)
+    }
+
+    pub fn restore(&mut self) -> Result<()> {
+        self.target = None;
+        if self.original.is_empty() {
+            return Ok(());
+        }
+        let graph = snapshot()?;
+        let streams = playback_streams(&graph);
+        let mut failure = None;
+        self.original.retain(|key, original| {
+            let Some(current) = streams.get(key) else {
+                // A vanished or replaced stream no longer owns this mute value.
+                return false;
+            };
+            if *current == Some(*original) {
+                return false;
+            }
+            if current.is_none() {
+                failure.get_or_insert_with(|| "Playback mute state is unavailable".into());
+                return true;
+            }
+            match set_stream_mute(key, *original) {
+                Ok(()) => false,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    true
+                }
+            }
+        });
+        failure.map_or(Ok(()), Err)
+    }
+}
+
 fn application_operation(
     application: &AudioApplication,
     operation: AudioOperation,
@@ -749,6 +899,129 @@ mod tests {
                 .iter()
                 .all(|stream| stream.muted == Some(false))
         );
+    }
+
+    #[test]
+    #[ignore = "requires isolated PipeWire fixture"]
+    fn private_pipewire_solo_restores_mixed_mutes_and_new_streams() {
+        assert_eq!(
+            std::env::var("STREAMLUX_PRIVATE_AUDIO_FIXTURE").as_deref(),
+            Ok("1")
+        );
+        struct Playback(std::process::Child);
+        impl Drop for Playback {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let spawn = |id: &str| {
+            let properties =
+                serde_json::json!({"application.id": id, "application.name": id}).to_string();
+            Playback(
+                Command::new("pw-cat")
+                    .args([
+                        "--playback",
+                        "--raw",
+                        "--target",
+                        "streamlux_test_sink_a",
+                        "--properties",
+                        &properties,
+                        "-",
+                    ])
+                    .stdin(std::fs::File::open("/dev/zero").unwrap())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        let wait_for = |identity: &str, count: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let graph = snapshot().unwrap();
+                if graph.application(identity).is_some_and(|app| {
+                    app.streams.len() == count
+                        && app
+                            .streams
+                            .iter()
+                            .all(|stream| stream.muted.is_some() && !stream.serial.is_empty())
+                }) {
+                    break graph;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "Missing fixture application {identity}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let primary = "id:streamlux.fixture";
+        let other = "id:streamlux.solo.other";
+        let newcomer = "id:streamlux.solo.new";
+        let companion = spawn("streamlux.solo.other");
+        let graph = wait_for(primary, 2);
+        let key = playback_streams(&graph)
+            .into_keys()
+            .find(|key| key.application == primary)
+            .unwrap();
+        set_stream_mute(&key, true).unwrap();
+        let graph = wait_for(other, 1);
+        assert!(
+            graph
+                .devices
+                .iter()
+                .all(|device| device.name.starts_with("streamlux_test_sink_"))
+        );
+        let original = playback_streams(&graph);
+        assert_eq!(original[&key], Some(true));
+        let mut solo = SoloController::default();
+        solo.toggle(primary).unwrap();
+        assert_eq!(solo.target(), Some(primary));
+        let active = playback_streams(&snapshot().unwrap());
+        assert!(
+            active
+                .iter()
+                .all(|(key, muted)| *muted == Some(key.application != primary))
+        );
+        let new_stream = spawn("streamlux.solo.new");
+        let graph = wait_for(newcomer, 1);
+        let new_original = playback_streams(&graph)
+            .into_iter()
+            .find(|(key, _)| key.application == newcomer)
+            .unwrap();
+        solo.refresh(&graph).unwrap();
+        assert_eq!(
+            playback_streams(&snapshot().unwrap())[&new_original.0],
+            Some(true)
+        );
+        solo.toggle(other).unwrap();
+        assert!(
+            playback_streams(&snapshot().unwrap())
+                .iter()
+                .all(|(key, muted)| *muted == Some(key.application != other))
+        );
+        drop(companion);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let graph = loop {
+            let graph = snapshot().unwrap();
+            if graph.application(other).is_none() {
+                break graph;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        solo.refresh(&graph).unwrap();
+        let restored = playback_streams(&snapshot().unwrap());
+        assert_eq!(solo.target(), None);
+        assert!(!solo.needs_restore());
+        for (key, muted) in original {
+            if key.application != other {
+                assert_eq!(restored[&key], muted);
+            }
+        }
+        assert_eq!(restored[&new_original.0], new_original.1);
+        drop(new_stream);
     }
 
     #[test]

@@ -1,9 +1,11 @@
 mod actions;
 mod application_worker;
+mod artwork;
 mod audio_worker;
 mod claude_worker;
 mod gui;
 mod ha_worker;
+mod media_controls;
 mod media_worker;
 mod mixer;
 mod power_hold;
