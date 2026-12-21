@@ -5,9 +5,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::{Read, Write},
+    os::fd::AsRawFd,
     os::unix::{
         ffi::OsStrExt,
-        fs::{OpenOptionsExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -529,17 +530,13 @@ fn rename(source: &Path, target: &Path, flags: u32) -> Result<()> {
     }
     Ok(())
 }
-fn archive_destination(directory: &Path, package: &Package) -> Result<PathBuf> {
+fn archive_destination(directory: &Path, id: &str) -> Result<PathBuf> {
     let archive = directory.join("removed");
     fs::create_dir_all(&archive).map_err(report)?;
     if archive.symlink_metadata().map_err(report)?.is_symlink() || !archive.is_dir() {
         return Err("Expected a local plugin archive directory".into());
     }
-    Ok(archive.join(format!(
-        "{}-{}.sdPlugin",
-        package.id,
-        uuid::Uuid::new_v4().simple()
-    )))
+    Ok(archive.join(format!("{}-{}.sdPlugin", id, uuid::Uuid::new_v4().simple())))
 }
 pub fn archive_installed(directory: &Path, package: &Package) -> Result<PathBuf> {
     if package.root.parent() != Some(directory.canonicalize().map_err(report)?.as_path())
@@ -547,7 +544,7 @@ pub fn archive_installed(directory: &Path, package: &Package) -> Result<PathBuf>
     {
         return Err("The installed plugin changed before removal".into());
     }
-    let backup = archive_destination(directory, package)?;
+    let backup = archive_destination(directory, &package.id)?;
     rename(&package.root, &backup, libc::RENAME_NOREPLACE)?;
     Ok(backup)
 }
@@ -648,38 +645,249 @@ impl StagedPackage {
         Ok(Self { staging, package })
     }
     pub fn install(self, previous: Option<&Package>) -> Result<Package> {
-        let directory = self.staging.path().parent().ok_or("Missing destination")?;
-        let final_path = directory.join(
-            previous.map_or(self.package.root.file_name().unwrap_or_default(), |old| {
-                old.root.file_name().unwrap_or_default()
-            }),
-        );
-        // The extracted package and installed target are on the same filesystem.
         if let Some(previous) = previous {
-            if previous.id != self.package.id
-                || previous.root.parent()
-                    != Some(directory.canonicalize().map_err(report)?.as_path())
-                || Package::load(&final_path)? != *previous
-            {
-                return Err("The installed plugin changed before replacement".into());
-            }
-            let backup = archive_destination(directory, previous)?;
-            rename(&self.package.root, &final_path, libc::RENAME_EXCHANGE)?;
-            if let Err(error) = rename(&self.package.root, &backup, libc::RENAME_NOREPLACE) {
-                if rename(&self.package.root, &final_path, libc::RENAME_EXCHANGE).is_err() {
-                    let saved = self.staging.keep();
-                    return Err(format!(
-                        "Plugin backup or rollback failed; previous files retained in {}",
-                        saved.display()
-                    ));
+            let update = self.begin_update(previous)?;
+            match update.commit() {
+                Ok(package) => Ok(package),
+                Err(error) => {
+                    update.rollback()?;
+                    Err(error)
                 }
-                return Err(error);
             }
         } else {
+            let directory = self.staging.path().parent().ok_or("Missing destination")?;
+            let final_path = directory.join(
+                self.package
+                    .root
+                    .file_name()
+                    .ok_or("Missing package name")?,
+            );
             rename(&self.package.root, &final_path, libc::RENAME_NOREPLACE)?;
+            Package::load(&final_path)
         }
-        Package::load(&final_path)
     }
+
+    pub fn begin_update(self, previous: &Package) -> Result<PendingUpdate> {
+        let directory = self.staging.path().parent().ok_or("Missing destination")?;
+        if previous.id != self.package.id
+            || previous.root.parent() != Some(directory.canonicalize().map_err(report)?.as_path())
+            || Package::load(&previous.root)? != *previous
+        {
+            return Err("The installed plugin changed before replacement".into());
+        }
+        // Reserve a local archive before changing the installed package.
+        archive_destination(directory, &previous.id)?;
+        let journal = UpdateJournal {
+            installed: previous
+                .root
+                .file_name()
+                .ok_or("Missing installed name")?
+                .to_string_lossy()
+                .into_owned(),
+            staged: self
+                .package
+                .root
+                .file_name()
+                .ok_or("Missing staged name")?
+                .to_string_lossy()
+                .into_owned(),
+            previous: identity(&previous.root)?,
+            candidate: identity(&self.package.root)?,
+        };
+        let marker = self.staging.path().join("update.json");
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+            .map_err(report)?;
+        lock_journal(&file)?;
+        serde_json::to_writer(&mut file, &journal).map_err(report)?;
+        file.sync_all().map_err(report)?;
+        fs::File::open(self.staging.path())
+            .and_then(|dir| dir.sync_all())
+            .map_err(report)?;
+        fs::File::open(directory)
+            .and_then(|dir| dir.sync_all())
+            .map_err(report)?;
+        rename(&self.package.root, &previous.root, libc::RENAME_EXCHANGE)?;
+        // The staging directory now contains the last working package. Never let
+        // TempDir delete it, even if subsequent package validation fails.
+        let staging = self.staging.keep();
+        let pending = PendingUpdate {
+            staging,
+            journal,
+            _lock: file,
+        };
+        if let Err(error) = pending.package() {
+            pending.rollback()?;
+            return Err(error);
+        }
+        Ok(pending)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct UpdateJournal {
+    installed: String,
+    staged: String,
+    previous: (u64, u64),
+    candidate: (u64, u64),
+}
+fn identity(path: &Path) -> Result<(u64, u64)> {
+    let metadata = path.symlink_metadata().map_err(report)?;
+    if !metadata.is_dir() {
+        return Err("Expected a local plugin directory".into());
+    }
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+/// The directory exchange is pending until the candidate registers. The journal
+/// survives an interrupted host process and identifies both directories by inode.
+pub struct PendingUpdate {
+    staging: PathBuf,
+    journal: UpdateJournal,
+    _lock: fs::File,
+}
+fn lock_journal(file: &fs::File) -> Result<()> {
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        Ok(())
+    } else {
+        Err(report(std::io::Error::last_os_error()))
+    }
+}
+impl PendingUpdate {
+    fn paths(&self) -> Result<(PathBuf, PathBuf)> {
+        let directory = self.staging.parent().ok_or("Missing destination")?;
+        for name in [&self.journal.installed, &self.journal.staged] {
+            if !name
+                .rsplit_once('.')
+                .is_some_and(|(id, ext)| valid_id(id) && ext.eq_ignore_ascii_case("sdplugin"))
+            {
+                return Err("Invalid plugin update journal path".into());
+            }
+        }
+        Ok((
+            directory.join(&self.journal.installed),
+            self.staging.join(&self.journal.staged),
+        ))
+    }
+    pub fn package(&self) -> Result<Package> {
+        let (installed, _) = self.paths()?;
+        if identity(&installed)? != self.journal.candidate {
+            return Err("The candidate plugin directory changed".into());
+        }
+        Package::load(&installed)
+    }
+    pub fn commit(&self) -> Result<Package> {
+        let package = self.package()?;
+        let (_, staged) = self.paths()?;
+        if identity(&staged)? != self.journal.previous {
+            return Err("The previous plugin directory changed".into());
+        }
+        self.archive_staged(&staged)?;
+        Ok(package)
+    }
+    pub fn rollback(&self) -> Result<(Package, Option<String>)> {
+        let (installed, staged) = self.paths()?;
+        let actual = identity(&installed)?;
+        if actual == self.journal.candidate && identity(&staged)? == self.journal.previous {
+            rename(&installed, &staged, libc::RENAME_EXCHANGE)?;
+        } else if actual != self.journal.previous || identity(&staged)? != self.journal.candidate {
+            return Err(format!(
+                "Plugin update directories changed; recovery files retained at {}",
+                self.staging.display()
+            ));
+        }
+        let package = Package::load(&installed)?;
+        // Restoration has succeeded even if archiving the failed candidate fails.
+        let warning = self
+            .archive_staged(&staged)
+            .err()
+            .map(|error| format!("Failed candidate retained at {}: {error}", staged.display()));
+        Ok((package, warning))
+    }
+    fn archive_staged(&self, staged: &Path) -> Result<()> {
+        let directory = self.staging.parent().ok_or("Missing destination")?;
+        // A broken candidate can have an unreadable manifest. Its directory still
+        // belongs to this transaction and must be retained for diagnosis.
+        let name = self
+            .journal
+            .installed
+            .rsplit_once('.')
+            .ok_or("Invalid plugin name")?
+            .0;
+        let backup = archive_destination(directory, name)?;
+        rename(staged, &backup, libc::RENAME_NOREPLACE)?;
+        // The transaction is committed or rolled back once the staged directory
+        // has moved. A leftover marker after a crash is harmless.
+        let _ = fs::remove_file(self.staging.join("update.json"));
+        let _ = fs::remove_dir(&self.staging);
+        Ok(())
+    }
+}
+
+pub fn recover_updates(directory: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut messages = Vec::new();
+    for entry in entries.flatten().filter(|entry| {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".streamlux-plugin-")
+    }) {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let staging = entry.path();
+        let marker = staging.join("update.json");
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&marker)
+        else {
+            continue;
+        };
+        // Another workspace may share the same plugin directory. Leave a live
+        // transaction with its owning host until that host finishes registration.
+        if lock_journal(&file).is_err() {
+            continue;
+        }
+        let result = (|| -> Result<Option<(Package, Option<String>)>> {
+            let journal = serde_json::from_reader((&file).take(8192)).map_err(report)?;
+            let pending = PendingUpdate {
+                staging: staging.clone(),
+                journal,
+                _lock: file,
+            };
+            let (installed, staged) = pending.paths()?;
+            // Archiving was completed before the process stopped.
+            if !staged.exists()
+                && matches!(identity(&installed), Ok(id) if id == pending.journal.previous || id == pending.journal.candidate)
+            {
+                let _ = fs::remove_file(&marker);
+                let _ = fs::remove_dir(&staging);
+                return Ok(None);
+            }
+            pending.rollback().map(Some)
+        })();
+        match result {
+            Ok(Some((package, warning))) => {
+                messages.push(format!(
+                    "Recovered {} version {} after an interrupted update",
+                    package.name, package.version
+                ));
+                messages.extend(warning);
+            }
+            Ok(None) => {}
+            Err(error) => messages.push(format!(
+                "Could not recover plugin update at {}: {error}",
+                staging.display()
+            )),
+        }
+    }
+    messages
 }
 
 #[cfg(test)]
@@ -708,6 +916,36 @@ mod tests {
         }
         zip.finish().unwrap();
     }
+    #[test]
+    fn interrupted_update_recovers_previous_directory_even_at_same_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("plugins");
+        let path = temp.path().join("package.streamDeckPlugin");
+        archive(&path, "1.0", None);
+        let installed = StagedPackage::extract(&path, &directory)
+            .unwrap()
+            .install(None)
+            .unwrap();
+        fs::write(installed.root.join("original.txt"), "previous files").unwrap();
+        // Same-version reinstall must still be distinguishable after a crash.
+        let pending = StagedPackage::extract(&path, &directory)
+            .unwrap()
+            .begin_update(&installed)
+            .unwrap();
+        assert!(!installed.root.join("original.txt").exists());
+        assert!(recover_updates(&directory).is_empty());
+        assert!(!installed.root.join("original.txt").exists());
+        drop(pending); // Simulate process loss before the registration result.
+        let recovered = recover_updates(&directory);
+        assert_eq!(recovered.len(), 1, "{recovered:?}");
+        assert_eq!(
+            fs::read_to_string(installed.root.join("original.txt")).unwrap(),
+            "previous files"
+        );
+        assert!(recover_updates(&directory).is_empty());
+        assert_eq!(fs::read_dir(directory.join("removed")).unwrap().count(), 1);
+    }
+
     #[test]
     fn archive_install_validates_manifest_and_atomically_replaces_same_plugin() {
         let temp = tempfile::tempdir().unwrap();

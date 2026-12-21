@@ -17,7 +17,7 @@ use streamlux_platform::{
     applications::RunningApps,
     desktop_instance::DeepLink,
     sdk_inspector::{self, Inspector},
-    sdk_package::{BundledProfile, Catalog, Package, StagedPackage},
+    sdk_package::{self, BundledProfile, Catalog, Package, PendingUpdate, StagedPackage},
     sdk_resources,
     sdk_transport::{Event, Runtime, View, registration_info},
 };
@@ -391,6 +391,7 @@ pub enum Update {
         profile: Option<BundledProfile>,
         page: Option<usize>,
     },
+    Installed(Package),
     Status(String),
     Feedback,
 }
@@ -469,6 +470,7 @@ pub struct Host {
     retired: VecDeque<Retired>,
     states: VecDeque<RememberedState>,
     sessions: BTreeMap<String, Session>,
+    pending: BTreeMap<String, (PendingUpdate, bool)>,
     failures: BTreeMap<String, String>,
     logs: BTreeMap<String, VecDeque<String>>,
     globals: BTreeMap<String, Value>,
@@ -516,7 +518,9 @@ pub fn device(id: &str, layout: &DeckLayout) -> Value {
 }
 impl Host {
     pub fn new(directory: PathBuf) -> Self {
-        let catalog = Catalog::scan(&directory);
+        let recovered = sdk_package::recover_updates(&directory);
+        let mut catalog = Catalog::scan(&directory);
+        catalog.problems.extend(recovered);
         Self {
             directory,
             inspector: None,
@@ -525,6 +529,7 @@ impl Host {
             retired: VecDeque::new(),
             states: VecDeque::new(),
             sessions: BTreeMap::new(),
+            pending: BTreeMap::new(),
             failures: BTreeMap::new(),
             logs: BTreeMap::new(),
             globals: BTreeMap::new(),
@@ -538,7 +543,9 @@ impl Host {
         self.globals = values;
     }
     pub fn status(&self, id: &str) -> &str {
-        if let Some(error) = self.failures.get(id) {
+        if self.pending.contains_key(id) {
+            "Checking update registration…"
+        } else if let Some(error) = self.failures.get(id) {
             error
         } else if let Some(session) = self.sessions.get(id) {
             if session.connected {
@@ -590,6 +597,7 @@ impl Host {
             .iter()
             .find(|slot| &slot.desired.location == location)
             .ok_or("Apply the SDK action before opening its settings")?;
+        self.check_update(&slot.plugin)?;
         let (package, action) = self
             .catalog
             .find(&slot.desired.binding.value)
@@ -635,7 +643,19 @@ impl Host {
             let _ = inspector.transport.send(packet);
         }
     }
-    pub fn restart(&mut self, id: &str) {
+    fn check_update(&self, id: &str) -> Result<()> {
+        if self.pending.contains_key(id) {
+            Err("Wait for the plugin update to finish".into())
+        } else {
+            Ok(())
+        }
+    }
+    pub fn restart(&mut self, id: &str) -> Result<()> {
+        self.check_update(id)?;
+        self.stop_session(id);
+        Ok(())
+    }
+    fn stop_session(&mut self, id: &str) {
         if self
             .inspector
             .as_ref()
@@ -646,7 +666,7 @@ impl Host {
         self.sessions.remove(id);
         self.failures.remove(id);
     }
-    pub fn install(&mut self, path: &Path) -> Result<(Package, bool)> {
+    pub fn install(&mut self, path: &Path) -> Result<Option<Package>> {
         let staged = StagedPackage::extract(path, &self.directory)?;
         let previous = self
             .catalog
@@ -670,13 +690,78 @@ impl Host {
             return Err("Another plugin already owns one of these action UUIDs".into());
         }
         let id = staged.package.id.clone();
-        self.restart(&id);
+        self.check_update(&id)?;
+        let resume = self.sessions.contains_key(&id);
+        self.stop_session(&id);
+        self.clear_contexts(&id);
+        if let Some(previous) = previous {
+            let pending = staged.begin_update(&previous)?;
+            let package = pending.package()?;
+            self.catalog = Catalog::scan(&self.directory);
+            self.pending.insert(id.clone(), (pending, resume));
+            // Validate updates even when no action is visible on the current page.
+            self.start_session(&package);
+            Ok(None)
+        } else {
+            let package = staged.install(None)?;
+            self.catalog = Catalog::scan(&self.directory);
+            Ok(Some(package))
+        }
+    }
+    fn clear_contexts(&mut self, id: &str) {
         self.slots.retain(|slot| slot.plugin != id);
         self.retired.retain(|slot| slot.plugin != id);
         self.states.retain(|slot| slot.plugin != id);
-        let package = staged.install(previous.as_ref())?;
+    }
+    fn start_session(&mut self, package: &Package) {
+        let view = View {
+            slots: BTreeMap::new(),
+            devices: self.devices.clone(),
+        };
+        self.sessions
+            .insert(package.id.clone(), Session::start(package, view));
+    }
+    fn rollback_update(&mut self, id: &str, reason: &str) -> String {
+        let Some((pending, resume)) = self.pending.remove(id) else {
+            return reason.into();
+        };
+        self.stop_session(id);
+        self.clear_contexts(id);
+        let result = pending.rollback();
         self.catalog = Catalog::scan(&self.directory);
-        Ok((package, previous.is_none()))
+        let restored = self
+            .catalog
+            .packages
+            .iter()
+            .find(|package| package.id == id)
+            .cloned();
+        let message = match result {
+            Ok((package, warning)) => {
+                if resume {
+                    self.start_session(&package);
+                }
+                let mut status = format!(
+                    "{}: {reason}. Restored version {}",
+                    package.name, package.version
+                );
+                if let Some(warning) = warning {
+                    status.push_str(&format!(". {warning}"));
+                }
+                status
+            }
+            Err(error) => {
+                let message =
+                    format!("{id}: {reason}. Update recovery requires attention: {error}");
+                // The journal and any remaining package survive for recovery.
+                self.failures.insert(id.into(), message.clone());
+                message
+            }
+        };
+        self.append_log(id, message.clone());
+        if restored.is_none() {
+            self.catalog.problems.push(message.clone());
+        }
+        message
     }
     pub fn uninstall(&mut self, id: &str) -> Result<String> {
         let package = self
@@ -686,15 +771,16 @@ impl Host {
             .find(|package| package.id == id)
             .cloned()
             .ok_or("Plugin is not installed")?;
-        self.restart(id);
-        self.slots.retain(|slot| slot.plugin != id);
-        self.retired.retain(|slot| slot.plugin != id);
-        self.states.retain(|slot| slot.plugin != id);
+        self.restart(id)?;
+        self.clear_contexts(id);
         let path = streamlux_platform::sdk_package::archive_installed(&self.directory, &package)?;
         self.catalog = Catalog::scan(&self.directory);
         Ok(format!("{} archived at {}", package.name, path.display()))
     }
-    pub fn rescan(&mut self) {
+    pub fn rescan(&mut self) -> Result<()> {
+        if !self.pending.is_empty() {
+            return Err("Wait for plugin updates to finish".into());
+        }
         let updated = Catalog::scan(&self.directory);
         let affected: Vec<_> = self
             .catalog
@@ -704,12 +790,11 @@ impl Host {
             .map(|old| old.id.clone())
             .collect();
         for id in affected {
-            self.restart(&id);
-            self.slots.retain(|slot| slot.plugin != id);
-            self.retired.retain(|slot| slot.plugin != id);
-            self.states.retain(|slot| slot.plugin != id);
+            self.stop_session(&id);
+            self.clear_contexts(&id);
         }
         self.catalog = updated;
+        Ok(())
     }
     pub fn sync(&mut self, device: Option<Value>, desired: Vec<Desired>) -> Result<()> {
         self.devices = device.into_iter().collect();
@@ -1216,15 +1301,52 @@ impl Host {
             .values()
             .flat_map(|session| session.receiver.try_iter().take(64))
             .collect();
+        let mut rolled_back = BTreeSet::new();
         for event in events {
             match event {
                 Event::Connected(id) => {
+                    if self.pending.contains_key(&id) {
+                        let result = if self
+                            .sessions
+                            .get(&id)
+                            .is_some_and(|session| session.runtime.running())
+                        {
+                            self.pending[&id].0.commit()
+                        } else {
+                            Err("Candidate exited before registration completed".into())
+                        };
+                        match result {
+                            Ok(package) => {
+                                self.pending.remove(&id);
+                                self.catalog = Catalog::scan(&self.directory);
+                                changes.push(Update::Installed(package));
+                            }
+                            Err(error) => {
+                                changes.push(Update::Status(self.rollback_update(&id, &error)));
+                                changes.push(Update::Feedback);
+                                rolled_back.insert(id);
+                                continue;
+                            }
+                        }
+                    }
+                    if rolled_back.contains(&id) {
+                        continue;
+                    }
                     if let Some(session) = self.sessions.get_mut(&id) {
                         session.connected = true;
                     }
                 }
                 Event::Log(id, log) => self.append_log(&id, log),
                 Event::Stopped(id, error) => {
+                    if rolled_back.contains(&id) {
+                        continue;
+                    }
+                    if self.pending.contains_key(&id) {
+                        changes.push(Update::Status(self.rollback_update(&id, &error)));
+                        changes.push(Update::Feedback);
+                        rolled_back.insert(id);
+                        continue;
+                    }
                     if self
                         .sessions
                         .get(&id)
@@ -1246,6 +1368,9 @@ impl Host {
                     }
                 }
                 Event::Message(id, body) => {
+                    if rolled_back.contains(&id) || self.pending.contains_key(&id) {
+                        continue;
+                    }
                     if let Err(error) = self.message(&id, body, &mut changes) {
                         changes.push(Update::Status(error));
                     }
@@ -1294,6 +1419,13 @@ impl Host {
             .map(|(id, _)| id.clone())
             .collect();
         for id in stopped {
+            if self.pending.contains_key(&id) {
+                changes.push(Update::Status(
+                    self.rollback_update(&id, "Candidate stopped before registration"),
+                ));
+                changes.push(Update::Feedback);
+                continue;
+            }
             self.sessions.remove(&id);
             self.failures
                 .entry(id.clone())
@@ -1861,9 +1993,23 @@ impl Host {
     }
 }
 
+impl Host {
+    pub fn cancel_updates(&mut self) {
+        for (id, (pending, _)) in std::mem::take(&mut self.pending) {
+            self.stop_session(&id);
+            match pending.rollback() {
+                Ok((_, Some(warning))) | Err(warning) => {
+                    eprintln!("{id}: plugin update recovery: {warning}")
+                }
+                Ok((_, None)) => {}
+            }
+        }
+    }
+}
 impl Drop for Host {
     fn drop(&mut self) {
         self.close_inspector();
+        self.cancel_updates();
     }
 }
 pub fn open_browser(payload: &Value) -> Result<()> {
@@ -2006,6 +2152,130 @@ mod tests {
         assert_eq!(*output.get_pixel(96, 96), image::Rgb([255, 0, 0]));
         assert!(decode_image(&vec![0; MAX_IMAGE + 1]).is_none());
     }
+    #[test]
+    #[ignore = "requires Node.js with its native WebSocket client"]
+    fn private_sdk_update_registration_restores_working_package() {
+        use std::{fs, io::Write};
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("plugins");
+        let id = "dev.streamlux.update";
+        let action = format!("{id}.key");
+        let path = temp.path().join("update.streamDeckPlugin");
+        let prepare = |version: &str, code: &str| {
+            let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            archive
+                .start_file(format!("{id}.sdPlugin/manifest.json"), options)
+                .unwrap();
+            archive.write_all(json!({"UUID":id,"Name":"Update fixture","Version":version,"CodePath":"plugin.mjs","Actions":[{"UUID":action,"Name":"Key"}]}).to_string().as_bytes()).unwrap();
+            archive
+                .start_file(format!("{id}.sdPlugin/plugin.mjs"), options)
+                .unwrap();
+            archive.write_all(code.as_bytes()).unwrap();
+            archive.finish().unwrap();
+        };
+        let good = r#"
+const arg=key=>process.argv[process.argv.indexOf(key)+1];
+const socket=new WebSocket('ws://127.0.0.1:'+arg('-port'));
+const send=body=>socket.send(JSON.stringify(body));
+socket.addEventListener('open',()=>send({event:arg('-registerEvent'),uuid:arg('-pluginUUID')}));
+socket.addEventListener('message',ev=>{const body=JSON.parse(ev.data);if(body.event==='keyDown')send({event:'setGlobalSettings',payload:{marker:'working'}});});
+"#;
+        prepare("1.0", good);
+        let mut host = Host::new(directory.clone());
+        let original = host.install(&path).unwrap().unwrap();
+        let wait = |host: &mut Host| {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            let mut updates = Vec::new();
+            while Instant::now() < deadline {
+                updates.extend(host.poll());
+                if host.pending.is_empty() && host.status(id) == "Connected" {
+                    return updates;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("{}: {}", host.status(id), host.log(id));
+        };
+        let key = ControlAddress::Key { column: 0, row: 0 };
+        let desired = vec![Desired {
+            location: BindingLocation {
+                context: ("profile".into(), "page".into()),
+                address: key,
+                pinned: false,
+                layer: None,
+                path: Vec::new(),
+            },
+            multi: false,
+            binding: BindingEditor::new("plugin", "", &action),
+            controller: Controller::Keypad,
+        }];
+        let device =
+            json!({"id":"virtual", "name":"Virtual", "type":7, "size":{"columns":4,"rows":2}});
+        host.sync(Some(device.clone()), desired.clone()).unwrap();
+        wait(&mut host);
+        host.set_globals(BTreeMap::from([(id.into(), json!({"retained":true}))]));
+        prepare("2.0", "process.exit(17);");
+        assert!(host.install(&path).unwrap().is_none());
+        assert!(host.restart(id).is_err());
+        assert!(host.uninstall(id).is_err());
+        assert!(host.rescan().is_err());
+        let updates = wait(&mut host);
+        assert!(updates.iter().any(|update| matches!(update, Update::Status(message) if message.contains("Restored version 1.0"))));
+        assert!(
+            !updates
+                .iter()
+                .any(|update| matches!(update, Update::Installed(_)))
+        );
+        assert_eq!(host.catalog.packages[0].version, "1.0");
+        assert_eq!(host.globals[id], json!({"retained":true}));
+        assert_eq!(Package::load(&original.root).unwrap().version, "1.0");
+        host.sync(Some(device), desired).unwrap();
+        host.tap(key).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while host.globals[id] != json!({"marker":"working"}) && Instant::now() < deadline {
+            host.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(host.globals[id], json!({"marker":"working"}));
+        // A live process with an invalid registration token must time out.
+        prepare(
+            "2.1",
+            &format!(
+                "{}\nsetInterval(()=>{{}},1000);",
+                good.replace("uuid:arg('-pluginUUID')", "uuid:'incorrect'")
+            ),
+        );
+        assert!(host.install(&path).unwrap().is_none());
+        let updates = wait(&mut host);
+        assert!(updates.iter().any(|update| matches!(update, Update::Status(message) if message.contains("Restored version 1.0"))));
+        assert!(
+            host.log(id)
+                .contains("did not register within eight seconds")
+        );
+        host.stop_session(id);
+        // Even an inactive plugin must prove registration on update.
+        prepare("3.0", good);
+        assert!(host.install(&path).unwrap().is_none());
+        let updates = wait(&mut host);
+        assert!(
+            updates.iter().any(
+                |update| matches!(update, Update::Installed(package) if package.version=="3.0")
+            )
+        );
+        assert_eq!(host.catalog.packages[0].version, "3.0");
+        let mut versions: Vec<_> = fs::read_dir(directory.join("removed"))
+            .unwrap()
+            .map(|entry| Package::load(&entry.unwrap().path()).unwrap().version)
+            .collect();
+        versions.sort();
+        assert_eq!(versions, ["1.0", "2.0", "2.1"]);
+        prepare("4.0", "setInterval(()=>{},1000);");
+        assert!(host.install(&path).unwrap().is_none());
+        drop(host);
+        let host = Host::new(directory);
+        assert_eq!(host.catalog.packages[0].version, "3.0");
+    }
+
     #[test]
     #[ignore = "requires Node.js 22+ for a disposable SDK plugin"]
     fn private_sdk_title_states_and_encoder_triggers() {

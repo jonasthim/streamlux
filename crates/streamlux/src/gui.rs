@@ -2122,6 +2122,14 @@ impl Editor {
                         .switch_sdk_profile(&plugin, profile, page)
                         .unwrap_or_else(|error| error)
                 }
+                SdkUpdate::Installed(package) => {
+                    self.status = self
+                        .install_sdk_profiles(&package, false)
+                        .unwrap_or_else(|error| error);
+                    self.reconcile_sdk_profile();
+                    self.sync_sdk();
+                    changed = true;
+                }
                 SdkUpdate::Status(message) => self.status = message,
                 SdkUpdate::Feedback => changed = true,
             }
@@ -3687,9 +3695,10 @@ impl Editor {
                             .sdk
                             .install(std::path::Path::new(self.plugin_archive.trim()))
                         {
-                            Ok((package, first_install)) => self
-                                .install_sdk_profiles(&package, first_install)
+                            Ok(Some(package)) => self
+                                .install_sdk_profiles(&package, true)
                                 .unwrap_or_else(|error| error),
+                            Ok(None) => "Checking plugin update registration…".into(),
                             Err(error) => error,
                         };
                         self.sync_sdk();
@@ -3700,7 +3709,9 @@ impl Editor {
                     self.sdk.close_inspector();
                 }
                 if ui.button("Refresh installed plugins").clicked() {
-                    self.sdk.rescan();
+                    if let Err(error) = self.sdk.rescan() {
+                        self.status = error;
+                    }
                     self.reconcile_sdk_profile();
                     self.sync_sdk();
                     self.send_frame();
@@ -3734,7 +3745,9 @@ impl Editor {
                                 ui.strong(&name);
                                 ui.label(format!("{version} · {count} actions"));
                                 if ui.button("Restart").clicked() {
-                                    self.sdk.restart(&id);
+                                    if let Err(error) = self.sdk.restart(&id) {
+                                        self.status = error;
+                                    }
                                     self.sync_sdk();
                                 }
                                 if ui
@@ -5209,6 +5222,7 @@ impl eframe::App for Editor {
                                     return;
                                 }
                                 self.cancel_macros();
+                                self.sdk.cancel_updates();
                                 self.workspace = workspace;
                                 self.sdk = SdkHost::new(
                                     self.workspace
