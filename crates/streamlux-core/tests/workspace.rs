@@ -141,3 +141,71 @@ fn a_single_relative_dial_turn_controls_both_directions_without_overwriting_expl
         "volume"
     );
 }
+
+#[test]
+fn navigation_history_and_pinned_folders_follow_profile_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    let mut before = fixture();
+    before["profiles"][0]["pages"] = json!([
+        {"id":"home","name":"Home","parent":"","keys":{},"dials":{}},
+        {"id":"folder","name":"Folder","parent":"home","keys":{},"dials":{}},
+        {"id":"second","name":"Second","parent":"","keys":{},"dials":{}},
+        {"id":"pinned","name":"Pinned","parent":"streamlux-pinned-keys","keys":{},"dials":{}},
+    ]);
+    fs::write(&path, serde_json::to_vec(&before).unwrap()).unwrap();
+    let mut workspace = Workspace::open(path).unwrap();
+    assert!(workspace.navigate("next", "").unwrap());
+    assert_eq!(workspace.page_name(), "Second");
+    assert!(!workspace.navigate("next", "").unwrap());
+    assert!(workspace.navigate("page", "pinned").unwrap());
+    assert_eq!(workspace.page_name(), "Pinned");
+    assert!(workspace.navigate("back", "").unwrap());
+    assert_eq!(workspace.page_name(), "Second");
+    assert!(workspace.navigate("page_history", "").unwrap());
+    assert_eq!(workspace.page_name(), "Pinned");
+    assert!(workspace.navigate("page_history", "").unwrap());
+    assert_eq!(workspace.page_name(), "Second");
+    assert!(workspace.navigate("page_history", "").unwrap());
+    assert_eq!(workspace.page_name(), "Home");
+    assert!(!workspace.navigate("page_history", "").unwrap());
+}
+
+#[test]
+fn linked_page_creation_is_one_undoable_edit_and_back_uses_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.json");
+    let mut workspace = Workspace::open(path).unwrap();
+    let address = ControlAddress::Key { column: 1, row: 0 };
+    let mut binding = streamlux_core::BindingEditor::new("page", "", "");
+    workspace
+        .create_linked_page(address, "Tools", &mut binding)
+        .unwrap();
+    assert_eq!(workspace.pages().len(), 2);
+    assert_eq!(workspace.binding(address).value, binding.value);
+    assert!(workspace.navigate("page", &binding.value).unwrap());
+    assert_eq!(
+        workspace
+            .binding(ControlAddress::Key { column: 0, row: 0 })
+            .kind,
+        "page_history"
+    );
+    assert!(workspace.navigate("page_history", "").unwrap());
+    assert_eq!(workspace.page_name(), "Home");
+    assert!(workspace.move_history(true).unwrap());
+    assert_eq!(workspace.pages().len(), 1);
+    assert_eq!(workspace.binding(address).kind, "empty");
+    assert!(workspace.move_history(false).unwrap());
+    assert_eq!(workspace.pages().len(), 2);
+    assert_eq!(workspace.binding(address).value, binding.value);
+    workspace.create_profile("New profile").unwrap();
+    assert_eq!(workspace.profiles().len(), 2);
+    let id = workspace.profiles()[1]["id"].as_str().unwrap().to_owned();
+    workspace.create_page("Extra").unwrap();
+    let page = workspace.pages()[1]["id"].as_str().unwrap().to_owned();
+    workspace.select_profile(0);
+    let mut switch = streamlux_core::BindingEditor::new("switch_profile", "", &id);
+    switch.set_setting("target_page", json!(page));
+    workspace.switch_profile(&switch).unwrap();
+    assert_eq!(workspace.page_name(), "Extra");
+}

@@ -1,3 +1,4 @@
+use crate::application_worker::Request as ApplicationRequest;
 use crate::claude_worker::Request as ClaudeRequest;
 use std::process::Command;
 use streamlux_core::{BindingEditor, DialDirection, Workspace};
@@ -5,6 +6,7 @@ use streamlux_platform::{
     audio::{AudioOperation, AudioRequest, AudioTarget, DeviceKind},
     home_assistant::Action as HaAction,
     media::MediaAction,
+    system::Action as SystemAction,
 };
 
 pub struct Action {
@@ -220,6 +222,48 @@ pub const ACTIONS: &[Action] = &[
         default: "",
     },
     Action {
+        kind: "session_lock",
+        label: "Lock screen",
+        category: "System",
+        default: "",
+    },
+    Action {
+        kind: "screen_off",
+        label: "Blank screen",
+        category: "System",
+        default: "",
+    },
+    Action {
+        kind: "keep_awake",
+        label: "Keep computer awake",
+        category: "System",
+        default: "",
+    },
+    Action {
+        kind: "session_sleep",
+        label: "Suspend computer",
+        category: "System",
+        default: "",
+    },
+    Action {
+        kind: "session_logout",
+        label: "Log out",
+        category: "System",
+        default: "",
+    },
+    Action {
+        kind: "session_restart",
+        label: "Restart computer",
+        category: "System",
+        default: "",
+    },
+    Action {
+        kind: "session_shutdown",
+        label: "Shut down computer",
+        category: "System",
+        default: "",
+    },
+    Action {
         kind: "brightness",
         label: "Adjust brightness",
         category: "Deck and utilities",
@@ -234,6 +278,18 @@ pub const ACTIONS: &[Action] = &[
     Action {
         kind: "page",
         label: "Go to page",
+        category: "Profiles and pages",
+        default: "",
+    },
+    Action {
+        kind: "page_history",
+        label: "Previous visited page",
+        category: "Profiles and pages",
+        default: "",
+    },
+    Action {
+        kind: "switch_profile",
+        label: "Switch profile",
         category: "Profiles and pages",
         default: "",
     },
@@ -259,6 +315,24 @@ pub const ACTIONS: &[Action] = &[
         kind: "back",
         label: "Back to parent",
         category: "Profiles and pages",
+        default: "",
+    },
+    Action {
+        kind: "app",
+        label: "Launch application",
+        category: "Desktop",
+        default: "",
+    },
+    Action {
+        kind: "close_app",
+        label: "Close application windows",
+        category: "Desktop",
+        default: "",
+    },
+    Action {
+        kind: "command",
+        label: "Run program",
+        category: "Desktop",
         default: "",
     },
     Action {
@@ -294,8 +368,10 @@ pub fn label(binding: &BindingEditor) -> &str {
 pub enum Outcome {
     Done(String),
     Desktop(Command),
+    Application(ApplicationRequest),
     Audio(AudioRequest),
     ShowMixer,
+    System(SystemAction),
     Claude(ClaudeRequest),
     ShowClaude,
     HomeAssistant {
@@ -495,6 +571,41 @@ pub fn claude_selection(binding: &BindingEditor) -> (bool, Option<usize>, bool) 
     (waiting, slot, running_only)
 }
 
+fn imported_app(binding: &BindingEditor) -> bool {
+    binding
+        .setting("elgato_open_app")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        || (binding
+            .setting("app_name")
+            .is_some_and(serde_json::Value::is_string)
+            && (binding.setting("long_press").is_some()
+                || binding.setting("bring_to_front").is_some()))
+}
+pub fn app_focus(binding: &BindingEditor) -> bool {
+    binding
+        .setting("focus_existing")
+        .map(|value| value.as_bool() == Some(true))
+        .unwrap_or_else(|| {
+            imported_app(binding)
+                && binding
+                    .setting("bring_to_front")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+        })
+}
+pub fn app_hold_close(binding: &BindingEditor) -> bool {
+    binding
+        .setting("hold_to_close")
+        .map(|value| value.as_bool() == Some(true))
+        .unwrap_or_else(|| {
+            imported_app(binding)
+                && binding
+                    .setting("long_press")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("quit")
+        })
+}
 pub fn execute(
     workspace: &mut Workspace,
     binding: &BindingEditor,
@@ -514,45 +625,24 @@ pub fn execute(
     };
     let command = match binding.kind.as_str() {
         "empty" => return Ok(Outcome::Done("Unassigned control".into())),
-        "page" => {
-            let index = workspace
-                .pages()
-                .iter()
-                .position(|page| page["id"].as_str() == Some(binding.value.as_str()))
-                .ok_or("Destination page unavailable")?;
-            workspace.select_page(index);
+        "page" | "page_home" | "next" | "previous" | "back" | "page_history" => {
+            let changed = workspace
+                .navigate(&binding.kind, &binding.value)
+                .map_err(|error| error.to_string())?;
+            if !changed && binding.kind == "page_history" {
+                return Ok(Outcome::Done("No previous page in this profile".into()));
+            }
             return Ok(Outcome::Done(workspace.page_name().into()));
         }
-        "page_home" => {
-            let index = workspace
-                .pages()
-                .iter()
-                .position(|page| page["parent"].as_str().unwrap_or_default().is_empty())
-                .unwrap_or(0);
-            workspace.select_page(index);
-            return Ok(Outcome::Done(workspace.page_name().into()));
-        }
-        "next" | "previous" => {
-            let count = workspace.pages().len();
-            let index = if binding.kind == "next" {
-                (workspace.active_page() + 1) % count
-            } else {
-                (workspace.active_page() + count - 1) % count
-            };
-            workspace.select_page(index);
-            return Ok(Outcome::Done(workspace.page_name().into()));
-        }
-        "back" => {
-            let parent = workspace.pages()[workspace.active_page()]["parent"]
-                .as_str()
-                .unwrap_or_default();
-            let index = workspace
-                .pages()
-                .iter()
-                .position(|page| page["id"].as_str() == Some(parent))
-                .unwrap_or(0);
-            workspace.select_page(index);
-            return Ok(Outcome::Done(workspace.page_name().into()));
+        "switch_profile" => {
+            workspace
+                .switch_profile(binding)
+                .map_err(|error| error.to_string())?;
+            return Ok(Outcome::Done(format!(
+                "{} · {}",
+                workspace.profile_name(),
+                workspace.page_name()
+            )));
         }
         "brightness" => {
             let value = i32::from(workspace.brightness())
@@ -617,6 +707,13 @@ pub fn execute(
                 running_only,
             }));
         }
+        kind if SystemAction::from_kind(kind).is_some() => {
+            let action = SystemAction::from_kind(kind).expect("validated system action");
+            if action.requires_hold() {
+                return Err("Hold and release the assigned control to confirm".into());
+            }
+            return Ok(Outcome::System(action));
+        }
         "audio_mixer" => return Ok(Outcome::ShowMixer),
         kind if is_media(kind) => {
             let step = |maximum: i32| -> Result<i32, String> {
@@ -650,6 +747,23 @@ pub fn execute(
                 .into();
             return Ok(Outcome::Media { preference, action });
         }
+        "app" | "close_app" => {
+            if binding.value.trim().is_empty() {
+                return Err("Choose an installed application".into());
+            }
+            return Ok(Outcome::Application(ApplicationRequest {
+                id: binding.value.clone(),
+                focus: app_focus(binding),
+                close: binding.kind == "close_app",
+            }));
+        }
+        "command" => {
+            let args = shlex::split(&binding.value).ok_or("Invalid program arguments")?;
+            let (program, args) = args.split_first().ok_or("Enter a program and arguments")?;
+            let mut command = Command::new(program);
+            command.args(args);
+            command
+        }
         "url" => {
             if !binding.value.starts_with("https://") && !binding.value.starts_with("http://") {
                 return Err("Enter an HTTP or HTTPS website".into());
@@ -675,4 +789,22 @@ pub fn execute(
         }
     };
     Ok(Outcome::Desktop(command))
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::*;
+    #[test]
+    fn imported_launcher_gestures_preserve_explicit_overrides() {
+        let mut binding = BindingEditor::new("app", "", "sample.desktop");
+        binding.set_setting("elgato_open_app", serde_json::json!(true));
+        binding.set_setting("bring_to_front", serde_json::json!(true));
+        binding.set_setting("long_press", serde_json::json!("quit"));
+        assert!(app_focus(&binding));
+        assert!(app_hold_close(&binding));
+        binding.set_setting("hold_to_close", serde_json::json!(false));
+        binding.set_setting("focus_existing", serde_json::json!(false));
+        assert!(!app_focus(&binding));
+        assert!(!app_hold_close(&binding));
+    }
 }

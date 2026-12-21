@@ -1,13 +1,16 @@
 mod actions;
+mod application_worker;
 mod audio_worker;
 mod claude_worker;
 mod gui;
 mod ha_worker;
 mod media_worker;
 mod mixer;
+mod power_hold;
 mod rack;
 mod render;
 mod runtime;
+mod system_worker;
 
 use std::{env, error::Error, path::PathBuf};
 use streamlux_platform::DeviceManager;

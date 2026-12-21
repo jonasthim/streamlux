@@ -1,17 +1,20 @@
 use crate::{
     actions::{self, ACTIONS, Outcome},
-    audio_worker, claude_worker, ha_worker, media_worker,
+    application_worker, audio_worker, claude_worker, ha_worker, media_worker,
     mixer::Mixer,
+    power_hold::Hold as PowerHold,
     rack::{
         ClaudeRack, InlineClaude, InlineClaudeConfig, InlineRoom, InlineRoomConfig, Rack, RackData,
         RoomRack,
     },
     render,
     runtime::{self, Runtime},
+    system_worker,
 };
 use eframe::egui::{self, Color32, RichText};
 use image::{Rgb, RgbImage};
 use std::{
+    collections::BTreeSet,
     path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
@@ -19,10 +22,12 @@ use std::{
 use streamlux_core::{BindingEditor, ControlAddress, DeckLayout, DialDirection, Workspace};
 use streamlux_platform::{
     DeckInfo, DeviceManager,
+    applications::Catalog,
     audio::{AudioSnapshot, DeviceKind},
     claude::{Inventory as ClaudeInventory, usage as claude_usage},
     home_assistant::{ConnectionConfig, matching_room},
     media::MediaPlayer,
+    system::Action as SystemAction,
 };
 use streamlux_protocol::{
     DeviceSpec, InputEvent, TouchGesture, encode_key_image, encode_window_image,
@@ -113,11 +118,25 @@ pub fn run(path: PathBuf, preview: bool) -> eframe::Result {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CreateKind {
+    Profile,
+    Page,
+    LinkedPage,
+}
+struct CreateDialog {
+    kind: CreateKind,
+    name: String,
+    context: (String, String),
+    selected: ControlAddress,
+}
+
 struct Editor {
     workspace: Workspace,
     path_edit: String,
     import_path: String,
     import_open: bool,
+    create_dialog: Option<CreateDialog>,
     selected: ControlAddress,
     binding: BindingEditor,
     search: String,
@@ -150,7 +169,15 @@ struct Editor {
     claude_watch_at: Instant,
     claude_ticker: render::ClaudeTicker,
     claude_animation_at: Instant,
-    held_ha: Vec<(ControlAddress, Instant, BindingEditor)>,
+    held_gesture: Vec<(ControlAddress, Instant, BindingEditor)>,
+    held_power: Vec<PowerHold>,
+    power_animation_at: Instant,
+    system: system_worker::Worker,
+    awake: bool,
+    applications: application_worker::Worker,
+    app_catalog: Catalog,
+    running_apps: BTreeSet<String>,
+    app_search: String,
 }
 impl Editor {
     fn new(path: PathBuf, preview: bool) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -168,6 +195,7 @@ impl Editor {
             path_edit: path.to_string_lossy().into(),
             import_path: String::new(),
             import_open: false,
+            create_dialog: None,
             selected,
             action_category: actions::category(&binding.kind).into(),
             binding,
@@ -200,7 +228,15 @@ impl Editor {
             claude_watch_at: Instant::now(),
             claude_ticker: render::ClaudeTicker::new(),
             claude_animation_at: Instant::now(),
-            held_ha: Vec::new(),
+            held_gesture: Vec::new(),
+            held_power: Vec::new(),
+            power_animation_at: Instant::now(),
+            system: system_worker::Worker::start(),
+            awake: false,
+            applications: application_worker::Worker::start(),
+            app_catalog: Catalog::default(),
+            running_apps: BTreeSet::new(),
+            app_search: String::new(),
         };
         if !preview {
             editor.scan();
@@ -233,7 +269,8 @@ impl Editor {
         {
             self.pending_room = None;
         }
-        self.held_ha.clear();
+        self.held_gesture.clear();
+        self.held_power.clear();
         self.binding = self.workspace.runtime_binding(self.selected);
         self.search.clear();
         self.action_category = actions::category(&self.binding.kind).into();
@@ -244,7 +281,8 @@ impl Editor {
         if self.runtime.is_some() {
             self.runtime = None;
             self.ready = false;
-            self.held_ha.clear();
+            self.held_gesture.clear();
+            self.held_power.clear();
             self.sync_inline_controls();
             self.status = "Disconnected".into();
             return;
@@ -267,6 +305,71 @@ impl Editor {
             };
         }
         self.workspace.layout()
+    }
+    fn begin_create(&mut self, kind: CreateKind) {
+        self.create_dialog = Some(CreateDialog {
+            kind,
+            name: String::new(),
+            context: self.deck_context(),
+            selected: self.selected,
+        });
+    }
+    fn create_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.create_dialog.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut completed = false;
+        let title = match dialog.kind {
+            CreateKind::Profile => "New profile",
+            CreateKind::Page => "New page",
+            CreateKind::LinkedPage => "New linked page",
+        };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut dialog.name).desired_width(320.0));
+                if ui.button("Create").clicked() {
+                    let result = match dialog.kind {
+                        CreateKind::Profile => self.workspace.create_profile(&dialog.name),
+                        CreateKind::Page if dialog.context.0 == self.deck_context().0 => {
+                            self.workspace.create_page(&dialog.name)
+                        }
+                        CreateKind::LinkedPage
+                            if dialog.context == self.deck_context()
+                                && dialog.selected == self.selected =>
+                        {
+                            self.workspace.create_linked_page(
+                                self.selected,
+                                &dialog.name,
+                                &mut self.binding,
+                            )
+                        }
+                        _ => Err(streamlux_core::WorkspaceError::Invalid(
+                            "The selected profile or control changed",
+                        )),
+                    };
+                    match result {
+                        Ok(()) => {
+                            completed = true;
+                            self.rack = None;
+                            self.pending_room = None;
+                            if dialog.kind != CreateKind::LinkedPage {
+                                self.select(ControlAddress::Key { column: 0, row: 0 });
+                            }
+                            self.refresh_selection();
+                            self.status = format!("{title} created. Save workspace to keep it.");
+                        }
+                        Err(error) => self.status = error.to_string(),
+                    }
+                }
+            });
+        if open && !completed {
+            self.create_dialog = Some(dialog);
+        }
     }
     fn deck_context(&self) -> (String, String) {
         (
@@ -462,7 +565,8 @@ impl Editor {
     }
     fn close_rack(&mut self) {
         self.pending_room = None;
-        self.held_ha.clear();
+        self.held_gesture.clear();
+        self.held_power.clear();
         let title = self
             .rack
             .as_ref()
@@ -476,7 +580,8 @@ impl Editor {
     fn move_rack(&mut self, direction: i32) {
         let layout = self.active_layout();
         if let Some(mixer) = &mut self.rack {
-            self.held_ha.clear();
+            self.held_gesture.clear();
+            self.held_power.clear();
             mixer.move_page(
                 &layout,
                 RackData {
@@ -498,6 +603,46 @@ impl Editor {
     }
     fn displayed_binding(&self, address: ControlAddress) -> BindingEditor {
         let mut binding = self.effective_binding(address);
+        if let Some(action) = SystemAction::from_kind(&binding.kind) {
+            if let Some(hold) = self
+                .held_power
+                .iter()
+                .find(|hold| hold.address == address && hold.binding == binding)
+            {
+                let percent = hold.percent(Instant::now());
+                let title = if binding.title.is_empty() {
+                    action.label().to_owned()
+                } else {
+                    binding.title.clone()
+                };
+                binding.title = if percent == 100 {
+                    format!("{title}\nRelease to confirm")
+                } else {
+                    format!("{title}\nHold {percent}%")
+                };
+                binding.set_setting("power_progress", serde_json::json!(percent));
+            } else if action == SystemAction::KeepAwake {
+                let title = if binding.title.is_empty() {
+                    action.label().to_owned()
+                } else {
+                    binding.title.clone()
+                };
+                binding.title = format!("{title}\n{}", if self.awake { "On" } else { "Off" });
+                binding.set_setting("awake_active", serde_json::json!(self.awake));
+            }
+            return binding;
+        }
+        if matches!(binding.kind.as_str(), "app" | "close_app") {
+            if binding.title.is_empty()
+                && let Some(app) = self.app_catalog.get(&binding.value)
+            {
+                binding.title = app.name.clone();
+            }
+            if self.running_apps.contains(&binding.value) && binding.kind == "app" {
+                binding.set_setting("launcher_running", serde_json::json!(true));
+            }
+            return binding;
+        }
         if binding.kind == "claude_usage" {
             let reading = claude_usage(&self.claude_inventory.sessions, &binding.value);
             let details = reading.lines.join("\n");
@@ -798,6 +943,18 @@ impl Editor {
                 self.status = message;
                 self.refresh_selection();
             }
+            Ok(Outcome::Application(request)) => {
+                self.status = match self.applications.submit(request) {
+                    Ok(()) => "Sending application action…".into(),
+                    Err(error) => error,
+                };
+            }
+            Ok(Outcome::System(action)) => {
+                self.status = match self.system.submit(action, false) {
+                    Ok(()) => format!("{} requested…", action.label()),
+                    Err(error) => error,
+                };
+            }
             Ok(Outcome::Audio(request)) => {
                 self.status = match self.audio.submit(request) {
                     Ok(()) => "Sending audio action…".into(),
@@ -810,7 +967,8 @@ impl Editor {
                         "This mixer needs a deck with room for at least one channel".into();
                 } else {
                     self.pending_room = None;
-                    self.held_ha.clear();
+                    self.held_gesture.clear();
+                    self.held_power.clear();
                     self.rack = Some(Rack::Mixer(Mixer::new(binding)));
                     self.status = "Application mixer opened".into();
                     self.send_frame();
@@ -842,7 +1000,8 @@ impl Editor {
                     return;
                 }
                 self.pending_room = None;
-                self.held_ha.clear();
+                self.held_gesture.clear();
+                self.held_power.clear();
                 self.rack = Some(Rack::Claude(ClaudeRack::default()));
                 self.claude.watch(true);
                 self.status = match self.claude.request(claude_worker::Request::Refresh) {
@@ -873,7 +1032,14 @@ impl Editor {
             Err(error) => self.status = error,
         }
     }
-    fn ha_hold_binding(binding: &BindingEditor) -> Option<BindingEditor> {
+    fn hold_binding(binding: &BindingEditor) -> Option<BindingEditor> {
+        if binding.kind == "app" && actions::app_hold_close(binding) {
+            return Some(BindingEditor::new(
+                "close_app",
+                &binding.title,
+                &binding.value,
+            ));
+        }
         if binding.kind == "ha_room" {
             return Some(BindingEditor::new(
                 "ha_room_toggle",
@@ -897,25 +1063,64 @@ impl Editor {
     fn press_event(&mut self, address: ControlAddress, pressed: bool) {
         if pressed {
             let binding = self.effective_binding(address);
-            if Self::ha_hold_binding(&binding).is_some() {
-                if !self.held_ha.iter().any(|(held, _, _)| *held == address) {
-                    self.held_ha.push((address, Instant::now(), binding));
+            if let Some(hold) = PowerHold::begin(
+                address,
+                binding.clone(),
+                self.deck_context(),
+                Instant::now(),
+            ) {
+                if !self
+                    .held_power
+                    .iter()
+                    .any(|existing| existing.address == address)
+                {
+                    self.held_power.push(hold);
+                    self.status =
+                        "Hold the control for 1.6 seconds, then release to confirm".into();
+                    self.send_frame();
+                }
+                return;
+            }
+            if Self::hold_binding(&binding).is_some() {
+                if !self
+                    .held_gesture
+                    .iter()
+                    .any(|(held, _, _)| *held == address)
+                {
+                    self.held_gesture.push((address, Instant::now(), binding));
                 }
             } else {
                 self.run_control(address, 1);
             }
         } else if let Some(index) = self
-            .held_ha
+            .held_power
+            .iter()
+            .position(|hold| hold.address == address)
+        {
+            let hold = self.held_power.remove(index);
+            let current = self.effective_binding(address);
+            let context = self.deck_context();
+            if let Some(action) = hold.confirm(&current, &context, Instant::now()) {
+                self.status = match self.system.submit(action, true) {
+                    Ok(()) => format!("{} confirmed", action.label()),
+                    Err(error) => error,
+                };
+            } else {
+                self.status = "Power action canceled".into();
+            }
+            self.send_frame();
+        } else if let Some(index) = self
+            .held_gesture
             .iter()
             .position(|(held, _, _)| *held == address)
         {
-            let (_, start, binding) = self.held_ha.remove(index);
+            let (_, start, binding) = self.held_gesture.remove(index);
             let current = self.effective_binding(address);
-            if current.kind != binding.kind || current.value != binding.value {
+            if current != binding {
                 return;
             }
             let action = if start.elapsed() >= Duration::from_millis(550) {
-                Self::ha_hold_binding(&binding).unwrap_or(binding)
+                Self::hold_binding(&binding).unwrap_or(binding)
             } else {
                 binding
             };
@@ -944,7 +1149,14 @@ impl Editor {
             ),
             InputEvent::EncoderTurn { index, ticks, held } => {
                 if held {
-                    self.held_ha.retain(|(address, _, _)| {
+                    self.held_power.retain(|hold| {
+                        hold.address
+                            != ControlAddress::Dial {
+                                index,
+                                direction: DialDirection::Press,
+                            }
+                    });
+                    self.held_gesture.retain(|(address, _, _)| {
                         *address
                             != ControlAddress::Dial {
                                 index,
@@ -978,9 +1190,7 @@ impl Editor {
                         direction: DialDirection::Press,
                     };
                     if matches!(event, InputEvent::Touch(TouchGesture::Hold(_))) {
-                        if let Some(action) =
-                            Self::ha_hold_binding(&self.effective_binding(address))
-                        {
+                        if let Some(action) = Self::hold_binding(&self.effective_binding(address)) {
                             self.run_binding(action, DialDirection::Press, 1);
                         }
                     } else {
@@ -1002,7 +1212,8 @@ impl Editor {
                         if let Some(room) = &mut self.inline_room
                             && room.config.slots.contains(&index)
                         {
-                            self.held_ha.clear();
+                            self.held_gesture.clear();
+                            self.held_power.clear();
                             room.move_page(direction);
                             self.send_frame();
                         } else if let Some(group) = &mut self.inline_claude
@@ -1010,6 +1221,12 @@ impl Editor {
                         {
                             group.move_page(&self.claude_inventory, direction);
                             self.send_frame();
+                        } else if self
+                            .workspace
+                            .navigate(if direction > 0 { "next" } else { "previous" }, "")
+                            .is_ok_and(|changed| changed)
+                        {
+                            self.refresh_selection();
                         }
                     }
                 }
@@ -1022,13 +1239,12 @@ impl Editor {
                     self.move_rack(if index == 0 { -1 } else { 1 });
                     return;
                 }
-                let n = self.workspace.pages().len();
-                let page = self.workspace.active_page();
-                self.workspace.select_page(if index == 0 {
-                    (page + n - 1) % n
-                } else {
-                    (page + 1) % n
-                });
+                let result = self
+                    .workspace
+                    .navigate(if index == 0 { "previous" } else { "next" }, "");
+                if index == 0 && matches!(result, Ok(false)) {
+                    let _ = self.workspace.navigate("back", "");
+                }
                 self.refresh_selection();
             }
             _ => {}
@@ -1069,7 +1285,11 @@ impl Editor {
                 for column in 0..layout.columns {
                     let address = ControlAddress::Key { column, row };
                     let binding = self.displayed_binding(address);
-                    let caption = if binding.kind == "empty" {
+                    let running = binding
+                        .setting("launcher_running")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true);
+                    let mut caption = if binding.kind == "empty" {
                         format!(
                             "{}",
                             u16::from(row) * u16::from(layout.columns) + u16::from(column) + 1
@@ -1079,6 +1299,9 @@ impl Editor {
                     } else {
                         binding.title
                     };
+                    if running {
+                        caption.push_str("\n● Running");
+                    }
                     let fill = if self.selected == address {
                         Color32::from_rgb(49, 102, 94)
                     } else {
@@ -1198,6 +1421,61 @@ impl Editor {
             self.send_frame();
         }
     }
+    fn edit_application(&mut self, ui: &mut egui::Ui) {
+        if !matches!(self.binding.kind.as_str(), "app" | "close_app") {
+            return;
+        }
+        ui.label("Application");
+        let selected = self
+            .app_catalog
+            .get(&self.binding.value)
+            .map(|app| app.name.as_str())
+            .unwrap_or(if self.binding.value.is_empty() {
+                "Choose application"
+            } else {
+                &self.binding.value
+            });
+        egui::ComboBox::from_id_salt("application-picker")
+            .selected_text(selected)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.app_search)
+                        .hint_text("Search applications"),
+                );
+                let filter = self.app_search.to_lowercase();
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for app in self.app_catalog.entries.iter().filter(|app| {
+                            app.visible
+                                && (filter.is_empty()
+                                    || app.name.to_lowercase().contains(&filter)
+                                    || app.id.to_lowercase().contains(&filter)
+                                    || app.keywords.to_lowercase().contains(&filter))
+                        }) {
+                            ui.selectable_value(&mut self.binding.value, app.id.clone(), &app.name)
+                                .on_hover_text(&app.id);
+                        }
+                    });
+            });
+        if self.running_apps.contains(&self.binding.value) {
+            ui.label(RichText::new("Running").color(Color32::LIGHT_GREEN));
+        }
+        if self.binding.kind == "app" {
+            let mut focus = actions::app_focus(&self.binding);
+            let mut hold = actions::app_hold_close(&self.binding);
+            if ui.checkbox(&mut focus, "Focus existing window").changed() {
+                self.binding
+                    .set_setting("focus_existing", serde_json::json!(focus));
+            }
+            if ui.checkbox(&mut hold, "Hold to close windows").changed() {
+                self.binding
+                    .set_setting("hold_to_close", serde_json::json!(hold));
+            }
+        }
+    }
+
     fn edit_audio(&mut self, ui: &mut egui::Ui) {
         let kind = self.binding.kind.clone();
         if kind == "audio_mixer" {
@@ -1570,7 +1848,8 @@ impl Editor {
         self.ha_settings_result = error;
         self.pending_room = None;
         self.inline_room = None;
-        self.held_ha.clear();
+        self.held_gesture.clear();
+        self.held_power.clear();
     }
     fn ha_settings(&mut self, ctx: &egui::Context) {
         let mut open = self.ha_settings_open;
@@ -1738,29 +2017,41 @@ impl Editor {
         ui.separator();
         ui.label("Title");
         ui.text_edit_singleline(&mut self.binding.title);
-        if !matches!(
-            self.binding.kind.as_str(),
-            "audio_mixer"
-                | "claude_rack"
-                | "claude_session_channel"
-                | "mute"
-                | "audio_output_cycle"
-                | "play"
-                | "next_track"
-                | "prev_track"
-                | "media_stop"
-                | "media_mute"
-                | "media_shuffle"
-                | "media_repeat"
-                | "media_restart"
-                | "media_now_playing"
-                | "media_cover"
-                | "empty"
-                | "back"
-                | "next"
-                | "previous"
-                | "page_home"
-        ) {
+        if SystemAction::from_kind(&self.binding.kind).is_some_and(SystemAction::requires_hold) {
+            ui.label(
+                "Hold the assigned physical key or dial for 1.6 seconds, then release to confirm.",
+            );
+        }
+        if SystemAction::from_kind(&self.binding.kind).is_none()
+            && !matches!(
+                self.binding.kind.as_str(),
+                "audio_mixer"
+                    | "claude_rack"
+                    | "claude_session_channel"
+                    | "mute"
+                    | "audio_output_cycle"
+                    | "play"
+                    | "next_track"
+                    | "prev_track"
+                    | "media_stop"
+                    | "media_mute"
+                    | "media_shuffle"
+                    | "media_repeat"
+                    | "media_restart"
+                    | "media_now_playing"
+                    | "media_cover"
+                    | "empty"
+                    | "back"
+                    | "next"
+                    | "previous"
+                    | "page_home"
+                    | "page_history"
+                    | "page"
+                    | "switch_profile"
+                    | "app"
+                    | "close_app"
+            )
+        {
             ui.label(
                 if matches!(
                     self.binding.kind.as_str(),
@@ -1775,6 +2066,7 @@ impl Editor {
             );
             ui.text_edit_singleline(&mut self.binding.value);
         }
+        self.edit_application(ui);
         self.edit_audio(ui);
         self.edit_ha(ui);
         self.edit_claude(ui);
@@ -1813,14 +2105,102 @@ impl Editor {
         }
         if self.binding.kind == "page" {
             ui.label("Destination");
-            for page in self.workspace.pages() {
-                let id = page["id"].as_str().unwrap_or_default();
-                let name = page["name"].as_str().unwrap_or("Page");
-                if ui
-                    .selectable_label(self.binding.value == id, name)
-                    .clicked()
-                {
-                    self.binding.value = id.into();
+            let mut target = self.binding.value.clone();
+            let name = self
+                .workspace
+                .pages()
+                .iter()
+                .find(|page| page["id"].as_str() == Some(target.as_str()))
+                .and_then(|page| page["name"].as_str())
+                .unwrap_or("Choose page");
+            egui::ComboBox::from_id_salt("destination-page")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    for page in self.workspace.pages() {
+                        if let Some(id) = page["id"].as_str() {
+                            ui.selectable_value(
+                                &mut target,
+                                id.to_string(),
+                                page["name"].as_str().unwrap_or("Page"),
+                            );
+                        }
+                    }
+                });
+            self.binding.value = target;
+            if ui.button("Create new destination").clicked() {
+                self.begin_create(CreateKind::LinkedPage);
+            }
+        }
+        if self.binding.kind == "switch_profile" {
+            ui.label("Destination profile");
+            let mut target = self.binding.value.clone();
+            let existing = target.clone();
+            let name = self
+                .workspace
+                .profiles()
+                .iter()
+                .find(|profile| profile["id"].as_str() == Some(target.as_str()))
+                .and_then(|profile| profile["name"].as_str())
+                .unwrap_or("Choose profile");
+            egui::ComboBox::from_id_salt("destination-profile")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    for profile in self.workspace.profiles() {
+                        if let Some(id) = profile["id"].as_str() {
+                            ui.selectable_value(
+                                &mut target,
+                                id.to_string(),
+                                profile["name"].as_str().unwrap_or("Profile"),
+                            );
+                        }
+                    }
+                });
+            if existing != target {
+                self.binding
+                    .set_setting("target_page", serde_json::json!(""));
+                self.binding
+                    .set_setting("target_deck", serde_json::json!(""));
+            }
+            self.binding.value = target;
+            if let Some(profile) = self
+                .workspace
+                .profiles()
+                .iter()
+                .find(|profile| profile["id"].as_str() == Some(self.binding.value.as_str()))
+            {
+                let mut target = self
+                    .binding
+                    .setting("target_page")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let existing = target.clone();
+                let pages = profile["pages"].as_array().expect("validated pages");
+                let name = pages
+                    .iter()
+                    .find(|page| page["id"].as_str() == Some(target.as_str()))
+                    .and_then(|page| page["name"].as_str())
+                    .unwrap_or("Saved page");
+                ui.label("Destination page");
+                egui::ComboBox::from_id_salt("destination-profile-page")
+                    .selected_text(name)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut target, String::new(), "Saved page");
+                        for page in pages {
+                            if let Some(id) = page["id"].as_str() {
+                                ui.selectable_value(
+                                    &mut target,
+                                    id.to_string(),
+                                    page["name"].as_str().unwrap_or("Page"),
+                                );
+                            }
+                        }
+                    });
+                if target != existing {
+                    self.binding
+                        .set_setting("target_page", serde_json::json!(target));
+                    self.binding
+                        .set_setting("target_deck", serde_json::json!(""));
                 }
             }
         }
@@ -1841,7 +2221,12 @@ impl Editor {
                     Err(error) => self.status = error.to_string(),
                 }
             }
-            if ui.button("Try action").clicked() {
+            let hold_required = SystemAction::from_kind(&self.binding.kind)
+                .is_some_and(SystemAction::requires_hold);
+            if ui
+                .add_enabled(!hold_required, egui::Button::new("Try action"))
+                .clicked()
+            {
                 let direction = match self.selected {
                     ControlAddress::Dial { direction, .. } => direction,
                     _ => DialDirection::Press,
@@ -1870,13 +2255,72 @@ impl eframe::App for Editor {
                 runtime::Event::Failed(error) => {
                     self.ready = false;
                     self.runtime = None;
-                    self.held_ha.clear();
+                    self.held_gesture.clear();
+                    self.held_power.clear();
                     self.status = error;
                 }
             }
         }
         while let Ok(message) = self.status_rx.try_recv() {
             self.status = message;
+        }
+        let mut apps_changed = false;
+        for event in self.applications.events() {
+            match event {
+                application_worker::Event::Catalog(catalog) => {
+                    self.app_catalog = catalog;
+                    apps_changed = true;
+                }
+                application_worker::Event::Running(running) => {
+                    self.running_apps = running;
+                    apps_changed = true;
+                }
+                application_worker::Event::Status(status) => self.status = status,
+            }
+        }
+        if apps_changed {
+            self.send_frame();
+        }
+        let layout = self.active_layout();
+        let watch_apps = matches!(self.binding.kind.as_str(), "app" | "close_app")
+            || (0..layout.rows).any(|row| {
+                (0..layout.columns).any(|column| {
+                    matches!(
+                        self.effective_binding(ControlAddress::Key { column, row })
+                            .kind
+                            .as_str(),
+                        "app" | "close_app"
+                    )
+                })
+            })
+            || (0..layout.dials).any(|index| {
+                matches!(
+                    self.effective_binding(ControlAddress::Dial {
+                        index,
+                        direction: DialDirection::Press
+                    })
+                    .kind
+                    .as_str(),
+                    "app" | "close_app"
+                )
+            });
+        self.applications.watch(watch_apps);
+        let mut system_changed = false;
+        for event in self.system.events() {
+            system_changed |= self.awake != event.awake;
+            self.awake = event.awake;
+            self.status = event.status;
+        }
+        if system_changed {
+            self.send_frame();
+        }
+        let now = Instant::now();
+        if !self.held_power.is_empty() && now >= self.power_animation_at {
+            self.power_animation_at = now + Duration::from_millis(80);
+            if self.held_power.iter().any(|hold| hold.percent(now) == 100) {
+                self.status = "Release the held control to confirm".into();
+            }
+            self.send_frame();
         }
         let mut media_changed = false;
         for event in self.media.events() {
@@ -1917,7 +2361,8 @@ impl eframe::App for Editor {
                             self.ha_draft = self.ha_draft.validate().unwrap_or_default();
                             self.pending_room = None;
                             self.inline_room = None;
-                            self.held_ha.clear();
+                            self.held_gesture.clear();
+                            self.held_power.clear();
                             self.sync_inline_controls();
                             if matches!(self.rack, Some(Rack::HomeRoom(_))) {
                                 self.rack = None;
@@ -1940,7 +2385,8 @@ impl eframe::App for Editor {
                     match result {
                         Ok(room) => {
                             self.status = format!("Opened {}", room.name);
-                            self.held_ha.clear();
+                            self.held_gesture.clear();
+                            self.held_power.clear();
                             if inline {
                                 if let Some(group) = &mut self.inline_room {
                                     group.show(room);
@@ -2063,6 +2509,7 @@ impl eframe::App for Editor {
                 });
             });
         self.ha_settings(ui.ctx());
+        self.create_dialog(ui.ctx());
         let mut import_open = self.import_open;
         let mut imported = false;
         egui::Window::new("Import Stream Deck 1.0 layout")
@@ -2136,7 +2583,12 @@ impl eframe::App for Editor {
                         }
                         ui.add_space(12.0);
                         ui.separator();
-                        ui.heading("Profiles");
+                        ui.horizontal(|ui| {
+                            ui.heading("Profiles");
+                            if ui.small_button("+").on_hover_text("New profile").clicked() {
+                                self.begin_create(CreateKind::Profile);
+                            }
+                        });
                         let names: Vec<_> = self
                             .workspace
                             .profiles()
@@ -2155,7 +2607,12 @@ impl eframe::App for Editor {
                         }
                         ui.add_space(12.0);
                         ui.separator();
-                        ui.heading("Pages");
+                        ui.horizontal(|ui| {
+                            ui.heading("Pages");
+                            if ui.small_button("+").on_hover_text("New page").clicked() {
+                                self.begin_create(CreateKind::Page);
+                            }
+                        });
                         let names: Vec<_> = self
                             .workspace
                             .pages()

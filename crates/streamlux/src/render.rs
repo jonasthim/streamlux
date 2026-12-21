@@ -16,11 +16,31 @@ fn font() -> &'static FontArc {
 
 pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage {
     let (width, height) = (u32::from(size.width), u32::from(size.height));
+    let power = streamlux_platform::system::Action::from_kind(&binding.kind);
+    let progress = binding
+        .setting("power_progress")
+        .and_then(serde_json::Value::as_u64)
+        .map(|value| value.min(100));
     let color = match binding.kind.as_str() {
         "empty" => [28, 30, 31],
         "volume" | "mute" | "audio_device" | "audio_app" | "audio_output_cycle" => [22, 57, 51],
         "brightness" | "set_brightness" => [72, 56, 29],
-        "page" | "back" | "page_home" => [40, 50, 80],
+        "page" | "back" | "page_home" | "page_history" | "switch_profile" => [40, 50, 80],
+        _ if power.is_some_and(|action| action.requires_hold()) => {
+            if progress == Some(100) {
+                [100, 35, 28]
+            } else {
+                [75, 47, 30]
+            }
+        }
+        "keep_awake"
+            if binding
+                .setting("awake_active")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true) =>
+        {
+            [22, 57, 51]
+        }
         _ => [40, 44, 49],
     };
     let mut frame = RgbImage::from_pixel(width, height, Rgb(color));
@@ -97,6 +117,43 @@ pub fn key(binding: &BindingEditor, images: &Path, size: PixelSize) -> RgbImage 
                         }
                     });
                 }
+            }
+        }
+    }
+    if binding
+        .setting("launcher_running")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        let radius = (width.min(height) / 13).max(1) as i32;
+        let center = (width as i32 - radius - 3, radius + 3);
+        for y in -radius..=radius {
+            for x in -radius..=radius {
+                if x * x + y * y <= radius * radius {
+                    let px = center.0 + x;
+                    let py = center.1 + y;
+                    if px >= 0 && py >= 0 && px < width as i32 && py < height as i32 {
+                        frame.put_pixel(px as u32, py as u32, Rgb([92, 225, 148]));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(progress) = progress {
+        let margin = width.min(8) / 2;
+        let track = width.saturating_sub(2 * margin);
+        let fill = (u64::from(track) * progress / 100) as u32;
+        for y in height.saturating_sub(7)..height.saturating_sub(2) {
+            for x in margin..margin + track {
+                frame.put_pixel(
+                    x,
+                    y,
+                    Rgb(if x < margin + fill {
+                        [246, 187, 78]
+                    } else {
+                        [65, 59, 57]
+                    }),
+                );
             }
         }
     }

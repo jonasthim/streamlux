@@ -156,7 +156,7 @@ fn runtime_dir() -> Result<PathBuf> {
         .map(PathBuf::from)
         .ok_or_else(|| "The desktop runtime directory is unavailable".into())
 }
-fn desktop_bus() -> Result<Connection> {
+pub(crate) fn desktop_bus() -> Result<Connection> {
     Builder::session()
         .map_err(|_| "Cannot connect to the desktop session bus")?
         .method_timeout(Duration::from_secs(3))
@@ -164,17 +164,14 @@ fn desktop_bus() -> Result<Connection> {
         .map_err(|_| "Cannot connect to the desktop session bus".into())
 }
 
-fn gnome_focus(display: &str, session: &Session, pids: &[u32]) -> Result<bool> {
-    if pids.is_empty() {
-        return Ok(false);
-    }
+pub(crate) fn gnome_token(display: &str) -> Result<String> {
     let basename = Path::new(display)
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("Invalid Wayland display")?;
     let token_path = runtime_dir()?.join(format!("streamlux-window-{basename}.token"));
     let missing =
-        "Install or reload Streamlux App Profiles in GNOME to focus this Claude Code session";
+        "Install or reload Streamlux App Profiles in GNOME to control application windows";
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -191,6 +188,15 @@ fn gnome_focus(display: &str, session: &Session, pids: &[u32]) -> Result<bool> {
     if token.is_empty() || token.len() > 4096 {
         return Err(missing.into());
     }
+    Ok(token)
+}
+
+fn gnome_focus(display: &str, session: &Session, pids: &[u32]) -> Result<bool> {
+    if pids.is_empty() {
+        return Ok(false);
+    }
+    let token = gnome_token(display)?;
+    let missing = "GNOME window control is unavailable";
     let bus = desktop_bus()?;
     let proxy = Proxy::new(
         &bus,
@@ -315,6 +321,23 @@ fn kde_focus(
     pids: &[u32],
     stopped: &Arc<AtomicBool>,
 ) -> Result<bool> {
+    let source = KWIN_FOCUS.replace(
+        "@SESSION@",
+        &serde_json::json!([
+            session.identity.to_ascii_lowercase(),
+            session.title.to_lowercase(),
+            pids
+        ])
+        .to_string(),
+    );
+    run_kwin_script(display, &source, stopped)
+}
+
+pub(crate) fn run_kwin_script(
+    display: &str,
+    source: &str,
+    stopped: &Arc<AtomicBool>,
+) -> Result<bool> {
     let expected = compositor_pid(display)?;
     let bus = desktop_bus()?;
     let dbus = DBusProxy::new(&bus).map_err(|_| "Cannot inspect the KDE compositor")?;
@@ -347,22 +370,13 @@ fn kde_focus(
             },
         )
         .map_err(|_| "Cannot register the KDE focus callback")?;
-    let source = KWIN_FOCUS
+    let source = source
         .replace(
             "@BUS@",
             &serde_json::json!(bus.unique_name().ok_or("Missing D-Bus identity")?.as_str())
                 .to_string(),
         )
-        .replace("@PATH@", &serde_json::json!(path).to_string())
-        .replace(
-            "@SESSION@",
-            &serde_json::json!([
-                session.identity.to_ascii_lowercase(),
-                session.title.to_lowercase(),
-                pids
-            ])
-            .to_string(),
-        );
+        .replace("@PATH@", &serde_json::json!(path).to_string());
     let mut file = tempfile::Builder::new()
         .prefix("streamlux-window-")
         .suffix(".js")

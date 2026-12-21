@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     error::Error,
     fmt, fs,
     io::{self, Write},
@@ -78,7 +79,7 @@ pub struct DeckLayout {
     pub dials: u8,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingEditor {
     pub kind: String,
     pub title: String,
@@ -182,6 +183,8 @@ pub struct Workspace {
     data: Value,
     profile: usize,
     page: usize,
+    page_history: BTreeMap<String, Vec<String>>,
+    pinned_origins: BTreeMap<(String, String), String>,
 }
 
 fn uuid() -> String {
@@ -211,6 +214,8 @@ impl Workspace {
             data,
             profile: 0,
             page: 0,
+            page_history: BTreeMap::new(),
+            pinned_origins: BTreeMap::new(),
         };
         workspace.validate()?;
         workspace.restore_selection();
@@ -344,6 +349,275 @@ impl Workspace {
         let id = self.current_page()["id"].clone();
         self.data["profiles"][self.profile]["page_id"] = id;
     }
+    pub fn navigate(&mut self, kind: &str, value: &str) -> Result<bool, WorkspaceError> {
+        const PINNED_PARENT: &str = "streamlux-pinned-keys";
+        let profile_id = self.current_profile()["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let current = self.current_page()["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let parent = self.current_page()["parent"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let root = self
+            .pages()
+            .iter()
+            .find(|page| page["parent"].as_str().unwrap_or_default().is_empty())
+            .and_then(|page| page["id"].as_str())
+            .unwrap_or(&current)
+            .to_owned();
+        let origin = if parent == PINNED_PARENT {
+            self.pinned_origins
+                .get(&(profile_id.clone(), current.clone()))
+                .filter(|origin| {
+                    self.pages()
+                        .iter()
+                        .any(|page| page["id"].as_str() == Some(origin.as_str()))
+                })
+                .cloned()
+                .unwrap_or_else(|| root.clone())
+        } else {
+            parent.clone()
+        };
+        let target = match kind {
+            "page" => value.to_owned(),
+            "page_home" => root,
+            "back" => origin,
+            "next" | "previous" => {
+                let siblings: Vec<_> = self
+                    .pages()
+                    .iter()
+                    .filter(|page| page["parent"].as_str().unwrap_or_default() == parent)
+                    .filter_map(|page| page["id"].as_str())
+                    .collect();
+                let index = siblings.iter().position(|id| *id == current).unwrap_or(0);
+                let next = if kind == "next" {
+                    index.checked_add(1)
+                } else {
+                    index.checked_sub(1)
+                };
+                next.and_then(|index| siblings.get(index))
+                    .copied()
+                    .unwrap_or(&current)
+                    .to_owned()
+            }
+            "page_history" => {
+                let valid: Vec<_> = self
+                    .pages()
+                    .iter()
+                    .filter_map(|page| page["id"].as_str().map(str::to_owned))
+                    .collect();
+                let history = self.page_history.entry(profile_id.clone()).or_default();
+                loop {
+                    match history.pop() {
+                        Some(target) if target != current && valid.contains(&target) => {
+                            break target;
+                        }
+                        Some(_) => {}
+                        None => return Ok(false),
+                    }
+                }
+            }
+            _ => return Err(WorkspaceError::Invalid("Unknown navigation action")),
+        };
+        if target.is_empty() || target == current {
+            return Ok(false);
+        }
+        let index = self
+            .pages()
+            .iter()
+            .position(|page| page["id"].as_str() == Some(target.as_str()))
+            .ok_or(WorkspaceError::Invalid("Destination page unavailable"))?;
+        if kind != "page_history" {
+            let history = self.page_history.entry(profile_id.clone()).or_default();
+            history.push(current.clone());
+            if history.len() > 32 {
+                history.remove(0);
+            }
+        }
+        if self.pages()[index]["parent"].as_str() == Some(PINNED_PARENT) {
+            let source = if matches!(kind, "next" | "previous") && parent == PINNED_PARENT {
+                self.pinned_origins
+                    .get(&(profile_id.clone(), current.clone()))
+                    .cloned()
+                    .unwrap_or(current)
+            } else {
+                current
+            };
+            // Avoid using a descendant of the target as the pinned folder's back destination.
+            let mut ancestor = source.as_str();
+            let mut safe = true;
+            for _ in 0..self.pages().len() {
+                if ancestor == target {
+                    safe = false;
+                    break;
+                }
+                let Some(page) = self
+                    .pages()
+                    .iter()
+                    .find(|page| page["id"].as_str() == Some(ancestor))
+                else {
+                    break;
+                };
+                let parent = page["parent"].as_str().unwrap_or_default();
+                if parent.is_empty() || parent == PINNED_PARENT {
+                    break;
+                }
+                ancestor = parent;
+            }
+            if safe {
+                self.pinned_origins.insert((profile_id, target), source);
+            }
+        }
+        self.select_page(index);
+        Ok(true)
+    }
+
+    pub fn switch_profile(&mut self, binding: &BindingEditor) -> Result<(), WorkspaceError> {
+        if binding
+            .setting("target_deck")
+            .is_some_and(|value| value.as_str() != Some(""))
+            || (binding.setting("target_deck").is_none()
+                && binding
+                    .setting("DeviceUUID")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty()))
+        {
+            return Err(WorkspaceError::Invalid("Choose a local destination deck"));
+        }
+        let source_uuid = binding
+            .setting("ProfileUUID")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .filter(|id| !id.is_nil());
+        let mut matches = self.profiles().iter().enumerate().filter(|(_, profile)| {
+            if !binding.value.is_empty() {
+                profile["id"].as_str() == Some(binding.value.as_str())
+            } else {
+                source_uuid.is_some()
+                    && profile["source_uuid"]
+                        .as_str()
+                        .and_then(|value| Uuid::parse_str(value).ok())
+                        == source_uuid
+            }
+        });
+        let (index, profile) = matches.next().ok_or(WorkspaceError::Invalid(
+            "Choose an available destination profile",
+        ))?;
+        if matches.next().is_some() {
+            return Err(WorkspaceError::Invalid("Destination profile is ambiguous"));
+        }
+        let pages = profile["pages"].as_array().expect("validated pages");
+        let page = if let Some(value) = binding.setting("target_page") {
+            let target = value.as_str().ok_or(WorkspaceError::Invalid(
+                "Choose an available destination page",
+            ))?;
+            if target.is_empty() {
+                None
+            } else {
+                Some(
+                    pages
+                        .iter()
+                        .position(|page| page["id"].as_str() == Some(target))
+                        .ok_or(WorkspaceError::Invalid("Destination page unavailable"))?,
+                )
+            }
+        } else {
+            let index = binding
+                .setting("PageIndex")
+                .map(|value| {
+                    value
+                        .as_u64()
+                        .ok_or(WorkspaceError::Invalid("Destination page unavailable"))
+                })
+                .transpose()?
+                .unwrap_or(0);
+            if index == 0 {
+                None
+            } else {
+                Some(
+                    pages
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, page)| page["parent"].as_str().unwrap_or_default().is_empty())
+                        .nth(
+                            usize::try_from(index - 1).map_err(|_| {
+                                WorkspaceError::Invalid("Destination page unavailable")
+                            })?,
+                        )
+                        .map(|(index, _)| index)
+                        .ok_or(WorkspaceError::Invalid("Destination page unavailable"))?,
+                )
+            }
+        };
+        self.select_profile(index);
+        if let Some(page) = page {
+            self.select_page(page);
+        }
+        Ok(())
+    }
+
+    pub fn create_profile(&mut self, name: &str) -> Result<(), WorkspaceError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(WorkspaceError::Invalid("Enter a profile name"));
+        }
+        let profile = uuid();
+        let page = uuid();
+        let model = self.layout().name;
+        self.record("Create profile");
+        let index = self.profiles().len();
+        self.data["profiles"].as_array_mut().expect("validated profiles").push(json!({"id":profile,"name":name,"page_id":page,"preview_model":model,"pages":[{"id":page,"name":"Home","parent":"","keys":{},"dials":{},"dial_stacks":{}}]}));
+        self.select_profile(index);
+        Ok(())
+    }
+    pub fn create_page(&mut self, name: &str) -> Result<(), WorkspaceError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(WorkspaceError::Invalid("Enter a page name"));
+        }
+        if self.current_profile()["plugin_source"]["readonly"].as_bool() == Some(true) {
+            return Err(WorkspaceError::Invalid("This plugin profile is read-only"));
+        }
+        let id = uuid();
+        let index = self.pages().len();
+        self.record("Create page");
+        self.data["profiles"][self.profile]["pages"]
+            .as_array_mut()
+            .expect("validated pages")
+            .push(json!({"id":id,"name":name,"parent":"","keys":{},"dials":{},"dial_stacks":{}}));
+        self.select_page(index);
+        Ok(())
+    }
+    pub fn create_linked_page(
+        &mut self,
+        address: ControlAddress,
+        name: &str,
+        binding: &mut BindingEditor,
+    ) -> Result<(), WorkspaceError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(WorkspaceError::Invalid("Enter a destination page name"));
+        }
+        if binding.kind != "page" {
+            return Err(WorkspaceError::Invalid("Choose a page action"));
+        }
+        let id = uuid();
+        let mut linked = binding.clone();
+        linked.value = id.clone();
+        if linked.title.is_empty() {
+            linked.title = name.into();
+        }
+        self.assign_with_label(address, &linked, "Create linked page")?;
+        self.data["profiles"][self.profile]["pages"].as_array_mut().expect("validated pages").push(json!({"id":id,"name":name,"parent":"","keys":{"0,0":{"kind":"page_history","title":"Back","value":""}},"dials":{},"dial_stacks":{}}));
+        *binding = linked;
+        Ok(())
+    }
+
     pub fn layout(&self) -> DeckLayout {
         let profile = self.current_profile();
         let name = profile["preview_model"]
@@ -490,6 +764,15 @@ impl Workspace {
         address: ControlAddress,
         binding: &BindingEditor,
     ) -> Result<(), WorkspaceError> {
+        self.assign_with_label(address, binding, "Edit control")
+    }
+
+    fn assign_with_label(
+        &mut self,
+        address: ControlAddress,
+        binding: &BindingEditor,
+        label: &str,
+    ) -> Result<(), WorkspaceError> {
         if self.current_profile()["plugin_source"]["readonly"].as_bool() == Some(true) {
             return Err(WorkspaceError::Invalid("This plugin profile is read-only"));
         }
@@ -533,7 +816,7 @@ impl Workspace {
                 }
             }
         }
-        self.record("Edit control");
+        self.record(label);
         let page = &mut self.data["profiles"][self.profile]["pages"][self.page];
         if let Some((index, stack, slots)) = inherit {
             if let Some(stack) = stack {

@@ -1,10 +1,13 @@
 //! Linux USB HID discovery and connections for the Streamlux wire protocol.
+pub mod application_windows;
+pub mod applications;
 pub mod audio;
 pub mod claude;
 pub mod claude_focus;
 pub mod home_assistant;
 mod host_mode;
 pub mod media;
+pub mod system;
 use hidapi::{BusType, HidApi, HidDevice, HidError};
 pub use host_mode::{HostMode, HostStep};
 use std::{error::Error, ffi::CString, fmt, time::Duration};
